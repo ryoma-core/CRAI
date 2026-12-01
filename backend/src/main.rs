@@ -7488,7 +7488,7 @@ async fn chat(
         )
     })?;
 
-    let chat_runtime_url = if payload.get("project_id").and_then(Value::as_str).is_some() {
+    let mut chat_runtime_url = if payload.get("project_id").and_then(Value::as_str).is_some() {
         configured_agent_runtime_url("CRAI_AGENT_ARCHITECT_URL", &state.runtime_url)
     } else {
         state.runtime_url.trim_end_matches('/').to_string()
@@ -7514,6 +7514,9 @@ async fn chat(
     } else {
         None
     };
+    if let Some(lease) = runtime_lease.as_ref() {
+        chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
+    }
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
         payload["model"] = json!(model_id);
     }
