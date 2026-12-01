@@ -149,8 +149,15 @@ impl FunctionCfg {
                 let join = self.node("join", "match_join");
                 for (index, arm) in expression.arms.iter().enumerate() {
                     let pattern = arm.pat.to_token_stream().to_string();
-                    self.path_conditions
-                        .push(format!("match({selector_expression}) matches {pattern}"));
+                    let mut arm_condition =
+                        format!("match({selector_expression}) matches {pattern}");
+                    if let Some((_, guard)) = &arm.guard {
+                        arm_condition.push_str(&format!(
+                            " && guard({})",
+                            guard.to_token_stream()
+                        ));
+                    }
+                    self.path_conditions.push(arm_condition);
                     let (arm_entry, arm_exits) = self.expression(&arm.body);
                     if let Some(entry) = arm_entry {
                         self.edge(selector, entry, &format!("arm_{index}: {pattern}"));
@@ -381,6 +388,34 @@ mod tests {
         assert!(edges.iter().any(|edge| edge["branch"] == "pattern_success"));
         assert!(edges.iter().any(|edge| edge["branch"] == "pattern_failure"));
         assert!(edges.iter().any(|edge| edge["branch"] == "return_exit"));
+    }
+
+    #[test]
+    fn preserves_match_guard_predicates_in_path_conditions() {
+        let syntax = syn::parse_file(
+            "fn decide(value: Option<i32>) { match value { Some(number) if number > 0 => run(), _ => stop() } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        assert!(nodes.iter().any(|node| {
+            node["path_conditions"]
+                .as_array()
+                .is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition.as_str().is_some_and(|value| value.contains("guard"))
+                            && condition.as_str().is_some_and(|value| value.contains("number > 0"))
+                    })
+                })
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge["path_conditions"]
+                .as_array()
+                .is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition.as_str().is_some_and(|value| value.contains("number > 0"))
+                    })
+                })
+        }));
     }
 
     #[test]
