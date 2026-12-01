@@ -669,12 +669,28 @@ fn build_traversal_paths(
                     .iter()
                     .map(|id| entity_names.get(id).cloned().unwrap_or_else(|| id.clone()))
                     .collect::<Vec<_>>();
+                let path_confidences = next_relations
+                    .iter()
+                    .filter_map(|index| edges[*index].relation["confidence"].as_f64())
+                    .collect::<Vec<_>>();
+                let confidence_bottleneck = path_confidences
+                    .iter()
+                    .copied()
+                    .reduce(f64::min)
+                    .unwrap_or(0.0);
+                let mean_relation_confidence = if path_confidences.is_empty() {
+                    0.0
+                } else {
+                    path_confidences.iter().sum::<f64>() / path_confidences.len() as f64
+                };
                 paths.push(json!({
                     "seed_entity_id":seed_id,
                     "seed_entity":seed_name,
                     "target_entity_id":next_id,
                     "depth":next_relations.len(),
                     "nodes":node_names,
+                    "confidence_bottleneck":confidence_bottleneck,
+                    "mean_relation_confidence":mean_relation_confidence,
                     "relations":next_relations.iter()
                         .map(|index| edges[*index].relation.clone())
                         .collect::<Vec<_>>()
@@ -989,6 +1005,8 @@ mod tests {
         assert_eq!(paths[0]["nodes"], json!(["Alpha", "Beta"]));
         assert_eq!(paths[1]["nodes"], json!(["Alpha", "Beta", "Gamma"]));
         assert_eq!(paths[1]["relations"][1]["id"], "r2");
+        assert_eq!(paths[1]["confidence_bottleneck"], 0.0);
+        assert_eq!(paths[1]["mean_relation_confidence"], 0.0);
 
         let bounded = super::build_traversal_paths(&seeds, &edges, 3, 1);
         assert_eq!(bounded.len(), 1);
