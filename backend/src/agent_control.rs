@@ -641,24 +641,9 @@ mod control_auth_tests {
 
 #[cfg(test)]
 mod audit_order_tests {
-    use super::append_audit;
+    use super::{append_audit, audit_event_hash_v2};
     use serde_json::json;
-    use sha2::{Digest, Sha256};
     use sqlx::Connection;
-
-    fn event_hash(
-        project_id: &str,
-        event_type: &str,
-        previous: Option<&str>,
-        created_at: i64,
-        details: &str,
-    ) -> String {
-        let canonical = format!(
-            "{project_id}|{event_type}||{}|{created_at}|{details}",
-            previous.unwrap_or("")
-        );
-        hex::encode(Sha256::digest(canonical.as_bytes()))
-    }
 
     #[tokio::test]
     async fn audit_chain_uses_insertion_order_when_wall_clock_moves_backwards() {
@@ -684,22 +669,37 @@ mod audit_order_tests {
 
         let project_id = "audit-clock-project";
         let details = "{}";
-        let first_hash = event_hash(project_id, "first", None, 200, details);
+        let first_hash = audit_event_hash_v2(
+            "first", project_id, "first", None, "test", None, 200, details,
+        );
         sqlx::query(
             "INSERT INTO project_execution_audit
              (id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix)
              VALUES('first',?,'first',NULL,'test',?,NULL,?,200)"
-        ).bind(project_id).bind(details).bind(&first_hash)
-            .execute(&mut conn).await.unwrap();
+        )
+        .bind(project_id)
+        .bind(details)
+        .bind(&first_hash)
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
         // The second event is inserted later, but its wall-clock timestamp is earlier.
-        let second_hash = event_hash(project_id, "second", Some(&first_hash), 100, details);
+        let second_hash = audit_event_hash_v2(
+            "second", project_id, "second", None, "test", Some(&first_hash), 100, details,
+        );
         sqlx::query(
             "INSERT INTO project_execution_audit
              (id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix)
              VALUES('second',?,'second',NULL,'test',?,?,?,100)"
-        ).bind(project_id).bind(details).bind(&first_hash).bind(&second_hash)
-            .execute(&mut conn).await.unwrap();
+        )
+        .bind(project_id)
+        .bind(details)
+        .bind(&first_hash)
+        .bind(&second_hash)
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
         append_audit(&mut conn, project_id, "third", None, json!({}))
             .await
@@ -716,7 +716,7 @@ mod audit_order_tests {
         assert_eq!(previous.as_deref(), Some(second_hash.as_str()));
 
         let rows = sqlx::query(
-            "SELECT event_type,details_json,previous_hash,event_hash,created_at_unix
+            "SELECT id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
              FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC",
         )
         .bind(project_id)
@@ -726,15 +726,20 @@ mod audit_order_tests {
         let mut expected_previous: Option<String> = None;
         for row in rows {
             use sqlx::Row;
+            let id: String = row.get("id");
             let event_type: String = row.get("event_type");
+            let actor: String = row.get("actor");
             let details_json: String = row.get("details_json");
             let previous_hash: Option<String> = row.get("previous_hash");
             let stored_hash: String = row.get("event_hash");
             let created_at: i64 = row.get("created_at_unix");
             assert_eq!(previous_hash, expected_previous);
-            let computed = event_hash(
+            let computed = audit_event_hash_v2(
+                &id,
                 project_id,
                 &event_type,
+                None,
+                &actor,
                 expected_previous.as_deref(),
                 created_at,
                 &details_json,

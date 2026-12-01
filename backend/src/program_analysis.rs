@@ -234,6 +234,25 @@ impl FlowVisitor {
                     .cloned()
                     .map(|name| (self.function.clone(), name)),
             );
+            // A tainted value consumed inside a guarded branch also depends on
+            // the predicate that controls whether the sink is reached.
+            for condition in &self.path_conditions {
+                let predicate = condition
+                    .split_once('(')
+                    .and_then(|(_, value)| value.strip_suffix(')'))
+                    .unwrap_or(condition)
+                    .trim_start_matches('!')
+                    .trim();
+                for variable in &tainted {
+                    self.edges.push(DataFlowEdge {
+                        function: self.function.clone(),
+                        source_variable: predicate.to_string(),
+                        target_variable: variable.clone(),
+                        relation: "control_dependency",
+                        path_conditions: self.path_conditions.clone(),
+                    });
+                }
+            }
             self.findings.push(TaintFinding {
                 function: self.function.clone(),
                 sink: sink.to_string(),
