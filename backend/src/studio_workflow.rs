@@ -385,32 +385,6 @@ fn scheduler_cycle_members(
     tasks: &[TaskRecord],
     residual_ids: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    fn visit(
-        node: &str,
-        adjacency: &BTreeMap<String, Vec<String>>,
-        colors: &mut BTreeMap<String, u8>,
-        stack: &mut Vec<String>,
-        cycles: &mut BTreeSet<String>,
-    ) {
-        colors.insert(node.to_string(), 1);
-        stack.push(node.to_string());
-        if let Some(neighbors) = adjacency.get(node) {
-            for neighbor in neighbors {
-                match colors.get(neighbor).copied() {
-                    Some(1) => {
-                        if let Some(start) = stack.iter().position(|item| item == neighbor) {
-                            cycles.extend(stack[start..].iter().cloned());
-                        }
-                    }
-                    Some(2) => {}
-                    _ => visit(neighbor, adjacency, colors, stack, cycles),
-                }
-            }
-        }
-        stack.pop();
-        colors.insert(node.to_string(), 2);
-    }
-
     let mut adjacency = BTreeMap::<String, Vec<String>>::new();
     for task in tasks.iter().filter(|task| residual_ids.contains(&task.id)) {
         let mut dependencies = task_dependencies(&task.details)
@@ -422,12 +396,51 @@ fn scheduler_cycle_members(
         adjacency.insert(task.id.clone(), dependencies);
     }
 
+    // Use an explicit DFS frame stack. A project can contain a very deep
+    // dependency chain, and recursive traversal would turn graph depth into
+    // process call-stack usage (potentially aborting the backend).
     let mut colors = BTreeMap::<String, u8>::new();
-    let mut stack = Vec::new();
+    let mut path = Vec::<String>::new();
     let mut cycles = BTreeSet::new();
-    for node in adjacency.keys() {
-        if !colors.contains_key(node) {
-            visit(node, &adjacency, &mut colors, &mut stack, &mut cycles);
+
+    for start in adjacency.keys() {
+        if colors.get(start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+
+        colors.insert(start.clone(), 1);
+        path.push(start.clone());
+        let neighbors = adjacency.get(start).cloned().unwrap_or_default();
+        let mut frames = vec![(start.clone(), neighbors, 0usize)];
+
+        while let Some((node, neighbors, next_index)) = frames.last_mut() {
+            if *next_index >= neighbors.len() {
+                let finished = node.clone();
+                frames.pop();
+                if path.last() == Some(&finished) {
+                    path.pop();
+                }
+                colors.insert(finished, 2);
+                continue;
+            }
+
+            let neighbor = neighbors[*next_index].clone();
+            *next_index += 1;
+            match colors.get(&neighbor).copied().unwrap_or(0) {
+                0 => {
+                    colors.insert(neighbor.clone(), 1);
+                    path.push(neighbor.clone());
+                    let next_neighbors =
+                        adjacency.get(&neighbor).cloned().unwrap_or_default();
+                    frames.push((neighbor, next_neighbors, 0));
+                }
+                1 => {
+                    if let Some(cycle_start) = path.iter().position(|item| item == &neighbor) {
+                        cycles.extend(path[cycle_start..].iter().cloned());
+                    }
+                }
+                _ => {}
+            }
         }
     }
     cycles
@@ -2049,6 +2062,31 @@ mod tests {
             .unwrap()
             .iter()
             .any(|task| task["task_id"] == "independent"));
+    }
+
+    #[test]
+    fn scheduler_cycle_detection_handles_deep_dependency_graphs_iteratively() {
+        let count = 10_000usize;
+        let tasks = (0..count)
+            .map(|index| {
+                let id = format!("task-{index}");
+                let next = if index + 1 == count {
+                    "task-0".to_string()
+                } else {
+                    format!("task-{}", index + 1)
+                };
+                TaskRecord {
+                    id,
+                    title: format!("Task {index}"),
+                    status: "planned".to_string(),
+                    details: json!({"depends_on":[next]}),
+                    details_parse_error: false,
+                }
+            })
+            .collect::<Vec<_>>();
+        let residual_ids = tasks.iter().map(|item| item.id.clone()).collect();
+        let cycles = scheduler_cycle_members(&tasks, &residual_ids);
+        assert_eq!(cycles.len(), count);
     }
 
     #[test]
