@@ -395,6 +395,7 @@ dependencies = [
  "hnsw_rs",
  "ignore",
  "naga",
+ "quote",
  "reqwest",
  "rusqlite",
  "serde",
