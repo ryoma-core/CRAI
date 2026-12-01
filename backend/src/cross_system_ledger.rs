@@ -249,7 +249,7 @@ pub async fn ingest_event(
     })?;
 
     agent_control::record_event_in_transaction_as(
-        &mut tx,
+        &mut *tx,
         &project_id,
         "cross_system.event_ingested",
         Some(&id),
