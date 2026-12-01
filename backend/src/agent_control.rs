@@ -250,7 +250,15 @@ async fn append_audit(
     resource_id: Option<&str>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-    append_audit_as(conn, project_id, event_type, resource_id, "local_user", details).await
+    append_audit_as(
+        conn,
+        project_id,
+        event_type,
+        resource_id,
+        "local_user",
+        details,
+    )
+    .await
 }
 
 async fn append_audit_as(
@@ -567,7 +575,15 @@ pub async fn record_event(
     resource_id: Option<&str>,
     details: Value,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    record_event_as(state, project_id, event_type, resource_id, "local_user", details).await
+    record_event_as(
+        state,
+        project_id,
+        event_type,
+        resource_id,
+        "local_user",
+        details,
+    )
+    .await
 }
 
 pub async fn record_event_as(
@@ -580,7 +596,10 @@ pub async fn record_event_as(
 ) -> Result<(), (StatusCode, Json<Value>)> {
     let actor = actor.trim();
     if actor.is_empty() || actor.len() > 128 {
-        return Err(err(StatusCode::BAD_REQUEST, "Audit actor must contain 1..=128 bytes"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Audit actor must contain 1..=128 bytes",
+        ));
     }
     let mut tx = state
         .agent_db
