@@ -713,7 +713,7 @@ mod windows_job {
     use std::{
         ffi::c_void,
         io,
-        os::windows::io::AsRawHandle,
+        os::windows::{io::AsRawHandle, process::CommandExt},
         process::{Child, Command, Stdio},
     };
 
@@ -810,6 +810,28 @@ mod windows_job {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: Handle) -> i32;
+    }
+
+    pub fn create_suspended(command: &mut Command) {
+        const CREATE_SUSPENDED: u32 = 0x00000004;
+        command.creation_flags(CREATE_SUSPENDED);
+    }
+
+    pub fn resume_process(child: &Child) -> io::Result<()> {
+        let status = unsafe { NtResumeProcess(child.as_raw_handle() as Handle) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "NtResumeProcess failed with NTSTATUS 0x{:08x}",
+                status as u32
+            )))
+        }
+    }
+
     pub fn quota_configuration_requested() -> bool {
         std::env::var_os("CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB").is_some()
             || std::env::var_os("CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT").is_some()
@@ -898,6 +920,7 @@ mod windows_job {
                 return Err(io::Error::last_os_error());
             }
             guard.assigned = true;
+            resume_process(child)?;
             Ok(guard)
         }
 
@@ -941,7 +964,13 @@ struct ProcessTreeGuard;
 fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
     #[cfg(windows)]
     {
-        windows_job::JobGuard::attach(child).ok()
+        match windows_job::JobGuard::attach(child) {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                let _ = windows_job::resume_process(child);
+                None
+            }
+        }
     }
     #[cfg(unix)]
     {
@@ -979,6 +1008,8 @@ fn run_bounded_command(
     stdout_limit: usize,
     stderr_limit: usize,
 ) -> io::Result<ExecutionOutput> {
+    #[cfg(windows)]
+    windows_job::create_suspended(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Err(error),
