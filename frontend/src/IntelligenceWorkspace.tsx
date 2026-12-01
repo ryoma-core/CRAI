@@ -174,12 +174,12 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const consolidateMemory = async () => {
     setBusy(true); setError(''); setNotice('')
     try {
-      const result = await request<{ consolidated: number; similarity_links_created: number; tiers: Record<string, number> }>(
+      const result = await request<{ consolidated: number; similarity_pairs_created: number; tiers: Record<string, number> }>(
         '/cognitive/memory/consolidate',
         { method: 'POST', body: JSON.stringify({ limit: 500 }) },
       )
       setMemoryHierarchy(await loadMemoryHierarchy())
-      setNotice(`메모리 ${result.consolidated}개 통합, 유사 경험 링크 ${result.similarity_links_created}개 생성`)
+      setNotice(`메모리 ${result.consolidated}개 통합, 유사 경험 쌍 ${result.similarity_pairs_created}개 생성`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Memory consolidation failed')
     } finally { setBusy(false) }

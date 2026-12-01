@@ -112,7 +112,7 @@ pub async fn consolidate_memories(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
-    let mut similarity_links_created = 0usize;
+    let mut similarity_pairs_created = 0usize;
     for row in rows {
         let id: String = row.get("id");
         let category: String = row.get("category");
@@ -301,7 +301,7 @@ pub async fn consolidate_memories(
             .execute(&mut *tx)
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            similarity_links_created += 2;
+            similarity_pairs_created += 1;
         }
 
         let category_stats = sqlx::query(
@@ -343,7 +343,7 @@ pub async fn consolidate_memories(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "consolidated":counts.values().sum::<usize>(),
-        "similarity_links_created":similarity_links_created,
+        "similarity_pairs_created":similarity_pairs_created,
         "similarity_policy":"same-category lexical Jaccard >= 0.82; source experiences and verification provenance remain independent",
         "tiers":counts,
         "limit":limit,
