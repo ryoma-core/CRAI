@@ -1392,11 +1392,12 @@ mod tests {
     fn carries_match_guard_and_let_else_conditions_into_call_sites() {
         let source = r#"
             fn consume(input: String) {}
+            fn fallback(input: Option<String>) {}
             fn dispatch(value: Option<String>) {
-                let Some(request) = value else { return; };
+                let Some(request) = value.clone() else { return; };
                 match Some(request) {
                     Some(item) if validate(&item) => consume(item),
-                    _ => fallback(),
+                    _ => fallback(value),
                 }
             }
         "#;
