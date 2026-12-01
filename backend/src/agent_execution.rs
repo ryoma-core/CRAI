@@ -13160,6 +13160,22 @@ mod tests {
     }
 
     #[test]
+    fn arbitration_evaluation_keeps_partial_grounding_metrics_on_invalid_verdicts() {
+        let parsed = parse_agent_arbitration(
+            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"Supported.","evidence_refs":["src/agent.rs:42"]},{"finding_id":"R-2","decision":"reject","rationale":"Unsupported.","evidence_refs":["fabricated:99"]}]}</crai_arbitration>"#,
+        );
+        let evaluated = validate_arbitration_evidence(
+            parsed,
+            "Reviewer finding R-1 evidence: src/agent.rs:42; Reviewer finding R-2 evidence: src/agent.rs:43",
+        );
+        assert_eq!(evaluated["status"], "invalid");
+        assert_eq!(evaluated["summary"]["evidence_evaluated"], 2);
+        assert_eq!(evaluated["summary"]["evidence_grounded"], 1);
+        assert_eq!(evaluated["summary"]["invalid_verdicts"], 1);
+        assert_eq!(evaluated["summary"]["evidence_grounding_rate"], 0.5);
+    }
+
+    #[test]
     fn arbitration_evaluation_reports_grounding_and_deferral_rates() {
         let parsed = parse_agent_arbitration(
             r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"Supported.","evidence_refs":["src/agent.rs:42"]},{"finding_id":"T-1","decision":"defer","rationale":"Insufficient evidence.","evidence_refs":[]}]}</crai_arbitration>"#,
