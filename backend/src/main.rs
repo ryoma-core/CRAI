@@ -101,12 +101,12 @@ pub struct AppState {
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
-    pipeline_lock: tokio::sync::Mutex<()>,
-    snapshot_storage_lock: tokio::sync::Mutex<()>,
+    pipeline_lock: lock_order::TrackedMutex<()>,
+    snapshot_storage_lock: lock_order::TrackedMutex<()>,
     // Serializes project creation/deletion with conversation persistence across the split databases.
-    project_lifecycle_lock: tokio::sync::Mutex<()>,
+    project_lifecycle_lock: lock_order::TrackedMutex<()>,
     // Serializes local Asset Vision QA completion so duplicate worker callbacks cannot race report writes.
-    pub(crate) asset_vision_qa_lock: tokio::sync::Mutex<()>,
+    pub(crate) asset_vision_qa_lock: lock_order::TrackedMutex<()>,
 }
 
 #[derive(Deserialize)]
@@ -327,10 +327,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         embedding_provider,
         user_db: databases.user,
         agent_db: databases.agent,
-        pipeline_lock: tokio::sync::Mutex::new(()),
-        snapshot_storage_lock: tokio::sync::Mutex::new(()),
-        project_lifecycle_lock: tokio::sync::Mutex::new(()),
-        asset_vision_qa_lock: tokio::sync::Mutex::new(()),
+        pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
+        snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
+        project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
+        asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
@@ -431,6 +431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
         .route("/api/runtime/locks/analyze", post(lock_order::analyze_lock_trace))
+        .route("/api/runtime/locks/status", get(lock_order::tracked_lock_status))
         .route("/api/projects/{project_id}/trace", get(project_trace::project_trace))
         .route(
             "/api/runtime/profile",
@@ -942,6 +943,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::delete(workspace::delete_archive),
         )
         .with_state(state.clone())
+        .layer(axum::middleware::from_fn(lock_order::track_request))
         .layer(cors);
 
     let address = env::var("CRAI_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
@@ -8840,10 +8842,10 @@ mod workspace_patch_batch_http_tests {
             embedding_provider: None,
             user_db: pools.user,
             agent_db: pools.agent,
-            pipeline_lock: tokio::sync::Mutex::new(()),
-            snapshot_storage_lock: tokio::sync::Mutex::new(()),
-            project_lifecycle_lock: tokio::sync::Mutex::new(()),
-            asset_vision_qa_lock: tokio::sync::Mutex::new(()),
+            pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
+            snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
+            project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
+            asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
         });
         let app = Router::new()
             .route(
