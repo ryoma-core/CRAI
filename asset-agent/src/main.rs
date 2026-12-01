@@ -2847,6 +2847,7 @@ async fn run_job_internal(
     if blender_success {
         let mut artifacts: Vec<(PathBuf, &str, &str)> = vec![
             (output_glb.clone(), "asset.glb", "model/gltf-binary"),
+            (output_blend.clone(), "asset.blend", "application/octet-stream"),
             (output_preview.clone(), "preview.png", "image/png"),
             (output_qa.clone(), "quality-report.json", "application/json"),
         ];
