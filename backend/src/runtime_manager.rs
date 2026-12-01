@@ -1,3 +1,6 @@
+#[path = "runtime_budget.rs"]
+mod runtime_budget;
+
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -113,7 +116,9 @@ impl RuntimeManager {
     }
 
     pub fn status_json(&self, profile: RuntimeProfile) -> Value {
+        let resource_budget = runtime_budget::RuntimeBudget::from_environment();
         json!({
+            "resource_budget": resource_budget.as_json(),
             "active_profile": profile.as_str(),
             "router_url": self.base_url,
             "text_model_configured": !self.text_model_id.is_empty(),

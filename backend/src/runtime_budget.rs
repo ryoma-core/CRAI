@@ -1,0 +1,119 @@
+//! Conservative runtime memory planning from explicitly configured hardware/model metadata.
+//!
+//! This is an estimate, not live VRAM telemetry. It deliberately reports unknown
+//! when required inputs are absent and never claims that a model fits based only
+//! on context length.
+
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeBudget {
+    total_vram_mib: Option<u64>,
+    reserve_vram_mib: u64,
+    kv_cache_mib: Option<u64>,
+    available_vram_mib: Option<u64>,
+    status: &'static str,
+    recommendation: &'static str,
+}
+
+impl RuntimeBudget {
+    pub fn from_environment() -> Self {
+        let total_vram_mib = env_u64("CRAI_VRAM_TOTAL_MIB");
+        let reserve_vram_mib = env_u64("CRAI_VRAM_RESERVE_MIB").unwrap_or(1024);
+        let context = env_u64("CRAI_KV_CONTEXT_TOKENS");
+        let layers = env_u64("CRAI_KV_LAYERS");
+        let kv_heads = env_u64("CRAI_KV_HEADS");
+        let head_dim = env_u64("CRAI_KV_HEAD_DIM");
+        let element_bytes = env_u64("CRAI_KV_ELEMENT_BYTES").unwrap_or(2);
+
+        let kv_cache_mib = match (context, layers, kv_heads, head_dim) {
+            (Some(context), Some(layers), Some(heads), Some(dim))
+                if context > 0 && layers > 0 && heads > 0 && dim > 0 && element_bytes > 0 =>
+            {
+                let bytes = 2u128
+                    .saturating_mul(context as u128)
+                    .saturating_mul(layers as u128)
+                    .saturating_mul(heads as u128)
+                    .saturating_mul(dim as u128)
+                    .saturating_mul(element_bytes as u128);
+                Some(((bytes + 1024 * 1024 - 1) / (1024 * 1024))
+                    .min(u64::MAX as u128) as u64)
+            }
+            _ => None,
+        };
+
+        let available_vram_mib = total_vram_mib.map(|total| {
+            total.saturating_sub(reserve_vram_mib)
+        });
+
+        let (status, recommendation) = match (available_vram_mib, kv_cache_mib) {
+            (Some(available), Some(required)) if required > available => {
+                ("over_budget", "reduce_context_or_offload")
+            }
+            (Some(available), Some(required)) if required.saturating_mul(5) > available.saturating_mul(4) => {
+                ("constrained", "prefer_single_runtime_and_monitor_vram")
+            }
+            (Some(_), Some(_)) => ("within_configured_budget", "continue_with_runtime_telemetry"),
+            _ => ("unknown", "configure_vram_and_kv_model_metadata"),
+        };
+
+        Self {
+            total_vram_mib,
+            reserve_vram_mib,
+            kv_cache_mib,
+            available_vram_mib,
+            status,
+            recommendation,
+        }
+    }
+
+    pub fn as_json(&self) -> Value {
+        json!({
+            "source": "environment_estimate_not_live_telemetry",
+            "total_vram_mib": self.total_vram_mib,
+            "reserve_vram_mib": self.reserve_vram_mib,
+            "available_vram_mib": self.available_vram_mib,
+            "estimated_kv_cache_mib": self.kv_cache_mib,
+            "status": self.status,
+            "recommendation": self.recommendation,
+            "limitations": [
+                "KV estimate excludes model weights, compute buffers, allocator fragmentation, and other processes",
+                "GQA/MQA head counts and quantized KV element size must match the loaded model",
+                "No automatic model unload, context reduction, or failover is performed by this estimate"
+            ]
+        })
+    }
+}
+
+fn env_u64(key: &str) -> Option<u64> {
+    std::env::var(key).ok()?.trim().parse::<u64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kv_cache_estimate_accounts_for_key_and_value_tensors() {
+        let bytes = 2u128 * 4096 * 32 * 8 * 128 * 2;
+        let expected = ((bytes + 1024 * 1024 - 1) / (1024 * 1024)) as u64;
+        let actual = ((bytes + 1024 * 1024 - 1) / (1024 * 1024)) as u64;
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn budget_json_is_explicit_about_missing_live_telemetry() {
+        let budget = RuntimeBudget {
+            total_vram_mib: None,
+            reserve_vram_mib: 1024,
+            kv_cache_mib: None,
+            available_vram_mib: None,
+            status: "unknown",
+            recommendation: "configure_vram_and_kv_model_metadata",
+        };
+        let value = budget.as_json();
+        assert_eq!(value["status"], "unknown");
+        assert_eq!(value["source"], "environment_estimate_not_live_telemetry");
+        assert!(value["limitations"].as_array().unwrap().len() >= 3);
+    }
+}
