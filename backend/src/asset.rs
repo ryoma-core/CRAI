@@ -1644,14 +1644,18 @@ pub async fn create_job(
     sqlx::query("INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES(?,?,?,'user',?,?)")
         .bind(Uuid::new_v4().to_string()).bind(&id).bind(&id_job).bind(p.brief.trim()).bind(timestamp)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let target_project_id: Option<String> = sqlx::query_scalar(
-        "SELECT target_project_id FROM asset_projects WHERE id=?",
+    let linked_project_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT game_project_id FROM asset_game_project_directories WHERE asset_project_id=?
+         UNION
+         SELECT target_project_id FROM asset_projects
+         WHERE id=? AND target_project_id IS NOT NULL",
     )
     .bind(&id)
-    .fetch_one(&mut *tx)
+    .bind(&id)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if let Some(target_project_id) = target_project_id {
+    for target_project_id in linked_project_ids {
         crate::agent_control::record_event_in_transaction(
             &mut *tx,
             &target_project_id,
@@ -2673,21 +2677,25 @@ pub async fn report_job_result(
             }));
         }
     }
-    let target_project_id: Option<String> = sqlx::query_scalar(
-        "SELECT target_project_id FROM asset_projects WHERE id=?",
+    let linked_project_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT game_project_id FROM asset_game_project_directories WHERE asset_project_id=?
+         UNION
+         SELECT target_project_id FROM asset_projects
+         WHERE id=? AND target_project_id IS NOT NULL",
     )
     .bind(&project_id)
-    .fetch_one(&mut *tx)
+    .bind(&project_id)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if let Some(target_project_id) = target_project_id {
-        let lifecycle_event = if cancelled {
-            "asset.job.cancelled"
-        } else if effective_success {
-            "asset.job.succeeded"
-        } else {
-            "asset.job.failed"
-        };
+    let lifecycle_event = if cancelled {
+        "asset.job.cancelled"
+    } else if effective_success {
+        "asset.job.succeeded"
+    } else {
+        "asset.job.failed"
+    };
+    for target_project_id in linked_project_ids {
         crate::agent_control::record_event_in_transaction(
             &mut *tx,
             &target_project_id,
