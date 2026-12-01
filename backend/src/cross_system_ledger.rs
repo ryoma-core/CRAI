@@ -477,9 +477,7 @@ mod tests {
 
         let first = validate_event(request(), 100).unwrap();
         let first_hash = event_hash("event-1", "project-1", &first, None, 101);
-        sqlx::query(
-            "INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        )
+        sqlx::query("INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind("event-1")
         .bind("project-1")
         .bind(&first.source)
@@ -501,10 +499,14 @@ mod tests {
         second_request.external_event_id = "export-43".into();
         second_request.event_type = "scene.review.completed".into();
         let second = validate_event(second_request, 102).unwrap();
-        let second_hash = event_hash("event-2", "project-1", &second, Some(first_hash.as_str()), 103);
-        sqlx::query(
-            "INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        )
+        let second_hash = event_hash(
+            "event-2",
+            "project-1",
+            &second,
+            Some(first_hash.as_str()),
+            103,
+        );
+        sqlx::query("INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind("event-2")
         .bind("project-1")
         .bind(&second.source)
