@@ -44,6 +44,7 @@ struct ValidatedEvent {
     correlation_id: Option<String>,
     actor: String,
     occurred_at_unix: i64,
+    occurred_at_explicit: bool,
     payload_json: String,
     evidence_refs_json: String,
 }
@@ -114,6 +115,7 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
                 .into(),
         );
     }
+    let occurred_at_explicit = request.occurred_at_unix.is_some();
     let occurred_at_unix = request.occurred_at_unix.unwrap_or(now);
     if occurred_at_unix < 0 || occurred_at_unix > now.saturating_add(86_400) {
         return Err("occurred_at_unix is outside the accepted clock-skew window".into());
@@ -135,6 +137,7 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         correlation_id,
         actor,
         occurred_at_unix,
+        occurred_at_explicit,
         payload_json,
         evidence_refs_json,
     })
@@ -193,6 +196,7 @@ pub async fn verify_project_ledger(
             correlation_id: row.get("correlation_id"),
             actor: row.get("actor"),
             occurred_at_unix: row.get("occurred_at_unix"),
+            occurred_at_explicit: true,
             payload_json: row.get("payload_json"),
             evidence_refs_json: row.get("evidence_refs_json"),
         };
@@ -284,7 +288,8 @@ pub async fn ingest_event(
         let same_event = row.get::<String, _>("event_type") == event.event_type
             && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
             && row.get::<String, _>("actor") == event.actor
-            && row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix
+            && (!event.occurred_at_explicit
+                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix)
             && row.get::<String, _>("payload_json") == event.payload_json
             && row.get::<String, _>("evidence_refs_json") == event.evidence_refs_json;
         tx.rollback().await.ok();

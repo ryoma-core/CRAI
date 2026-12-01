@@ -260,12 +260,27 @@ pub async fn consolidate_memories(
                 serde_json::from_str::<Value>(&sibling.get::<String, _>("content_json"))
                     .unwrap_or(json!({}));
             let similarity = memory_similarity(&current_content, &sibling_content);
-            if similarity < 0.82 {
-                continue;
-            }
+            let context_similarity = memory_field_similarity(
+                &current_content,
+                &sibling_content,
+                &["preconditions", "situation", "context"],
+            );
+            let action_similarity = memory_field_similarity(
+                &current_content,
+                &sibling_content,
+                &["steps", "decision", "statement"],
+            );
             let sibling_outcome: String = sibling.get("outcome_class");
             let sibling_tier: String = sibling.get("tier");
-            let relation_kind = if outcome_class == "verified_success"
+            let contradictory = memory_outcomes_conflict(&outcome_class, &sibling_outcome)
+                && context_similarity >= 0.75
+                && action_similarity >= 0.75;
+            if similarity < 0.82 && !contradictory {
+                continue;
+            }
+            let relation_kind = if contradictory {
+                "contradicts"
+            } else if outcome_class == "verified_success"
                 && sibling_outcome == "verified_success"
                 && matches!(tier, "semantic" | "procedural")
                 && matches!(sibling_tier.as_str(), "semantic" | "procedural")
@@ -273,6 +288,11 @@ pub async fn consolidate_memories(
                 "reinforces"
             } else {
                 "similar_context"
+            };
+            let relation_similarity = if contradictory {
+                context_similarity.min(action_similarity)
+            } else {
+                similarity
             };
             sqlx::query(
                 "INSERT OR IGNORE INTO cognitive_memory_relations(
@@ -283,7 +303,7 @@ pub async fn consolidate_memories(
             .bind(&current_node_id)
             .bind(&sibling_id)
             .bind(relation_kind)
-            .bind(similarity)
+            .bind(relation_similarity)
             .bind(now)
             .execute(&mut *tx)
             .await
@@ -1041,6 +1061,35 @@ fn memory_signature_tokens(content: &Value) -> std::collections::BTreeSet<String
         .collect()
 }
 
+fn memory_field_tokens(content: &Value, fields: &[&str]) -> std::collections::BTreeSet<String> {
+    let representation = content.get("representation").unwrap_or(content);
+    fields
+        .iter()
+        .filter_map(|field| representation.get(*field).and_then(Value::as_str))
+        .flat_map(|value| value.split(|character: char| !character.is_alphanumeric()))
+        .map(str::to_lowercase)
+        .filter(|token| token.chars().count() >= 3)
+        .collect()
+}
+
+fn memory_field_similarity(left: &Value, right: &Value, fields: &[&str]) -> f64 {
+    let left_tokens = memory_field_tokens(left, fields);
+    let right_tokens = memory_field_tokens(right, fields);
+    let union = left_tokens.union(&right_tokens).count();
+    if union == 0 {
+        return 0.0;
+    }
+    left_tokens.intersection(&right_tokens).count() as f64 / union as f64
+}
+
+fn memory_outcomes_conflict(left: &str, right: &str) -> bool {
+    matches!(
+        (left, right),
+        ("verified_success", "failure_or_unresolved")
+            | ("failure_or_unresolved", "verified_success")
+    )
+}
+
 /// Deterministic lexical similarity used only to create navigable memory links.
 /// It never merges or deletes source experiences.
 fn memory_similarity(left: &Value, right: &Value) -> f64 {
@@ -1486,6 +1535,46 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
 
 #[cfg(test)]
 mod context_tests {
+    #[test]
+    fn identifies_conflicting_verified_outcomes_for_same_context_and_action() {
+        let successful = json!({
+            "representation":{
+                "preconditions":"service unavailable after configuration change",
+                "steps":"restart the service and verify health endpoint",
+                "verification":"verified healthy response"
+            }
+        });
+        let failed = json!({
+            "representation":{
+                "preconditions":"service unavailable after configuration change",
+                "steps":"restart the service and verify health endpoint",
+                "verification":"service remains unavailable"
+            }
+        });
+        assert!(super::memory_outcomes_conflict(
+            "verified_success",
+            "failure_or_unresolved"
+        ));
+        assert!(
+            super::memory_field_similarity(
+                &successful,
+                &failed,
+                &["preconditions", "situation", "context"]
+            ) >= 0.75
+        );
+        assert!(
+            super::memory_field_similarity(
+                &successful,
+                &failed,
+                &["steps", "decision", "statement"]
+            ) >= 0.75
+        );
+        assert!(!super::memory_outcomes_conflict(
+            "verified_success",
+            "reported_success_unverified"
+        ));
+    }
+
     #[test]
     fn memory_hierarchy_requires_verified_evidence_for_semantic_and_procedural_promotion() {
         assert_eq!(
