@@ -2190,6 +2190,7 @@ pub async fn upload_artifact(
     let digest = hex::encode(Sha256::digest(&body));
     let content_type = match filename.as_str() {
         "asset.glb" => "model/gltf-binary",
+        "asset.blend" => "application/octet-stream",
         "preview.png" => "image/png",
         "quality-report.json"
         | "vision-report.json"
