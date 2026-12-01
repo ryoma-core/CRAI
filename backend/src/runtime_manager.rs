@@ -612,7 +612,7 @@ mod tests {
         let first = manager.lease(RuntimeProfile::General).await.unwrap();
         assert_eq!(first.failover_transition(), Some("activated"));
         assert_eq!(
-            manager.status_json(RuntimeProfile::General)["failover_active"],
+            manager.status_json(RuntimeProfile::General, None)["failover_active"],
             true
         );
         drop(first);
@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(recovered.base_url(), primary_url);
         assert_eq!(recovered.failover_transition(), Some("recovered"));
         assert_eq!(
-            manager.status_json(RuntimeProfile::General)["failover_active"],
+            manager.status_json(RuntimeProfile::General, None)["failover_active"],
             false
         );
 

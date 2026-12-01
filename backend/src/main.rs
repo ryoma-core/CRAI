@@ -4651,7 +4651,14 @@ struct RuntimeProfileRequest {
 
 async fn runtime_profile_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let profile = state.runtime_manager.active_profile().await;
-    Json(state.runtime_manager.status_json(profile))
+    let live_free_vram_mib = tokio::task::spawn_blocking(embedding_pipeline::query_free_vram_mib)
+        .await
+        .unwrap_or(None);
+    Json(
+        state
+            .runtime_manager
+            .status_json(profile, live_free_vram_mib),
+    )
 }
 
 async fn switch_runtime_profile(

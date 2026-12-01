@@ -1535,6 +1535,8 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
 
 #[cfg(test)]
 mod context_tests {
+    use serde_json::json;
+
     #[test]
     fn identifies_conflicting_verified_outcomes_for_same_context_and_action() {
         let successful = json!({
