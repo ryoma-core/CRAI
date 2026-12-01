@@ -12,7 +12,10 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ops::{Deref, DerefMut},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
 use tokio::sync::{Mutex as TokioMutex, MutexGuard};
 
@@ -26,6 +29,7 @@ tokio::task_local! {
 const MAX_OBSERVED_LOCK_ORDERS: usize = 10_000;
 
 static OBSERVED_LOCK_ORDERS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
+static DROPPED_LOCK_ORDER_EDGES: AtomicU64 = AtomicU64::new(0);
 
 fn observed_lock_orders() -> &'static Mutex<BTreeSet<(String, String)>> {
     OBSERVED_LOCK_ORDERS.get_or_init(|| Mutex::new(BTreeSet::new()))
@@ -43,11 +47,15 @@ fn insert_observed_edge(
     observed: &mut BTreeSet<(String, String)>,
     before: &str,
     after: &str,
-) {
+) -> bool {
     let edge = (before.to_string(), after.to_string());
-    if observed.contains(&edge) || observed.len() < MAX_OBSERVED_LOCK_ORDERS {
-        observed.insert(edge);
+    if observed.contains(&edge) {
+        return true;
     }
+    if observed.len() >= MAX_OBSERVED_LOCK_ORDERS {
+        return false;
+    }
+    observed.insert(edge)
 }
 
 fn record_lock_order_edge(lock_id: &'static str) {
@@ -58,13 +66,10 @@ fn record_lock_order_edge(lock_id: &'static str) {
                 // A repeated acquisition of the same non-reentrant Tokio mutex
                 // can wait forever. Preserve self-edges so the cycle detector
                 // reports this self-deadlock candidate instead of dropping it.
-                if observed.len() >= MAX_OBSERVED_LOCK_ORDERS {
-                    let edge = (previous.to_string(), lock_id.to_string());
-                    if !observed.contains(&edge) {
-                        break;
-                    }
+                if !insert_observed_edge(&mut observed, previous, lock_id) {
+                    DROPPED_LOCK_ORDER_EDGES.fetch_add(1, Ordering::Relaxed);
+                    break;
                 }
-                insert_observed_edge(&mut observed, previous, lock_id);
             }
         }
     });
@@ -371,6 +376,11 @@ pub async fn tracked_lock_status(
         object.insert("scope".into(), json!("live_tracked_backend_mutexes"));
         object.insert("tracked_lock_count".into(), json!(locks.len()));
         object.insert("observed_order_count".into(), json!(edges.len()));
+        object.insert("telemetry_edge_limit".into(), json!(MAX_OBSERVED_LOCK_ORDERS));
+        object.insert(
+            "dropped_order_edge_count".into(),
+            json!(DROPPED_LOCK_ORDER_EDGES.load(Ordering::Relaxed)),
+        );
         object.insert("limitations".into(), json!([
             "Live tracking currently covers the explicitly wrapped AppState mutexes during HTTP request scopes.",
             "Unwrapped Tokio locks, std mutexes, OS locks, and background tasks outside request scopes are not observed.",
@@ -437,11 +447,11 @@ mod tests {
         }
         assert_eq!(observed.len(), MAX_OBSERVED_LOCK_ORDERS);
 
-        insert_observed_edge(&mut observed, "one-more", "after");
+        assert!(!insert_observed_edge(&mut observed, "one-more", "after"));
         assert_eq!(observed.len(), MAX_OBSERVED_LOCK_ORDERS);
 
         // Existing edges remain idempotent even after the cap is reached.
-        insert_observed_edge(&mut observed, "before-0", "after");
+        assert!(insert_observed_edge(&mut observed, "before-0", "after"));
         assert_eq!(observed.len(), MAX_OBSERVED_LOCK_ORDERS);
     }
 
