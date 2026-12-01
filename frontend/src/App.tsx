@@ -140,6 +140,15 @@ type RuntimeStatus = {
   status: string
   runtime_url?: string
   model?: RuntimeModelInfo | null
+  runtime_profile?: {
+    failover_active?: boolean
+    failover_configured?: boolean
+    resource_budget?: {
+      status?: string
+      estimated_kv_cache_mib?: number | null
+      source?: string
+    }
+  }
 }
 
 type RuntimeProfileStatus = {
@@ -2622,6 +2631,18 @@ ${fileContext}`
             </strong>
           </div>
 
+          <div className="detail-row">
+            <span>Failover</span>
+            <strong>{runtimeInfo?.runtime_profile?.failover_active ? 'ACTIVE' : runtimeInfo?.runtime_profile?.failover_configured ? 'STANDBY' : 'DISABLED'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>VRAM Budget</span>
+            <strong>{runtimeInfo?.runtime_profile?.resource_budget?.status ?? 'UNKNOWN'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>Estimated KV Cache</span>
+            <strong>{runtimeInfo?.runtime_profile?.resource_budget?.estimated_kv_cache_mib == null ? 'UNKNOWN' : runtimeInfo.runtime_profile.resource_budget.estimated_kv_cache_mib.toLocaleString() + ' MiB'}</strong>
+          </div>
           <div className="detail-row">
             <span>Context</span>
             <strong>
