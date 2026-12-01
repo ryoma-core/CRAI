@@ -182,9 +182,17 @@ if ($Sync) {
     Write-Host "[SYNC] Incremental Knowledge Sync: $uri" -ForegroundColor Cyan
     $result = Invoke-RestMethod -Method Post -Uri $uri -TimeoutSec 0
     if ($result.success -ne $true) { throw 'Knowledge Sync did not report success. Inspect backend logs.' }
-    if ($null -eq $result.stats) { throw 'Sync returned no stats; embedding completion cannot be verified.' }
+    if ($null -eq $result.stats) { throw 'Sync returned no source stats.' }
+    if ($null -eq $result.embeddings -or $result.embeddings.enabled -ne $true) {
+        throw 'Incremental Sync completed, but the embedding provider is disabled or no embedding result was returned. Configure CRAI_EMBEDDING_URL and CRAI_EMBEDDING_MODEL before retrying.'
+    }
     Write-Host '[SYNC-STATS]'
     $result.stats | ConvertTo-Json -Depth 20 | Write-Host
+    Write-Host '[EMBEDDING-STATS]'
+    $result.embeddings | ConvertTo-Json -Depth 20 | Write-Host
+    if ($result.embeddings.total_chunks -gt 0 -and [string]::IsNullOrWhiteSpace([string]$result.embeddings.model_id)) {
+        throw 'Embedding vectors exist but the model_id is missing from the Sync response.'
+    }
     $body = @{query='x86 instruction encoding calling convention decompiler';top_k=10} | ConvertTo-Json -Depth 5
     $search = Invoke-RestMethod -Method Post -Uri "$($BaseUrl.TrimEnd('/'))/api/knowledge/search" -ContentType 'application/json' -Body $body -TimeoutSec 120
     if (@($search.results).Count -eq 0) { throw 'Sync completed but the new source catalog was not found by Knowledge Search.' }
