@@ -2085,6 +2085,7 @@ pub async fn upload_artifact(
     if !matches!(
         filename.as_str(),
         "asset.glb"
+            | "asset.blend"
             | "preview.png"
             | "quality-report.json"
             | "vision-report.json"
