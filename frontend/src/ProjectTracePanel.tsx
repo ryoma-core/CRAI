@@ -94,7 +94,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0}) · V2 {trace.audit_integrity?.hash_versions?.v2_identity_and_actor_bound ?? 0} · Legacy {trace.audit_integrity?.hash_versions?.v1_legacy_unbound ?? 0}</span>
           </div>
           <div className="project-trace-filters">
-            {['all', 'audit', 'agent_run', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
+            {['all', 'audit', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
               <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => setFilter(kind)}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>
