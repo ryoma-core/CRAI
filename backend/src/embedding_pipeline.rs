@@ -15,6 +15,8 @@ use tokio::io::AsyncBufReadExt;
 const INITIAL_EMBEDDING_BATCH_SIZE: usize = 128;
 const DEFAULT_MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
+const DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS: u64 = 300;
+const DEFAULT_EMBEDDING_MAX_ATTEMPTS: u32 = 8;
 
 fn configured_embedding_batch_ceiling() -> usize {
     std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
@@ -87,10 +89,15 @@ pub async fn build_generation_embeddings(
     };
 
     let api_key = std::env::var("CRAI_EMBEDDING_API_KEY").ok();
-    // Knowledge Sync has no request deadline. Transient transport/server failures
-    // retain the current batch and retry with backoff; permanent 4xx errors still fail.
-    let provider =
-        OpenAiCompatibleEmbeddingProvider::new_unbounded(base_url, model_id.clone(), api_key)?;
+    // Bound each provider request. A timed-out batch remains uncommitted and is
+    // safely retried; durable checkpoints from earlier batches remain reusable.
+    let timeout_secs = std::env::var("CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS")
+        .ok().and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (30..=3600).contains(value))
+        .unwrap_or(DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS);
+    let provider = OpenAiCompatibleEmbeddingProvider::new(
+        base_url, model_id.clone(), api_key, Duration::from_secs(timeout_secs)
+    )?;
 
     let chunks_path = generation_dir.join("chunks.jsonl");
     let embedding_path = generation_dir.join("embeddings.jsonl");
@@ -325,6 +332,10 @@ async fn embed_with_retry(
     provider: &dyn EmbeddingProvider,
     texts: &[String],
 ) -> Result<Vec<Vec<f32>>, String> {
+    let max_attempts = std::env::var("CRAI_EMBEDDING_MAX_ATTEMPTS")
+        .ok().and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| (1..=20).contains(value))
+        .unwrap_or(DEFAULT_EMBEDDING_MAX_ATTEMPTS);
     let mut attempt = 0u32;
     loop {
         match provider.embed(texts).await {
@@ -332,6 +343,9 @@ async fn embed_with_retry(
             Err(error) if !is_retryable_embedding_error(&error) => return Err(error),
             Err(error) => {
                 attempt = attempt.saturating_add(1);
+                if attempt >= max_attempts {
+                    return Err(format!("Embedding request exhausted {max_attempts} attempts; batch remains uncommitted for the next Sync: {error}"));
+                }
                 let exponent = attempt.saturating_sub(1).min(6);
                 let delay_seconds = (1u64 << exponent).min(60);
                 eprintln!(

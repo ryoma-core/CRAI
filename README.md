@@ -673,11 +673,11 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 자료 수집과 Knowledge Sync는 별도 단계로 실행한다. 수집 스크립트는 다운로드·분류·Manifest 생성만 수행하며 Sync API를 직접 호출하지 않는다.
 
 ```powershell
-# 1. 신규 Intelligence 자료 수집 및 기존 Engineering 수집기 연동
-.\scripts\Download-CRAIIntelligenceKnowledge.ps1
+# 전체 Knowledge 수집, 분류 및 Incremental Sync를 한 번에 실행
+.\CRAI.ps1 sync
 
-# 2. 기존 CRAI Incremental Sync 실행 (신규/변경 자료만 처리)
-.\scripts\Download-EngineeringKnowledge.ps1 -Sync
+# 필요 시 Sync HTTP 대기 한도 조정 (기본 6시간, 최대 24시간)
+.\CRAI.ps1 sync -SyncTimeoutSec 21600
 ```
 
 - 저장 위치: `D:\RYOMA-AI\Knowledge\Sources\Engineering\<Domain>\<Repository>`

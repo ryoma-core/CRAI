@@ -5,6 +5,7 @@ param(
     [string]$BaseUrl = 'http://127.0.0.1:8080',
     [switch]$IncludeBevy,
     [string]$BevyVersion = 'v0.20.1',
+    [int]$SyncTimeoutSec = 21600,
     [switch]$Sync
 )
 
@@ -216,7 +217,8 @@ Write-Host 'Engineering checkouts were fast-forwarded only when clean; no git re
 if ($Sync) {
     $SyncUri = "$($BaseUrl.TrimEnd('/'))/api/knowledge/sync"
     Write-Host "Requesting incremental Knowledge Sync: $SyncUri"
-    $Result = Invoke-RestMethod -Method Post -Uri $SyncUri -TimeoutSec 0
+    if ($SyncTimeoutSec -lt 60 -or $SyncTimeoutSec -gt 86400) { throw 'SyncTimeoutSec must be between 60 and 86400 seconds.' }
+    $Result = Invoke-RestMethod -Method Post -Uri $SyncUri -TimeoutSec $SyncTimeoutSec
     if ($Result.success -ne $true) {
         throw 'Sources were collected, but CRAI incremental sync did not report success. Inspect the backend response and logs.'
     }
