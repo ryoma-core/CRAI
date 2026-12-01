@@ -1707,9 +1707,27 @@ pub async fn create_job(
             "asset"
         };
         let cross_system_event_type = if event_source == "blender" {
-            format!("blender.job.{}", if cancelled { "cancelled" } else if effective_success { "succeeded" } else { "failed" })
+            format!(
+                "blender.job.{}",
+                if cancelled {
+                    "cancelled"
+                } else if effective_success {
+                    "succeeded"
+                } else {
+                    "failed"
+                }
+            )
         } else if event_source == "game" {
-            format!("game.e2e.{}", if cancelled { "cancelled" } else if effective_success { "succeeded" } else { "failed" })
+            format!(
+                "game.e2e.{}",
+                if cancelled {
+                    "cancelled"
+                } else if effective_success {
+                    "succeeded"
+                } else {
+                    "failed"
+                }
+            )
         } else {
             lifecycle_event.to_string()
         };
