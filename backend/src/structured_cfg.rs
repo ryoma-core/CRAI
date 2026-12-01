@@ -309,6 +309,18 @@ mod tests {
     }
 
     #[test]
+    fn emits_let_else_success_and_divergence_edges() {
+        let syntax = syn::parse_file(
+            "fn check() { let Some(value) = maybe() else { return; }; use_value(value); }",
+        )
+        .unwrap();
+        let (_, edges) = super::analyze(&syntax);
+        assert!(edges.iter().any(|edge| edge["branch"] == "pattern_success"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "pattern_failure"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "return_exit"));
+    }
+
+    #[test]
     fn emits_loop_backedges_and_terminal_return_nodes() {
         let syntax = syn::parse_file(
             "fn repeat() { while ready() { work(); } return; }",
