@@ -7189,6 +7189,7 @@ async fn chat(
             fencing_token,
         ));
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+            agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
             agent_control::record_event(
                 &state,
                 project_id,
@@ -7551,6 +7552,7 @@ async fn chat(
         chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
         if chat_runtime_url != state.runtime_url.trim_end_matches('/') {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+                agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
                 agent_control::record_event(
                     &state,
                     project_id,
