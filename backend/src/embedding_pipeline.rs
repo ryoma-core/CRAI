@@ -18,6 +18,7 @@ const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 const DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_EMBEDDING_MAX_ATTEMPTS: u32 = 8;
 const DEFAULT_EMBEDDING_JOB_TIMEOUT_SECS: u64 = 86_400;
+const DEFAULT_EMBEDDING_BATCH_MEMORY_MIB: u64 = 64;
 
 fn configured_embedding_job_timeout() -> Duration {
     let seconds = std::env::var("CRAI_EMBEDDING_JOB_TIMEOUT_SECS")
@@ -26,6 +27,15 @@ fn configured_embedding_job_timeout() -> Duration {
         .filter(|value| (3_600..=604_800).contains(value))
         .unwrap_or(DEFAULT_EMBEDDING_JOB_TIMEOUT_SECS);
     Duration::from_secs(seconds)
+}
+
+fn configured_embedding_batch_memory_bytes() -> usize {
+    let mib = std::env::var("CRAI_EMBEDDING_BATCH_MEMORY_MIB")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (8..=512).contains(value))
+        .unwrap_or(DEFAULT_EMBEDDING_BATCH_MEMORY_MIB);
+    mib.saturating_mul(1024 * 1024).min(usize::MAX as u64) as usize
 }
 
 fn configured_embedding_batch_ceiling() -> usize {
@@ -185,6 +195,8 @@ pub async fn build_generation_embeddings(
     let batch_ceiling = configured_embedding_batch_ceiling();
     let mut batch_limit = INITIAL_EMBEDDING_BATCH_SIZE.min(batch_ceiling);
     let mut batch = Vec::with_capacity(batch_ceiling);
+    let max_batch_memory_bytes = configured_embedding_batch_memory_bytes();
+    let mut batch_memory_bytes = 0usize;
     let mut seen_chunk_ids = HashSet::new();
     let mut total_chunks = 0usize;
     let mut reused_embeddings = 0usize;
@@ -227,6 +239,30 @@ pub async fn build_generation_embeddings(
             continue;
         }
 
+        let chunk_bytes = chunk.content.len();
+        if !batch.is_empty()
+            && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
+        {
+            batch_number += 1;
+            let completed = embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+                .await
+                .map_err(|error| format!("Embedding memory-bounded batch {batch_number} failed at source line {line_number}: {error}"))?;
+            generated_embeddings += completed;
+            batch.clear();
+            batch_memory_bytes = 0;
+        }
+        batch_memory_bytes = batch_memory_bytes.saturating_add(chunk_bytes);
+        let chunk_bytes = chunk.content.len();
+        if !batch.is_empty()
+            && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
+        {
+            batch_number += 1;
+            generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+                .await.map_err(|error| format!("Secondary memory-bounded batch {batch_number} failed: {error}"))?;
+            batch.clear();
+            batch_memory_bytes = 0;
+        }
+        batch_memory_bytes = batch_memory_bytes.saturating_add(chunk_bytes);
         batch.push(chunk);
         if batch.len() >= batch_limit {
             batch_number += 1;
@@ -272,6 +308,7 @@ pub async fn build_generation_embeddings(
                 );
             }
             batch.clear();
+            batch_memory_bytes = 0;
         }
     }
 
@@ -397,6 +434,8 @@ pub async fn build_generation_secondary_embeddings(
     let ceiling = configured_embedding_batch_ceiling();
     let mut batch_limit = INITIAL_EMBEDDING_BATCH_SIZE.min(ceiling);
     let mut batch = Vec::with_capacity(batch_limit);
+    let max_batch_memory_bytes = configured_embedding_batch_memory_bytes();
+    let mut batch_memory_bytes = 0usize;
     let mut seen = HashSet::new();
     let mut total = 0usize;
     let mut reused = 0usize;
@@ -426,6 +465,7 @@ pub async fn build_generation_secondary_embeddings(
                 .await.map_err(|error| format!("Secondary embedding batch {batch_number} failed: {error}"))?;
             batch_limit = adapt_embedding_batch_size(batch_limit, ceiling, batch_started.elapsed());
             batch.clear();
+            batch_memory_bytes = 0;
         }
     }
     if !batch.is_empty() {
