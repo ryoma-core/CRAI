@@ -1394,7 +1394,10 @@ mod tests {
         assert_eq!(bm25.queries_with_hits, 1);
         assert_eq!(bm25.mean_reciprocal_rank, 0.5);
 
-        let ann = metrics.iter().find(|item| item.channel == "ann_hnsw").unwrap();
+        let ann = metrics
+            .iter()
+            .find(|item| item.channel == "ann_hnsw")
+            .unwrap();
         assert_eq!(ann.hit_count, 1);
         assert_eq!(ann.mean_reciprocal_rank, 0.25);
     }
