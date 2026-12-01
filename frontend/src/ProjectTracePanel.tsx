@@ -138,6 +138,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
     if (filter === 'memory') return type.startsWith('cognitive.memory.') || type.startsWith('memory.')
     if (filter === 'knowledge') return type.startsWith('knowledge.')
     if (filter === 'security') return type.startsWith('security.') || type.startsWith('permission.')
+    if (filter === 'policy') return type.startsWith('policy.')
     if (filter === 'agent') return event.kind === 'agent_run' || event.kind === 'agent_role' || event.kind === 'agent_dispatch'
     return false
   })
@@ -183,7 +184,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <span>Live Locks · {lockStatus?.tracked_lock_count ?? lockStatus?.lock_count ?? 0} · Orders {lockStatus?.observed_order_count ?? 0} · Potential Cycles {lockStatus?.cycle_count ?? 0}</span>
           </div>
           <div className="project-trace-filters">
-            {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run'].map((kind) => (
+            {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'policy', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run'].map((kind) => (
               <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { setFilter(kind); setReplayIndex(null); setReplayPlaying(false) }}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>
