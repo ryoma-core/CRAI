@@ -1036,6 +1036,10 @@ const REQUIRED_GAME_E2E_TESTS: &[&str] = &[
     "crai_e2e_scene_spawn",
     "crai_e2e_player_input",
     "crai_e2e_gameplay_interaction",
+    "crai_e2e_multiplayer_session",
+    "crai_e2e_network_replication",
+    "crai_e2e_disconnect_reconnect",
+    "crai_e2e_deterministic_replay",
 ];
 
 fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, String> {
