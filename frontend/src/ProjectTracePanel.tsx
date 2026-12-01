@@ -1,0 +1,120 @@
+import { useCallback, useEffect, useState } from 'react'
+
+type TraceEvent = {
+  id: string
+  timestamp_unix: number
+  kind: string
+  event_type?: string
+  status?: string
+  actor?: string
+  resource_id?: string | null
+  strategy?: string
+  top_k?: number
+  query_execution_id?: string
+  details?: unknown
+  outcome?: unknown
+  metadata?: unknown
+  replay?: { available: boolean; reason?: string }
+}
+type TraceResponse = {
+  project_id: string
+  generated_at_unix: number
+  event_count: number
+  sources: string[]
+  events: TraceEvent[]
+  replay_contract: { mode: string; automatic_execution: boolean; reason: string }
+  limitations: string[]
+}
+
+export default function ProjectTracePanel({ projectId }: { projectId: string }) {
+  const [trace, setTrace] = useState<TraceResponse | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [filter, setFilter] = useState('all')
+  const [expanded, setExpanded] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    if (!projectId) return
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/trace`, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      })
+      const raw = await response.text()
+      let body: unknown
+      try { body = raw ? JSON.parse(raw) : null } catch { throw new Error('Trace API returned invalid JSON') }
+      if (!response.ok) {
+        const message = body && typeof body === 'object' && 'error' in body
+          ? String((body as { error: unknown }).error)
+          : `HTTP ${response.status}`
+        throw new Error(message)
+      }
+      setTrace(body as TraceResponse)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Trace load failed')
+    } finally {
+      setBusy(false)
+    }
+  }, [projectId])
+
+  useEffect(() => { void refresh() }, [refresh])
+
+  const events = (trace?.events ?? []).filter((event) => filter === 'all' || event.kind === filter)
+  return (
+    <section className="project-trace-panel" aria-label="Unified execution trace">
+      <div className="project-trace-heading">
+        <div>
+          <span>UNIFIED EXECUTION TRACE</span>
+          <h3>실행 이벤트 타임라인</h3>
+          <p>Project Audit, Query Planner, Retrieval 기록을 하나의 시간순으로 확인합니다.</p>
+        </div>
+        <button type="button" onClick={() => void refresh()} disabled={busy}>{busy ? '불러오는 중…' : '새로고침'}</button>
+      </div>
+      {error && <div className="project-engineering-error">{error}</div>}
+      {trace && (
+        <>
+          <div className="project-trace-summary">
+            <strong>{trace.event_count.toLocaleString()} events</strong>
+            <span>{trace.sources.join(' · ')}</span>
+            <span>Replay · {trace.replay_contract.mode}</span>
+          </div>
+          <div className="project-trace-filters">
+            {['all', 'audit', 'query_execution', 'retrieval_run'].map((kind) => (
+              <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => setFilter(kind)}>
+                {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
+              </button>
+            ))}
+          </div>
+          <div className="project-trace-events">
+            {events.map((event) => (
+              <article className="project-trace-event" key={event.kind + ':' + event.id}>
+                <div className="project-trace-event-marker" />
+                <div className="project-trace-event-main">
+                  <div className="project-trace-event-meta">
+                    <span>{event.kind.replace('_', ' ')}</span>
+                    <time>{new Date(event.timestamp_unix * 1000).toLocaleString()}</time>
+                  </div>
+                  <strong>{event.event_type ?? event.status ?? event.strategy ?? event.id}</strong>
+                  <small>{event.actor ?? event.resource_id ?? event.query_execution_id ?? event.id}</small>
+                  <div className="project-trace-event-actions">
+                    <button type="button" onClick={() => setExpanded(expanded === event.id ? null : event.id)}>
+                      {expanded === event.id ? '상세 닫기' : '상세 보기'}
+                    </button>
+                    <button type="button" disabled title={event.replay?.reason ?? 'Deterministic replay is not available for this event'}>
+                      Replay unavailable
+                    </button>
+                  </div>
+                  {expanded === event.id && <pre>{JSON.stringify(event, null, 2)}</pre>}
+                </div>
+              </article>
+            ))}
+            {events.length === 0 && <p className="project-trace-empty">선택한 종류의 이벤트가 없습니다.</p>}
+          </div>
+          <p className="project-trace-limit">{trace.replay_contract.reason}</p>
+        </>
+      )}
+    </section>
+  )
+}
