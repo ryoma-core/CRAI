@@ -212,7 +212,7 @@ impl RetrievalRoutePlan {
             ]);
 
         let mut recommended_channels = vec!["bm25"];
-        let mut planned_only_channels = Vec::new();
+        let planned_only_channels = Vec::new();
         let mut unavailable_channels = Vec::new();
         let mut reasons = vec!["bm25_baseline"];
 
@@ -256,7 +256,7 @@ impl RetrievalRoutePlan {
                 "ann": "executed_only_when_index_usable",
                 "graph": "conditionally_executed_by_acquisition_context_when_selected",
                 "temporal": "executed_by_temporal_graph_validity_filter_when_selected",
-                "symbol": "recommendation_only_until_dedicated_execution_is_traced"
+                "symbol": "executed_by_bounded_workspace_semantic_symbol_search_when_selected"
             }
         })
     }
