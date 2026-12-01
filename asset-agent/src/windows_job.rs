@@ -157,6 +157,10 @@ mod platform {
         assigned: bool,
     }
 
+    // The handle is an owned Windows kernel object handle and can be moved
+    // between Tokio worker threads; access remains serialized by ownership.
+    unsafe impl Send for JobGuard {}
+
     impl JobGuard {
         pub fn attach(process_id: u32) -> io::Result<Self> {
             let process = unsafe {
