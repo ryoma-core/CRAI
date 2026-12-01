@@ -690,6 +690,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(cognitive_memory::list_experiences).post(cognitive_memory::create_experience),
         )
         .route(
+            "/api/cognitive/experiences/verified",
+            post(cognitive_memory::create_verified_experience),
+        )
+        .route(
             "/api/cognitive/experiences/{experience_id}",
             axum::routing::delete(cognitive_memory::delete_experience),
         )
