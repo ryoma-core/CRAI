@@ -448,7 +448,8 @@ fn scheduler_cycle_members(
 
 fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
-    requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active.max(0) as usize))
+    let active = usize::try_from(active.max(0)).unwrap_or(usize::MAX);
+    requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active))
 }
 
 fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
@@ -1408,7 +1409,7 @@ async fn claim_ready_tasks_impl(
         .bind(&project_id)
         .bind(task_id)
         .bind(role)
-         .bind(next_attempt)
+        .bind(next_attempt)
         .bind(&lease_owner)
         .bind(expires)
         .bind(now)
@@ -2233,6 +2234,7 @@ mod tests {
         assert_eq!(scheduler_available_capacity(4, 2), 2);
         assert_eq!(scheduler_available_capacity(4, 4), 0);
         assert_eq!(scheduler_available_capacity(2, 9), 0);
+        assert_eq!(scheduler_available_capacity(4, i64::MAX), 0);
         assert_eq!(scheduler_available_capacity(4, -1), 4);
     }
 
