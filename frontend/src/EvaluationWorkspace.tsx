@@ -32,6 +32,10 @@ export default function EvaluationWorkspace() {
   const [annQueryIds, setAnnQueryIds] = useState<string[]>([])
   const [annRelevantIds, setAnnRelevantIds] = useState('')
   const [annRationale, setAnnRationale] = useState('')
+  const [arbitrationReport, setArbitrationReport] = useState<{
+    total: number; passed: number; failed: number; accuracy: number;
+    results: { case: string; expected_pass: boolean; passed: boolean; actual: boolean; detail: unknown }[]
+  } | null>(null)
 
   const load = useCallback(async () => {
     const [datasetResponse, reportResponse] = await Promise.all([
@@ -118,6 +122,17 @@ export default function EvaluationWorkspace() {
     setNotice(`Human-reviewed Query Set 새 버전 생성 · ${String(data.dataset_id)}`)
   })
 
+  const runArbitrationBenchmark = () => run(async () => {
+    const headers = new Headers({ Accept: 'application/json' })
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    if (token) headers.set('x-crai-control-token', token)
+    const response = await fetch(`${API}/evaluation/agent-arbitration`, { headers, cache: 'no-store' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Multi-Agent arbitration benchmark failed')
+    setArbitrationReport(data)
+    setNotice(`Arbitration fixture benchmark · ${Number(data.passed)}/${Number(data.total)} passed`)
+  })
+
   const runAnn = () => runAnnAction(async () => {
     if (!annDatasetId.trim()) throw new Error('Query Set ID를 입력해 주세요.')
     const response = await fetch(`${API}/evaluation/ann/run`, {
@@ -185,6 +200,20 @@ export default function EvaluationWorkspace() {
         <button className="secondary-button" onClick={() => void run(async () => { const refreshed = await load(); setDatasets(refreshed.datasets); setReports(refreshed.reports); setNotice('Evaluation 목록을 새로고침했습니다.') })} disabled={busy}>Refresh</button>
       </div>
       {notice && <pre className="knowledge-notice" role="status">{notice}</pre>}
+      <section className="evaluation-panel" style={{ marginBottom: 18 }}>
+        <h2>Multi-Agent Arbitration · Safety Benchmark</h2>
+        <p>Reviewer/Tester evidence coverage, fabricated citation rejection, missing/deferred verdict gating, duplicate finding rejection, and conflict resolution을 결정론적 fixture로 검증합니다. 배포된 모델의 독립성이나 실제 Agent 판단 품질을 측정하는 벤치마크는 아닙니다.</p>
+        <div className="project-card-actions">
+          <button disabled={busy} onClick={() => void runArbitrationBenchmark()}>Run 7-case arbitration benchmark</button>
+          {arbitrationReport && <span>{arbitrationReport.passed}/{arbitrationReport.total} passed · {(arbitrationReport.accuracy * 100).toFixed(1)}%</span>}
+        </div>
+        {arbitrationReport && <div className="intelligence-record-list">
+          {arbitrationReport.results.map((result) => <article key={result.case}>
+            <strong>{result.case} · {result.passed ? 'PASS' : 'FAIL'}</strong>
+            <span>Expected {String(result.expected_pass)} · Actual {String(result.actual)}</span>
+          </article>)}
+        </div>}
+      </section>
       <section className="evaluation-panel" style={{ marginBottom: 18 }}>
         <h2>ANN / HNSW · Opt-in Benchmark</h2>
         <p>Exact/Hybrid 기본 검색 경로는 유지합니다. 이 영역은 별도 HNSW Artifact를 만들고 동일 Query Embedding으로 Exact와 ANN을 비교합니다. HNSW 빌드는 현재 전체 embedding vector를 메모리에 적재하므로 대용량 Generation에서는 메모리 여유를 확인한 뒤 실행하세요. 원본 JSONL은 읽기 전용입니다.</p>
