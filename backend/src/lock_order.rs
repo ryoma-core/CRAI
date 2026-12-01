@@ -208,7 +208,15 @@ pub async fn analyze_lock_trace(
             project_id,
             "runtime.lock_order.analyzed",
             None,
-            result.clone(),
+            json!({
+                "status": result.get("status"),
+                "lock_count": result.get("lock_count"),
+                "observed_order_count": result.get("observed_order_count"),
+                "cycle_count": result.get("cycle_count"),
+                "potential_deadlock_cycles": result.get("potential_deadlock_cycles"),
+                "trace_event_count": request.events.len(),
+                "scope": result.get("scope")
+            }),
         )
         .await?;
     }
