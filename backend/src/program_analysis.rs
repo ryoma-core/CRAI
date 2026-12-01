@@ -396,6 +396,36 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
         self.current_function = previous;
     }
 
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        let previous = std::mem::replace(
+            &mut self.current_function,
+            format!("method:{}", node.sig.ident),
+        );
+        let parameters = node.sig.inputs.iter().filter_map(|input| {
+            if let FnArg::Typed(argument) = input {
+                if let Pat::Ident(pattern) = argument.pat.as_ref() {
+                    return Some(pattern.ident.to_string());
+                }
+            }
+            None
+        }).collect::<Vec<_>>();
+        self.parameters.insert(self.current_function.clone(), parameters);
+        visit::visit_impl_item_fn(self, node);
+        self.current_function = previous;
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
+        if !self.current_function.is_empty() {
+            self.calls.push((
+                self.current_function.clone(),
+                format!("method:{}", node.method),
+                arguments,
+            ));
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let Expr::Path(path) = node.func.as_ref() {
             if let Some(segment) = path.path.segments.last() {
