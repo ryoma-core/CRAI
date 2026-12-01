@@ -374,7 +374,21 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 struct FunctionCallIndex {
     current_function: String,
     parameters: BTreeMap<String, Vec<String>>,
+    ambiguous_functions: BTreeSet<String>,
     calls: Vec<(String, String, Vec<Option<String>>)>,
+}
+
+impl FunctionCallIndex {
+    fn register_signature(&mut self, name: String, parameters: Vec<String>) {
+        if self.ambiguous_functions.contains(&name) {
+            return;
+        }
+        if self.parameters.remove(&name).is_some() {
+            self.ambiguous_functions.insert(name);
+        } else {
+            self.parameters.insert(name, parameters);
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for FunctionCallIndex {
@@ -391,7 +405,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
             }
             None
         }).collect::<Vec<_>>();
-        self.parameters.insert(self.current_function.clone(), parameters);
+        self.register_signature(self.current_function.clone(), parameters);
         visit::visit_item_fn(self, node);
         self.current_function = previous;
     }
