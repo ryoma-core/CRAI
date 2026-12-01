@@ -112,7 +112,10 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
     }
   }, [projectId])
 
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    const task = window.setTimeout(() => { void refresh() }, 0)
+    return () => window.clearTimeout(task)
+  }, [refresh])
 
   const events = (trace?.events ?? []).filter((event) => {
     if (filter === 'all' || event.kind === filter) return true
