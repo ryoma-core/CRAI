@@ -99,10 +99,11 @@ cognitive_experiences remains the source of truth. The hierarchy and relation ta
 
 ## 7. Runtime Lock-Order Analysis
 
-Endpoint:
+Endpoints:
 - POST /api/runtime/locks/analyze
+- GET /api/runtime/locks/status
 
-The endpoint validates monotonically increasing per-thread sequence numbers, bounded lock identities/event counts, matching releases, and derives lock-order edges from locks held during acquisition. A directed cycle is returned as a potential lock-order deadlock. Optional project scope records the analysis result in the persistent project audit chain. The endpoint currently consumes explicit instrumentation traces; automatic interception/instrumentation of all Tokio and OS locks remains incomplete.
+The trace endpoint validates bounded per-thread acquire/release events and derives lock-order edges. Live tracking wraps the AppState pipeline, snapshot-storage, project-lifecycle, and Asset Vision QA mutexes; request-scoped task-local state follows async worker-thread migration. The status endpoint reports observed edges and potential cycles. Unwrapped Tokio locks, OS synchronization, and background tasks outside request scopes remain uninstrumented. A directed cycle is a potential lock-order deadlock, not proof of a realized deadlock.
 
 ## 8. Unified Trace, Replay, and Event Ledger
 
