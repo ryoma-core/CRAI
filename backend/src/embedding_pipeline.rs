@@ -393,7 +393,8 @@ pub async fn build_generation_secondary_embeddings(
         .ok()
         .or_else(|| std::env::var("CRAI_EMBEDDING_API_KEY").ok());
     let timeout_secs = std::env::var("CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS")
-        .ok().and_then(|value| value.parse::<u64>().ok())
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=3600).contains(value))
         .unwrap_or(DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS);
     let provider = OpenAiCompatibleEmbeddingProvider::new(
@@ -545,7 +546,8 @@ async fn embed_with_retry(
     texts: &[String],
 ) -> Result<Vec<Vec<f32>>, String> {
     let max_attempts = std::env::var("CRAI_EMBEDDING_MAX_ATTEMPTS")
-        .ok().and_then(|value| value.parse::<u32>().ok())
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| (1..=20).contains(value))
         .unwrap_or(DEFAULT_EMBEDDING_MAX_ATTEMPTS);
     let mut attempt = 0u32;
