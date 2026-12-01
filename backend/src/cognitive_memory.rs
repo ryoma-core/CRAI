@@ -1326,9 +1326,94 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 }
             }
             ranked.sort_by(|a,b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
-            let examples: Vec<String> = ranked.into_iter().take(3).map(|(_,_,v)|v).collect();
+            let selected: Vec<(f64, String, String)> = ranked.into_iter().take(3).collect();
+            let selected_ids: Vec<String> = selected.iter().map(|(_, id, _)| id.clone()).collect();
+            let examples: Vec<String> = selected.iter().map(|(_, _, value)| value.clone()).collect();
             if !examples.is_empty() {
                 sections.push(format!("Relevant recorded experiences (examples, not rules; reported successes without verification provenance are contextual only, failed outcomes are anti-patterns): {}", examples.join("\n")));
+            }
+
+            // Expand only through persisted high-similarity links. The linked
+            // experience remains a separate source record with its own evidence.
+            let mut related_ids = selected_ids.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+            let mut related_ranked = Vec::<(f64, String, String)>::new();
+            for selected_id in &selected_ids {
+                let source_node_id: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM cognitive_memory_nodes WHERE source_experience_id=?",
+                )
+                .bind(selected_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+                let Some(source_node_id) = source_node_id else { continue };
+                let related_rows = sqlx::query(
+                    "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,e.tags_json,e.confidence,
+                            e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,
+                            e.verified_at_unix,e.verification_status,n.tier,r.similarity,
+                            MAX(0.0,julianday('now')-julianday(e.created_at)) AS age_days
+                     FROM cognitive_memory_relations r
+                     JOIN cognitive_memory_nodes n ON n.id=r.target_node_id
+                     JOIN cognitive_experiences e ON e.id=n.source_experience_id
+                     WHERE r.source_node_id=? AND e.id<>?
+                       AND COALESCE((
+                         SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
+                         WHERE lifecycle.experience_id=e.id
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+                       ),'quarantined')='active'
+                     ORDER BY r.similarity DESC,e.created_at DESC LIMIT 3",
+                )
+                .bind(&source_node_id)
+                .bind(selected_id)
+                .fetch_all(pool)
+                .await;
+                let Ok(related_rows) = related_rows else { continue };
+                for row in related_rows {
+                    let id: String = row.get("id");
+                    if !related_ids.insert(id.clone()) { continue; }
+                    let category: String = row.get("category");
+                    let situation: String = row.get("situation");
+                    let decision: String = row.get("decision");
+                    let rationale: String = row.get("rationale");
+                    let outcome: String = row.get("outcome");
+                    let tags: String = row.get("tags_json");
+                    let confidence: f64 = row.get("confidence");
+                    let tier: String = row.get("tier");
+                    let similarity: f64 = row.get("similarity");
+                    let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+                    let outcome_class = experience_outcome_class_with_provenance(
+                        &outcome,
+                        row.try_get::<Option<String>,_>("source_run_id").ok().flatten().as_deref(),
+                        row.try_get::<Option<String>,_>("verification_run_id").ok().flatten().as_deref(),
+                        row.try_get::<Option<String>,_>("artifact_path").ok().flatten().as_deref(),
+                        row.try_get::<String,_>("artifact_sha256").unwrap_or_default().as_str(),
+                        row.try_get::<String,_>("verifier_identity").unwrap_or_default().as_str(),
+                        row.try_get::<Option<i64>,_>("verified_at_unix").ok().flatten(),
+                        row.try_get::<String,_>("verification_status").unwrap_or_else(|_|"unverified".into()).as_str(),
+                    );
+                    if confidence < 0.2 { continue; }
+                    let example = json!({
+                        "category":category,
+                        "situation":situation,
+                        "decision":decision,
+                        "memory_tier":tier,
+                        "relation_similarity":similarity,
+                        "rationale":rationale,
+                        "outcome":outcome,
+                        "outcome_class":outcome_class,
+                        "reuse_policy":experience_reuse_policy(outcome_class),
+                        "confidence":confidence,
+                        "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
+                    });
+                    let score = similarity * confidence.clamp(0.0, 1.0) * memory_tier_weight(&tier)
+                        * if age_days.is_finite() { 1.0 / (1.0 + age_days.max(0.0) / 180.0) } else { 0.0 };
+                    related_ranked.push((score, id, example.to_string()));
+                }
+            }
+            related_ranked.sort_by(|a,b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
+            let related_examples: Vec<String> = related_ranked.into_iter().take(2).map(|(_,_,value)|value).collect();
+            if !related_examples.is_empty() {
+                sections.push(format!("Related consolidated memories (similarity links are navigation hints, not proof of equivalence): {}", related_examples.join("\n")));
             }
         }
     }
