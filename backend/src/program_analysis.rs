@@ -690,6 +690,8 @@ pub async fn analyze_project(
     let mut interprocedural_backward_slice = BTreeSet::new();
     let mut cfg_nodes = Vec::new();
     let mut cfg_edges = Vec::new();
+    let mut function_signatures = Vec::new();
+    let mut direct_call_sites = Vec::new();
     let mut control = ControlFlowSummary {
         representation: "structured_rust_cfg_with_path_labeled_edges",
         ..ControlFlowSummary::default()
@@ -726,6 +728,22 @@ pub async fn analyze_project(
                 for variable in slice.iter().filter_map(Value::as_str) {
                     backward_slice_variables.insert(variable.to_string());
                 }
+            }
+            if let Some(signatures) = program.get("function_signatures").and_then(Value::as_array) {
+                function_signatures.extend(signatures.iter().cloned().map(|mut signature| {
+                    if let Some(object) = signature.as_object_mut() {
+                        object.insert("path".into(), json!(path));
+                    }
+                    signature
+                }));
+            }
+            if let Some(call_sites) = program.get("direct_call_sites").and_then(Value::as_array) {
+                direct_call_sites.extend(call_sites.iter().cloned().map(|mut call_site| {
+                    if let Some(object) = call_site.as_object_mut() {
+                        object.insert("path".into(), json!(path));
+                    }
+                    call_site
+                }));
             }
             if let Some(nodes) = program.get("cfg_nodes").and_then(Value::as_array) {
                 cfg_nodes.extend(nodes.iter().cloned().map(|mut node| {
@@ -780,6 +798,70 @@ pub async fn analyze_project(
             files.push(path);
         }
     }
+
+    let mut definitions = BTreeMap::<String, Vec<(String, Vec<String>)>>::new();
+    for signature in &function_signatures {
+        let function = signature.get("function").and_then(Value::as_str).unwrap_or_default();
+        let path = signature.get("path").and_then(Value::as_str).unwrap_or_default();
+        let parameters = signature.get("parameters").and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if !function.is_empty() && !path.is_empty() {
+            definitions.entry(function.to_string()).or_default().push((path.to_string(), parameters));
+        }
+    }
+
+    let mut cross_file_interprocedural_edges = Vec::<Value>::new();
+    for call_site in &direct_call_sites {
+        let caller = call_site.get("caller").and_then(Value::as_str).unwrap_or_default();
+        let caller_path = call_site.get("path").and_then(Value::as_str).unwrap_or_default();
+        let callee = call_site.get("callee").and_then(Value::as_str).unwrap_or_default();
+        let arguments = call_site.get("arguments").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(candidates) = definitions.get(callee).filter(|items| items.len() == 1) else {
+            continue;
+        };
+        let (callee_path, parameters) = &candidates[0];
+        if callee_path == caller_path {
+            continue;
+        }
+        for (argument, parameter) in arguments.iter().zip(parameters.iter()) {
+            if let Some(argument) = argument.as_str() {
+                cross_file_interprocedural_edges.push(json!({
+                    "caller_path": caller_path,
+                    "caller": caller,
+                    "callee_path": callee_path,
+                    "callee": callee,
+                    "argument": argument,
+                    "parameter": parameter
+                }));
+            }
+        }
+    }
+
+    let mut slice_changed = true;
+    while slice_changed {
+        slice_changed = false;
+        for edge in &cross_file_interprocedural_edges {
+            let callee_key = format!(
+                "{}::{}::{}",
+                edge["callee_path"].as_str().unwrap_or_default(),
+                edge["callee"].as_str().unwrap_or_default(),
+                edge["parameter"].as_str().unwrap_or_default()
+            );
+            if interprocedural_backward_slice.contains(&callee_key) {
+                let caller_key = format!(
+                    "{}::{}::{}",
+                    edge["caller_path"].as_str().unwrap_or_default(),
+                    edge["caller"].as_str().unwrap_or_default(),
+                    edge["argument"].as_str().unwrap_or_default()
+                );
+                if interprocedural_backward_slice.insert(caller_key) {
+                    slice_changed = true;
+                }
+            }
+        }
+    }
+
     Ok(Json(json!({
         "project_id":project_id,
         "scan_id":scan_id,
@@ -789,6 +871,7 @@ pub async fn analyze_project(
             "taint_findings":taint_findings.len(),
             "backward_slice_variables":backward_slice_variables.len(),
             "interprocedural_edges":interprocedural_edges.len(),
+            "cross_file_interprocedural_edges":cross_file_interprocedural_edges.len(),
             "interprocedural_slice_nodes":interprocedural_backward_slice.len(),
             "cfg_nodes":cfg_nodes.len(),
             "cfg_edges":cfg_edges.len(),
@@ -806,13 +889,14 @@ pub async fn analyze_project(
         "backward_slice_variables":backward_slice_variables.into_iter().collect::<Vec<_>>(),
         "interprocedural_edges":interprocedural_edges,
         "interprocedural_backward_slice":interprocedural_backward_slice.into_iter().collect::<Vec<_>>(),
+        "cross_file_interprocedural_edges":cross_file_interprocedural_edges,
         "cfg_nodes":cfg_nodes,
         "cfg_edges":cfg_edges,
         "limitations":[
             "Analysis currently covers Rust files only.",
             "CFG is syntax-derived and path-labeled; compiler lowering, implicit drop/unwind edges, macro expansion, and cross-crate call resolution are not modeled.",
             "Taint findings are heuristic review candidates, not confirmed vulnerabilities.",
-            "Interprocedural slicing resolves direct named calls in the same Rust file; cross-crate, trait-dispatched, macro-generated, and alias-mediated calls remain outside the model."
+            "Interprocedural slicing resolves direct named calls in the same file and unique direct named calls across indexed workspace files; cross-crate dependency boundaries, trait dispatch, macro-generated calls, and alias-mediated calls remain outside the model."
         ]
     })))
 }
