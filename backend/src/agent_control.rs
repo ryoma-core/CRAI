@@ -170,7 +170,32 @@ pub async fn record_event_in_transaction(
     resource_id: Option<&str>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-    append_audit(conn, project_id, event_type, resource_id, details).await
+    record_event_in_transaction_as(
+        conn,
+        project_id,
+        event_type,
+        resource_id,
+        "local_user",
+        details,
+    )
+    .await
+}
+
+pub async fn record_event_in_transaction_as(
+    conn: &mut SqliteConnection,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    actor: &str,
+    details: Value,
+) -> Result<(), sqlx::Error> {
+    let actor = actor.trim();
+    if actor.is_empty() || actor.len() > 128 {
+        return Err(sqlx::Error::Protocol(
+            "Audit actor must contain 1..=128 bytes".to_string(),
+        ));
+    }
+    append_audit_as(conn, project_id, event_type, resource_id, actor, details).await
 }
 
 fn audit_event_hash_v2(

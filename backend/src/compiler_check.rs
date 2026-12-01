@@ -217,11 +217,12 @@ async fn append_audit_in_transaction(
     resource_id: Option<&str>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-    agent_control::record_event_in_transaction(
+    agent_control::record_event_in_transaction_as(
         &mut **tx,
         project_id,
         event_type,
         resource_id,
+        "system:compiler-check",
         details,
     )
     .await
