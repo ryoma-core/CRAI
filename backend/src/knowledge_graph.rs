@@ -788,11 +788,11 @@ pub async fn traverse_graph(
             let object_name: String = row.get("object_name");
             let relation = json!({
                 "id":id,
-                "subject_entity_id":subject_id,
-                "subject":subject_name,
+                "subject_entity_id":subject_id.clone(),
+                "subject":subject_name.clone(),
                 "predicate":row.get::<String,_>("predicate"),
-                "object_entity_id":object_id,
-                "object":object_name,
+                "object_entity_id":object_id.clone(),
+                "object":object_name.clone(),
                 "confidence":row.get::<f64,_>("confidence"),
                 "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
                 "source_claim_id":row.get::<String,_>("source_claim_id"),
