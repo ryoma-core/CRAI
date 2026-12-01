@@ -7416,11 +7416,13 @@ async fn chat(
         let (chunks, retrieval_trace) = retriever
             .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
             .await;
-        let vector_usable = retriever.vector_index_usable();
+        let primary_vector_usable = retriever.vector_index_usable();
+        let secondary_vector_usable = retriever.secondary_vector_index_usable();
         let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
             query,
             payload.get("project_id").and_then(Value::as_str).is_some(),
-            vector_usable,
+            primary_vector_usable,
+            secondary_vector_usable,
         );
         let mut symbol_search_context = Value::Null;
         if retrieval_route_plan

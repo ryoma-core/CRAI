@@ -149,11 +149,17 @@ pub struct RetrievalRoutePlan {
     pub recommended_channels: Vec<&'static str>,
     pub planned_only_channels: Vec<&'static str>,
     pub unavailable_channels: Vec<&'static str>,
+    pub vector_channels: Vec<&'static str>,
     pub reasons: Vec<&'static str>,
 }
 
 impl RetrievalRoutePlan {
-    pub fn for_question(question: &str, has_project_context: bool, vector_available: bool) -> Self {
+    pub fn for_question(
+        question: &str,
+        has_project_context: bool,
+        primary_vector_available: bool,
+        secondary_vector_available: bool,
+    ) -> Self {
         let q = question.to_lowercase();
         let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
@@ -216,12 +222,20 @@ impl RetrievalRoutePlan {
         let mut unavailable_channels = Vec::new();
         let mut reasons = vec!["bm25_baseline"];
 
-        if vector_available {
-            recommended_channels.push("ann");
-            reasons.push("ann_index_usable");
-        } else {
+        let mut vector_channels = Vec::new();
+        if primary_vector_available {
+            vector_channels.push("primary_ann");
+            reasons.push("primary_ann_index_usable");
+        }
+        if secondary_vector_available {
+            vector_channels.push("secondary_ann");
+            reasons.push("secondary_ann_index_usable");
+        }
+        if vector_channels.is_empty() {
             unavailable_channels.push("ann");
             reasons.push("ann_unavailable_bm25_fallback");
+        } else {
+            recommended_channels.push("ann");
         }
 
         if graph {
@@ -241,6 +255,7 @@ impl RetrievalRoutePlan {
             recommended_channels,
             planned_only_channels,
             unavailable_channels,
+            vector_channels,
             reasons,
         }
     }
@@ -250,10 +265,11 @@ impl RetrievalRoutePlan {
             "recommended_channels": self.recommended_channels,
             "planned_only_channels": self.planned_only_channels,
             "unavailable_channels": self.unavailable_channels,
+            "vector_channels": self.vector_channels,
             "reasons": self.reasons,
             "execution_contract": {
                 "bm25": "executed_by_hybrid_retriever",
-                "ann": "executed_only_when_index_usable",
+                "ann": "primary_and_or_secondary_channels_executed_only_when_each_matching_index_is_usable",
                 "graph": "conditionally_executed_by_acquisition_context_when_selected",
                 "temporal": "executed_by_temporal_graph_validity_filter_when_selected",
                 "symbol": "executed_by_bounded_workspace_semantic_symbol_search_when_selected"
@@ -298,10 +314,22 @@ mod tests {
 
     #[test]
     fn route_plan_keeps_bm25_and_marks_ann_unavailable() {
-        let plan = RetrievalRoutePlan::for_question("Rust ownership", false, false);
+        let plan = RetrievalRoutePlan::for_question("Rust ownership", false, false, false);
         assert_eq!(plan.recommended_channels, vec!["bm25"]);
         assert_eq!(plan.unavailable_channels, vec!["ann"]);
         assert!(plan.planned_only_channels.is_empty());
+    }
+
+    #[test]
+    fn route_plan_selects_secondary_ann_when_primary_is_unavailable() {
+        let plan = RetrievalRoutePlan::for_question("semantic lookup", false, false, true);
+        assert!(plan.recommended_channels.contains(&"ann"));
+        assert_eq!(plan.vector_channels, vec!["secondary_ann"]);
+        assert!(!plan.unavailable_channels.contains(&"ann"));
+        assert_eq!(
+            plan.as_json()["execution_contract"]["ann"],
+            "primary_and_or_secondary_channels_executed_only_when_each_matching_index_is_usable"
+        );
     }
 
     #[test]
@@ -310,6 +338,7 @@ mod tests {
             "이 Entity의 과거 관계와 변경 이력을 확인해 줘",
             false,
             true,
+            false,
         );
         assert!(plan.recommended_channels.contains(&"bm25"));
         assert!(plan.recommended_channels.contains(&"ann"));
@@ -325,11 +354,11 @@ mod tests {
     #[test]
     fn route_plan_only_recommends_symbol_for_project_code_questions() {
         let without_project =
-            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", false, true);
+            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", false, true, false);
         assert!(!without_project.recommended_channels.contains(&"symbol"));
 
         let with_project =
-            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", true, true);
+            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", true, true, false);
         assert!(with_project.recommended_channels.contains(&"symbol"));
         assert!(!with_project.planned_only_channels.contains(&"symbol"));
         assert_eq!(
@@ -340,7 +369,7 @@ mod tests {
 
     #[test]
     fn route_plan_json_distinguishes_recommendation_from_execution() {
-        let plan = RetrievalRoutePlan::for_question("Entity 관계", false, true);
+        let plan = RetrievalRoutePlan::for_question("Entity 관계", false, true, false);
         let json = plan.as_json();
         assert_eq!(
             json["execution_contract"]["graph"],
