@@ -7,7 +7,7 @@ param(
     [ValidateRange(60,86400)][int]$SyncTimeoutSec = 21600,
     [switch]$IncludeBevy,
     [string]$BevyVersion = 'v0.20.1',
-    [switch]$AllowSingleEmbedding
+    [switch]$RequireSecondaryEmbedding
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,7 +19,7 @@ switch ($Command.ToLowerInvariant()) {
         if ($KnowledgeRoot) { $arguments.KnowledgeRoot = $KnowledgeRoot }
         if ($SourceRoot) { $arguments.SourceRoot = $SourceRoot }
         if ($IncludeBevy) { $arguments.IncludeBevy = $true; $arguments.BevyVersion = $BevyVersion }
-        if ($AllowSingleEmbedding) { $arguments.AllowSingleEmbedding = $true }
+        if ($RequireSecondaryEmbedding) { $arguments.RequireSecondaryEmbedding = $true }
         & $entry @arguments
         if (-not $?) { throw 'CRAI sync failed. Inspect the stage output above.' }
     }

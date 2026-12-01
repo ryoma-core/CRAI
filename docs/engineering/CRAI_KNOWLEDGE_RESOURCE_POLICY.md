@@ -36,7 +36,7 @@ To enable the second pass, set both:
 - `CRAI_EMBEDDING_SECONDARY_MODEL`
 - optional `CRAI_EMBEDDING_SECONDARY_API_KEY` (falls back to the primary API key)
 
-The second model processes the same generation after the primary pass. The unified CRAI sync preflight requires both models by default and fails before source collection if the secondary is missing. Use `-AllowSingleEmbedding` only as an explicit opt-out. It writes `embeddings.secondary.jsonl` and model-identity-scoped checkpoints. It is deliberately sequential by default to avoid uncontrolled simultaneous VRAM pressure. Its output is not substituted into the active primary retriever. A separate retrieval/index integration and evaluation is required before secondary vectors can affect search ranking.
+The second model processes the same generation after the primary pass. The unified CRAI sync preflight always requires the primary model and validates the secondary when configured. Use `-RequireSecondaryEmbedding` when the second embedding model must be present. It writes `embeddings.secondary.jsonl` and model-identity-scoped checkpoints. It is deliberately sequential by default to avoid uncontrolled simultaneous VRAM pressure. Its output is not substituted into the active primary retriever. A separate retrieval/index integration and evaluation is required before secondary vectors can affect search ranking.
 
 If only one secondary setting is present, Sync fails closed and does not activate the new generation.
 

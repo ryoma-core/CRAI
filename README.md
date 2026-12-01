@@ -670,12 +670,12 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 
 ## CRAI Intelligence Knowledge 수집 및 Incremental Sync
 
-Dual Embedding 기본 동작:
-- 기본 Sync는 Backend의 Primary 및 Secondary Embedding 설정을 사전 확인한다.
-- Primary: CRAI_EMBEDDING_URL / CRAI_EMBEDDING_MODEL
-- Secondary: CRAI_EMBEDDING_SECONDARY_URL / CRAI_EMBEDDING_SECONDARY_MODEL
-- 두 모델은 동일 Generation의 chunks.jsonl을 모두 처리하지만, 공유 GPU의 VRAM 급증을 피하기 위해 순차 실행한다. 각각 별도 checkpoint와 embeddings artifact를 유지한다.
-- Secondary 설정이 없으면 기본적으로 Sync를 시작하지 않는다. 단일 모델만 의도적으로 사용할 때만 -AllowSingleEmbedding을 지정한다.
+Embedding / Generation 모델 역할:
+- Primary Embedding: CRAI_EMBEDDING_URL / CRAI_EMBEDDING_MODEL. Knowledge Chunk를 벡터화하고 검색 시 Query Vector도 생성한다.
+- Generation LLM: CRAI_RUNTIME_URL로 연결되는 생성 모델. Knowledge 전체를 재임베딩하지 않으며, Query 시점에 검색된 Chunk를 Context로 받아 답변을 생성한다.
+- Optional Secondary Embedding: CRAI_EMBEDDING_SECONDARY_URL / CRAI_EMBEDDING_SECONDARY_MODEL. 설정된 경우 같은 chunks.jsonl을 별도 모델로 다시 벡터화하고 독립 Checkpoint 및 embeddings.secondary.jsonl을 만든다.
+- 기본 Sync는 Primary Embedding을 필수로 검증하고 Secondary가 설정되어 있으면 함께 연결 테스트한다. Secondary가 없는 현재 단일-Embedding 구성도 허용한다. 두 번째 Embedding 모델까지 필수화하려면 -RequireSecondaryEmbedding을 지정한다.
+- Primary와 Secondary는 공유 GPU의 VRAM 급증을 피하기 위해 순차 실행한다. Secondary Artifact는 현재 기본 Retriever 검색 점수에 합산되지 않으며 별도 Retrieval Integration/Evaluation 대상이다.
 
 
 자료 수집과 Knowledge Sync는 별도 단계로 실행한다. 수집 스크립트는 다운로드·분류·Manifest 생성만 수행하며 Sync API를 직접 호출하지 않는다.
@@ -687,8 +687,8 @@ Dual Embedding 기본 동작:
 # 필요 시 Sync HTTP 대기 한도 조정 (기본 6시간, 최대 24시간)
 .\CRAI.ps1 sync -SyncTimeoutSec 21600
 
-# 두 번째 Embedding 모델을 아직 구성하지 않은 경우에만 단일 모델 허용
-.\CRAI.ps1 sync -AllowSingleEmbedding
+# 두 번째 Embedding 모델까지 반드시 실행하려는 경우
+.\CRAI.ps1 sync -RequireSecondaryEmbedding
 ```
 
 - 저장 위치: `D:\RYOMA-AI\Knowledge\Sources\Engineering\<Domain>\<Repository>`

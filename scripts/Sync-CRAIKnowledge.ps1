@@ -6,7 +6,7 @@ param(
     [ValidateRange(60, 86400)][int]$SyncTimeoutSec = 21600,
     [switch]$IncludeBevy,
     [string]$BevyVersion = 'v0.20.1',
-    [switch]$AllowSingleEmbedding
+    [switch]$RequireSecondaryEmbedding
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,12 +50,16 @@ if ($embeddingStatus.provider_configured -ne $true) {
     throw 'Primary embedding provider is not configured in the running CRAI backend. Configure CRAI_EMBEDDING_URL and CRAI_EMBEDDING_MODEL before Sync.'
 }
 if ($embeddingStatus.secondary_embedding_configuration_valid -ne $true) {
-    throw 'Secondary embedding configuration is incomplete. Set both CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL, or explicitly use -AllowSingleEmbedding.'
+    throw 'Secondary embedding configuration is incomplete. Set both CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL.'
 }
-if (-not $AllowSingleEmbedding -and $embeddingStatus.secondary_embedding_configured -ne $true) {
-    throw 'Dual embedding is required for this Sync. Configure CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL, or explicitly use -AllowSingleEmbedding.'
+if ($RequireSecondaryEmbedding -and $embeddingStatus.secondary_embedding_configured -ne $true) {
+    throw 'A second embedding model was explicitly required. Configure CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL.'
 }
-Write-Host ("Embedding preflight: primary={0}, secondary={1}, secondary_artifact_active={2}" -f $embeddingStatus.provider_model, $embeddingStatus.secondary_embedding_model, $embeddingStatus.secondary_embedding_artifact_ready) -ForegroundColor Green
+if ($embeddingStatus.secondary_embedding_configured -eq $true) {
+    Write-Host ("Embedding preflight: primary={0}, secondary={1}, secondary_artifact_active={2}" -f $embeddingStatus.provider_model, $embeddingStatus.secondary_embedding_model, $embeddingStatus.secondary_embedding_artifact_ready) -ForegroundColor Green
+} else {
+    Write-Warning 'Only the primary embedding model is configured. The Generation LLM consumes retrieved chunks at query time; it is not a second embedding model. Configure CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL to enable a second embedding pass.'
+}
 
     # Verify that the configured endpoints actually answer before collecting
     # repositories or starting a potentially long Generation build.
@@ -68,6 +72,8 @@ Write-Host ("Embedding preflight: primary={0}, secondary={1}, secondary_artifact
         $secondaryProbe = Invoke-RestMethod -Method Post -Uri "$base/api/embedding/secondary/test" -TimeoutSec 25
         if ($secondaryProbe.success -ne $true) { throw 'Secondary embedding endpoint preflight failed.' }
         Write-Host ("Secondary embedding endpoint ready: model={0}, dimensions={1}, elapsed_ms={2}" -f $secondaryProbe.model, $secondaryProbe.dimensions, $secondaryProbe.elapsed_ms) -ForegroundColor Green
+    } elseif ($RequireSecondaryEmbedding) {
+        throw 'Secondary embedding endpoint is required but not configured.'
     }
 
     $startedAt = Get-Date
