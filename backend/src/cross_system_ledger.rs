@@ -6,7 +6,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{sqlite::SqlitePoolOptions, Row, SqliteConnection, SqlitePool};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},

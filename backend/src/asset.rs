@@ -1684,80 +1684,27 @@ pub async fn create_job(
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     for target_project_id in linked_project_ids {
-        let event_source = if matches!(
-            job_type.as_str(),
-            "static_prop"
-                | "humanoid_character"
-                | "image_to_3d"
-                | "modular_environment"
-                | "animation_authoring"
-                | "rig_retargeting"
-                | "facial_animation"
-                | "texture_atlas"
-                | "lod_generation"
-                | "asset_pipeline_e2e"
-        ) {
-            "blender"
-        } else if matches!(
-            job_type.as_str(),
-            "game_e2e" | "gameplay_e2e" | "multiplayer_e2e"
-        ) {
-            "game"
-        } else {
-            "asset"
-        };
-        let cross_system_event_type = if event_source == "blender" {
-            format!(
-                "blender.job.{}",
-                if cancelled {
-                    "cancelled"
-                } else if effective_success {
-                    "succeeded"
-                } else {
-                    "failed"
-                }
-            )
-        } else if event_source == "game" {
-            format!(
-                "game.e2e.{}",
-                if cancelled {
-                    "cancelled"
-                } else if effective_success {
-                    "succeeded"
-                } else {
-                    "failed"
-                }
-            )
-        } else {
-            lifecycle_event.to_string()
-        };
-        let evidence_refs = vec![format!("asset-job:{job_id}")];
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             &mut *tx,
             &target_project_id,
             crate::cross_system_ledger::EventIngestRequest {
-                source: event_source.to_string(),
-                event_type: cross_system_event_type,
-                external_event_id: job_id.clone(),
-                correlation_id: Some(job_id.clone()),
-                actor: Some(format!("asset-agent:{device_id}")),
-                occurred_at_unix: Some(now()),
+                source: "asset".into(),
+                event_type: "asset.job.created".into(),
+                external_event_id: format!("{id_job}:created"),
+                correlation_id: Some(id_job.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(timestamp),
                 payload: json!({
-                    "asset_project_id":project_id,
-                    "job_id":job_id,
-                    "job_type":job_type,
-                    "status":if cancelled {"cancelled"} else if effective_success {"succeeded"} else {"failed"},
-                    "output_count":p.output_files.len(),
-                    "output_files":p.output_files.iter().take(16).map(|value| value.chars().take(512).collect::<String>()).collect::<Vec<_>>(),
-                    "quality_passed":p.quality_report.as_ref().and_then(|value| value.get("passed")).and_then(Value::as_bool),
-                    "glb_validation_passed":p.glb_validation.as_ref().and_then(|value| value.get("passed")).and_then(Value::as_bool),
-                    "verification_passed":p.verification_report.as_ref().and_then(|value| value.get("passed")).and_then(Value::as_bool),
-                    "vision_status":vision_report.as_ref().and_then(|value| value.get("status")).and_then(Value::as_str),
-                    "error":p.error.as_deref().map(|value| value.chars().take(512).collect::<String>())
+                    "asset_project_id": id,
+                    "job_id": id_job,
+                    "job_type": job_type,
+                    "status": "awaiting_approval",
+                    "priority": priority,
+                    "approval_required": true
                 }),
-                evidence_refs,
+                evidence_refs: vec![format!("asset-job:{id_job}")],
             },
-            now(),
+            timestamp,
         )
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2803,6 +2750,83 @@ pub async fn report_job_result(
         "asset.job.failed"
     };
     for target_project_id in linked_project_ids {
+        let event_source = if matches!(
+            job_type.as_str(),
+            "static_prop"
+                | "humanoid_character"
+                | "image_to_3d"
+                | "modular_environment"
+                | "animation_authoring"
+                | "rig_retargeting"
+                | "facial_animation"
+                | "texture_atlas"
+                | "lod_generation"
+                | "asset_pipeline_e2e"
+        ) {
+            "blender"
+        } else if matches!(
+            job_type.as_str(),
+            "game_e2e" | "gameplay_e2e" | "multiplayer_e2e"
+        ) {
+            "game"
+        } else {
+            "asset"
+        };
+        let cross_system_event_type = if event_source == "blender" {
+            format!(
+                "blender.job.{}",
+                if cancelled {
+                    "cancelled"
+                } else if effective_success {
+                    "succeeded"
+                } else {
+                    "failed"
+                }
+            )
+        } else if event_source == "game" {
+            format!(
+                "game.e2e.{}",
+                if cancelled {
+                    "cancelled"
+                } else if effective_success {
+                    "succeeded"
+                } else {
+                    "failed"
+                }
+            )
+        } else {
+            lifecycle_event.to_string()
+        };
+        let event_timestamp = now();
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            &target_project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: event_source.to_string(),
+                event_type: cross_system_event_type.clone(),
+                external_event_id: format!("{job_id}:{cross_system_event_type}"),
+                correlation_id: Some(job_id.clone()),
+                actor: Some(format!("asset-agent:{device_id}")),
+                occurred_at_unix: Some(event_timestamp),
+                payload: json!({
+                    "asset_project_id": project_id,
+                    "job_id": job_id,
+                    "job_type": job_type,
+                    "status": if cancelled { "cancelled" } else if effective_success { "succeeded" } else { "failed" },
+                    "output_count": p.output_files.len(),
+                    "output_files": p.output_files.iter().take(16).map(|value| value.chars().take(512).collect::<String>()).collect::<Vec<_>>(),
+                    "quality_passed": p.quality_report.as_ref().and_then(|value| value.get("passed")).and_then(Value::as_bool),
+                    "glb_validation_passed": p.glb_validation.as_ref().and_then(|value| value.get("passed")).and_then(Value::as_bool),
+                    "verification_passed": p.verification_report.as_ref().and_then(|value| value.get("passed")).and_then(Value::as_bool),
+                    "vision_status": vision_report.as_ref().and_then(|value| value.get("status")).and_then(Value::as_str),
+                    "error": p.error.as_deref().map(|value| value.chars().take(512).collect::<String>())
+                }),
+                evidence_refs: vec![format!("asset-job:{job_id}")],
+            },
+            event_timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         crate::agent_control::record_event_in_transaction(
             &mut *tx,
             &target_project_id,
