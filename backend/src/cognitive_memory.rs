@@ -7,10 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{
-    path::{Component, Path as FsPath},
-    sync::Arc,
-};
+use std::sync::Arc;
 use uuid::Uuid;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -878,14 +875,7 @@ pub(crate) fn experience_provenance_is_valid(
     verified_at_unix: Option<i64>,
     verification_status: &str,
 ) -> bool {
-    let safe_artifact_path = artifact_path.is_some_and(|value| {
-        let path = FsPath::new(value);
-        !path.as_os_str().is_empty()
-            && !path.is_absolute()
-            && path
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
-    });
+    let safe_artifact_path = artifact_path.is_some_and(is_safe_relative_artifact_path);
     verification_status == "verified"
         && source_run_id.is_some_and(|value| !value.trim().is_empty())
         && verification_run_id.is_some_and(|value| !value.trim().is_empty())
@@ -895,6 +885,25 @@ pub(crate) fn experience_provenance_is_valid(
         && artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         && !verifier_identity.trim().is_empty()
         && verified_at_unix.is_some_and(|value| value > 0)
+}
+
+/// Validate artifact paths consistently on Unix and Windows. Host-native
+/// Path parsing alone is insufficient: a Windows drive/UNC path can look
+/// relative when CRAI validates it on Linux, and vice versa.
+fn is_safe_relative_artifact_path(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > 1024
+        || value.contains('\\')
+        || value.contains(':')
+        || value.chars().any(char::is_control)
+        || value.starts_with('/')
+    {
+        return false;
+    }
+
+    value
+        .split('/')
+        .all(|component| !component.is_empty() && component != "." && component != "..")
 }
 
 pub(crate) fn experience_outcome_class_with_provenance(
@@ -1356,6 +1365,21 @@ mod provenance_gate_tests {
             Some(1_800_000_000),
             "verified",
         ));
+        for unsafe_path in [
+            "C:\\outside\\build.log",
+            "C:/outside/build.log",
+            "\\\\server\\share\\artifact.bin",
+            "artifacts/../outside.log",
+            "artifacts//build.log",
+            "./artifacts/build.log",
+            "artifacts/build.log:stream",
+        ] {
+            assert!(
+                !super::is_safe_relative_artifact_path(unsafe_path),
+                "unsafe path accepted: {unsafe_path}"
+            );
+        }
+        assert!(super::is_safe_relative_artifact_path("artifacts/build.log"));
         assert!(!super::experience_provenance_is_valid(
             Some("run-source"),
             Some("run-verifier"),
