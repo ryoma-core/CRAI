@@ -154,6 +154,17 @@ impl Retriever {
         chunks_root: &Path,
         provider: Option<Arc<dyn EmbeddingProvider>>,
     ) -> Result<Self, String> {
+        let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+        Self::load_latest_with_providers(chunks_root, provider, None, ann_enabled)
+    }
+
+    pub(crate) fn load_latest_with_providers(
+        chunks_root: &Path,
+        primary_provider: Option<Arc<dyn EmbeddingProvider>>,
+        secondary_provider: Option<Arc<dyn EmbeddingProvider>>,
+        ann_enabled: bool,
+    ) -> Result<Self, String> {
         if !chunks_root.is_dir() {
             return Ok(Self::new());
         }
@@ -181,7 +192,13 @@ impl Retriever {
         match files.pop() {
             Some(chunks_path) => {
                 let embeddings_path = chunks_path.with_extension("embeddings.jsonl");
-                Self::load_generation(&chunks_path, &embeddings_path, provider)
+                Self::load_generation_with_providers(
+                    &chunks_path,
+                    &embeddings_path,
+                    primary_provider,
+                    secondary_provider,
+                    ann_enabled,
+                )
             }
             None => Ok(Self::new()),
         }
@@ -236,7 +253,15 @@ impl Retriever {
             return Ok(());
         }
 
-        let embeddings_path = chunks_path.with_file_name("embeddings.secondary.jsonl");
+        let is_legacy_chunk_file = chunks_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.starts_with("chunks-"));
+        let embeddings_path = if is_legacy_chunk_file {
+            chunks_path.with_extension("embeddings.secondary.jsonl")
+        } else {
+            chunks_path.with_file_name("embeddings.secondary.jsonl")
+        };
         if !embeddings_path.is_file() {
             self.secondary_vector_index_state = "embedding_source_missing";
             self.secondary_vector_index_error = Some(
