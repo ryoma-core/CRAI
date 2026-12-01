@@ -410,7 +410,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         .collect();
     let relation_rows = sqlx::query(
         "SELECT relation_kind,COUNT(*) AS relation_count,AVG(similarity) AS mean_similarity
-         FROM cognitive_memory_relations GROUP BY relation_kind ORDER BY relation_kind",
+         FROM cognitive_memory_relations WHERE source_node_id < target_node_id GROUP BY relation_kind ORDER BY relation_kind",
     )
     .fetch_all(&state.agent_db)
     .await
@@ -426,6 +426,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
          FROM cognitive_memory_relations r
          JOIN cognitive_memory_nodes source ON source.id=r.source_node_id
          JOIN cognitive_memory_nodes target ON target.id=r.target_node_id
+         WHERE r.source_node_id < r.target_node_id
          ORDER BY r.created_at_unix DESC,r.similarity DESC LIMIT 200",
     )
     .fetch_all(&state.agent_db)
