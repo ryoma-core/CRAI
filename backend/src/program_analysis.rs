@@ -560,8 +560,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
                 None
             })
             .collect::<Vec<_>>();
-        self.parameters
-            .insert(self.current_function.clone(), parameters);
+        self.register_signature(self.current_function.clone(), parameters);
         visit::visit_impl_item_fn(self, node);
         self.current_function = previous;
         self.path_conditions = previous_paths;
@@ -1364,6 +1363,29 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| condition.contains("ready")));
+    }
+
+    #[test]
+    fn refuses_ambiguous_same_named_impl_method_parameter_resolution() {
+        let source = r#"
+            struct Worker;
+            struct Other;
+            impl Worker {
+                fn execute(&self, command: String) {
+                    std::process::Command::new(command);
+                }
+            }
+            impl Other {
+                fn execute(&self, code: i32) {}
+            }
+            fn dispatch(worker: &Worker, request: String) {
+                worker.execute(request);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(!report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "dispatch" && edge.callee == "method:execute"
+        }));
     }
 
     #[test]
