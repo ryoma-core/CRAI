@@ -10,6 +10,7 @@ The Knowledge pipeline is intentionally bounded per request and per retry. It do
 | `CRAI_EMBEDDING_BATCH_SIZE` | 512 | 1..512 | Maximum embedding request item count |
 | `CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS` | 300 seconds | 30..3600 | Deadline for one embedding HTTP request |
 | `CRAI_EMBEDDING_MAX_ATTEMPTS` | 8 | 1..20 | Total attempts for retryable embedding failures |
+| `CRAI_EMBEDDING_JOB_TIMEOUT_SECS` | 86400 seconds | 3600..604800 | Cooperative per-model embedding job deadline |
 | PowerShell `SyncTimeoutSec` | 21600 seconds | 60..86400 | Client wait limit for the Sync HTTP request |
 
 A failed embedding batch is not committed to the model store. Completed batches are checkpointed before insertion, so a later Sync can reuse durable progress. The primary and secondary model artifacts and checkpoints are isolated.
@@ -44,7 +45,7 @@ If only one secondary setting is present, Sync fails closed and does not activat
 
 ## Timeout semantics
 
-The PowerShell Sync timeout bounds how long the caller waits. A client timeout does not prove that the backend handler has stopped; check backend job/log state before starting another Sync after a client-side timeout. Do not delete staging generations or checkpoints to recover. The backend must retain its previous active generation if either configured embedding pass fails.
+The PowerShell Sync timeout bounds how long the caller waits. A client timeout does not prove that the backend extraction/build handler has stopped; the backend uses process and cross-process build locks to reject a competing build. Embedding passes additionally enforce a cooperative per-model deadline at chunk boundaries and preserve completed checkpoints. Check backend job/log state before starting another Sync after a client-side timeout. Do not delete staging generations or checkpoints to recover. The backend must retain its previous active generation if either configured embedding pass fails.
 
 ## Activation and safety
 

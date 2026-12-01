@@ -17,6 +17,16 @@ const DEFAULT_MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 const DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_EMBEDDING_MAX_ATTEMPTS: u32 = 8;
+const DEFAULT_EMBEDDING_JOB_TIMEOUT_SECS: u64 = 86_400;
+
+fn configured_embedding_job_timeout() -> Duration {
+    let seconds = std::env::var("CRAI_EMBEDDING_JOB_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (3_600..=604_800).contains(value))
+        .unwrap_or(DEFAULT_EMBEDDING_JOB_TIMEOUT_SECS);
+    Duration::from_secs(seconds)
+}
 
 fn configured_embedding_batch_ceiling() -> usize {
     std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
@@ -182,6 +192,7 @@ pub async fn build_generation_embeddings(
     let mut line_number = 0usize;
     let mut batch_number = 0usize;
     let embedding_started = Instant::now();
+    let embedding_job_timeout = configured_embedding_job_timeout();
     eprintln!(
         "Knowledge embedding started: generation={}, chunks_file={}, batch_size={}, reused_vectors={}",
         generation_dir.file_name().and_then(|name| name.to_str()).unwrap_or("unknown"),
@@ -197,6 +208,9 @@ pub async fn build_generation_embeddings(
         )
     })? {
         line_number += 1;
+        if embedding_started.elapsed() > embedding_job_timeout {
+            return Err(format!("Embedding job exceeded {:?}; completed batch checkpoints are preserved for the next Sync", embedding_job_timeout));
+        }
         let Some(chunk) = parse_chunk_line(&line, line_number)? else {
             continue;
         };
@@ -394,10 +408,14 @@ pub async fn build_generation_secondary_embeddings(
     let mut line_number = 0usize;
     let mut batch_number = 0usize;
     let started = Instant::now();
+    let embedding_job_timeout = configured_embedding_job_timeout();
 
     while let Some(line) = lines.next_line().await
         .map_err(|error| format!("Secondary chunk read failed at line {}: {error}", line_number + 1))? {
         line_number += 1;
+        if started.elapsed() > embedding_job_timeout {
+            return Err(format!("Secondary embedding job exceeded {:?}; completed batch checkpoints are preserved for the next Sync", embedding_job_timeout));
+        }
         let Some(chunk) = parse_chunk_line(&line, line_number)? else { continue; };
         if !seen.insert(chunk.chunk_id.clone()) {
             return Err(format!("Duplicate chunk ID in secondary generation at line {line_number}: {}", chunk.chunk_id));
