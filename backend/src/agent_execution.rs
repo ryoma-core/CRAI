@@ -107,21 +107,23 @@ impl AgentRole {
             .unwrap_or_else(|| fallback.trim().to_string())
     }
 
-    fn runtime_route_is_configured(self, request_payload: &Value) -> bool {
-        let persisted = self
-            .runtime_key()
+    fn has_persisted_runtime_route(self, request_payload: &Value) -> bool {
+        self.runtime_key()
             .and_then(|key| {
                 request_payload
                     .pointer("/crai_agent_runtime_urls")
                     .and_then(|routes| routes.get(key))
             })
             .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty());
-        let environment = self
-            .runtime_env_key()
-            .and_then(|key| std::env::var(key).ok())
-            .is_some_and(|value| !value.trim().is_empty());
-        persisted || environment
+            .is_some_and(|value| !value.trim().is_empty())
+    }
+
+    fn runtime_route_is_configured(self, request_payload: &Value) -> bool {
+        self.has_persisted_runtime_route(request_payload)
+            || self
+                .runtime_env_key()
+                .and_then(|key| std::env::var(key).ok())
+                .is_some_and(|value| !value.trim().is_empty())
     }
 
     fn runtime_url_for_request(self, request_payload: &Value, fallback: &str) -> String {
@@ -12047,8 +12049,8 @@ mod tests {
         // A persisted specialist URL is configuration too. It must not bypass
         // the isolation guard merely because the matching environment variable
         // is absent.
-        assert!(AgentRole::Reviewer.runtime_route_is_configured(&shared_routes));
-        assert!(!AgentRole::Reviewer.runtime_route_is_configured(&json!({
+        assert!(AgentRole::Reviewer.has_persisted_runtime_route(&shared_routes));
+        assert!(!AgentRole::Reviewer.has_persisted_runtime_route(&json!({
             "crai_agent_runtime_urls":{"reviewer":"  "}
         })));
         assert!(!parallel_specialist_consultation_enabled(
