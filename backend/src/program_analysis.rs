@@ -30,6 +30,7 @@ pub struct DataFlowEdge {
     pub source_variable: String,
     pub target_variable: String,
     pub relation: &'static str,
+    pub path_conditions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -57,6 +58,7 @@ pub struct TaintFinding {
     pub tainted_variables: Vec<String>,
     pub severity: &'static str,
     pub confidence: &'static str,
+    pub path_conditions: Vec<String>,
 }
 
 #[derive(Default)]
@@ -156,6 +158,7 @@ struct FlowVisitor {
     findings: Vec<TaintFinding>,
     control: ControlFlowSummary,
     slice: BTreeSet<(String, String)>,
+    path_conditions: Vec<String>,
 }
 
 impl FlowVisitor {
@@ -169,6 +172,7 @@ impl FlowVisitor {
                     source_variable: source.clone(),
                     target_variable: target.to_string(),
                     relation: "value_dependency",
+                    path_conditions: self.path_conditions.clone(),
                 });
             }
         }
@@ -215,6 +219,7 @@ impl FlowVisitor {
                 tainted_variables: tainted.into_iter().collect(),
                 severity: "review_required",
                 confidence: "heuristic",
+                path_conditions: self.path_conditions.clone(),
             });
         }
     }
@@ -285,13 +290,46 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
         self.control.branches += 1;
-        visit::visit_expr_if(self, node);
+        self.visit_expr(&node.cond);
+
+        let baseline = self.tainted.clone();
+        self.path_conditions.push("if.then".to_string());
+        self.tainted = baseline.clone();
+        self.visit_block(&node.then_branch);
+        let then_tainted = self.tainted.clone();
+        self.path_conditions.pop();
+
+        let else_tainted = if let Some((_, expression)) = &node.else_branch {
+            self.path_conditions.push("if.else".to_string());
+            self.tainted = baseline.clone();
+            self.visit_expr(expression);
+            let result = self.tainted.clone();
+            self.path_conditions.pop();
+            result
+        } else {
+            baseline
+        };
+
+        self.tainted = then_tainted.union(&else_tainted).cloned().collect();
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
         self.control.matches += 1;
         self.control.branches += node.arms.len();
-        visit::visit_expr_match(self, node);
+        self.visit_expr(&node.expr);
+        let baseline = self.tainted.clone();
+        let mut merged = BTreeSet::new();
+        for (index, arm) in node.arms.iter().enumerate() {
+            self.tainted = baseline.clone();
+            self.path_conditions.push(format!("match.arm.{index}"));
+            if let Some((_, guard)) = &arm.guard {
+                self.visit_expr(guard);
+            }
+            self.visit_expr(&arm.body);
+            merged.extend(self.tainted.iter().cloned());
+            self.path_conditions.pop();
+        }
+        self.tainted = merged;
     }
 
     fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
@@ -364,7 +402,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
 pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     let syntax = syn::parse_file(source).map_err(|e| e.to_string())?;
     let mut visitor = FlowVisitor::default();
-    visitor.control.representation = "syntax_control_flow_summary_not_executable_cfg";
+    visitor.control.representation = "path_annotated_structured_ast_not_executable_cfg";
     visitor.visit_file(&syntax);
 
     let mut call_index = FunctionCallIndex::default();
@@ -443,7 +481,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         interprocedural_backward_slice: visitor.slice.into_iter().map(|(function, variable)| format!("{function}::{variable}")).collect(),
         limitations: vec![
             "Rust only; other languages are not analyzed by this pass.",
-            "Control-flow output counts AST constructs and is not a path-sensitive CFG.",
+            "Branch-local taint state is tracked with path annotations, but the output is a structured AST path model, not a compiler-grade basic-block CFG.",
             "Taint sources and sinks are conservative name-based heuristics and require human review.",
             "Interprocedural argument-to-parameter slicing is syntax-based and resolves only direct named functions in the same parsed file.",
             "Alias analysis, sanitizers, macros, dynamic dispatch, generic monomorphization, and cross-crate call resolution are not modeled.",
