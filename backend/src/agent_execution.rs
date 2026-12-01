@@ -14469,8 +14469,13 @@ fn arbitration_benchmark_finding(
     locator: &str,
     digest: &str,
 ) -> Value {
+    let claim = if role == "Reviewer" {
+        "The shared state mutation is not protected by a lock."
+    } else {
+        "The shared state mutation is protected by the existing lock."
+    };
     let content = format!(
-        r#"<crai_findings>{{"version":1,"findings":[{{"id":"{id}","topic":"{topic}","severity":"high","claim":"Fixture finding for arbitration evaluation.","evidence_refs":[{{"kind":"file","locator":"{locator}","sha256":"{digest}"}}]}}]}}</crai_findings>"#
+        r#"<crai_findings>{{"version":1,"findings":[{{"id":"{id}","topic":"{topic}","severity":"high","claim":"{claim}","evidence_refs":[{{"kind":"file","locator":"{locator}","sha256":"{digest}"}}]}}]}}</crai_findings>"#
     );
     let parsed = parse_specialist_findings(&content, role);
     validate_specialist_finding_evidence(
