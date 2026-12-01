@@ -117,4 +117,3 @@ The previously successful OCI Full Test log is historical and does not validate 
 
 Run the repository's Full Test workflow once after the implementation batch is complete. The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
-After pulling the latest master on the OCI host, run ./test.sh and select Full Test (menu option 8). Validate the new endpoints with a disposable project/database before enabling them in a production workspace.
