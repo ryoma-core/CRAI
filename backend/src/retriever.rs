@@ -109,6 +109,13 @@ pub struct Retriever {
     unmatched_embedding_records: usize,
     sample_unmatched_embedding_ids: Vec<String>,
     sample_missing_chunk_ids: Vec<String>,
+    secondary_ann_artifact_path: Option<PathBuf>,
+    secondary_ann_generation_id: Option<String>,
+    secondary_ann_model_id: Option<String>,
+    secondary_ann_vector_count: usize,
+    secondary_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    secondary_vector_index_state: &'static str,
+    secondary_vector_index_error: Option<String>,
 }
 
 impl Retriever {
@@ -131,6 +138,13 @@ impl Retriever {
             unmatched_embedding_records: 0,
             sample_unmatched_embedding_ids: Vec::new(),
             sample_missing_chunk_ids: Vec::new(),
+            secondary_ann_artifact_path: None,
+            secondary_ann_generation_id: None,
+            secondary_ann_model_id: None,
+            secondary_ann_vector_count: 0,
+            secondary_embedding_provider: None,
+            secondary_vector_index_state: "provider_unconfigured",
+            secondary_vector_index_error: None,
         }
     }
 
@@ -183,6 +197,119 @@ impl Retriever {
         let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
             .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
         Self::load_generation_with_ann_policy(chunks_path, embeddings_path, provider, ann_enabled)
+    }
+
+    /// Loads primary and optional secondary embedding channels against the same immutable generation.
+    /// Each channel is validated independently so a stale secondary artifact never disables primary/BM25.
+    pub(crate) fn load_generation_with_providers(
+        chunks_path: &Path,
+        embeddings_path: &Path,
+        primary_provider: Option<Arc<dyn EmbeddingProvider>>,
+        secondary_provider: Option<Arc<dyn EmbeddingProvider>>,
+        ann_enabled: bool,
+    ) -> Result<Self, String> {
+        let mut retriever = Self::load_generation_with_ann_policy(
+            chunks_path,
+            embeddings_path,
+            primary_provider,
+            ann_enabled,
+        )?;
+        retriever.load_secondary_generation(chunks_path, secondary_provider, ann_enabled)?;
+        Ok(retriever)
+    }
+
+    fn load_secondary_generation(
+        &mut self,
+        chunks_path: &Path,
+        provider: Option<Arc<dyn EmbeddingProvider>>,
+        ann_enabled: bool,
+    ) -> Result<(), String> {
+        let Some(provider) = provider else {
+            self.secondary_vector_index_state = "provider_unconfigured";
+            return Ok(());
+        };
+        if !ann_enabled {
+            self.secondary_vector_index_state = "ann_opted_out";
+            self.secondary_vector_index_error =
+                Some("ANN is disabled; set CRAI_KNOWLEDGE_ANN_ENABLED=1 to load secondary ANN".into());
+            return Ok(());
+        }
+
+        let embeddings_path = chunks_path.with_file_name("embeddings.secondary.jsonl");
+        if !embeddings_path.is_file() {
+            self.secondary_vector_index_state = "embedding_source_missing";
+            self.secondary_vector_index_error =
+                Some("Secondary embedding JSONL is missing; other retrieval channels remain active".into());
+            return Ok(());
+        }
+
+        let generation_dir = chunks_path.parent().ok_or("Chunk generation directory is missing")?;
+        let (generation_id, artifact_root) = if generation_dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|value| value.to_str()) == Some("Generations")
+        {
+            let generation_id = generation_dir.file_name()
+                .and_then(|value| value.to_str())
+                .ok_or("Generation ID is invalid")?
+                .to_string();
+            let knowledge_root = generation_dir.parent().and_then(Path::parent)
+                .ok_or("Knowledge root could not be resolved from Generation path")?;
+            (generation_id, knowledge_root.join("ANNArtifacts"))
+        } else {
+            let generation_id = chunks_path.file_stem()
+                .and_then(|value| value.to_str())
+                .ok_or("Legacy Chunk filename is invalid")?
+                .to_string();
+            (generation_id, generation_dir.join("ANNArtifacts"))
+        };
+
+        let result = (|| -> Result<(PathBuf, usize), String> {
+            let artifact = crate::ann_hnsw::find_generation_artifact(
+                &artifact_root,
+                &generation_id,
+                provider.model_id(),
+            )?.ok_or_else(|| format!(
+                "No secondary ANN artifact for generation '{}' and model '{}'",
+                generation_id,
+                provider.model_id()
+            ))?;
+            let count = crate::ann_hnsw::validate_artifact_against_source(
+                &artifact,
+                &embeddings_path,
+                &generation_id,
+                provider.model_id(),
+            )?;
+            let mapping = self.index.as_ref()
+                .ok_or("Disk BM25 index is unavailable during secondary ANN mapping validation")?
+                .validate_chunk_mapping(&artifact.join("chunk_ids.jsonl"))?;
+            if mapping.total != count || mapping.matched == 0 || mapping.duplicate > 0 {
+                return Err(format!(
+                    "Secondary ANN mapping mismatch: {} rows, {} vectors, {} matched, {} duplicates",
+                    mapping.total, count, mapping.matched, mapping.duplicate
+                ));
+            }
+            Ok((artifact, count))
+        })();
+
+        match result {
+            Ok((artifact, count)) => {
+                self.secondary_ann_artifact_path = Some(artifact);
+                self.secondary_ann_generation_id = Some(generation_id);
+                self.secondary_ann_model_id = Some(provider.model_id().to_string());
+                self.secondary_ann_vector_count = count;
+                self.secondary_embedding_provider = Some(provider);
+                self.secondary_vector_index_state = "ready";
+                self.secondary_vector_index_error = None;
+            }
+            Err(error) => {
+                self.secondary_vector_index_state = "ann_unavailable";
+                self.secondary_vector_index_error = Some(error);
+                // Secondary is an optional independent channel. Preserve the
+                // primary ANN and lexical indexes when it cannot be loaded.
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn load_generation_with_ann_policy(
@@ -598,6 +725,62 @@ impl Retriever {
             None
         };
 
+        let secondary_query_vectors = if self.secondary_vector_index_usable() {
+            match self.secondary_embedding_provider.as_ref().expect("usable secondary provider").embed(queries).await {
+                Ok(vectors) if vectors.len() == queries.len() => Some(vectors),
+                Ok(vectors) => {
+                    if capture_trace {
+                        trace.fallback_reasons.push(format!(
+                            "Secondary query embedding batch count mismatch: expected {}, received {}",
+                            queries.len(), vectors.len()
+                        ));
+                    }
+                    None
+                }
+                Err(error) => {
+                    if capture_trace {
+                        trace.fallback_reasons.push(format!("Secondary query embedding failed: {error}"));
+                    }
+                    None
+                }
+            }
+        } else {
+            if capture_trace && self.secondary_embedding_provider.is_some() {
+                trace.fallback_reasons.push(format!(
+                    "Secondary ANN channel unavailable: {}",
+                    self.secondary_vector_index_error.as_deref().unwrap_or(self.secondary_vector_index_state)
+                ));
+            }
+            None
+        };
+
+        let secondary_ann_batches = if let (Some(vectors), Some(artifact), Some(generation), Some(model)) = (
+            secondary_query_vectors.as_ref(),
+            self.secondary_ann_artifact_path.as_ref(),
+            self.secondary_ann_generation_id.as_deref(),
+            self.secondary_ann_model_id.as_deref(),
+        ) {
+            match crate::ann_hnsw::search_batch_from_validated_artifact(
+                artifact, generation, model, vectors, channel_top_k
+            ) {
+                Ok(batches) if batches.len() == queries.len() => Some(batches),
+                Ok(_) => {
+                    if capture_trace {
+                        trace.fallback_reasons.push("Secondary ANN batch result count mismatch".into());
+                    }
+                    None
+                }
+                Err(error) => {
+                    if capture_trace {
+                        trace.fallback_reasons.push(format!("Secondary ANN search failed: {error}"));
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let mut ranked_lists = Vec::with_capacity(queries.len());
         for (query_index, query) in queries.iter().enumerate() {
             let bm25_results: Vec<SearchResult> = self
@@ -652,15 +835,46 @@ impl Retriever {
                 }
             }
 
+            let mut secondary_ann_ids = Vec::new();
+            if let Some(hits) = secondary_ann_batches.as_ref().and_then(|batches| batches.get(query_index)) {
+                let mut seen = HashSet::with_capacity(hits.len());
+                for hit in hits {
+                    if !seen.insert(hit.chunk_id.as_str())
+                        || !self.index.as_ref().is_some_and(|index| index.contains_chunk_id(&hit.chunk_id))
+                    {
+                        continue;
+                    }
+                    let rank = secondary_ann_ids.len() + 1;
+                    if capture_trace && rank <= channel_top_k {
+                        trace.channel_hits.push(RetrievalChannelHit {
+                            query_index,
+                            channel: "ann_hnsw_secondary".to_string(),
+                            chunk_id: hit.chunk_id.clone(),
+                            rank,
+                            score: None,
+                            distance: Some(hit.distance as f64),
+                        });
+                    }
+                    secondary_ann_ids.push(hit.chunk_id.clone());
+                }
+            }
+
             if capture_trace && query_vectors.is_some() && ann_ids.is_empty() {
                 trace.fallback_reasons.push(format!(
                     "ANN returned no valid candidates for query {query_index}; using BM25"
                 ));
             }
-            let fused_ids = if ann_ids.is_empty() {
-                bm25_ids.into_iter().take(query_top_k).collect::<Vec<_>>()
+            let mut channels = vec![bm25_ids];
+            if !ann_ids.is_empty() {
+                channels.push(ann_ids);
+            }
+            if !secondary_ann_ids.is_empty() {
+                channels.push(secondary_ann_ids);
+            }
+            let fused_ids = if channels.len() == 1 {
+                channels.pop().unwrap_or_default().into_iter().take(query_top_k).collect::<Vec<_>>()
             } else {
-                reciprocal_rank_fusion(&[bm25_ids, ann_ids], channel_top_k, 60)
+                reciprocal_rank_fusion(&channels, channel_top_k, 60)
                     .into_iter()
                     .take(query_top_k)
                     .map(|result| result.document_id)
@@ -763,27 +977,7 @@ impl Retriever {
         if top_k == 0 || query.trim().is_empty() {
             return Vec::new();
         }
-        let Some(provider) = self.embedding_provider.as_ref() else {
-            return self.search(query, top_k);
-        };
-        if !self.vector_index_usable() {
-            return self.search(query, top_k);
-        }
-
-        let input = vec![query.to_string()];
-        match provider.embed(&input).await {
-            Ok(vectors) if vectors.len() == 1 => {
-                self.search_with_embedding(query, top_k, Some(&vectors[0]))
-            }
-            Ok(_) => {
-                eprintln!("Query embedding result count mismatch; falling back to BM25.");
-                self.search(query, top_k)
-            }
-            Err(error) => {
-                eprintln!("Query embedding failed; falling back to BM25: {error}");
-                self.search(query, top_k)
-            }
-        }
+        self.search_hybrid_queries(&[query.to_string()], top_k).await
     }
 
     pub fn search(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
@@ -898,6 +1092,34 @@ impl Retriever {
         self.has_vector_index() && provider_model == ann_model
     }
 
+    pub fn secondary_vector_index_usable(&self) -> bool {
+        self.secondary_embedding_provider.as_ref().is_some_and(|provider| {
+            self.secondary_ann_model_id.as_deref() == Some(provider.model_id())
+                && self.secondary_ann_artifact_path.is_some()
+                && self.secondary_ann_vector_count > 0
+        })
+    }
+
+    pub fn secondary_ann_model_id(&self) -> Option<&str> {
+        self.secondary_ann_model_id.as_deref()
+    }
+
+    pub fn secondary_embedding_model_id(&self) -> Option<&str> {
+        self.secondary_embedding_provider.as_ref().map(|provider| provider.model_id())
+    }
+
+    pub fn secondary_vector_index_state(&self) -> &'static str {
+        self.secondary_vector_index_state
+    }
+
+    pub fn secondary_vector_index_error(&self) -> Option<&str> {
+        self.secondary_vector_index_error.as_deref()
+    }
+
+    pub fn secondary_vector_document_count(&self) -> usize {
+        self.secondary_ann_vector_count
+    }
+
     pub fn vector_document_count(&self) -> usize {
         self.ann_vector_count
     }
@@ -973,6 +1195,21 @@ mod tests {
     }
 
     struct FixedEmbeddingProvider;
+
+    struct SecondaryFixedEmbeddingProvider;
+
+    impl EmbeddingProvider for SecondaryFixedEmbeddingProvider {
+        fn model_id(&self) -> &str {
+            "secondary-test-model@http://secondary.test"
+        }
+
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+            Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
+        }
+    }
 
     fn build_test_ann_artifact(root: &std::path::Path, embeddings_path: &std::path::Path) {
         crate::ann_hnsw::build_artifact(
@@ -1133,6 +1370,56 @@ mod tests {
             ids.contains("vector-only"),
             "vector candidates must participate in planned fusion"
         );
+        drop(retriever);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn secondary_ann_is_loaded_and_fused_as_an_independent_retrieval_channel() {
+        let root = std::env::temp_dir().join(format!("crai-secondary-ann-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chunks_path = root.join("chunks.jsonl");
+        let primary_path = root.join("embeddings.jsonl");
+        let secondary_path = root.join("embeddings.secondary.jsonl");
+        std::fs::write(&chunks_path, concat!(
+            r#"{"chunk_id":"lexical","document_id":"doc-a","source_path":"a.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"lexical evidence about unrelated topic"}"#, "\n",
+            r#"{"chunk_id":"secondary-semantic","document_id":"doc-b","source_path":"b.md","extension":"md","source_size_bytes":10,"chunk_index":0,"content":"deep semantic concept not sharing query tokens"}"#, "\n"
+        )).unwrap();
+
+        let mut primary = EmbeddingStore::new("test-model").unwrap();
+        primary.upsert([EmbeddingRecord {
+            chunk_id: "lexical".into(), model_id: "test-model".into(),
+            dimensions: 2, embedding: vec![0.0, 1.0],
+        }]).unwrap();
+        primary.save(&primary_path).unwrap();
+
+        let mut secondary = EmbeddingStore::new("secondary-test-model@http://secondary.test").unwrap();
+        secondary.upsert([EmbeddingRecord {
+            chunk_id: "secondary-semantic".into(),
+            model_id: "secondary-test-model@http://secondary.test".into(),
+            dimensions: 2, embedding: vec![1.0, 0.0],
+        }]).unwrap();
+        secondary.save(&secondary_path).unwrap();
+        crate::ann_hnsw::build_artifact(
+            &secondary_path, &root.join("ANNArtifacts"), "chunks",
+            "secondary-test-model@http://secondary.test"
+        ).unwrap();
+
+        let retriever = Retriever::load_generation_with_providers(
+            &chunks_path,
+            &primary_path,
+            None,
+            Some(Arc::new(SecondaryFixedEmbeddingProvider)),
+            true,
+        ).unwrap();
+        assert!(retriever.secondary_vector_index_usable());
+        assert_eq!(retriever.secondary_ann_model_id(), Some("secondary-test-model@http://secondary.test"));
+
+        let (results, trace) = retriever.search_hybrid_queries_with_trace(
+            &["query with no lexical overlap".to_string()], 2
+        ).await;
+        assert!(results.iter().any(|chunk| chunk.chunk_id == "secondary-semantic"));
+        assert!(trace.channel_hits.iter().any(|hit| hit.channel == "ann_hnsw_secondary"));
         drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }

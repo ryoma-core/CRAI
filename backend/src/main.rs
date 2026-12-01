@@ -153,6 +153,54 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
     }
 }
 
+struct EmbeddingProviderIdentity {
+    inner: Arc<dyn EmbeddingProvider>,
+    model_id: String,
+}
+
+impl EmbeddingProvider for EmbeddingProviderIdentity {
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+        let inner = self.inner.clone();
+        Box::pin(async move { inner.embed(texts).await })
+    }
+}
+
+fn configured_secondary_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
+    let base_url = env::var("CRAI_EMBEDDING_SECONDARY_URL").ok()?;
+    let model = env::var("CRAI_EMBEDDING_SECONDARY_MODEL").ok()?;
+    let model_identity = format!("{}@{}", model, base_url.trim_end_matches('/'));
+    let api_key = env::var("CRAI_EMBEDDING_SECONDARY_API_KEY")
+        .ok()
+        .or_else(|| env::var("CRAI_EMBEDDING_API_KEY").ok());
+    let timeout_secs = env::var("CRAI_EMBEDDING_QUERY_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (10..=300).contains(value))
+        .unwrap_or(60);
+    match OpenAiCompatibleEmbeddingProvider::new(
+        base_url,
+        model,
+        api_key,
+        Duration::from_secs(timeout_secs),
+    ) {
+        Ok(provider) => Some(Arc::new(EmbeddingProviderIdentity {
+            inner: Arc::new(provider),
+            model_id: model_identity,
+        })),
+        Err(error) => {
+            eprintln!("Secondary embedding provider configuration invalid; secondary ANN remains inactive: {error}");
+            None
+        }
+    }
+}
+
 fn crai_home_dir() -> PathBuf {
     env::var_os("CRAI_HOME")
         .map(PathBuf::from)
@@ -1009,10 +1057,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .join(generation_id)
                     .join("chunks.jsonl");
                 let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
-                let retriever = retriever::Retriever::load_generation(
+                let secondary_provider = configured_secondary_embedding_provider();
+                let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+                let retriever = retriever::Retriever::load_generation_with_providers(
                     &chunk_path,
                     &embeddings_path,
                     startup_embedding_provider,
+                    secondary_provider,
+                    ann_enabled,
                 )?;
                 println!("Active Knowledge Generation: {}", generation_id);
                 Ok::<_, String>(retriever)
@@ -1054,6 +1107,7 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let retriever = state.retriever.read().await.clone();
     let provider = state.embedding_provider.as_ref();
     let vector_index_usable = retriever.vector_index_usable();
+    let secondary_vector_index_usable = retriever.secondary_vector_index_usable();
     let secondary_url_configured = env::var_os("CRAI_EMBEDDING_SECONDARY_URL").is_some();
     let secondary_model = env::var("CRAI_EMBEDDING_SECONDARY_MODEL").ok();
     let secondary_embedding_configured = secondary_url_configured && secondary_model.is_some();
@@ -1071,6 +1125,12 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "secondary_embedding_configuration_valid": secondary_embedding_configuration_valid,
         "secondary_embedding_model": secondary_model,
         "secondary_embedding_artifact_ready": secondary_artifact_ready,
+        "secondary_vector_index_ready": secondary_vector_index_usable,
+        "secondary_vector_index_state": retriever.secondary_vector_index_state(),
+        "secondary_vector_index_error": retriever.secondary_vector_index_error(),
+        "secondary_vector_documents": retriever.secondary_vector_document_count(),
+        "secondary_provider_model_identity": retriever.secondary_embedding_model_id(),
+        "secondary_ann_model_identity": retriever.secondary_ann_model_id(),
         "provider_model": provider.map(|value| value.model_id()),
         "vector_index_artifact_ready": retriever.has_vector_index(),
         "vector_index_ready": vector_index_usable,
@@ -1078,7 +1138,12 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "vector_documents": retriever.vector_document_count(),
         "retriever_model": retriever.embedding_model_id(),
         "ann_model": retriever.ann_model_id(),
-        "retrieval_mode": if vector_index_usable { "hybrid" } else { "bm25" },
+        "retrieval_mode": match (vector_index_usable, secondary_vector_index_usable) {
+            (true, true) => "hybrid_primary_secondary",
+            (true, false) => "hybrid_primary",
+            (false, true) => "hybrid_secondary",
+            (false, false) => "bm25",
+        },
         "vector_index_state": retriever.vector_index_state(),
         "vector_index_error": retriever.vector_index_error(),
         "embedding_records": retriever.embedding_record_count(),
@@ -1086,7 +1151,7 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "unmatched_embedding_records": retriever.unmatched_embedding_record_count(),
         "sample_unmatched_embedding_ids": retriever.sample_unmatched_embedding_ids(),
         "sample_missing_chunk_ids": retriever.sample_missing_chunk_ids(),
-        "retrieval_capability": if vector_index_usable { "hybrid_available" } else { "bm25_only" },
+        "retrieval_capability": if vector_index_usable || secondary_vector_index_usable { "hybrid_available" } else { "bm25_only" },
         "retrieval_fallback_note": if vector_index_usable {
             "Per-query embedding or dimension failures may still fall back to BM25."
         } else if retriever.has_vector_index() {
@@ -8331,6 +8396,30 @@ async fn run_knowledge_pipeline(
         );
     }
 
+    let secondary_ann_artifact_build = if std::env::var("CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE")
+        .ok()
+        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        && std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
+    {
+        if let Some(model_id) = secondary_embedding_stats.as_ref().and_then(|stats| stats.model_id.clone()) {
+            let secondary_path = generation_dir.join("embeddings.secondary.jsonl");
+            let artifact_root = knowledge_root.join("ANNArtifacts");
+            let generation_id = stats.generation_id.clone();
+            match tokio::task::spawn_blocking(move || {
+                ann_hnsw::build_artifact(&secondary_path, &artifact_root, &generation_id, &model_id)
+            }).await {
+                Ok(Ok(report)) => json!({"success":true,"model_id":model_id,"report":report}),
+                Ok(Err(error)) => json!({"success":false,"model_id":model_id,"error":error}),
+                Err(error) => json!({"success":false,"model_id":model_id,"error":error.to_string()}),
+            }
+        } else {
+            json!({"skipped":true,"reason":"secondary embedding provider is not configured"})
+        }
+    } else {
+        json!({"skipped":true,"reason":"secondary ANN build requires CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE=1 and CRAI_KNOWLEDGE_ANN_ENABLED=1"})
+    };
+
     // Load the new Retriever before changing the active generation.
     let chunk_path = knowledge_root
         .join("Generations")
@@ -8342,12 +8431,17 @@ async fn run_knowledge_pipeline(
     } else {
         None
     };
+    let secondary_provider = configured_secondary_embedding_provider();
+    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
     let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
     let new_retriever = tokio::task::spawn_blocking(move || {
-        let retriever = retriever::Retriever::load_generation(
+        let retriever = retriever::Retriever::load_generation_with_providers(
             &chunk_path,
             &embeddings_path,
             embedding_provider,
+            secondary_provider,
+            ann_enabled,
         )?;
         let count = retriever.document_count();
         Ok::<_, String>((retriever, count))
@@ -8468,6 +8562,7 @@ async fn run_knowledge_pipeline(
         "embeddings": embedding_stats,
         "secondary_embeddings": secondary_embedding_stats,
         "ann_artifact_build": ann_artifact_build,
+        "secondary_ann_artifact_build": secondary_ann_artifact_build,
         "incremental_reuse": {
             "unchanged_files_reused_without_re_extraction": stats.unchanged,
             "modified_files_re_extracted": stats.modified,
