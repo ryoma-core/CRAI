@@ -28,7 +28,7 @@ Consolidation now creates a deterministic hierarchy:
 
 `tier root -> category cluster -> experience node`
 
-Category cluster identifiers are normalized and bounded. Promotion into semantic/procedural tiers continues to require verified-success provenance. Category grouping is a structural partition, not an embedding-based semantic merge or contradiction-resolution system.
+Category cluster identifiers are normalized and bounded, with member count and mean confidence summaries. Similar experiences receive navigable, provenance-preserving Jaccard links (threshold 0.82); verified semantic/procedural experiences may receive `reinforces` relations. Retention scores use tier-specific exponential decay weighted by confidence and outcome evidence. Promotion into semantic/procedural tiers continues to require verified-success provenance. These links do not merge or delete source experiences and do not yet provide embedding-based contradiction resolution.
 
 ## Blender interactive review
 
