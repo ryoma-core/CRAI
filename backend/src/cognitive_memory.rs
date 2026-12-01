@@ -901,9 +901,33 @@ fn is_safe_relative_artifact_path(value: &str) -> bool {
         return false;
     }
 
-    value
-        .split('/')
-        .all(|component| !component.is_empty() && component != "." && component != "..")
+    value.split('/').all(is_safe_portable_path_component)
+}
+
+fn is_safe_portable_path_component(component: &str) -> bool {
+    if component.is_empty()
+        || component == "."
+        || component == ".."
+        || component.ends_with('.')
+        || component.ends_with(' ')
+        || component
+            .chars()
+            .any(|character| matches!(character, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+
+    // Windows reserves these device names even when an extension is present.
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+    });
+    !numbered_device && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
 }
 
 pub(crate) fn experience_outcome_class_with_provenance(
@@ -1373,6 +1397,11 @@ mod provenance_gate_tests {
             "artifacts//build.log",
             "./artifacts/build.log",
             "artifacts/build.log:stream",
+            "artifacts/CON.txt",
+            "artifacts/com1.log",
+            "artifacts/invalid?.log",
+            "artifacts/trailing.",
+            "artifacts/trailing ",
         ] {
             assert!(
                 !super::is_safe_relative_artifact_path(unsafe_path),
