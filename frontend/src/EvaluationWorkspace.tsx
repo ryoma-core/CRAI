@@ -36,6 +36,15 @@ export default function EvaluationWorkspace() {
     total: number; passed: number; failed: number; accuracy: number;
     results: { case: string; expected_pass: boolean; passed: boolean; actual: boolean; detail: unknown }[]
   } | null>(null)
+  const [arbitrationHistory, setArbitrationHistory] = useState<{
+    rows_examined: number
+    arbitration_samples: number
+    status_counts: { validated: number; invalid: number; missing: number }
+    verdict_counts: { total: number; accepted: number; rejected: number; deferred: number; invalid: number }
+    evidence: { evaluated: number; grounded: number; grounding_rate: number }
+    rates: { deferral_rate: number; decision_coverage_rate: number; invalid_verdict_rate: number }
+    interpretation: string
+  } | null>(null)
 
   const load = useCallback(async () => {
     const [datasetResponse, reportResponse] = await Promise.all([
@@ -159,6 +168,17 @@ export default function EvaluationWorkspace() {
     setNotice(`Arbitration fixture benchmark · ${Number(data.passed)}/${Number(data.total)} passed`)
   })
 
+  const loadArbitrationHistory = () => run(async () => {
+    const headers = new Headers({ Accept: 'application/json' })
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    if (token) headers.set('x-crai-control-token', token)
+    const response = await fetch(`${API}/evaluation/agent-arbitration/history`, { headers, cache: 'no-store' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Multi-Agent arbitration history failed')
+    setArbitrationHistory(data)
+    setNotice(`Persisted arbitration history · ${Number(data.arbitration_samples)} samples · grounding ${(Number(data.evidence?.grounding_rate ?? 0) * 100).toFixed(1)}%`)
+  })
+
   const createDataset = () => run(async () => {
     let cases: DatasetCase[]
     try { cases = JSON.parse(casesText) as DatasetCase[] }
@@ -205,8 +225,18 @@ export default function EvaluationWorkspace() {
         <p>Reviewer/Tester evidence coverage, fabricated citation rejection, missing/deferred verdict gating, duplicate finding rejection, and conflict resolution을 결정론적 fixture로 검증합니다. 배포된 모델의 독립성이나 실제 Agent 판단 품질을 측정하는 벤치마크는 아닙니다.</p>
         <div className="project-card-actions">
           <button disabled={busy} onClick={() => void runArbitrationBenchmark()}>Run 7-case arbitration benchmark</button>
+          <button className="secondary-button" disabled={busy} onClick={() => void loadArbitrationHistory()}>Load persisted history</button>
           {arbitrationReport && <span>{arbitrationReport.passed}/{arbitrationReport.total} passed · {(arbitrationReport.accuracy * 100).toFixed(1)}%</span>}
         </div>
+        {arbitrationHistory && <div className="project-diff-stats">
+          <span>Samples: {arbitrationHistory.arbitration_samples} / {arbitrationHistory.rows_examined} rows</span>
+          <span>Grounding: {(arbitrationHistory.evidence.grounding_rate * 100).toFixed(1)}% ({arbitrationHistory.evidence.grounded}/{arbitrationHistory.evidence.evaluated})</span>
+          <span>Deferral: {(arbitrationHistory.rates.deferral_rate * 100).toFixed(1)}%</span>
+          <span>Invalid verdicts: {arbitrationHistory.verdict_counts.invalid}</span>
+          <span>Validated / Invalid: {arbitrationHistory.status_counts.validated} / {arbitrationHistory.status_counts.invalid}</span>
+          <span>Decision coverage: {(arbitrationHistory.rates.decision_coverage_rate * 100).toFixed(1)}%</span>
+        </div>}
+        {arbitrationHistory && <p>{arbitrationHistory.interpretation}</p>}
         {arbitrationReport && <div className="intelligence-record-list">
           {arbitrationReport.results.map((result) => <article key={result.case}>
             <strong>{result.case} · {result.passed ? 'PASS' : 'FAIL'}</strong>
