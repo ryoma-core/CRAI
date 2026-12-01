@@ -9,6 +9,10 @@ The Knowledge pipeline is intentionally bounded per request and per retry. It do
 | `CRAI_KNOWLEDGE_WORKERS` | logical CPU count | 1..logical CPU count | Parallel source hashing workers |
 | `CRAI_EMBEDDING_BATCH_SIZE` | 512 | 1..512 | Maximum embedding request item count |
 | `CRAI_EMBEDDING_BATCH_MEMORY_MIB` | 64 MiB | 8..512 | Maximum in-flight chunk-text payload per embedding batch |
+| `CRAI_EMBEDDING_RAM_RESERVE_MIB` | 4096 MiB | 1024..16384 | Physical RAM reserve used to reduce batch payload under pressure |
+| `CRAI_EMBEDDING_GPU_BATCH_GOVERNOR` | enabled | enabled / 0 | Enable local NVIDIA free-VRAM-aware batch ceiling |
+| `CRAI_EMBEDDING_VRAM_RESERVE_MIB` | 2048 MiB | 512..8192 | VRAM headroom reserved before choosing the batch ceiling |
+| `CRAI_EMBEDDING_QUERY_TIMEOUT_SECS` | 60 seconds | 10..300 | Deadline for interactive query embedding |
 | `CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS` | 300 seconds | 30..3600 | Deadline for one embedding HTTP request |
 | `CRAI_EMBEDDING_MAX_ATTEMPTS` | 8 | 1..20 | Total attempts for retryable embedding failures |
 | `CRAI_EMBEDDING_JOB_TIMEOUT_SECS` | 86400 seconds | 3600..604800 | Cooperative per-model embedding job deadline |
