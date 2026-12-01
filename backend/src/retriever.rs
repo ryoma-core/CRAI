@@ -4,7 +4,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -33,10 +33,62 @@ pub struct RetrievalChannelHit {
     pub distance: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RetrievalChannelMetrics {
+    pub channel: String,
+    pub hit_count: usize,
+    pub unique_chunk_count: usize,
+    pub queries_with_hits: usize,
+    pub mean_reciprocal_rank: f64,
+}
+
+/// Per-channel ranking quality summary. Scores/distances are deliberately not
+/// averaged together because BM25 scores and ANN distances have different units.
 #[derive(Debug, Clone, Serialize)]
 pub struct RetrievalRunTrace {
     pub channel_hits: Vec<RetrievalChannelHit>,
+    pub channel_metrics: Vec<RetrievalChannelMetrics>,
     pub fallback_reasons: Vec<String>,
+}
+
+fn summarize_channel_hits(
+    hits: &[RetrievalChannelHit],
+    query_count: usize,
+) -> Vec<RetrievalChannelMetrics> {
+    let mut by_channel = BTreeMap::<String, Vec<&RetrievalChannelHit>>::new();
+    for hit in hits {
+        by_channel.entry(hit.channel.clone()).or_default().push(hit);
+    }
+
+    by_channel
+        .into_iter()
+        .map(|(channel, channel_hits)| {
+            let mut unique_chunks = HashSet::new();
+            let mut best_rank_by_query = BTreeMap::<usize, usize>::new();
+            for hit in &channel_hits {
+                unique_chunks.insert(hit.chunk_id.as_str());
+                best_rank_by_query
+                    .entry(hit.query_index)
+                    .and_modify(|rank| *rank = (*rank).min(hit.rank))
+                    .or_insert(hit.rank);
+            }
+            let reciprocal_rank_sum = best_rank_by_query
+                .values()
+                .map(|rank| 1.0 / (*rank as f64))
+                .sum::<f64>();
+            RetrievalChannelMetrics {
+                channel,
+                hit_count: channel_hits.len(),
+                unique_chunk_count: unique_chunks.len(),
+                queries_with_hits: best_rank_by_query.len(),
+                mean_reciprocal_rank: if query_count == 0 {
+                    0.0
+                } else {
+                    reciprocal_rank_sum / query_count as f64
+                },
+            }
+        })
+        .collect()
 }
 
 pub struct Retriever {
@@ -441,6 +493,7 @@ impl Retriever {
     ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
         let mut trace = RetrievalRunTrace {
             channel_hits: Vec::new(),
+            channel_metrics: Vec::new(),
             fallback_reasons: Vec::new(),
         };
         if top_k == 0 || queries.is_empty() {
@@ -624,6 +677,7 @@ impl Retriever {
                 Some(chunk)
             })
             .collect();
+        trace.channel_metrics = summarize_channel_hits(&trace.channel_hits, queries.len());
         (results, trace)
     }
 
@@ -1303,6 +1357,48 @@ mod tests {
         drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn channel_metrics_report_mrr_and_keep_native_score_units_separate() {
+        let hits = vec![
+            RetrievalChannelHit {
+                query_index: 0,
+                channel: "bm25".into(),
+                chunk_id: "a".into(),
+                rank: 1,
+                score: Some(12.0),
+                distance: None,
+            },
+            RetrievalChannelHit {
+                query_index: 0,
+                channel: "bm25".into(),
+                chunk_id: "b".into(),
+                rank: 2,
+                score: Some(8.0),
+                distance: None,
+            },
+            RetrievalChannelHit {
+                query_index: 1,
+                channel: "ann_hnsw".into(),
+                chunk_id: "c".into(),
+                rank: 2,
+                score: None,
+                distance: Some(0.12),
+            },
+        ];
+
+        let metrics = summarize_channel_hits(&hits, 2);
+        assert_eq!(metrics.len(), 2);
+        let bm25 = metrics.iter().find(|item| item.channel == "bm25").unwrap();
+        assert_eq!(bm25.hit_count, 2);
+        assert_eq!(bm25.unique_chunk_count, 2);
+        assert_eq!(bm25.queries_with_hits, 1);
+        assert_eq!(bm25.mean_reciprocal_rank, 0.5);
+
+        let ann = metrics.iter().find(|item| item.channel == "ann_hnsw").unwrap();
+        assert_eq!(ann.hit_count, 1);
+        assert_eq!(ann.mean_reciprocal_rank, 0.25);
+    }
+
     #[tokio::test]
     async fn traced_hybrid_search_records_bm25_rank_and_ann_fallback_reason() {
         let root =
