@@ -136,6 +136,7 @@ pub async fn consolidate_memories(
                 .as_str(),
         );
         let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+        let retention_score = memory_retention_score(tier, confidence, outcome_class, age_days);
         let root_id = format!("tier-root:{tier}");
         sqlx::query(
             "INSERT OR IGNORE INTO cognitive_memory_nodes(
@@ -189,7 +190,13 @@ pub async fn consolidate_memories(
             "representation":representation,
             "tags":tags_value,
             "reuse_policy":experience_reuse_policy(outcome_class),
-            "consolidation_action":consolidation_action(tier)
+            "consolidation_action":consolidation_action(tier),
+            "retention": {
+                "score": retention_score,
+                "age_days": age_days.max(0.0),
+                "algorithm": "confidence_evidence_weighted_exponential_decay_v1",
+                "note": "Prioritization metadata only; it does not alter verification provenance or memory tier"
+            }
         })
         .to_string();
         sqlx::query(
@@ -816,6 +823,29 @@ fn memory_tier(
     "episodic"
 }
 
+/// Conservative temporal retention score for memory prioritization.
+/// This score never changes verification status or promotes a memory tier.
+fn memory_retention_score(tier: &str, confidence: f64, outcome_class: &str, age_days: f64) -> f64 {
+    let half_life_days = match tier {
+        "working" => 3.0,
+        "episodic" => 90.0,
+        "semantic" => 730.0,
+        "procedural" => 1095.0,
+        "archival_candidate" => 30.0,
+        _ => 90.0,
+    };
+    let age = if age_days.is_finite() { age_days.max(0.0) } else { 36500.0 };
+    let confidence_weight = 0.25 + 0.75 * confidence.clamp(0.0, 1.0);
+    let evidence_weight = match outcome_class {
+        "verified_success" => 1.0,
+        "failure_or_unresolved" => 0.8,
+        "reported_success_unverified" => 0.65,
+        _ => 0.5,
+    };
+    (confidence_weight * evidence_weight * (-std::f64::consts::LN_2 * age / half_life_days).exp())
+        .clamp(0.0, 1.0)
+}
+
 fn memory_category_key(category: &str) -> String {
     let normalized = category
         .trim()
@@ -935,6 +965,25 @@ mod memory_category_tests {
         assert_eq!(super::memory_category_key("Rust Systems"), "rust-systems");
         assert_eq!(super::memory_category_key("  "), "uncategorized");
         assert!(super::memory_category_key(&"A".repeat(100)).len() <= 48);
+    }
+}
+
+#[cfg(test)]
+mod retention_score_tests {
+    #[test]
+    fn retention_decays_with_age_and_respects_evidence_confidence() {
+        let fresh = super::memory_retention_score("episodic", 0.9, "verified_success", 0.0);
+        let old = super::memory_retention_score("episodic", 0.9, "verified_success", 180.0);
+        let unverified = super::memory_retention_score("episodic", 0.9, "reported_success_unverified", 0.0);
+        assert!(fresh > old);
+        assert!(fresh > unverified);
+        assert!((0.0..=1.0).contains(&old));
+    }
+
+    #[test]
+    fn non_finite_age_is_conservatively_expired() {
+        let score = super::memory_retention_score("episodic", 1.0, "verified_success", f64::NAN);
+        assert!(score < 0.001);
     }
 }
 
