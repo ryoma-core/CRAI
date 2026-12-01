@@ -1283,6 +1283,37 @@ fn mask_rust_comments_and_literals(source: &str) -> String {
     String::from_utf8(masked).expect("masking preserves valid UTF-8")
 }
 
+fn game_e2e_body_is_meaningful(category: &str, body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    let has_assertion = ["assert!(", "assert_eq!(", "assert_ne!("]
+        .iter()
+        .any(|assertion| body.contains(assertion));
+    if !has_assertion {
+        return false;
+    }
+    match category {
+        "crai_e2e_startup" => body.contains("app") || body.contains("plugin"),
+        "crai_e2e_scene_spawn" => body.contains("spawn") && body.contains("entity"),
+        "crai_e2e_player_input" => body.contains("input") || body.contains("key"),
+        "crai_e2e_gameplay_interaction" => {
+            body.contains("interact") || body.contains("collision") || body.contains("trigger")
+        }
+        "crai_e2e_multiplayer_session" => {
+            body.contains("connect") || body.contains("peer") || body.contains("session")
+        }
+        "crai_e2e_network_replication" => {
+            body.contains("replicat") || body.contains("sync") || body.contains("authoritative")
+        }
+        "crai_e2e_disconnect_reconnect" => {
+            body.contains("disconnect") && body.contains("reconnect")
+        }
+        "crai_e2e_deterministic_replay" => {
+            body.contains("replay") && body.contains("hash")
+        }
+        _ => false,
+    }
+}
+
 fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
     let sanitized = mask_rust_comments_and_literals(source);
     let mut found = BTreeSet::new();
@@ -1331,7 +1362,29 @@ fn required_game_e2e_test_functions(source: &str) -> BTreeSet<String> {
             let attributes = &sanitized[attribute_start..function_position];
             let has_test = attributes.contains("#[test]") || attributes.contains("#[tokio::test]");
             let ignored = attributes.contains("#[ignore");
-            if has_test && !ignored {
+            let body_start = sanitized[name_end..]
+                .find('{')
+                .map(|offset| name_end + offset);
+            let body = body_start.and_then(|start| {
+                let mut depth = 0usize;
+                for (offset, byte) in sanitized.as_bytes()[start..].iter().enumerate() {
+                    match byte {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                return Some(&sanitized[start..=start + offset]);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            });
+            if has_test
+                && !ignored
+                && body.is_some_and(|body| game_e2e_body_is_meaningful(required_category, body))
+            {
                 found.insert(required_category.to_string());
             }
         }
@@ -3124,14 +3177,14 @@ mod toolchain_policy_tests {
         std::fs::write(
             &harness,
             r#"
-            #[test] fn crai_e2e_startup_boots_game_plugin() {}
-            #[test] fn crai_e2e_scene_spawn_loads_initial_scene() {}
-            #[tokio::test] async fn crai_e2e_player_input_changes_state() {}
-            #[test] fn crai_e2e_gameplay_interaction_updates_world() {}
-            #[tokio::test] async fn crai_e2e_multiplayer_session_connects_peers() {}
-            #[test] fn crai_e2e_network_replication_converges_state() {}
-            #[tokio::test] async fn crai_e2e_disconnect_reconnect_restores_session() {}
-            #[test] fn crai_e2e_deterministic_replay_matches_state_hash() {}
+            #[test] fn crai_e2e_startup_boots_game_plugin() { let app = create_app(); assert!(app.is_running()); }
+            #[test] fn crai_e2e_scene_spawn_loads_initial_scene() { let entity = world.spawn(); assert!(world.contains(entity)); }
+            #[tokio::test] async fn crai_e2e_player_input_changes_state() { let input = keyboard.input(); assert!(state.changed_by(input)); }
+            #[test] fn crai_e2e_gameplay_interaction_updates_world() { let interaction = world.interact(); assert!(interaction.triggered()); }
+            #[tokio::test] async fn crai_e2e_multiplayer_session_connects_peers() { let session = network.connect_peer(); assert!(session.peer_connected()); }
+            #[test] fn crai_e2e_network_replication_converges_state() { let replication = network.replicate_state(); assert!(replication.is_converged()); }
+            #[tokio::test] async fn crai_e2e_disconnect_reconnect_restores_session() { session.disconnect(); session.reconnect(); assert!(session.is_connected()); }
+            #[test] fn crai_e2e_deterministic_replay_matches_state_hash() { let replay = runner.replay(); let hash = replay.state_hash(); assert_eq!(hash, expected_hash); }
         "#,
         )
         .unwrap();
