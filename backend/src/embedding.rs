@@ -37,24 +37,11 @@ impl OpenAiCompatibleEmbeddingProvider {
         Self::build(base_url, model, api_key, Some(timeout))
     }
 
-    /// Creates an embedding client without a request deadline.
-    ///
-    /// Long-running local Knowledge ingestion must not discard a batch merely
-    /// because an HTTP request exceeded an arbitrary wall-clock duration.
-    /// Callers remain responsible for cancellation and retry policy.
-    pub fn new_unbounded(
-        base_url: impl Into<String>,
-        model: impl Into<String>,
-        api_key: Option<String>,
-    ) -> Result<Self, String> {
-        Self::build(base_url, model, api_key, None)
-    }
-
     fn build(
         base_url: impl Into<String>,
         model: impl Into<String>,
         api_key: Option<String>,
-        timeout: Option<Duration>,
+        timeout: Duration,
     ) -> Result<Self, String> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         let model = model.into();
@@ -63,12 +50,8 @@ impl OpenAiCompatibleEmbeddingProvider {
             return Err("Embedding base URL and model must not be empty".into());
         }
 
-        let builder = Client::builder();
-        let builder = match timeout {
-            Some(timeout) => builder.timeout(timeout),
-            None => builder,
-        };
-        let client = builder
+        let client = Client::builder()
+            .timeout(timeout)
             .build()
             .map_err(|error| format!("Embedding HTTP client creation failed: {error}"))?;
 
