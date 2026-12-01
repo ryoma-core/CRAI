@@ -26,6 +26,8 @@ switch ($Command.ToLowerInvariant()) {
     default {
         Write-Host 'CRAI commands:'
         Write-Host '  .\CRAI.ps1 sync    Collect sources and run incremental Knowledge Sync'
+        Write-Host '  .\CRAI.ps1 sync -RequireSecondaryEmbedding    Require a second embedding model'
+        Write-Host '  .\CRAI.ps1 sync -IncludeBevy    Include the pinned Bevy source/docs collector'
         Write-Host '  .\CRAI.ps1 help    Show this help'
     }
 }
