@@ -423,7 +423,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/index/status", get(knowledge_index_status))
         .route("/api/embedding/status", get(embedding_status))
         .route("/api/embedding/test", post(test_embedding_provider))
-        .route("/api/embedding/secondary/test", post(test_secondary_embedding_provider))
+        .route(
+            "/api/embedding/secondary/test",
+            post(test_secondary_embedding_provider),
+        )
         .route("/api/knowledge/scan", post(scan_knowledge))
         .route("/api/knowledge/extract", post(extract_knowledge))
         .route("/api/knowledge/search", post(search_knowledge))
@@ -1157,8 +1160,7 @@ async fn test_embedding_provider(
     })))
 }
 
-async fn test_secondary_embedding_provider(
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+async fn test_secondary_embedding_provider() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let base_url = env::var("CRAI_EMBEDDING_SECONDARY_URL").map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
