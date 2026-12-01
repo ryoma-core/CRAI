@@ -1,6 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
 import './ProjectTracePanel.css'
 
+type ArbitrationSummary = {
+  status?: string
+  automatic_actions_blocked?: boolean
+  summary?: {
+    total_verdicts?: number
+    evidence_grounded?: number
+    evidence_grounding_rate?: number
+    deferral_rate?: number
+    invalid_verdicts?: number
+  }
+}
+type AgentRoleOutput = {
+  arbitration?: ArbitrationSummary
+  summary?: string
+}
 type TraceEvent = {
   id: string
   timestamp_unix: number
@@ -16,7 +31,7 @@ type TraceEvent = {
   stage?: string
   task_id?: string
   run_id?: string
-  output?: unknown
+  output?: AgentRoleOutput | null
   output_preview?: string
   attempt?: number
   lease_epoch?: number
@@ -133,6 +148,9 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                   </div>
                   <strong>{event.event_type ?? event.status ?? event.strategy ?? event.id}</strong>
                   <small>{event.actor ?? event.role ?? event.stage ?? event.task_id ?? event.resource_id ?? event.query_execution_id ?? event.id}</small>
+                  {event.output?.arbitration && <small>
+                    Arbitration · {event.output.arbitration.status ?? 'unknown'} · grounded {((event.output.arbitration.summary?.evidence_grounding_rate ?? 0) * 100).toFixed(0)}% · deferred {((event.output.arbitration.summary?.deferral_rate ?? 0) * 100).toFixed(0)}% · blocked {event.output.arbitration.automatic_actions_blocked ? 'yes' : 'no'}
+                  </small>}
                   <div className="project-trace-event-actions">
                     <button type="button" onClick={() => setExpanded(expanded === event.id ? null : event.id)}>
                       {expanded === event.id ? '상세 닫기' : '상세 보기'}
