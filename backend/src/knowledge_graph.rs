@@ -1155,6 +1155,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retrieval_graph_paths_preserve_claim_provenance_across_multiple_hops() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE knowledge_graph_entities(
+                id TEXT PRIMARY KEY,canonical_name TEXT NOT NULL,canonical_key TEXT NOT NULL,
+                aliases_json TEXT NOT NULL
+             );
+             CREATE TABLE knowledge_graph_relations(
+                id TEXT PRIMARY KEY,subject_entity_id TEXT NOT NULL,object_entity_id TEXT NOT NULL,
+                predicate TEXT NOT NULL,confidence REAL NOT NULL,extraction_confidence REAL NOT NULL,
+                source_claim_id TEXT NOT NULL,valid_from_unix INTEGER NOT NULL,
+                valid_to_unix INTEGER,observed_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE knowledge_claims(
+                id TEXT PRIMARY KEY,claim_text TEXT NOT NULL,evidence_reference TEXT,
+                validation_status TEXT NOT NULL,artifact_id TEXT
+             );
+             CREATE TABLE knowledge_artifacts(id TEXT PRIMARY KEY,source_version_id TEXT);
+             CREATE TABLE knowledge_source_versions(
+                id TEXT PRIMARY KEY,content_sha256 TEXT,source_id TEXT
+             );
+             CREATE TABLE knowledge_sources(id TEXT PRIMARY KEY,canonical_url TEXT,title TEXT);
+             INSERT INTO knowledge_graph_entities VALUES
+                ('a','Alpha','alpha','[]'),('b','Beta','beta','[]'),('c','Gamma','gamma','[]');
+             INSERT INTO knowledge_claims VALUES
+                ('claim-1','Alpha owns Beta','{""kind"":""document""}','verified','artifact-1'),
+                ('claim-2','Beta hosts Gamma','{""kind"":""document""}','verified','artifact-2');
+             INSERT INTO knowledge_artifacts VALUES
+                ('artifact-1','version-1'),('artifact-2','version-2');
+             INSERT INTO knowledge_source_versions VALUES
+                ('version-1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','source-1'),
+                ('version-2','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','source-2');
+             INSERT INTO knowledge_sources VALUES
+                ('source-1','https://example.test/alpha','Alpha source'),
+                ('source-2','https://example.test/beta','Beta source');
+             INSERT INTO knowledge_graph_relations VALUES
+                ('r1','a','b','owns',0.9,0.9,'claim-1',1,NULL,10),
+                ('r2','b','c','hosts',0.7,0.8,'claim-2',1,NULL,11);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let paths = super::retrieve_graph_paths(
+            &pool,
+            &["alpha".to_string()],
+            false,
+            2,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[1]["nodes"], json!(["Alpha", "Beta", "Gamma"]));
+        assert_eq!(paths[1]["relations"][1]["source_claim_id"], "claim-2");
+        assert_eq!(
+            paths[1]["relations"][1]["source_sha256"],
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        );
+        assert_eq!(paths[1]["confidence_bottleneck"], 0.7);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn initialize_migrates_legacy_entity_identity_without_losing_rows() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
