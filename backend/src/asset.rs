@@ -1644,6 +1644,29 @@ pub async fn create_job(
     sqlx::query("INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES(?,?,?,'user',?,?)")
         .bind(Uuid::new_v4().to_string()).bind(&id).bind(&id_job).bind(p.brief.trim()).bind(timestamp)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let target_project_id: Option<String> = sqlx::query_scalar(
+        "SELECT target_project_id FROM asset_projects WHERE id=?",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Some(target_project_id) = target_project_id {
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            &target_project_id,
+            "asset.job.created",
+            Some(&id_job),
+            json!({
+                "asset_project_id": id,
+                "job_type": job_type,
+                "priority": priority,
+                "approval_required": true
+            }),
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
