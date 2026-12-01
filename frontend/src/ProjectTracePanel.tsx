@@ -84,7 +84,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <strong>{trace.event_count.toLocaleString()} events</strong>
             <span>{trace.sources.join(' · ')}</span>
             <span>Replay · {trace.replay_contract.mode}</span>
-            <span>Audit Chain · {trace.audit_integrity?.valid ? 'VALID' : 'INVALID'} ({trace.audit_integrity?.checked_events ?? 0})</span>
+            <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0})</span>
           </div>
           <div className="project-trace-filters">
             {['all', 'audit', 'agent_run', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
