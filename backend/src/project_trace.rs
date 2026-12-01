@@ -164,7 +164,13 @@ pub async fn project_trace(
         let output_json: String = row.get("output_json");
         let output_bytes = output_json.len();
         let output_preview = if output_json.len() > 8000 {
-            format!("{}…[truncated]", &output_json[..output_json.floor_char_boundary(8000)])
+            let head_end = output_json.floor_char_boundary(4000);
+            let tail_start = output_json.floor_char_boundary(output_json.len() - 4000);
+            format!(
+                "{}…[middle truncated]…{}",
+                &output_json[..head_end],
+                &output_json[tail_start..]
+            )
         } else {
             output_json
         };
