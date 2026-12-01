@@ -6,7 +6,7 @@ use axum::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use syn::visit::{self, Visit};
 use syn::{Expr, FnArg, ItemFn, Pat};
 
@@ -19,6 +19,8 @@ pub struct ProgramAnalysis {
     pub control_flow: ControlFlowSummary,
     pub taint_findings: Vec<TaintFinding>,
     pub backward_slice_variables: Vec<String>,
+    pub interprocedural_edges: Vec<InterproceduralEdge>,
+    pub interprocedural_backward_slice: Vec<String>,
     pub limitations: Vec<&'static str>,
 }
 
@@ -38,6 +40,14 @@ pub struct ControlFlowSummary {
     pub loops: usize,
     pub early_returns: usize,
     pub representation: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InterproceduralEdge {
+    pub caller: String,
+    pub callee: String,
+    pub argument: String,
+    pub parameter: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -305,6 +315,50 @@ impl<'ast> Visit<'ast> for FlowVisitor {
     }
 }
 
+#[derive(Default)]
+struct FunctionCallIndex {
+    current_function: String,
+    parameters: BTreeMap<String, Vec<String>>,
+    calls: Vec<(String, String, Vec<String>)>,
+}
+
+impl<'ast> Visit<'ast> for FunctionCallIndex {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        let previous = std::mem::replace(
+            &mut self.current_function,
+            node.sig.ident.to_string(),
+        );
+        let parameters = node.sig.inputs.iter().filter_map(|input| {
+            if let FnArg::Typed(argument) = input {
+                if let Pat::Ident(pattern) = argument.pat.as_ref() {
+                    return Some(pattern.ident.to_string());
+                }
+            }
+            None
+        }).collect::<Vec<_>>();
+        self.parameters.insert(self.current_function.clone(), parameters);
+        visit::visit_item_fn(self, node);
+        self.current_function = previous;
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if let Expr::Path(path) = node.func.as_ref() {
+            if let Some(segment) = path.path.segments.last() {
+                let callee = segment.ident.to_string();
+                let arguments = node.args.iter().filter_map(simple_ident).collect::<Vec<_>>();
+                if !self.current_function.is_empty() {
+                    self.calls.push((
+                        self.current_function.clone(),
+                        callee,
+                        arguments,
+                    ));
+                }
+            }
+        }
+        visit::visit_expr_call(self, node);
+    }
+}
+
 /// Conservative Rust AST analysis. This is a review aid, not a compiler CFG,
 /// proof of taint reachability, or substitute for borrow/type checking.
 pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
@@ -312,6 +366,32 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     let mut visitor = FlowVisitor::default();
     visitor.control.representation = "syntax_control_flow_summary_not_executable_cfg";
     visitor.visit_file(&syntax);
+
+    let mut call_index = FunctionCallIndex::default();
+    call_index.visit_file(&syntax);
+    let mut interprocedural_edges = Vec::new();
+    for (caller, callee, arguments) in call_index.calls {
+        if let Some(parameters) = call_index.parameters.get(&callee) {
+            for (argument, parameter) in arguments.iter().zip(parameters.iter()) {
+                interprocedural_edges.push(InterproceduralEdge {
+                    caller: caller.clone(),
+                    callee: callee.clone(),
+                    argument: argument.clone(),
+                    parameter: parameter.clone(),
+                });
+            }
+        }
+    }
+    interprocedural_edges.sort_by(|left, right| {
+        (&left.caller, &left.callee, &left.argument, &left.parameter)
+            .cmp(&(&right.caller, &right.callee, &right.argument, &right.parameter))
+    });
+    interprocedural_edges.dedup_by(|left, right| {
+        left.caller == right.caller
+            && left.callee == right.callee
+            && left.argument == right.argument
+            && left.parameter == right.parameter
+    });
 
     let mut changed = true;
     while changed {
@@ -323,6 +403,13 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
                 && visitor
                     .slice
                     .insert((edge.function.clone(), edge.source_variable.clone()))
+            {
+                changed = true;
+            }
+        }
+        for edge in &interprocedural_edges {
+            if visitor.slice.contains(&(edge.callee.clone(), edge.parameter.clone()))
+                && visitor.slice.insert((edge.caller.clone(), edge.argument.clone()))
             {
                 changed = true;
             }
@@ -351,12 +438,15 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         data_flow_edges: visitor.edges,
         control_flow: visitor.control,
         taint_findings: visitor.findings,
-        backward_slice_variables: visitor.slice.into_iter().map(|(_, variable)| variable).collect::<BTreeSet<_>>().into_iter().collect(),
+        backward_slice_variables: visitor.slice.iter().map(|(_, variable)| variable.clone()).collect::<BTreeSet<_>>().into_iter().collect(),
+        interprocedural_edges,
+        interprocedural_backward_slice: visitor.slice.into_iter().map(|(function, variable)| format!("{function}::{variable}")).collect(),
         limitations: vec![
             "Rust only; other languages are not analyzed by this pass.",
             "Control-flow output counts AST constructs and is not a path-sensitive CFG.",
             "Taint sources and sinks are conservative name-based heuristics and require human review.",
-            "Alias analysis, interprocedural propagation, sanitizers, macros, and trait dispatch are not modeled.",
+            "Interprocedural argument-to-parameter slicing is syntax-based and resolves only direct named functions in the same parsed file.",
+            "Alias analysis, sanitizers, macros, dynamic dispatch, generic monomorphization, and cross-crate call resolution are not modeled.",
         ],
     })
 }
@@ -656,6 +746,28 @@ mod tests {
         assert!(!report
             .backward_slice_variables
             .contains(&"unrelated".to_string()));
+    }
+
+    #[test]
+    fn resolves_direct_function_argument_edges_for_interprocedural_slicing() {
+        let source = r#"
+            fn execute(command: String) {
+                std::process::Command::new(command);
+            }
+            fn dispatch(request: String) {
+                execute(request);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "dispatch"
+                && edge.callee == "execute"
+                && edge.argument == "request"
+                && edge.parameter == "command"
+        }));
+        assert!(report.interprocedural_backward_slice.iter().any(|item| {
+            item == "dispatch::request"
+        }));
     }
 
     #[test]
