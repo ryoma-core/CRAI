@@ -1143,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_shell_sanitizer_breaks_taint_but_preserves_dependency_evidence() {
+    fn sanitizer_candidates_preserve_taint_and_dependency_evidence() {
         let source = r#"
             fn launch(request: String) {
                 let safe_command = shell_escape(request);
