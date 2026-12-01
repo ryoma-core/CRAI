@@ -348,7 +348,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
               <strong>{path.nodes.join(' → ')}</strong>
               {path.relations.map((relation, relationIndex) => <span key={relationIndex}>
                 {relation.subject} · {relation.predicate} · {relation.object} · {relation.source_claim_status}
-                {relation.source_url && <a href={relation.source_url} target="_blank" rel="noreferrer"> source</a>}
+                {relation.source_url && /^https?:\/\//i.test(relation.source_url) && <a href={relation.source_url} target="_blank" rel="noreferrer"> source</a>}
               </span>)}
             </article>)}
             {!graphTraversal.paths.length && <p className="intelligence-help">조건에 맞는 연결 경로가 없습니다.</p>}
