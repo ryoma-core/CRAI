@@ -19,7 +19,7 @@ switch ($Command.ToLowerInvariant()) {
         if ($SourceRoot) { $arguments.SourceRoot = $SourceRoot }
         if ($IncludeBevy) { $arguments.IncludeBevy = $true; $arguments.BevyVersion = $BevyVersion }
         & $entry @arguments
-        if ($LASTEXITCODE -ne 0) { throw "CRAI sync failed with exit code $LASTEXITCODE" }
+        if (-not $?) { throw 'CRAI sync failed. Inspect the stage output above.' }
     }
     default {
         Write-Host 'CRAI commands:'

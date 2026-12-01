@@ -5,7 +5,7 @@ param(
     [string]$BaseUrl = 'http://127.0.0.1:8080',
     [switch]$IncludeBevy,
     [string]$BevyVersion = 'v0.20.1',
-    [int]$SyncTimeoutSec = 21600,
+    [ValidateRange(60, 86400)][int]$SyncTimeoutSec = 21600,
     [switch]$Sync
 )
 

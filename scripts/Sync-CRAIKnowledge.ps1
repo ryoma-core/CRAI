@@ -3,34 +3,90 @@ param(
     [string]$KnowledgeRoot,
     [string]$SourceRoot,
     [string]$BaseUrl = 'http://127.0.0.1:8080',
-    [int]$SyncTimeoutSec = 21600,
+    [ValidateRange(60, 86400)][int]$SyncTimeoutSec = 21600,
     [switch]$IncludeBevy,
     [string]$BevyVersion = 'v0.20.1'
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'Continue'
+
+if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
+    $KnowledgeRoot = if ($env:CRAI_KNOWLEDGE_DIR) { $env:CRAI_KNOWLEDGE_DIR } else { 'D:\RYOMA-AI\Knowledge' }
+}
+$KnowledgeRoot = [IO.Path]::GetFullPath($KnowledgeRoot)
+if ([string]::IsNullOrWhiteSpace($SourceRoot)) {
+    $SourceRoot = if ($env:CRAI_KNOWLEDGE_SOURCE_DIR) { $env:CRAI_KNOWLEDGE_SOURCE_DIR } else { Join-Path $KnowledgeRoot 'Sources' }
+}
+$SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
+
 $collector = Join-Path $PSScriptRoot 'Download-CRAIIntelligenceKnowledge.ps1'
-$sync = Join-Path $PSScriptRoot 'Download-EngineeringKnowledge.ps1'
-foreach ($path in @($collector, $sync)) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required CRAI Knowledge script not found: $path" }
+$incrementalSync = Join-Path $PSScriptRoot 'Download-EngineeringKnowledge.ps1'
+foreach ($required in @($collector, $incrementalSync)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Required Knowledge script not found: $required"
+    }
 }
-if ($SyncTimeoutSec -lt 60 -or $SyncTimeoutSec -gt 86400) {
-    throw 'SyncTimeoutSec must be between 60 and 86400 seconds.'
+
+# Serialize local sync runs for this Knowledge root. The lock is automatically
+# released by the OS if PowerShell exits unexpectedly.
+$stateRoot = Join-Path $KnowledgeRoot 'State'
+New-Item -ItemType Directory -Force -Path $stateRoot | Out-Null
+$lockPath = Join-Path $stateRoot 'sync-orchestrator.lock'
+$lock = $null
+
+try {
+    try {
+        $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch {
+        throw "A CRAI Knowledge sync is already running for '$KnowledgeRoot'. Lock: $lockPath"
+    }
+
+    $startedAt = Get-Date
+    Write-Host '==================================================' -ForegroundColor Cyan
+    Write-Host 'CRAI UNIFIED KNOWLEDGE SYNC' -ForegroundColor Cyan
+    Write-Host "Started: $($startedAt.ToString('o'))"
+    Write-Host "KnowledgeRoot: $KnowledgeRoot"
+    Write-Host "SourceRoot: $SourceRoot"
+    Write-Host "BaseUrl: $BaseUrl"
+    Write-Host "SyncTimeoutSec: $SyncTimeoutSec"
+    Write-Host 'Mode: safe collection + existing Incremental Generation pipeline'
+    Write-Host '==================================================' -ForegroundColor Cyan
+
+    # Stage 1: collect the advanced/new source groups only. The legacy collector
+    # is skipped here because Stage 2 runs it once with the established Sync path.
+    Write-Host '[1/3] Collecting and classifying advanced Knowledge sources...' -ForegroundColor Yellow
+    $collectorArgs = @{
+        KnowledgeRoot = $KnowledgeRoot
+        SourceRoot = $SourceRoot
+        SkipExistingEngineering = $true
+    }
+    & $collector @collectorArgs
+    if (-not $?) { throw 'Advanced Knowledge source collection failed.' }
+
+    # Stage 2 + 3: refresh existing Engineering sources, write policy manifests,
+    # then invoke the established bounded Incremental Sync. No FullRebuild.
+    Write-Host '[2/3] Refreshing existing Engineering sources and policy documents...' -ForegroundColor Yellow
+    Write-Host '[3/3] Running bounded Incremental Knowledge Sync...' -ForegroundColor Yellow
+    $syncArgs = @{
+        KnowledgeRoot = $KnowledgeRoot
+        SourceRoot = $SourceRoot
+        BaseUrl = $BaseUrl
+        SyncTimeoutSec = $SyncTimeoutSec
+        Sync = $true
+    }
+    if ($IncludeBevy) {
+        $syncArgs.IncludeBevy = $true
+        $syncArgs.BevyVersion = $BevyVersion
+    }
+    & $incrementalSync @syncArgs
+    if (-not $?) { throw 'Incremental Knowledge Sync failed. Inspect the backend response and logs.' }
+
+    $elapsed = (Get-Date) - $startedAt
+    Write-Host "CRAI unified Knowledge Sync completed in $([math]::Round($elapsed.TotalMinutes, 2)) minute(s)." -ForegroundColor Green
+} catch {
+    Write-Error "CRAI unified Knowledge Sync failed: $($_.Exception.Message)"
+    throw
+} finally {
+    if ($null -ne $lock) { $lock.Dispose() }
 }
-
-Write-Host '=== CRAI Knowledge: source collection ===' -ForegroundColor Cyan
-$collectorArgs = @{ SkipExistingEngineering = $true }
-if ($KnowledgeRoot) { $collectorArgs.KnowledgeRoot = $KnowledgeRoot }
-if ($SourceRoot) { $collectorArgs.SourceRoot = $SourceRoot }
-& $collector @collectorArgs
-if ($LASTEXITCODE -ne 0) { throw "Advanced source collection failed with exit code $LASTEXITCODE" }
-
-Write-Host '=== CRAI Knowledge: incremental collection + sync ===' -ForegroundColor Cyan
-$syncArgs = @{ BaseUrl = $BaseUrl; Sync = $true; SyncTimeoutSec = $SyncTimeoutSec }
-if ($KnowledgeRoot) { $syncArgs.KnowledgeRoot = $KnowledgeRoot }
-if ($SourceRoot) { $syncArgs.SourceRoot = $SourceRoot }
-if ($IncludeBevy) { $syncArgs.IncludeBevy = $true; $syncArgs.BevyVersion = $BevyVersion }
-& $sync @syncArgs
-if ($LASTEXITCODE -ne 0) { throw "Incremental Knowledge Sync failed with exit code $LASTEXITCODE" }
-
-Write-Host 'CRAI Knowledge sync orchestration completed.' -ForegroundColor Green
