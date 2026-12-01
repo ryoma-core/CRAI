@@ -39,6 +39,7 @@ impl FunctionCfg {
     }
 
     fn sequence(&mut self, block: &Block) -> (Option<usize>, Vec<usize>) {
+        let initial_path_depth = self.path_conditions.len();
         let mut entry = None;
         let mut exits = Vec::new();
         for statement in &block.stmts {
@@ -61,7 +62,6 @@ impl FunctionCfg {
                             self.path_conditions
                                 .push(format!("let({pattern}) matches"));
                             self.edge(branch, binding, "pattern_success");
-                            self.path_conditions.pop();
 
                             self.path_conditions
                                 .push(format!("let({pattern}) does_not_match"));
@@ -111,6 +111,9 @@ impl FunctionCfg {
             }
             exits = next_exits;
         }
+        // A let-else success predicate remains true for the rest of this
+        // lexical block, but must not leak into a sibling or enclosing block.
+        self.path_conditions.truncate(initial_path_depth);
         (entry, exits)
     }
 
@@ -483,6 +486,14 @@ mod tests {
                 && edge["path_conditions"].as_array().is_some_and(|conditions| {
                     conditions.iter().any(|condition| {
                         condition.as_str().is_some_and(|value| value.contains("does_not_match"))
+                    })
+                })
+        }));
+        assert!(nodes.iter().any(|node| {
+            node["label"] == "function_call"
+                && node["path_conditions"].as_array().is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition.as_str().is_some_and(|value| value.contains("matches"))
                     })
                 })
         }));
