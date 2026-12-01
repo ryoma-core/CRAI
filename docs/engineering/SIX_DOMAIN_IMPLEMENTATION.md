@@ -75,7 +75,7 @@ Existing implementation reused:
 - Automatic follow-up actions are blocked when findings are not fully arbitrated with evidence.
 - Post-change Reviewer/Tester review is read-only.
 
-Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Arbitration validation reports evidence-grounding, invalid-verdict, and deferral metrics; the metrics are persisted with role output and surfaced in the unified trace. A representative labeled conflict-case benchmark dataset and aggregate longitudinal score remain future evaluation work.
+Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Arbitration validation reports evidence-grounding, invalid-verdict, and deferral metrics; the metrics are persisted with role output and surfaced in the unified trace. GET /api/evaluation/agent-arbitration runs seven deterministic fixtures covering grounded completion, fabricated evidence, missing/deferred verdicts, duplicate IDs, and conflict resolution; the Evaluation Harness UI exposes the report. A representative labeled real-world conflict dataset and aggregate longitudinal model-quality score remain future evaluation work.
 
 ## 6. Cognitive Memory
 
