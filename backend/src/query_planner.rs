@@ -190,7 +190,6 @@ impl RetrievalRoutePlan {
 
         if graph {
             recommended_channels.push("graph");
-            planned_only_channels.push("graph");
             reasons.push("entity_or_relationship_intent");
         }
         if temporal {
@@ -221,7 +220,7 @@ impl RetrievalRoutePlan {
             "execution_contract": {
                 "bm25": "executed_by_hybrid_retriever",
                 "ann": "executed_only_when_index_usable",
-                "graph": "recommendation_only_until_dedicated_execution_is_traced",
+                "graph": "conditionally_executed_by_acquisition_context_when_selected",
                 "temporal": "recommendation_only_until_dedicated_execution_is_traced",
                 "symbol": "recommendation_only_until_dedicated_execution_is_traced"
             }

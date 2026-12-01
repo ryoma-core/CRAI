@@ -4560,6 +4560,7 @@ mod runtime_model_metadata_tests {
 async fn retrieve_acquisition_context(
     agent_db: &sqlx::SqlitePool,
     query: &str,
+    include_graph_evidence: bool,
 ) -> (String, Vec<Value>) {
     let terms = tokenize_acquisition_query(query);
     if terms.is_empty() {
@@ -4678,7 +4679,7 @@ async fn retrieve_acquisition_context(
     }
     // Verified temporal Knowledge Graph facts share the acquisition citation
     // namespace so the existing response validator can reject invented [A#] refs.
-    if !terms.is_empty() && total_chars < 4200 {
+    if include_graph_evidence && !terms.is_empty() && total_chars < 4200 {
         let mut graph_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT e.id AS entity_id,e.canonical_name AS matched_entity,
                     r.id AS relation_id,subject.canonical_name AS subject_name,
@@ -7351,8 +7352,11 @@ async fn chat(
             }));
         }
 
+        let graph_route_selected = retrieval_route_plan
+            .recommended_channels
+            .contains(&"graph");
         let (acquisition_context, citations) =
-            retrieve_acquisition_context(&state.agent_db, query).await;
+            retrieve_acquisition_context(&state.agent_db, query, graph_route_selected).await;
         acquisition_citations = citations;
         if !acquisition_context.is_empty() {
             if let Some(system_message) = payload
