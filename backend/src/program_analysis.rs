@@ -357,7 +357,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 struct FunctionCallIndex {
     current_function: String,
     parameters: BTreeMap<String, Vec<String>>,
-    calls: Vec<(String, String, Vec<String>)>,
+    calls: Vec<(String, String, Vec<Option<String>>)>,
 }
 
 impl<'ast> Visit<'ast> for FunctionCallIndex {
@@ -383,7 +383,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
         if let Expr::Path(path) = node.func.as_ref() {
             if let Some(segment) = path.path.segments.last() {
                 let callee = segment.ident.to_string();
-                let arguments = node.args.iter().filter_map(simple_ident).collect::<Vec<_>>();
+                let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
                 if !self.current_function.is_empty() {
                     self.calls.push((
                         self.current_function.clone(),
@@ -411,12 +411,14 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     for (caller, callee, arguments) in call_index.calls {
         if let Some(parameters) = call_index.parameters.get(&callee) {
             for (argument, parameter) in arguments.iter().zip(parameters.iter()) {
-                interprocedural_edges.push(InterproceduralEdge {
-                    caller: caller.clone(),
-                    callee: callee.clone(),
-                    argument: argument.clone(),
-                    parameter: parameter.clone(),
-                });
+                if let Some(argument) = argument {
+                    interprocedural_edges.push(InterproceduralEdge {
+                        caller: caller.clone(),
+                        callee: callee.clone(),
+                        argument: argument.clone(),
+                        parameter: parameter.clone(),
+                    });
+                }
             }
         }
     }
@@ -469,7 +471,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     visitor
         .findings
         .sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
-    visitor.control.representation = "syntax_control_flow_summary_not_executable_cfg";
+    visitor.control.representation = "path_annotated_structured_ast_not_executable_cfg";
 
     Ok(ProgramAnalysis {
         language: "rust",

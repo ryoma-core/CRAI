@@ -93,41 +93,54 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
     }
 
     let mut color = BTreeMap::<String, u8>::new();
-    let mut stack = Vec::<String>::new();
+    let mut path = Vec::<String>::new();
     let mut cycles = Vec::<Vec<String>>::new();
-    fn visit(
-        node: &str,
-        adjacency: &BTreeMap<String, BTreeSet<String>>,
-        color: &mut BTreeMap<String, u8>,
-        stack: &mut Vec<String>,
-        cycles: &mut Vec<Vec<String>>,
-    ) {
-        color.insert(node.to_string(), 1);
-        stack.push(node.to_string());
-        if let Some(next_nodes) = adjacency.get(node) {
-            for next in next_nodes {
-                match color.get(next).copied().unwrap_or(0) {
-                    0 => visit(next, adjacency, color, stack, cycles),
-                    1 => {
-                        if let Some(start) = stack.iter().position(|item| item == next) {
-                            let mut cycle = stack[start..].to_vec();
-                            cycle.push(next.clone());
-                            if !cycles.contains(&cycle) && cycles.len() < 128 {
-                                cycles.push(cycle);
-                            }
+    for start_node in &locks {
+        if color.get(start_node).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        color.insert(start_node.clone(), 1);
+        path.push(start_node.clone());
+        let first_neighbors = adjacency
+            .get(start_node)
+            .map(|neighbors| neighbors.iter().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut frames = vec![(start_node.clone(), first_neighbors, 0usize)];
+
+        while let Some((node, neighbors, next_index)) = frames.last_mut() {
+            if *next_index >= neighbors.len() {
+                let finished = node.clone();
+                color.insert(finished.clone(), 2);
+                frames.pop();
+                if path.last() == Some(&finished) {
+                    path.pop();
+                }
+                continue;
+            }
+
+            let next = neighbors[*next_index].clone();
+            *next_index += 1;
+            match color.get(&next).copied().unwrap_or(0) {
+                0 => {
+                    color.insert(next.clone(), 1);
+                    path.push(next.clone());
+                    let next_neighbors = adjacency
+                        .get(&next)
+                        .map(|items| items.iter().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    frames.push((next, next_neighbors, 0));
+                }
+                1 => {
+                    if let Some(cycle_start) = path.iter().position(|item| item == &next) {
+                        let mut cycle = path[cycle_start..].to_vec();
+                        cycle.push(next);
+                        if !cycles.contains(&cycle) && cycles.len() < 128 {
+                            cycles.push(cycle);
                         }
                     }
-                    _ => {}
                 }
+                _ => {}
             }
-        }
-        stack.pop();
-        color.insert(node.to_string(), 2);
-    }
-
-    for lock in &locks {
-        if color.get(lock).copied().unwrap_or(0) == 0 {
-            visit(lock, &adjacency, &mut color, &mut stack, &mut cycles);
         }
     }
 
