@@ -986,8 +986,14 @@ fn memory_signature_tokens(content: &Value) -> std::collections::BTreeSet<String
     fields.iter()
         .filter_map(|field| representation.get(*field).and_then(Value::as_str))
         .flat_map(|value| value.split(|character: char| !character.is_alphanumeric()))
-        .filter(|token| token.chars().count() >= 3)
         .map(str::to_lowercase)
+        .filter(|token| token.chars().count() >= 3)
+        .filter(|token| !matches!(
+            token.as_str(),
+            "the" | "and" | "for" | "with" | "from" | "this" | "that" | "then"
+                | "when" | "where" | "into" | "after" | "before" | "should"
+                | "will" | "are" | "was" | "were" | "has" | "have" | "had"
+        ))
         .collect()
 }
 
