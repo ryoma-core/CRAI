@@ -73,6 +73,15 @@ pub async fn project_trace(
         headers.clone(),
     )
     .await?;
+    let cross_system_integrity =
+        crate::cross_system_ledger::verify_project_ledger(&state.agent_db, &project_id)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":error})),
+                )
+            })?;
 
     let limit = 100_i64;
     let audit_rows = sqlx::query(
@@ -376,6 +385,7 @@ pub async fn project_trace(
         "generated_at_unix": now_unix(),
         "event_count": events.len(),
         "audit_integrity": audit_integrity,
+        "cross_system_integrity": cross_system_integrity,
         "sources": ["project_execution_audit", "cross_system_events", "agent_runs", "agent_run_role_states", "agent_task_dispatches", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
         "events": events,
         "replay_contract": {

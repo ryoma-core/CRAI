@@ -6,7 +6,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{Row, SqlitePool};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -166,6 +166,75 @@ fn event_hash(
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
+/// Verifies the append-only per-project hash chain in insertion order.
+pub async fn verify_project_ledger(
+    pool: &SqlitePool,
+    project_id: &str,
+) -> Result<Value, String> {
+    let rows = sqlx::query(
+        "SELECT id,source,event_type,external_event_id,correlation_id,actor,occurred_at_unix,
+                payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+         FROM cross_system_events WHERE project_id=? ORDER BY rowid ASC",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("Cross-system ledger read failed: {error}"))?;
+
+    let mut previous_hash: Option<String> = None;
+    let mut checked = 0usize;
+    for row in rows {
+        let id: String = row.get("id");
+        let source: String = row.get("source");
+        let event = ValidatedEvent {
+            source,
+            event_type: row.get("event_type"),
+            external_event_id: row.get("external_event_id"),
+            correlation_id: row.get("correlation_id"),
+            actor: row.get("actor"),
+            occurred_at_unix: row.get("occurred_at_unix"),
+            payload_json: row.get("payload_json"),
+            evidence_refs_json: row.get("evidence_refs_json"),
+        };
+        let stored_previous: Option<String> = row.get("previous_hash");
+        let stored_hash: String = row.get("event_hash");
+        let received_at: i64 = row.get("received_at_unix");
+        if stored_previous != previous_hash {
+            return Ok(json!({
+                "status":"corrupt",
+                "verified":false,
+                "checked_events":checked,
+                "failed_event_id":id,
+                "reason":"previous_hash_mismatch"
+            }));
+        }
+        let expected = event_hash(
+            &id,
+            project_id,
+            &event,
+            previous_hash.as_deref(),
+            received_at,
+        );
+        if expected != stored_hash {
+            return Ok(json!({
+                "status":"corrupt",
+                "verified":false,
+                "checked_events":checked,
+                "failed_event_id":id,
+                "reason":"event_hash_mismatch"
+            }));
+        }
+        previous_hash = Some(stored_hash);
+        checked += 1;
+    }
+    Ok(json!({
+        "status":"verified",
+        "verified":true,
+        "checked_events":checked,
+        "head_hash":previous_hash
+    }))
+}
+
 /// Authenticated append-only event ingestion for Blender, Game, UI, Runtime and
 /// other CRAI subsystems. Events are evidence records, never executable actions.
 pub async fn ingest_event(
@@ -193,7 +262,8 @@ pub async fn ingest_event(
     })?;
 
     let existing = sqlx::query(
-        "SELECT id,event_hash FROM cross_system_events
+        "SELECT id,event_hash,event_type,correlation_id,actor,occurred_at_unix,payload_json,evidence_refs_json
+         FROM cross_system_events
          WHERE project_id=? AND source=? AND external_event_id=?",
     )
     .bind(&project_id)
@@ -211,7 +281,23 @@ pub async fn ingest_event(
     if let Some(row) = existing {
         let id: String = row.get("id");
         let hash: String = row.get("event_hash");
+        let same_event = row.get::<String, _>("event_type") == event.event_type
+            && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
+            && row.get::<String, _>("actor") == event.actor
+            && row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix
+            && row.get::<String, _>("payload_json") == event.payload_json
+            && row.get::<String, _>("evidence_refs_json") == event.evidence_refs_json;
         tx.rollback().await.ok();
+        if !same_event {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"external_event_id was already used for a different event payload",
+                    "id":id,
+                    "idempotent_replay":false
+                })),
+            ));
+        }
         return Ok(Json(json!({
             "success":true,
             "id":id,
