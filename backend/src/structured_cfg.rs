@@ -9,6 +9,7 @@ struct FunctionCfg {
     edges: Vec<Value>,
     next_id: usize,
     loop_targets: Vec<(usize, usize)>,
+    function_exit: Option<usize>,
 }
 
 impl FunctionCfg {
@@ -131,6 +132,9 @@ impl FunctionCfg {
             }
             Expr::Return(_) => {
                 let id = self.node("terminal", "return");
+                if let Some(exit) = self.function_exit {
+                    self.edge(id, exit, "return_exit");
+                }
                 (Some(id), Vec::new())
             }
             Expr::Break(_) => {
@@ -191,6 +195,7 @@ impl FunctionCfg {
     fn finish(mut self, body: &Block) -> (Vec<Value>, Vec<Value>) {
         let entry = self.node("entry", "function_entry");
         let exit = self.node("exit", "function_exit");
+        self.function_exit = Some(exit);
         let (body_entry, body_exits) = self.sequence(body);
         if let Some(body_entry) = body_entry {
             self.edge(entry, body_entry, "entry");
@@ -252,6 +257,7 @@ mod tests {
         .unwrap();
         let (_, edges) = super::analyze(&syntax);
         assert!(edges.iter().any(|edge| edge["branch"] == "backedge"));
-        assert!(edges.iter().any(|edge| edge["branch"] == "exit"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "loop_exit"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "return_exit"));
     }
 }
