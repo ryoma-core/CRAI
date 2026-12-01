@@ -328,6 +328,120 @@ pub async fn build_generation_embeddings(
     })
 }
 
+/// Optional second embedding pass. It writes an isolated sidecar artifact and
+/// model-scoped checkpoints; it never overwrites the primary retriever vectors.
+pub async fn build_generation_secondary_embeddings(
+    generation_dir: &Path,
+    knowledge_root: &Path,
+) -> Result<Option<EmbeddingPipelineStats>, String> {
+    let base_url = std::env::var("CRAI_EMBEDDING_SECONDARY_URL").ok();
+    let provider_model = std::env::var("CRAI_EMBEDDING_SECONDARY_MODEL").ok();
+    let (Some(base_url), Some(provider_model)) = (base_url, provider_model) else {
+        if std::env::var_os("CRAI_EMBEDDING_SECONDARY_URL").is_some()
+            || std::env::var_os("CRAI_EMBEDDING_SECONDARY_MODEL").is_some()
+        {
+            return Err("Secondary embedding requires both CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL".into());
+        }
+        return Ok(None);
+    };
+    let model_id = format!("{}@{}", provider_model, base_url.trim_end_matches('/'));
+    let api_key = std::env::var("CRAI_EMBEDDING_SECONDARY_API_KEY")
+        .ok().or_else(|| std::env::var("CRAI_EMBEDDING_API_KEY").ok());
+    let timeout_secs = std::env::var("CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS")
+        .ok().and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (30..=3600).contains(value))
+        .unwrap_or(DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS);
+    let provider = OpenAiCompatibleEmbeddingProvider::new(
+        base_url, provider_model, api_key, Duration::from_secs(timeout_secs)
+    )?;
+
+    let output_path = generation_dir.join("embeddings.secondary.jsonl");
+    let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
+    let mut store = if output_path.is_file() {
+        EmbeddingStore::load(&output_path, model_id.clone())?
+    } else {
+        let pointer = knowledge_root.join("State").join("active-generation.txt");
+        let previous_path = if pointer.is_file() {
+            let previous = fs::read_to_string(&pointer)
+                .map_err(|error| format!("Secondary active generation pointer read failed: {error}"))?;
+            let previous = previous.trim();
+            if previous.is_empty() || previous.contains('/') || previous.contains('\\') || previous.contains("..") {
+                return Err("Invalid active generation ID for secondary embedding reuse".into());
+            }
+            knowledge_root.join("Generations").join(previous).join("embeddings.secondary.jsonl")
+        } else {
+            PathBuf::new()
+        };
+        if previous_path.is_file() {
+            EmbeddingStore::load(&previous_path, model_id.clone())?
+        } else {
+            EmbeddingStore::new(model_id.clone())?
+        }
+    };
+    let checkpoint_count = load_checkpoint_store(knowledge_root, &model_id, &mut store)?;
+
+    let chunks_path = generation_dir.join("chunks.jsonl");
+    let file = tokio::fs::File::open(&chunks_path).await
+        .map_err(|error| format!("Secondary chunks open failed: {error}"))?;
+    let mut lines = tokio::io::BufReader::new(file).lines();
+    let ceiling = configured_embedding_batch_ceiling();
+    let mut batch_limit = INITIAL_EMBEDDING_BATCH_SIZE.min(ceiling);
+    let mut batch = Vec::with_capacity(batch_limit);
+    let mut seen = HashSet::new();
+    let mut total = 0usize;
+    let mut reused = 0usize;
+    let mut generated = 0usize;
+    let mut line_number = 0usize;
+    let mut batch_number = 0usize;
+    let started = Instant::now();
+
+    while let Some(line) = lines.next_line().await
+        .map_err(|error| format!("Secondary chunk read failed at line {}: {error}", line_number + 1))? {
+        line_number += 1;
+        let Some(chunk) = parse_chunk_line(&line, line_number)? else { continue; };
+        if !seen.insert(chunk.chunk_id.clone()) {
+            return Err(format!("Duplicate chunk ID in secondary generation at line {line_number}: {}", chunk.chunk_id));
+        }
+        total += 1;
+        if store.get(&chunk.chunk_id).is_some() { reused += 1; continue; }
+        batch.push(chunk);
+        if batch.len() >= batch_limit {
+            batch_number += 1;
+            let batch_started = Instant::now();
+            generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+                .await.map_err(|error| format!("Secondary embedding batch {batch_number} failed: {error}"))?;
+            batch_limit = adapt_embedding_batch_size(batch_limit, ceiling, batch_started.elapsed());
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        batch_number += 1;
+        generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+            .await.map_err(|error| format!("Secondary final embedding batch {batch_number} failed: {error}"))?;
+    }
+
+    store.retain_chunk_ids(seen.iter().map(String::as_str));
+    let missing = store.missing_ids(seen.iter().map(String::as_str));
+    if !missing.is_empty() || store.len() != seen.len() {
+        return Err(format!("Secondary embedding coverage mismatch: chunks={}, vectors={}, missing={}", seen.len(), store.len(), missing.len()));
+    }
+    let save_path = output_path.clone();
+    tokio::task::spawn_blocking(move || store.save(&save_path)).await
+        .map_err(|error| format!("Secondary embedding save task failed: {error}"))??;
+
+    Ok(Some(EmbeddingPipelineStats {
+        enabled: true,
+        model_id: Some(model_id),
+        total_chunks: total,
+        reused_embeddings: reused,
+        generated_embeddings: generated,
+        checkpoint_restored_embeddings: checkpoint_count,
+        cache_restore_elapsed_ms: 0,
+        embedding_elapsed_ms: started.elapsed().as_millis() as u64,
+        artifact_write_elapsed_ms: 0,
+    }))
+}
+
 async fn embed_with_retry(
     provider: &dyn EmbeddingProvider,
     texts: &[String],

@@ -8202,6 +8202,32 @@ async fn run_knowledge_pipeline(
         }
     };
 
+    let secondary_embedding_stats =
+        match embedding_pipeline::build_generation_secondary_embeddings(&generation_dir, &knowledge_root).await {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("Secondary Knowledge embedding failed; generation activation aborted: generation_id={}, error={error}", stats.generation_id);
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "Secondary Knowledge embedding preparation failed",
+                        "details": error,
+                        "generation_id": stats.generation_id,
+                        "active_generation_unchanged": true
+                    })),
+                ));
+            }
+        };
+    if let Some(result) = &secondary_embedding_stats {
+        println!(
+            "Secondary Knowledge embeddings prepared: {} generated, {} reused, {} total (model: {})",
+            result.generated_embeddings,
+            result.reused_embeddings,
+            result.total_chunks,
+            result.model_id.as_deref().unwrap_or("unknown")
+        );
+    }
+
     // Load the new Retriever before changing the active generation.
     let chunk_path = knowledge_root
         .join("Generations")
