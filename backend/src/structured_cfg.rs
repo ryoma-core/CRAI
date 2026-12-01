@@ -39,9 +39,42 @@ impl FunctionCfg {
         let mut exits = Vec::new();
         for statement in &block.stmts {
             let (next_entry, next_exits) = match statement {
-                Stmt::Local(_) => {
-                    let id = self.node("statement", "local_binding");
-                    (Some(id), vec![id])
+                Stmt::Local(local) => {
+                    let binding = self.node("statement", "local_binding");
+                    if let Some(initializer) = &local.init {
+                        let (initializer_entry, initializer_exits) =
+                            self.expression(&initializer.expr);
+                        if let Some((_, diverge_block)) = &initializer.diverge {
+                            let branch = self.node("branch", "let_else_pattern");
+                            if let Some(entry) = initializer_entry {
+                                self.edge(branch, entry, "pattern_success");
+                            }
+                            for exit in initializer_exits {
+                                self.edge(exit, binding, "bind");
+                            }
+                            let (diverge_entry, diverge_exits) = self.sequence(diverge_block);
+                            if let Some(entry) = diverge_entry {
+                                self.edge(branch, entry, "pattern_failure");
+                            }
+                            if let Some(function_exit) = self.function_exit {
+                                for exit in diverge_exits {
+                                    self.edge(exit, function_exit, "let_else_diverge");
+                                }
+                            }
+                            (Some(branch), vec![binding])
+                        } else {
+                            if let Some(entry) = initializer_entry {
+                                for exit in initializer_exits {
+                                    self.edge(exit, binding, "bind");
+                                }
+                                (Some(entry), vec![binding])
+                            } else {
+                                (Some(binding), vec![binding])
+                            }
+                        }
+                    } else {
+                        (Some(binding), vec![binding])
+                    }
                 }
                 Stmt::Item(_) => {
                     let id = self.node("statement", "item_declaration");
