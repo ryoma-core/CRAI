@@ -683,17 +683,11 @@ pub async fn record_event_as(
                 source: source.into(),
                 event_type: event_type.to_string(),
                 external_event_id: Uuid::new_v4().to_string(),
-                correlation_id: Some(
-                    resource_id
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| project_id.to_string()),
-                ),
+                correlation_id: Some(project_id.to_string()),
                 actor: Some(actor.to_string()),
                 occurred_at_unix: None,
                 payload,
-                evidence_refs: resource_id
-                    .map(|id| vec![format!("resource:{id}")])
-                    .unwrap_or_default(),
+                evidence_refs: Vec::new(),
             },
             now(),
         )
