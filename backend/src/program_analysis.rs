@@ -193,7 +193,12 @@ impl FlowVisitor {
             }
         }
         if !tainted.is_empty() {
-            self.slice.extend(tainted.iter().cloned().map(|name| (self.function.clone(), name)));
+            self.slice.extend(
+                tainted
+                    .iter()
+                    .cloned()
+                    .map(|name| (self.function.clone(), name)),
+            );
             self.findings.push(TaintFinding {
                 function: self.function.clone(),
                 sink: sink.to_string(),
@@ -312,8 +317,12 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     while changed {
         changed = false;
         for edge in visitor.edges.iter().rev() {
-            if visitor.slice.contains(&(edge.function.clone(), edge.target_variable.clone()))
-                && visitor.slice.insert((edge.function.clone(), edge.source_variable.clone()))
+            if visitor
+                .slice
+                .contains(&(edge.function.clone(), edge.target_variable.clone()))
+                && visitor
+                    .slice
+                    .insert((edge.function.clone(), edge.source_variable.clone()))
             {
                 changed = true;
             }
@@ -525,9 +534,15 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        assert!(report.backward_slice_variables.contains(&"request".to_string()));
-        assert!(report.backward_slice_variables.contains(&"payload".to_string()));
-        assert!(!report.backward_slice_variables.contains(&"unrelated".to_string()));
+        assert!(report
+            .backward_slice_variables
+            .contains(&"request".to_string()));
+        assert!(report
+            .backward_slice_variables
+            .contains(&"payload".to_string()));
+        assert!(!report
+            .backward_slice_variables
+            .contains(&"unrelated".to_string()));
     }
 
     #[test]

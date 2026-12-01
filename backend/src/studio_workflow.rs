@@ -379,6 +379,60 @@ fn scheduler_retry_backoff_seconds(attempt: i64) -> i64 {
     }
 }
 
+/// Identify the actual members of dependency cycles among Kahn's residual nodes.
+/// Downstream tasks blocked by a cycle are intentionally not classified as cycle members.
+fn scheduler_cycle_members(
+    tasks: &[TaskRecord],
+    residual_ids: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    fn visit(
+        node: &str,
+        adjacency: &BTreeMap<String, Vec<String>>,
+        colors: &mut BTreeMap<String, u8>,
+        stack: &mut Vec<String>,
+        cycles: &mut BTreeSet<String>,
+    ) {
+        colors.insert(node.to_string(), 1);
+        stack.push(node.to_string());
+        if let Some(neighbors) = adjacency.get(node) {
+            for neighbor in neighbors {
+                match colors.get(neighbor).copied() {
+                    Some(1) => {
+                        if let Some(start) = stack.iter().position(|item| item == neighbor) {
+                            cycles.extend(stack[start..].iter().cloned());
+                        }
+                    }
+                    Some(2) => {}
+                    _ => visit(neighbor, adjacency, colors, stack, cycles),
+                }
+            }
+        }
+        stack.pop();
+        colors.insert(node.to_string(), 2);
+    }
+
+    let mut adjacency = BTreeMap::<String, Vec<String>>::new();
+    for task in tasks.iter().filter(|task| residual_ids.contains(&task.id)) {
+        let mut dependencies = task_dependencies(&task.details)
+            .into_iter()
+            .filter(|dependency| residual_ids.contains(dependency))
+            .collect::<Vec<_>>();
+        dependencies.sort();
+        dependencies.dedup();
+        adjacency.insert(task.id.clone(), dependencies);
+    }
+
+    let mut colors = BTreeMap::<String, u8>::new();
+    let mut stack = Vec::new();
+    let mut cycles = BTreeSet::new();
+    for node in adjacency.keys() {
+        if !colors.contains_key(node) {
+            visit(node, &adjacency, &mut colors, &mut stack, &mut cycles);
+        }
+    }
+    cycles
+}
+
 fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
     const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
     requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active.max(0) as usize))
@@ -546,6 +600,28 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         .into_iter()
         .filter_map(|(id, degree)| (degree > 0).then_some(id))
         .collect();
+    let cycle_candidates: BTreeSet<String> = cycle_or_downstream.iter().cloned().collect();
+    let cycle_members = scheduler_cycle_members(tasks, &cycle_candidates);
+    let mut cycle_dependent_nodes = BTreeSet::new();
+    loop {
+        let newly_blocked: Vec<String> = tasks
+            .iter()
+            .filter(|task| cycle_candidates.contains(&task.id))
+            .filter(|task| !cycle_members.contains(&task.id))
+            .filter(|task| !cycle_dependent_nodes.contains(&task.id))
+            .filter(|task| {
+                task_dependencies(&task.details).iter().any(|dependency| {
+                    cycle_members.contains(dependency) || cycle_dependent_nodes.contains(dependency)
+                })
+            })
+            .map(|task| task.id.clone())
+            .collect();
+        if newly_blocked.is_empty() {
+            break;
+        }
+        cycle_dependent_nodes.extend(newly_blocked);
+    }
+
     let mut immediate_ready: Vec<Value> = tasks.iter()
         .filter(|task| task.status == "planned")
         .filter(|task| !invalid_nodes.contains(&task.id))
@@ -604,6 +680,8 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         "invalid_task_ids":invalid_nodes.into_iter().collect::<Vec<_>>(),
         "lifecycle_blocked_task_ids":lifecycle_blocked_nodes.into_iter().collect::<Vec<_>>(),
         "cycle_or_cycle_dependent_task_ids":cycle_or_downstream,
+        "deadlock_task_ids":cycle_members.iter().cloned().collect::<Vec<_>>(),
+        "deadlock_dependent_task_ids":cycle_dependent_nodes.iter().cloned().collect::<Vec<_>>(),
         "topological_order":ordered,
         "execution_policy":{
             "parallelism":"planning_only",
@@ -1946,6 +2024,25 @@ mod tests {
             details: json!({"depends_on":depends_on,"priority":priority}),
             details_parse_error: false,
         }
+    }
+
+    #[test]
+    fn scheduler_distinguishes_cycle_members_from_downstream_blocked_tasks() {
+        let tasks = vec![
+            task("a", "planned", &["b"], 3),
+            task("b", "planned", &["a"], 3),
+            task("c", "planned", &["b"], 3),
+            task("d", "planned", &["c"], 3),
+            task("independent", "planned", &[], 3),
+        ];
+        let dag = build_agent_task_dag(&tasks);
+        assert_eq!(dag["deadlock_task_ids"], json!(["a", "b"]));
+        assert_eq!(dag["deadlock_dependent_task_ids"], json!(["c", "d"]));
+        assert!(dag["immediately_runnable_parallel_group"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["task_id"] == "independent"));
     }
 
     #[test]

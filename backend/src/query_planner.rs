@@ -135,7 +135,6 @@ impl AdaptiveRetrievalProfile {
     }
 }
 
-
 /// Capability-aware retrieval routing recommendation.
 ///
 /// BM25 remains the guaranteed lexical baseline. ANN is selected only when its
@@ -154,28 +153,63 @@ pub struct RetrievalRoutePlan {
 }
 
 impl RetrievalRoutePlan {
-    pub fn for_question(
-        question: &str,
-        has_project_context: bool,
-        vector_available: bool,
-    ) -> Self {
+    pub fn for_question(question: &str, has_project_context: bool, vector_available: bool) -> Self {
         let q = question.to_lowercase();
         let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
         let graph = has_any(&[
-            "entity", "entities", "knowledge graph", "relationship", "relation",
-            "connected", "연관", "관계", "엔티티", "개체", "연결",
+            "entity",
+            "entities",
+            "knowledge graph",
+            "relationship",
+            "relation",
+            "connected",
+            "연관",
+            "관계",
+            "엔티티",
+            "개체",
+            "연결",
         ]);
         let temporal = has_any(&[
-            "temporal", "historical", "history", "timeline", "when", "before",
-            "after", "since", "until", "as of", "version history", "시점",
-            "기간", "언제", "이전", "이후", "과거", "변경 이력", "유효 기간",
+            "temporal",
+            "historical",
+            "history",
+            "timeline",
+            "when",
+            "before",
+            "after",
+            "since",
+            "until",
+            "as of",
+            "version history",
+            "시점",
+            "기간",
+            "언제",
+            "이전",
+            "이후",
+            "과거",
+            "변경 이력",
+            "유효 기간",
         ]);
-        let symbol = has_project_context && has_any(&[
-            "symbol", "function", "call graph", "dependency", "data flow",
-            "taint", "code", "implementation", "심볼", "함수", "호출 그래프",
-            "의존성", "데이터 흐름", "코드", "구현", "테인트",
-        ]);
+        let symbol = has_project_context
+            && has_any(&[
+                "symbol",
+                "function",
+                "call graph",
+                "dependency",
+                "data flow",
+                "taint",
+                "code",
+                "implementation",
+                "심볼",
+                "함수",
+                "호출 그래프",
+                "의존성",
+                "데이터 흐름",
+                "코드",
+                "구현",
+                "테인트",
+            ]);
 
         let mut recommended_channels = vec!["bm25"];
         let mut planned_only_channels = Vec::new();
@@ -262,7 +296,6 @@ fn extract_list_item(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn route_plan_keeps_bm25_and_marks_ann_unavailable() {

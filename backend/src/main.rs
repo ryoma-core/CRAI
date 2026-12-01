@@ -4680,7 +4680,10 @@ async fn retrieve_acquisition_context(
     }
     // Verified temporal Knowledge Graph facts share the acquisition citation
     // namespace so the existing response validator can reject invented [A#] refs.
-    if (include_graph_evidence || include_temporal_evidence) && !terms.is_empty() && total_chars < 4200 {
+    if (include_graph_evidence || include_temporal_evidence)
+        && !terms.is_empty()
+        && total_chars < 4200
+    {
         let mut graph_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT e.id AS entity_id,e.canonical_name AS matched_entity,
                     r.id AS relation_id,subject.canonical_name AS subject_name,
@@ -7359,9 +7362,7 @@ async fn chat(
             }));
         }
 
-        let graph_route_selected = retrieval_route_plan
-            .recommended_channels
-            .contains(&"graph");
+        let graph_route_selected = retrieval_route_plan.recommended_channels.contains(&"graph");
         let temporal_route_selected = retrieval_route_plan
             .recommended_channels
             .contains(&"temporal");
@@ -7370,7 +7371,8 @@ async fn chat(
             query,
             graph_route_selected,
             temporal_route_selected,
-        ).await;
+        )
+        .await;
         acquisition_citations = citations;
         if !acquisition_context.is_empty() {
             if let Some(system_message) = payload
