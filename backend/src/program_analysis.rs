@@ -246,6 +246,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         let previous_function = std::mem::replace(&mut self.function, node.sig.ident.to_string());
         let previous_tainted = std::mem::take(&mut self.tainted);
+        let previous_paths = std::mem::take(&mut self.path_conditions);
         self.control.functions += 1;
         for input in &node.sig.inputs {
             if let FnArg::Typed(argument) = input {
@@ -264,6 +265,36 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         }
         visit::visit_item_fn(self, node);
         self.tainted = previous_tainted;
+        self.path_conditions = previous_paths;
+        self.function = previous_function;
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        let previous_function = std::mem::replace(
+            &mut self.function,
+            format!("method:{}", node.sig.ident),
+        );
+        let previous_tainted = std::mem::take(&mut self.tainted);
+        let previous_paths = std::mem::take(&mut self.path_conditions);
+        self.control.functions += 1;
+        for input in &node.sig.inputs {
+            if let FnArg::Typed(argument) = input {
+                if let Pat::Ident(pattern) = argument.pat.as_ref() {
+                    let name = pattern.ident.to_string().to_ascii_lowercase();
+                    if [
+                        "request", "input", "query", "payload", "body", "command", "path", "args",
+                    ]
+                    .iter()
+                    .any(|candidate| name.contains(candidate))
+                    {
+                        self.tainted.insert(pattern.ident.to_string());
+                    }
+                }
+            }
+        }
+        visit::visit_impl_item_fn(self, node);
+        self.tainted = previous_tainted;
+        self.path_conditions = previous_paths;
         self.function = previous_function;
     }
 
@@ -970,6 +1001,31 @@ mod tests {
             .data_flow_edges
             .iter()
             .any(|edge| edge.source_variable == "new" || edge.source_variable == "var"));
+    }
+
+    #[test]
+    fn resolves_interprocedural_slices_through_unique_impl_methods() {
+        let source = r#"
+            struct Worker;
+            impl Worker {
+                fn execute(&self, command: String) {
+                    std::process::Command::new(command);
+                }
+            }
+            fn dispatch(worker: &Worker, request: String) {
+                worker.execute(request);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "dispatch"
+                && edge.callee == "method:execute"
+                && edge.argument == "request"
+                && edge.parameter == "command"
+        }));
+        assert!(report.interprocedural_backward_slice.iter().any(|item| {
+            item == "dispatch::request"
+        }));
     }
 
     #[test]
