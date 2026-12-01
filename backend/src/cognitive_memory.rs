@@ -55,7 +55,7 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             id TEXT PRIMARY KEY,
             source_node_id TEXT NOT NULL,
             target_node_id TEXT NOT NULL,
-            relation_kind TEXT NOT NULL CHECK(relation_kind IN ('similar_context','reinforces')),
+            relation_kind TEXT NOT NULL CHECK(relation_kind IN ('similar_context','reinforces','contradicts')),
             similarity REAL NOT NULL CHECK(similarity BETWEEN 0 AND 1),
             algorithm_version TEXT NOT NULL,
             created_at_unix INTEGER NOT NULL,
@@ -67,6 +67,58 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             ON cognitive_memory_relations(source_node_id,similarity DESC);
         "#,
     ).execute(pool).await?;
+
+    let relation_schema: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='cognitive_memory_relations'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if relation_schema
+        .as_deref()
+        .is_some_and(|schema| !schema.contains("'contradicts'"))
+    {
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE cognitive_memory_relations_v2 (
+                id TEXT PRIMARY KEY,
+                source_node_id TEXT NOT NULL,
+                target_node_id TEXT NOT NULL,
+                relation_kind TEXT NOT NULL CHECK(relation_kind IN ('similar_context','reinforces','contradicts')),
+                similarity REAL NOT NULL CHECK(similarity BETWEEN 0 AND 1),
+                algorithm_version TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                UNIQUE(source_node_id,target_node_id,relation_kind),
+                FOREIGN KEY(source_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE,
+                FOREIGN KEY(target_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE
+            );
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO cognitive_memory_relations_v2(
+                id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
+             )
+             SELECT id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
+             FROM cognitive_memory_relations",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DROP TABLE cognitive_memory_relations")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("ALTER TABLE cognitive_memory_relations_v2 RENAME TO cognitive_memory_relations")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_cognitive_memory_relations_source
+             ON cognitive_memory_relations(source_node_id,similarity DESC)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
     Ok(())
 }
 
@@ -297,7 +349,7 @@ pub async fn consolidate_memories(
             sqlx::query(
                 "INSERT OR IGNORE INTO cognitive_memory_relations(
                     id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
-                 ) VALUES(?,?,?,?,?,'lexical_jaccard_v1',?)",
+                 ) VALUES(?,?,?,?,?,'context_action_outcome_v2',?)",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(&current_node_id)
@@ -311,7 +363,7 @@ pub async fn consolidate_memories(
             sqlx::query(
                 "INSERT OR IGNORE INTO cognitive_memory_relations(
                     id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
-                 ) VALUES(?,?,?,?,?,'lexical_jaccard_v1',?)",
+                 ) VALUES(?,?,?,?,?,'context_action_outcome_v2',?)",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(&sibling_id)
