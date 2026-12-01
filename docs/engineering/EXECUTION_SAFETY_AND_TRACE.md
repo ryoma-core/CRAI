@@ -72,7 +72,7 @@ The selected lease carries its router URL and model ID, and the chat request, to
 - Query Executions;
 - Retrieval Runs.
 
-The endpoint is read-only. The UI exposes filtering and event details in the Project Engineering workspace. Replay is intentionally not executable yet: deterministic replay requires captured request inputs, role/model fingerprints, tool outputs, runtime settings, and explicit authorization. The UI therefore marks replay as unavailable instead of silently re-running side effects.
+The endpoint is read-only. The UI exposes filtering, event details, and step-through replay of the recorded timeline in the Project Engineering workspace. This replays stored evidence only; it does not re-execute queries, Agent roles, dispatches, Blender jobs, or promotions. Deterministic execution replay still requires captured request inputs, role/model fingerprints, tool outputs, runtime settings, and explicit authorization.
 
 ## Gameplay and multiplayer E2E contract
 
