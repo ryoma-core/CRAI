@@ -162,7 +162,7 @@ pub async fn project_trace(
 
     for row in role_state_rows {
         let output_json: String = row.get("output_json");
-        let output_value = serde_json::from_str::<Value>(&output_json).ok();
+        let output_bytes = output_json.len();
         let output_preview = if output_json.len() > 8000 {
             format!("{}…[truncated]", &output_json[..output_json.floor_char_boundary(8000)])
         } else {
@@ -177,8 +177,8 @@ pub async fn project_trace(
             "stage": row.get::<String,_>("stage"),
             "cycle": row.get::<i64,_>("cycle"),
             "status": row.get::<String,_>("status"),
-            "output": output_value,
             "output_preview": output_preview,
+            "output_bytes": output_bytes,
             "replay": {"available": false, "reason": "Role replay requires the exact model/runtime fingerprint and tool-response ledger"}
         }));
     }
