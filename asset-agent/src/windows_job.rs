@@ -363,7 +363,6 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use std::{
-        ffi::c_void,
         io,
         os::unix::process::CommandExt,
         process::Command as StdCommand,
