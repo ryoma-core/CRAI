@@ -156,6 +156,7 @@ pub async fn consolidate_memories(
                 id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
              ) VALUES(?,'tier_root',?,NULL,?,?,0.5,'aggregate',?,?,?)
              ON CONFLICT(id) DO UPDATE SET
+                tier=excluded.tier,category=excluded.category,
                 content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
         ).bind(&category_node_id).bind(&root_id).bind(tier).bind(&category)
          .bind(category_content).bind(now).bind(now)
