@@ -1,12 +1,116 @@
 use crate::agent_control;
-use axum::{extract::State, http::{HeaderMap, StatusCode}, Json};
+use axum::{
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode},
+    middleware::Next,
+    response::Response,
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    ops::{Deref, DerefMut},
+    sync::{Arc, Mutex, OnceLock},
+};
+use tokio::sync::{Mutex as TokioMutex, MutexGuard};
 
 use crate::AppState;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+tokio::task_local! {
+    static HELD_LOCKS: RefCell<Vec<&'static str>>;
+}
+
+static OBSERVED_LOCK_ORDERS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
+
+fn observed_lock_orders() -> &'static Mutex<BTreeSet<(String, String)>> {
+    OBSERVED_LOCK_ORDERS.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
+/// Establishes a logical lock-acquisition scope for each HTTP request. Tokio
+/// task-local state follows the future across worker-thread migration.
+pub async fn track_request(request: Request, next: Next) -> Response {
+    HELD_LOCKS.scope(RefCell::new(Vec::new()), next.run(request)).await
+}
+
+fn record_lock_acquire(lock_id: &'static str) {
+    let _ = HELD_LOCKS.try_with(|held| {
+        let mut held = held.borrow_mut();
+        if let Ok(mut observed) = observed_lock_orders().lock() {
+            for previous in held.iter().copied() {
+                if previous != lock_id {
+                    observed.insert((previous.to_string(), lock_id.to_string()));
+                    if observed.len() >= 10_000 {
+                        break;
+                    }
+                }
+            }
+        }
+        held.push(lock_id);
+    });
+}
+
+fn record_lock_release(lock_id: &'static str) {
+    let _ = HELD_LOCKS.try_with(|held| {
+        let mut held = held.borrow_mut();
+        if let Some(position) = held.iter().rposition(|held_id| *held_id == lock_id) {
+            held.remove(position);
+        }
+    });
+}
+
+/// Async mutex wrapper that records successful nested acquisitions.
+pub struct TrackedMutex<T> {
+    lock_id: &'static str,
+    inner: TokioMutex<T>,
+}
+
+impl<T> TrackedMutex<T> {
+    pub fn new(lock_id: &'static str, value: T) -> Self {
+        Self {
+            lock_id,
+            inner: TokioMutex::new(value),
+        }
+    }
+
+    pub async fn lock(&self) -> TrackedMutexGuard<'_, T> {
+        let guard = self.inner.lock().await;
+        record_lock_acquire(self.lock_id);
+        TrackedMutexGuard {
+            lock_id: self.lock_id,
+            guard,
+        }
+    }
+}
+
+pub struct TrackedMutexGuard<'a, T> {
+    lock_id: &'static str,
+    guard: MutexGuard<'a, T>,
+}
+
+impl<T> Deref for TrackedMutexGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<T> DerefMut for TrackedMutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for TrackedMutexGuard<'_, T> {
+    fn drop(&mut self) {
+        record_lock_release(self.lock_id);
+    }
+}
+
+
 
 #[derive(Debug, Deserialize)]
 pub struct LockTraceRequest {
@@ -181,11 +285,67 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
         "observed_orders": edge_values,
         "scope": "trace_derived_lock_order_graph",
         "limitations": [
-            "This endpoint analyzes supplied instrumentation traces; it does not intercept OS or Tokio mutex operations automatically.",
+            "This endpoint analyzes supplied instrumentation traces. A separate live status endpoint covers only explicitly wrapped backend mutexes.",
             "A cycle is a potential lock-order deadlock, not proof that two threads deadlocked in the same execution.",
             "Trace completeness, lock identity stability, and correct acquire/release instrumentation are caller responsibilities."
         ]
     }))
+}
+
+
+pub async fn tracked_lock_status(
+    State(_state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    let edges = observed_lock_orders()
+        .lock()
+        .map(|observed| observed.clone())
+        .unwrap_or_default();
+    let mut events = Vec::with_capacity(edges.len().saturating_mul(4));
+    let mut locks = BTreeSet::new();
+    for (index, (before, after)) in edges.iter().enumerate() {
+        locks.insert(before.clone());
+        locks.insert(after.clone());
+        let thread_id = format!("observed-order-{index}");
+        events.push(LockTraceEvent {
+            thread_id: thread_id.clone(),
+            lock_id: before.clone(),
+            operation: "acquire".into(),
+            sequence: 1,
+        });
+        events.push(LockTraceEvent {
+            thread_id: thread_id.clone(),
+            lock_id: after.clone(),
+            operation: "acquire".into(),
+            sequence: 2,
+        });
+        events.push(LockTraceEvent {
+            thread_id: thread_id.clone(),
+            lock_id: after.clone(),
+            operation: "release".into(),
+            sequence: 3,
+        });
+        events.push(LockTraceEvent {
+            thread_id,
+            lock_id: before.clone(),
+            operation: "release".into(),
+            sequence: 4,
+        });
+    }
+    let mut report = analyze(&events)
+        .unwrap_or_else(|message| json!({"status":"unavailable","reason":message}));
+    if let Some(object) = report.as_object_mut() {
+        object.insert("scope".into(), json!("live_tracked_backend_mutexes"));
+        object.insert("tracked_lock_count".into(), json!(locks.len()));
+        object.insert("observed_order_count".into(), json!(edges.len()));
+        object.insert("limitations".into(), json!([
+            "Live tracking currently covers the explicitly wrapped AppState mutexes during HTTP request scopes.",
+            "Unwrapped Tokio locks, std mutexes, OS locks, and background tasks outside request scopes are not observed.",
+            "A cycle is a potential lock-order deadlock, not proof of a realized deadlock."
+        ]));
+    }
+    Ok(Json(report))
 }
 
 pub async fn analyze_lock_trace(
