@@ -64,6 +64,7 @@ Added:
 - A dependency stall is not mislabeled as a runtime mutex deadlock.
 - Cycle membership uses iterative depth-first traversal, so a deep project dependency graph does not consume the backend process call stack.
 - Dispatch attempt and plan revision counters reject integer exhaustion rather than saturating or overflowing into ambiguous history.
+- Active-dispatch capacity conversion is saturating across platform pointer widths, including extreme database counts.
 
 The scheduler diagnostics identify dependency cycles and stalled/expired-lease conditions. A separate authenticated runtime endpoint, POST /api/runtime/locks/analyze, accepts bounded per-thread acquire/release traces, builds a lock-order graph, and reports potential cycles. It is trace-derived: locks are not yet automatically instrumented across every backend/worker synchronization primitive, and a cycle is a potential deadlock rather than proof of a realized deadlock.
 
@@ -87,7 +88,7 @@ Implemented:
 - Persistent, rebuildable hierarchy projection in cognitive_memory_nodes.
 - Explicit consolidation endpoint.
 - Semantic/procedural promotion requires verified-success provenance, including distinct source and verifier runs, a safe relative artifact path, a SHA-256 digest, verifier identity, and verification timestamp.
-- Artifact path validation is host-independent and rejects Windows drive/UNC syntax, backslash traversal, dot segments, alternate data stream syntax, and control characters even when validation runs on Linux.
+- Artifact path validation is host-independent and rejects Windows drive/UNC syntax, backslash traversal, dot segments, alternate data stream syntax, control characters, invalid Windows filename characters, trailing dots/spaces, and reserved device names even when validation runs on Linux.
 - Procedural records retain preconditions, steps, rationale, and verification.
 - Semantic records retain concept, statement, context, and supporting rationale.
 - Retrieval weighting prefers verified semantic/procedural memories while down-weighting archival candidates.
@@ -107,7 +108,7 @@ Endpoints:
 - POST /api/runtime/locks/analyze
 - GET /api/runtime/locks/status
 
-The trace endpoint validates bounded per-thread acquire/release events and derives lock-order edges. Live tracking wraps the AppState pipeline, snapshot-storage, project-lifecycle, and Asset Vision QA mutexes; request-scoped task-local state follows async worker-thread migration. Live telemetry retains at most 10,000 distinct order edges. Reacquiring an already-held non-reentrant lock is retained as a self-edge and reported as a potential self-deadlock cycle. The status endpoint reports observed edges and potential cycles. Unwrapped Tokio locks, OS synchronization, and background tasks outside request scopes remain uninstrumented. A directed cycle is a potential lock-order deadlock, not proof of a realized deadlock.
+The trace endpoint validates bounded per-thread acquire/release events and derives lock-order edges. Live tracking wraps the AppState pipeline, snapshot-storage, project-lifecycle, and Asset Vision QA mutexes; request-scoped task-local state follows async worker-thread migration. Live telemetry retains at most 10,000 distinct order edges and reports rejected edge attempts through `dropped_order_edge_count`; each requested acquisition contributes at most one observation attempt. Reacquiring an already-held non-reentrant lock is retained as a self-edge and reported as a potential self-deadlock cycle. The status endpoint reports observed edges and potential cycles. Unwrapped Tokio locks, OS synchronization, and background tasks outside request scopes remain uninstrumented. A directed cycle is a potential lock-order deadlock, not proof of a realized deadlock.
 
 ## 8. Unified Trace, Replay, and Event Ledger
 
@@ -118,7 +119,7 @@ The trace endpoint validates bounded per-thread acquire/release events and deriv
 
 ## Validation
 
-At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. The subsequent documentation, runtime lock-order, Multi-Agent routing, structured CFG, runtime-budget, cognitive-memory path-validation, planning-counter, and DAG-scheduler commits (`473d9fbd`, `a4f93cf3`, `580b7cb6`, `5eb60999`, `7ae6589e`, `fd5e30d6`, `9e26b364`, `ffa09081`, `f543f4f0`, `41d634b4`, `d2a1236c`, `81276278`, `31224b11`, `23854991`, `62569431`) were pushed with `[skip ci]` and have not yet been compiled or tested by CI. This is repository CI evidence for the earlier exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
+At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. The subsequent documentation, runtime lock-order, Multi-Agent routing, structured CFG, runtime-budget, cognitive-memory path-validation, planning-counter, and DAG-scheduler commits (`473d9fbd`, `a4f93cf3`, `580b7cb6`, `5eb60999`, `7ae6589e`, `fd5e30d6`, `9e26b364`, `ffa09081`, `f543f4f0`, `41d634b4`, `d2a1236c`, `81276278`, `31224b11`, `23854991`, `62569431`, `347433e4`, `4613c915`, `e0040e8e`, `1fb99047`, `0a3fe59b`, `1276adc2`, `b31f869f`, `b87d36ee`) were pushed with `[skip ci]` and have not yet been compiled or tested by CI. This is repository CI evidence for the earlier exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
 
 The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
