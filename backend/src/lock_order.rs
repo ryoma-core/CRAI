@@ -203,6 +203,7 @@ pub async fn analyze_lock_trace(
                 Json(json!({"error":"project_id must contain 1 to 128 bytes"})),
             ));
         }
+        agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
         agent_control::record_event(
             &state,
             project_id,
