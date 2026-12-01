@@ -1378,6 +1378,12 @@ async fn claim_ready_tasks_impl(
             "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE project_id=? AND task_id=?"
         ).bind(&project_id).bind(task_id).fetch_one(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let next_attempt = prior_attempt.checked_add(1).ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                format!("Task {task_id} exhausted its dispatch attempt counter"),
+            )
+        })?;
         let dispatch_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO agent_task_dispatches(
@@ -1389,7 +1395,7 @@ async fn claim_ready_tasks_impl(
         .bind(&project_id)
         .bind(task_id)
         .bind(role)
-        .bind(prior_attempt.saturating_add(1))
+         .bind(next_attempt)
         .bind(&lease_owner)
         .bind(expires)
         .bind(now)
@@ -1399,7 +1405,7 @@ async fn claim_ready_tasks_impl(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         agent_control::record_event_in_transaction(
             &mut *tx,&project_id,"agent_task.dispatched",Some(task_id),
-            json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":prior_attempt+1,"lease_expires_at_unix":expires})
+            json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let task_value = json!({
             "id":task.id,"title":task.title,"status":"in_progress",
@@ -1411,7 +1417,7 @@ async fn claim_ready_tasks_impl(
             "dispatch_id":dispatch_id,
             "task_id":task_id,
             "agent_role":role,
-            "attempt":prior_attempt+1,
+            "attempt":next_attempt,
             "lease_epoch":1,
             "lease_owner":lease_owner,
             "lease_expires_at_unix":expires,
