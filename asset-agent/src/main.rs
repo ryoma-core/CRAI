@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap},
     env, fs,
+    ffi::OsStr,
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
@@ -18,11 +19,24 @@ use tokio::{
 };
 use uuid::Uuid;
 
+fn sandbox_preparation_error(command: &Command) -> Option<String> {
+    command.get_envs().find_map(|(key, value)| {
+        if key == OsStr::new("CRAI_ASSET_SANDBOX_PREPARE_ERROR") {
+            value.map(|raw| raw.to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    })
+}
+
 async fn spawn_sandboxed_async(
     mut command: AsyncCommand,
     context: &str,
 ) -> Result<(tokio::process::Child, Option<windows_job::JobGuard>), String> {
     windows_job::prepare_async(&mut command);
+    if let Some(error) = sandbox_preparation_error(command.as_std()) {
+        return Err(format!("{context}: could not prepare Linux process limits: {error}"));
+    }
     let mut child = command
         .spawn()
         .map_err(|error| format!("{context}: {error}"))?;
@@ -44,6 +58,9 @@ fn spawn_sandboxed_std(
     context: &str,
 ) -> Result<(std::process::Child, Option<windows_job::JobGuard>), String> {
     windows_job::prepare_std(&mut command);
+    if let Some(error) = sandbox_preparation_error(&command) {
+        return Err(format!("{context}: could not prepare Linux process limits: {error}"));
+    }
     let mut child = command
         .spawn()
         .map_err(|error| format!("{context}: {error}"))?;
