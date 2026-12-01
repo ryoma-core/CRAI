@@ -7179,6 +7179,11 @@ async fn chat(
             .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
             .await;
         let vector_usable = retriever.vector_index_usable();
+        let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
+            query,
+            payload.get("project_id").and_then(Value::as_str).is_some(),
+            vector_usable,
+        );
         let retrieval_hook_event = hook_system::dispatch_engine_event(
             &hook_request_id,
             "retrieval_completed",
@@ -7189,7 +7194,8 @@ async fn chat(
             json!({
                 "candidate_count": chunks.len(),
                 "vector_channel_available": vector_usable,
-                "retrieval_strategy": "multi_query_hybrid_rrf"
+                "retrieval_strategy": "multi_query_hybrid_rrf",
+                "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
         retrieval_run_metadata = Some(json!({
@@ -7197,6 +7203,7 @@ async fn chat(
             "schema": "cr-retrieval-run/1.0.0",
             "strategy": adaptive_retrieval.strategy,
             "adaptive_retrieval": adaptive_retrieval.as_json(),
+            "retrieval_route_plan": retrieval_route_plan.as_json(),
             "dynamic_reasoning_plan": dynamic_reasoning_plan,
             "query_plan": {
                 "decomposed": query_plan.decomposed,

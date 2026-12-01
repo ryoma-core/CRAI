@@ -135,6 +135,98 @@ impl AdaptiveRetrievalProfile {
     }
 }
 
+
+/// Capability-aware retrieval routing recommendation.
+///
+/// BM25 remains the guaranteed lexical baseline. ANN is selected only when its
+/// index is usable. Graph, temporal, and symbol channels are recommendations
+/// until their dedicated execution paths are wired into the retrieval trace.
+/// This distinction is serialized so callers never mistake a plan for work
+/// that actually ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetrievalRoutePlan {
+    pub recommended_channels: Vec<&'static str>,
+    pub planned_only_channels: Vec<&'static str>,
+    pub unavailable_channels: Vec<&'static str>,
+    pub reasons: Vec<&'static str>,
+}
+
+impl RetrievalRoutePlan {
+    pub fn for_question(
+        question: &str,
+        has_project_context: bool,
+        vector_available: bool,
+    ) -> Self {
+        let q = question.to_lowercase();
+        let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(term));
+
+        let graph = has_any(&[
+            "entity", "entities", "knowledge graph", "relationship", "relation",
+            "connected", "연관", "관계", "엔티티", "개체", "연결",
+        ]);
+        let temporal = has_any(&[
+            "temporal", "historical", "history", "timeline", "when", "before",
+            "after", "since", "until", "as of", "version history", "시점",
+            "기간", "언제", "이전", "이후", "과거", "변경 이력", "유효 기간",
+        ]);
+        let symbol = has_project_context && has_any(&[
+            "symbol", "function", "call graph", "dependency", "data flow",
+            "taint", "code", "implementation", "심볼", "함수", "호출 그래프",
+            "의존성", "데이터 흐름", "코드", "구현", "테인트",
+        ]);
+
+        let mut recommended_channels = vec!["bm25"];
+        let mut planned_only_channels = Vec::new();
+        let mut unavailable_channels = Vec::new();
+        let mut reasons = vec!["bm25_baseline"];
+
+        if vector_available {
+            recommended_channels.push("ann");
+            reasons.push("ann_index_usable");
+        } else {
+            unavailable_channels.push("ann");
+            reasons.push("ann_unavailable_bm25_fallback");
+        }
+
+        if graph {
+            recommended_channels.push("graph");
+            planned_only_channels.push("graph");
+            reasons.push("entity_or_relationship_intent");
+        }
+        if temporal {
+            recommended_channels.push("temporal");
+            planned_only_channels.push("temporal");
+            reasons.push("temporal_scope_intent");
+        }
+        if symbol {
+            recommended_channels.push("symbol");
+            planned_only_channels.push("symbol");
+            reasons.push("project_code_context");
+        }
+
+        Self {
+            recommended_channels,
+            planned_only_channels,
+            unavailable_channels,
+            reasons,
+        }
+    }
+
+    pub fn as_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "recommended_channels": self.recommended_channels,
+            "planned_only_channels": self.planned_only_channels,
+            "unavailable_channels": self.unavailable_channels,
+            "reasons": self.reasons,
+            "execution_contract": {
+                "bm25": "executed_by_hybrid_retriever",
+                "ann": "executed_only_when_index_usable",
+                "graph_temporal_symbol": "recommendation_only_until_dedicated_execution_is_traced"
+            }
+        })
+    }
+}
+
 fn extract_list_item(line: &str) -> Option<String> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -168,6 +260,56 @@ fn extract_list_item(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn route_plan_keeps_bm25_and_marks_ann_unavailable() {
+        let plan = RetrievalRoutePlan::for_question("Rust ownership", false, false);
+        assert_eq!(plan.recommended_channels, vec!["bm25"]);
+        assert_eq!(plan.unavailable_channels, vec!["ann"]);
+        assert!(plan.planned_only_channels.is_empty());
+    }
+
+    #[test]
+    fn route_plan_recommends_graph_and_temporal_for_scoped_questions() {
+        let plan = RetrievalRoutePlan::for_question(
+            "이 Entity의 과거 관계와 변경 이력을 확인해 줘",
+            false,
+            true,
+        );
+        assert!(plan.recommended_channels.contains(&"bm25"));
+        assert!(plan.recommended_channels.contains(&"ann"));
+        assert!(plan.recommended_channels.contains(&"graph"));
+        assert!(plan.recommended_channels.contains(&"temporal"));
+        assert_eq!(plan.planned_only_channels, vec!["graph", "temporal"]);
+    }
+
+    #[test]
+    fn route_plan_only_recommends_symbol_for_project_code_questions() {
+        let without_project =
+            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", false, true);
+        assert!(!without_project.recommended_channels.contains(&"symbol"));
+
+        let with_project =
+            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", true, true);
+        assert!(with_project.recommended_channels.contains(&"symbol"));
+        assert!(with_project.planned_only_channels.contains(&"symbol"));
+    }
+
+    #[test]
+    fn route_plan_json_distinguishes_recommendation_from_execution() {
+        let plan = RetrievalRoutePlan::for_question("Entity 관계", false, true);
+        let json = plan.as_json();
+        assert_eq!(
+            json["execution_contract"]["graph"],
+            "recommendation_only_until_dedicated_execution_is_traced"
+        );
+        assert!(json["planned_only_channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|channel| channel == "graph"));
+    }
 
     #[test]
     fn adaptive_retrieval_expands_diagnostic_and_focuses_short_lookup() {

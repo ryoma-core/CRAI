@@ -27,7 +27,7 @@ Implemented:
 - Adaptive candidate budget for the existing BM25/ANN hybrid path.
 - Existing claim/evidence verification and answer evaluation remain authoritative.
 
-The current AdaptiveRetrievalProfile changes BM25/ANN candidate breadth only. A separate additive graph-evidence pass now retrieves up to two temporally valid verified relations into the existing A# citation flow; the planner does not yet dynamically route among graph, symbol, temporal, or other channels. The reasoning plan is guidance; metadata explicitly distinguishes recommended steps from steps proven to have executed.
+The AdaptiveRetrievalProfile changes BM25/ANN candidate breadth. RetrievalRoutePlan now recommends BM25/ANN/Graph/Temporal/Symbol channels from query intent and runtime capabilities, and persists both recommendations and unavailable channels in retrieval-run metadata and the retrieval_completed hook event. BM25 remains the baseline; ANN is selected only when its index is usable. Graph, Temporal, and Symbol are explicitly marked planned-only until their dedicated execution paths are included in the authoritative retrieval trace. The existing graph-evidence enrichment remains a separate bounded context pass and must not be misreported as a graph-channel execution. The reasoning plan is guidance; metadata distinguishes recommended work from steps proven to have executed.
 
 ## 3. Project Engineering
 
