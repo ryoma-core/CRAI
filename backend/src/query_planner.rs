@@ -135,15 +135,15 @@ impl AdaptiveRetrievalProfile {
     }
 }
 
-/// Capability-aware retrieval routing recommendation.
+/// Capability-aware retrieval routing plan.
 ///
 /// BM25 remains the guaranteed lexical baseline. ANN is selected only when its
 /// index is usable. Graph selection gates the bounded acquisition-context
 /// enrichment pass. Temporal intent executes that pass with historical valid-time
-/// intervals included; symbol remains recommendation-only until a dedicated
-/// execution path is available. Acquisition evidence is a separate context pass,
-/// not a BM25/ANN candidate hit, and the contract is serialized to distinguish
-/// execution from recommendation.
+/// intervals included. Symbol intent selects the bounded workspace semantic
+/// symbol-search path when project context is available. Acquisition evidence is
+/// a separate context pass, not a BM25/ANN candidate hit; the serialized contract
+/// distinguishes executed channels from unavailable capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrievalRoutePlan {
     pub recommended_channels: Vec<&'static str>,
