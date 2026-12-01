@@ -33,10 +33,10 @@ From the CRAI repository root in PowerShell:
 # Download/classify sources and generate the source manifest only
 .\scripts\Download-CRAIIntelligenceKnowledge.ps1
 
-# Also run the existing Rust/Blender/glTF Engineering collector
-.\scripts\Download-CRAIIntelligenceKnowledge.ps1
+# Only the newly added categorized repositories
+.\scripts\Download-CRAIIntelligenceKnowledge.ps1 -SkipExistingEngineering
 
-# Download, then request incremental extraction/chunking/embedding/index publication
+# Full collection, then incremental extraction/chunking/embedding/index publication
 .\scripts\Download-CRAIIntelligenceKnowledge.ps1 -Sync
 
 # Equivalent explicit alias
