@@ -40,8 +40,11 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
     setBusy(true)
     setError('')
     try {
+      const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
+      const headers = new Headers({ Accept: 'application/json' })
+      if (controlToken) headers.set('x-crai-control-token', controlToken)
       const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/trace`, {
-        headers: { Accept: 'application/json' },
+        headers,
         cache: 'no-store',
       })
       const raw = await response.text()
