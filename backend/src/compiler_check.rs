@@ -656,6 +656,118 @@ fn sanitized_environment() -> Vec<(OsString, OsString)> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+mod linux_limits {
+    use std::{io, process::Command, os::unix::process::CommandExt};
+
+    #[repr(C)]
+    struct RLimit {
+        current: u64,
+        maximum: u64,
+    }
+
+    const RLIMIT_CPU: i32 = 0;
+    const RLIMIT_CORE: i32 = 4;
+    const RLIMIT_NOFILE: i32 = 7;
+    const RLIMIT_AS: i32 = 9;
+    const PR_SET_NO_NEW_PRIVS: i32 = 38;
+
+    unsafe extern "C" {
+        fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
+        fn prctl(option: i32, ...) -> i32;
+    }
+
+    fn memory_limit_bytes() -> io::Result<Option<u64>> {
+        if let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB") {
+            let mib = raw.parse::<u64>().map_err(|_| io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB must be a non-negative integer",
+            ))?;
+            if mib == 0 { return Ok(None); }
+            return mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB overflows",
+            ));
+        }
+
+        let meminfo = std::fs::read_to_string("/proc/meminfo")?;
+        let total_kib = meminfo.lines()
+            .find_map(|line| line.strip_prefix("MemTotal:"))
+            .and_then(|value| value.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Could not read MemTotal"))?;
+        let host_limit = total_kib.saturating_mul(1024).saturating_mul(3) / 4;
+        let cgroup_path = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|content| content.lines().find_map(|line| line.strip_prefix("0::").map(str::to_string)));
+        let cgroup_limit = cgroup_path
+            .map(|relative| std::path::Path::new("/sys/fs/cgroup")
+                .join(relative.trim_start_matches('/'))
+                .join("memory.max"))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|value| *value > 0)
+            .map(|value| value.saturating_mul(3) / 4);
+        Ok(Some(cgroup_limit.map_or(host_limit, |limit| host_limit.min(limit))))
+    }
+
+    fn cpu_limit_seconds() -> io::Result<Option<u64>> {
+        let raw = std::env::var("CRAI_TOOLCHAIN_CPU_LIMIT_SECONDS").unwrap_or_else(|_| "600".into());
+        let seconds = raw.parse::<u64>().map_err(|_| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_TOOLCHAIN_CPU_LIMIT_SECONDS must be a non-negative integer",
+        ))?;
+        Ok((seconds > 0).then_some(seconds))
+    }
+
+    pub fn prepare(command: &mut Command) -> io::Result<()> {
+        let memory = memory_limit_bytes()?;
+        let cpu = cpu_limit_seconds()?;
+        unsafe {
+            command.pre_exec(move || {
+                for (resource, value) in [
+                    (RLIMIT_AS, memory),
+                    (RLIMIT_CPU, cpu),
+                    (RLIMIT_CORE, Some(0)),
+                    (RLIMIT_NOFILE, Some(512)),
+                ] {
+                    if let Some(value) = value {
+                        let limit = RLimit { current: value, maximum: value };
+                        if setrlimit(resource, &limit) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
+                }
+                if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_linux_toolchain_limits(command: &mut Command) {
+    if let Err(error) = linux_limits::prepare(command) {
+        command.env("CRAI_TOOLCHAIN_SANDBOX_PREPARE_ERROR", error.to_string());
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn prepare_linux_toolchain_limits(_: &mut Command) {}
+
+fn sandbox_prepare_error(command: &Command) -> Option<String> {
+    command.get_envs().find_map(|(key, value)| {
+        if key == std::ffi::OsStr::new("CRAI_TOOLCHAIN_SANDBOX_PREPARE_ERROR") {
+            value.map(|raw| raw.to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    })
+}
+
 fn build_cargo_command(project_root: &Path, command_args: &[&str]) -> Command {
     let mut command = Command::new("cargo");
     command
@@ -675,6 +787,7 @@ fn build_cargo_command(project_root: &Path, command_args: &[&str]) -> Command {
         command.process_group(0);
     }
 
+    prepare_linux_toolchain_limits(&mut command);
     command
 }
 
@@ -1008,6 +1121,11 @@ fn run_bounded_command(
     stdout_limit: usize,
     stderr_limit: usize,
 ) -> io::Result<ExecutionOutput> {
+    if let Some(error) = sandbox_prepare_error(&command) {
+        return Err(io::Error::other(format!(
+            "Could not prepare Linux Toolchain process limits: {error}"
+        )));
+    }
     #[cfg(windows)]
     windows_job::create_suspended(&mut command);
     let mut child = match command.spawn() {
