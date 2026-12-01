@@ -75,7 +75,7 @@ Existing implementation reused:
 - Automatic follow-up actions are blocked when findings are not fully arbitrated with evidence.
 - Post-change Reviewer/Tester review is read-only.
 
-Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Arbitration validation reports evidence-grounding, invalid-verdict, and deferral metrics; the metrics are persisted with role output and surfaced in the unified trace. GET /api/evaluation/agent-arbitration runs seven deterministic fixtures covering grounded completion, fabricated evidence, missing/deferred verdicts, duplicate IDs, and conflict resolution; the Evaluation Harness UI exposes the report. A representative labeled real-world conflict dataset and aggregate longitudinal model-quality score remain future evaluation work.
+Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Configured Reviewer/Tester routes are rejected when they resolve to the shared primary runtime, including routes supplied through persisted request metadata. Arbitration validation reports evidence-grounding, invalid-verdict, and deferral metrics; the metrics are persisted with role output and surfaced in the unified trace. GET /api/evaluation/agent-arbitration runs seven deterministic fixtures covering grounded completion, fabricated evidence, missing/deferred verdicts, duplicate IDs, and conflict resolution; the Evaluation Harness UI exposes the report. A representative labeled real-world conflict dataset and aggregate longitudinal model-quality score remain future evaluation work.
 
 ## 6. Cognitive Memory
 
@@ -114,7 +114,7 @@ The trace endpoint validates bounded per-thread acquire/release events and deriv
 
 ## Validation
 
-At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. The subsequent documentation and runtime lock-order commits (`473d9fbd`, `a4f93cf3`, `580b7cb6`) were pushed with `[skip ci]` and have not yet been compiled or tested by CI. This is repository CI evidence for the earlier exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
+At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. The subsequent documentation, runtime lock-order, and Multi-Agent routing commits (`473d9fbd`, `a4f93cf3`, `580b7cb6`, `5eb60999`, `7ae6589e`, `fd5e30d6`, `9e26b364`) were pushed with `[skip ci]` and have not yet been compiled or tested by CI. This is repository CI evidence for the earlier exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
 
 The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
