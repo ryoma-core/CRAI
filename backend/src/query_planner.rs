@@ -234,7 +234,6 @@ impl RetrievalRoutePlan {
         }
         if symbol {
             recommended_channels.push("symbol");
-            planned_only_channels.push("symbol");
             reasons.push("project_code_context");
         }
 

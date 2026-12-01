@@ -5,7 +5,7 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{Row, SqlitePool};
 use std::{collections::BTreeSet, sync::Arc};
 use syn::visit::{self, Visit};
 use syn::{Expr, FnArg, ItemFn, Pat};
@@ -385,6 +385,104 @@ pub fn serialize_workspace_analysis(
         );
     }
     serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+/// Searches the latest indexed semantic workspace snapshot for symbol definitions.
+/// Results are bounded and ranked locally; this does not execute source code.
+pub async fn search_project_symbols(
+    pool: &SqlitePool,
+    project_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Value, String> {
+    let query_terms = query
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .filter(|term| term.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .collect::<BTreeSet<_>>();
+    if query_terms.is_empty() {
+        return Ok(json!({"status":"skipped","reason":"no_searchable_terms","results":[]}));
+    }
+
+    let scan_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(scan_id) = scan_id else {
+        return Ok(json!({"status":"unavailable","reason":"project_not_scanned","results":[]}));
+    };
+
+    let rows = sqlx::query(
+        "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
+    )
+    .bind(&scan_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let mut matches = Vec::new();
+    let mut malformed_records = 0usize;
+    for row in rows {
+        let path: String = row.get("path");
+        let raw: String = row.get("analysis_json");
+        let value: Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(_) => {
+                malformed_records += 1;
+                continue;
+            }
+        };
+        let Some(symbols) = value.get("symbols").and_then(Value::as_array) else {
+            continue;
+        };
+        for symbol in symbols {
+            let name = symbol.get("name").and_then(Value::as_str).unwrap_or_default();
+            let qualified = symbol
+                .get("qualified_name")
+                .and_then(Value::as_str)
+                .unwrap_or(name);
+            let name_lower = name.to_lowercase();
+            let qualified_lower = qualified.to_lowercase();
+            let score = query_terms.iter().map(|term| {
+                if name_lower == *term || qualified_lower == *term {
+                    4
+                } else if name_lower.starts_with(term) || qualified_lower.starts_with(term) {
+                    3
+                } else if name_lower.contains(term) || qualified_lower.contains(term) {
+                    2
+                } else {
+                    0
+                }
+            }).sum::<i32>();
+            if score > 0 {
+                matches.push((score, path.clone(), symbol.clone()));
+            }
+        }
+    }
+    matches.sort_by(|left, right| {
+        right.0.cmp(&left.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2["qualified_name"].as_str().cmp(&right.2["qualified_name"].as_str()))
+    });
+    matches.truncate(limit.clamp(1, 30));
+    let results = matches.into_iter().map(|(score, path, symbol)| {
+        json!({
+            "path": path,
+            "score": score,
+            "symbol": symbol
+        })
+    }).collect::<Vec<_>>();
+    Ok(json!({
+        "status":"executed",
+        "scan_id":scan_id,
+        "result_count":results.len(),
+        "malformed_records":malformed_records,
+        "ranking":"exact_then_prefix_then_substring",
+        "results":results
+    }))
 }
 
 pub async fn analyze_project(

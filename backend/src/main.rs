@@ -7195,6 +7195,36 @@ async fn chat(
             payload.get("project_id").and_then(Value::as_str).is_some(),
             vector_usable,
         );
+        let mut symbol_search_context = Value::Null;
+        if retrieval_route_plan.recommended_channels.contains(&"symbol") {
+            if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+                agent_control::require_permission(&state, project_id, "workspace.read", "project")
+                    .await?;
+                symbol_search_context = program_analysis::search_project_symbols(
+                    &state.agent_db,
+                    project_id,
+                    query,
+                    12,
+                )
+                .await
+                .unwrap_or_else(|error| json!({
+                    "status":"failed",
+                    "reason":"symbol_search_error",
+                    "detail":error
+                }));
+                if symbol_search_context["status"] == "executed"
+                    && symbol_search_context["result_count"].as_u64().unwrap_or(0) > 0
+                {
+                    let context = format!(
+                        "[CRAI_PROJECT_SYMBOL_CONTEXT]\n{}\nUse these indexed symbol definitions as navigation evidence, not as proof of runtime behavior. Cite file paths and qualified names accurately. Do not claim files were opened or code was executed.\n[/CRAI_PROJECT_SYMBOL_CONTEXT]",
+                        symbol_search_context
+                    );
+                    if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+                        messages.push(json!({"role":"system","content":context}));
+                    }
+                }
+            }
+        }
         let retrieval_hook_event = hook_system::dispatch_engine_event(
             &hook_request_id,
             "retrieval_completed",
@@ -7215,6 +7245,7 @@ async fn chat(
             "strategy": adaptive_retrieval.strategy,
             "adaptive_retrieval": adaptive_retrieval.as_json(),
             "retrieval_route_plan": retrieval_route_plan.as_json(),
+            "symbol_search": symbol_search_context,
             "dynamic_reasoning_plan": dynamic_reasoning_plan,
             "query_plan": {
                 "decomposed": query_plan.decomposed,
