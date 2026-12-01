@@ -2637,7 +2637,7 @@ ${fileContext}`
             <strong>{runtimeInfo?.runtime_profile?.failover_active ? 'ACTIVE' : runtimeInfo?.runtime_profile?.failover_configured ? 'STANDBY' : 'DISABLED'}</strong>
           </div>
           <div className="detail-row">
-            <span>VRAM Budget</span>
+            <span>VRAM Estimate</span>
             <strong>{runtimeInfo?.runtime_profile?.resource_budget?.status ?? 'UNKNOWN'}</strong>
           </div>
           <div className="detail-row">
