@@ -17,7 +17,7 @@ Endpoints:
 - GET /api/knowledge/entities/resolve?name=...&entity_type=...
 - GET /api/knowledge/graph/search?q=...&as_of_unix=...&limit=...
 
-Ingest requires source claim IDs and stable entity identity keys. Entity resolution currently performs exact canonical-name/alias matching and reports ambiguous matches without merging them. Graph search performs bounded lexical substring matching and expands matching entities to temporally valid, non-rejected claim-backed relations; it is not semantic retrieval. Chat retrieval additionally injects up to two currently verified Graph relations into the existing A# acquisition citation namespace, retaining source URL, source digest, claim ID, and evidence reference. Entity extraction remains an upstream responsibility; the API does not perform NER or fuzzy identity inference. Confidence factors are policy weights, not calibrated probabilities.
+Ingest requires source claim IDs and stable entity identity keys. Entity resolution performs exact canonical-name/alias matching and can optionally return bounded fuzzy candidates (normalized edit similarity >= 0.82); fuzzy candidates are never automatically merged. Graph search performs bounded lexical substring matching and expands matching entities to temporally valid, non-rejected claim-backed relations; it is not semantic retrieval. Chat retrieval additionally injects up to two currently verified Graph relations into the existing A# acquisition citation namespace, retaining source URL, source digest, claim ID, and evidence reference. Entity extraction remains an upstream responsibility; the API does not perform NER or fuzzy identity inference. Confidence factors are policy weights, not calibrated probabilities.
 
 ## 2. Query & Reasoning
 
@@ -34,8 +34,10 @@ The AdaptiveRetrievalProfile changes BM25/ANN candidate breadth. RetrievalRouteP
 Implemented:
 - Rust AST-based local variable data-flow edges.
 - Heuristic taint propagation from selected request/input/environment sources to selected process, SQL, file, and network sinks.
-- Structural control-flow summary for branches, matches, loops, and returns.
+- Syntax-derived CFG nodes and branch edges for if/else, match arms, loops, break/continue, return exits, and backedges.
+- CFG labels and taint path conditions preserve the source predicates and match patterns, including loop conditions and match guards.
 - Function-scoped backward slice over recorded local data dependencies from tainted sink variables; same-named variables in different functions are not merged.
+- Direct named-call argument-to-parameter edges support interprocedural backward propagation within a parsed file and unique direct-call matches across indexed workspace files.
 - Workspace scans persist the report alongside existing semantic analysis.
 
 Endpoint:
@@ -43,10 +45,10 @@ Endpoint:
 
 Current limits:
 - Rust only.
-- Control-flow output is an AST structural summary, not a path-sensitive executable CFG.
-- Taint findings are review candidates, not confirmed vulnerabilities.
-- Alias analysis, sanitizer modeling, macro expansion, trait dispatch, and interprocedural propagation are not implemented; backward-slice propagation is deliberately bounded to each function.
-- Backward slicing is currently taint-sink-oriented, not a general arbitrary program-slicing engine.
+- CFG and path predicates are syntax-derived, not compiler-lowered or path-feasibility-proven; implicit drop/unwind edges and macro expansion are not modeled.
+- Taint findings are review candidates, not confirmed vulnerabilities; branch merges use conservative may-taint semantics.
+- Alias analysis, sanitizer modeling, macro expansion, trait dispatch, generic monomorphization, and cross-crate call resolution remain outside the model.
+- Interprocedural slicing currently resolves direct named functions and unique direct named workspace calls; it is not a general arbitrary program-slicing engine.
 
 ## 4. DAG Scheduler
 
@@ -60,7 +62,7 @@ Added:
 - Cycle detection uses Kahn's topological algorithm.
 - A dependency stall is not mislabeled as a runtime mutex deadlock.
 
-The diagnostics identify dependency cycles and stalled/expired-lease conditions. The response explicitly labels the scope as dependency-graph-only and reports runtime lock-order deadlock detection as not implemented; arbitrary worker lock-order deadlocks are not detected.
+The scheduler diagnostics identify dependency cycles and stalled/expired-lease conditions. A separate authenticated runtime endpoint, POST /api/runtime/locks/analyze, accepts bounded per-thread acquire/release traces, builds a lock-order graph, and reports potential cycles. It is trace-derived: locks are not yet automatically instrumented across every backend/worker synchronization primitive, and a cycle is a potential deadlock rather than proof of a realized deadlock.
 
 ## 5. Multi-Agent
 
@@ -73,7 +75,7 @@ Existing implementation reused:
 - Automatic follow-up actions are blocked when findings are not fully arbitrated with evidence.
 - Post-change Reviewer/Tester review is read-only.
 
-Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Arbitration quality needs evaluation against labeled conflict cases.
+Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Arbitration validation reports evidence-grounding, invalid-verdict, and deferral metrics; the metrics are persisted with role output and surfaced in the unified trace. A representative labeled conflict-case benchmark dataset and aggregate longitudinal score remain future evaluation work.
 
 ## 6. Cognitive Memory
 
@@ -85,12 +87,29 @@ Implemented:
 - Procedural records retain preconditions, steps, rationale, and verification.
 - Semantic records retain concept, statement, context, and supporting rationale.
 - Retrieval weighting prefers verified semantic/procedural memories while down-weighting archival candidates.
+- Evidence/confidence-weighted exponential temporal retention scores prioritize memory without changing verification status.
+- Same-category lexical Jaccard links (>= 0.82) connect similar experiences and verified semantic/procedural memories; links preserve independent source experiences and provenance.
+- Cognitive Memory UI exposes hierarchy counts, relation summaries, and an explicit consolidation action.
 
 Endpoints:
 - POST /api/cognitive/memory/consolidate
 - GET /api/cognitive/memory/hierarchy
 
-cognitive_experiences remains the source of truth. The hierarchy table is a rebuildable projection. The initial tier classifier is deterministic and conservative; it is not a learned memory-consolidation model.
+cognitive_experiences remains the source of truth. The hierarchy and relation tables are rebuildable projections. Consolidation uses deterministic policy, exponential retention decay, and lexical Jaccard relations; it is not a learned embedding-based or reinforcement-trained memory-consolidation model.
+
+## 7. Runtime Lock-Order Analysis
+
+Endpoint:
+- POST /api/runtime/locks/analyze
+
+The endpoint validates monotonically increasing per-thread sequence numbers, bounded lock identities/event counts, matching releases, and derives lock-order edges from locks held during acquisition. A directed cycle is returned as a potential lock-order deadlock. Optional project scope records the analysis result in the persistent project audit chain. The endpoint currently consumes explicit instrumentation traces; automatic interception/instrumentation of all Tokio and OS locks remains incomplete.
+
+## 8. Unified Trace, Replay, and Event Ledger
+
+- GET /api/projects/{id}/trace merges project audit events, agent runs, agent role outputs, DAG dispatch lifecycle, asset jobs/promotions, query executions, and retrieval runs into a bounded chronological view.
+- Project Trace UI supports filtering and read-only event stepping. It does not re-execute side effects.
+- New audit events use SHA-256 v2 canonical JSON hashes that bind event ID, actor, project, event type, resource, predecessor hash, timestamp, and details. Verification remains backward-compatible with v1 records and reports the legacy/v2 counts.
+- Deterministic command replay still requires complete input/tool-output/model fingerprints and explicit approval; the current replay control is evidence/timeline replay only.
 
 ## Validation
 
