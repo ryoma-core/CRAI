@@ -658,7 +658,7 @@ fn sanitized_environment() -> Vec<(OsString, OsString)> {
 
 #[cfg(target_os = "linux")]
 mod linux_limits {
-    use std::{io, os::unix::process::CommandExt, process::Command};
+    use std::{io, os::unix::process::CommandExt};
 
     #[repr(C)]
     struct RLimit {
@@ -738,11 +738,11 @@ mod linux_limits {
         Ok((seconds > 0).then_some(seconds))
     }
 
-    pub fn prepare(command: &mut Command) -> io::Result<()> {
+    pub fn prepare(command: &mut tokio::process::Command) -> io::Result<()> {
         let memory = memory_limit_bytes()?;
         let cpu = cpu_limit_seconds()?;
         unsafe {
-            command.pre_exec(move || {
+            command.as_std_mut().pre_exec(move || {
                 for (resource, value) in [
                     (RLIMIT_AS, memory),
                     (RLIMIT_CPU, cpu),
