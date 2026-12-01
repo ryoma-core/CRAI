@@ -1545,6 +1545,99 @@ fn apply_experience_verification_weight(score: f64, outcome_class: &str) -> f64 
 }
 
 #[cfg(test)]
+mod verified_experience_provenance_tests {
+    use super::validate_verified_experience_provenance;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn verified_memory_requires_real_runs_role_identity_and_snapshot_hash() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_runs(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                started_at_unix INTEGER NOT NULL,finished_at_unix INTEGER
+             );
+             CREATE TABLE agent_run_role_states(
+                run_id TEXT NOT NULL,project_id TEXT NOT NULL,role TEXT NOT NULL,
+                status TEXT NOT NULL,output_json TEXT NOT NULL,updated_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE snapshots(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE snapshot_files(
+                snapshot_id TEXT NOT NULL,path TEXT NOT NULL,blob_sha256 TEXT NOT NULL
+             );
+             INSERT INTO agent_runs VALUES
+                ('source','project-1','completed',100,150),
+                ('verify','project-1','completed',160,200);
+             INSERT INTO agent_run_role_states VALUES
+                ('source','project-1','Developer','completed','{}',150),
+                ('verify','project-1','Reviewer','completed',
+                 '{""runtime_execution"":{""identity_verified"":true}}',200);
+             INSERT INTO snapshots VALUES('snapshot','project-1','complete',140);
+             INSERT INTO snapshot_files VALUES(
+                'snapshot','src/main.rs',
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+             );",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let project = validate_verified_experience_provenance(
+            &pool,
+            "source",
+            "verify",
+            "src/main.rs",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Reviewer",
+            190,
+        )
+        .await
+        .unwrap();
+        assert_eq!(project, "project-1");
+
+        let wrong_hash = validate_verified_experience_provenance(
+            &pool,
+            "source",
+            "verify",
+            "src/main.rs",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Reviewer",
+            190,
+        )
+        .await
+        .unwrap_err();
+        assert!(wrong_hash.contains("SHA-256"));
+
+        sqlx::query(
+            "UPDATE agent_run_role_states SET output_json='{}' WHERE run_id='verify'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let unverified_runtime = validate_verified_experience_provenance(
+            &pool,
+            "source",
+            "verify",
+            "src/main.rs",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Reviewer",
+            190,
+        )
+        .await
+        .unwrap_err();
+        assert!(unverified_runtime.contains("runtime identity"));
+        pool.close().await;
+    }
+}
+
+#[cfg(test)]
 mod memory_category_tests {
     #[test]
     fn category_keys_are_stable_bounded_and_non_empty() {
