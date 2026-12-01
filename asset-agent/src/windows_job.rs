@@ -360,7 +360,143 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::{
+        ffi::c_void,
+        io,
+        os::unix::process::CommandExt,
+        process::Command as StdCommand,
+    };
+    use tokio::process::Command;
+
+    type Rlim = u64;
+    #[repr(C)]
+    struct RLimit {
+        current: Rlim,
+        maximum: Rlim,
+    }
+
+    const RLIMIT_CPU: i32 = 0;
+    const RLIMIT_CORE: i32 = 4;
+    const RLIMIT_NOFILE: i32 = 7;
+    const RLIMIT_AS: i32 = 9;
+    const PR_SET_NO_NEW_PRIVS: i32 = 38;
+    const SIGKILL: i32 = 9;
+
+    unsafe extern "C" {
+        fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
+        fn prctl(option: i32, ...) -> i32;
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+
+    fn memory_limit_bytes() -> io::Result<u64> {
+        if let Ok(raw) = std::env::var("CRAI_ASSET_MEMORY_LIMIT_MIB") {
+            let mib = raw.parse::<u64>().map_err(|_| io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_MEMORY_LIMIT_MIB must be a positive integer",
+            ))?;
+            if mib == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Linux Asset Agent requires a finite memory limit; zero is not allowed",
+                ));
+            }
+            return mib.checked_mul(1024 * 1024).ok_or_else(|| io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_MEMORY_LIMIT_MIB overflows",
+            ));
+        }
+
+        let meminfo = std::fs::read_to_string("/proc/meminfo")?;
+        let total_kib = meminfo.lines()
+            .find_map(|line| line.strip_prefix("MemTotal:"))
+            .and_then(|value| value.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Could not read MemTotal from /proc/meminfo"))?;
+        Ok(total_kib.saturating_mul(1024).saturating_mul(3) / 4)
+    }
+
+    fn cpu_limit_seconds() -> io::Result<u64> {
+        let raw = std::env::var("CRAI_ASSET_CPU_LIMIT_SECONDS").unwrap_or_else(|_| "900".into());
+        let seconds = raw.parse::<u64>().map_err(|_| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_ASSET_CPU_LIMIT_SECONDS must be a positive integer",
+        ))?;
+        if seconds == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Linux Asset Agent requires a finite CPU-time limit",
+            ));
+        }
+        Ok(seconds)
+    }
+
+    fn configure(command: &mut StdCommand) -> io::Result<()> {
+        let memory = memory_limit_bytes()?;
+        let cpu = cpu_limit_seconds()?;
+        command.process_group(0);
+        unsafe {
+            command.pre_exec(move || {
+                let memory_limit = RLimit { current: memory, maximum: memory };
+                let cpu_limit = RLimit { current: cpu, maximum: cpu };
+                let no_core = RLimit { current: 0, maximum: 0 };
+                let nofile = RLimit { current: 512, maximum: 512 };
+                for (resource, limit) in [
+                    (RLIMIT_AS, &memory_limit),
+                    (RLIMIT_CPU, &cpu_limit),
+                    (RLIMIT_CORE, &no_core),
+                    (RLIMIT_NOFILE, &nofile),
+                ] {
+                    if setrlimit(resource, limit) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(())
+    }
+
+    pub fn quota_requested() -> bool { true }
+
+    pub fn prepare_async(command: &mut Command) {
+        let result = configure(command.as_std_mut());
+        if let Err(error) = result {
+            command.env("CRAI_ASSET_SANDBOX_PREPARE_ERROR", error.to_string());
+        }
+    }
+
+    pub fn prepare_std(command: &mut StdCommand) {
+        if let Err(error) = configure(command) {
+            command.env("CRAI_ASSET_SANDBOX_PREPARE_ERROR", error.to_string());
+        }
+    }
+
+    pub struct JobGuard { process_group: i32 }
+
+    impl JobGuard {
+        pub fn terminate(&self) {
+            unsafe { let _ = kill(-self.process_group, SIGKILL); }
+        }
+    }
+
+    pub fn attach(process_id: u32) -> Result<Option<JobGuard>, String> {
+        if process_id == 0 || process_id > i32::MAX as u32 {
+            return Err("Invalid Linux Asset Agent process ID".into());
+        }
+        Ok(Some(JobGuard { process_group: process_id as i32 }))
+    }
+
+    pub fn terminate(guard: Option<&JobGuard>) {
+        if let Some(guard) = guard { guard.terminate(); }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use std::process::Command as StdCommand;
     use tokio::process::Command;
@@ -372,9 +508,13 @@ mod platform {
     pub fn prepare_std(_: &mut StdCommand) {}
     pub fn attach(_: u32) -> Result<Option<JobGuard>, String> { Ok(None) }
     pub fn terminate(_: Option<&JobGuard>) {}
-    pub fn preserve(_: Option<JobGuard>) -> Result<(), String> { Ok(()) }
 }
 
+#[cfg(windows)]
+pub use platform::{attach, prepare_async, prepare_std, quota_requested, terminate, JobGuard};
+#[cfg(target_os = "linux")]
+pub use platform::{attach, prepare_async, prepare_std, quota_requested, terminate, JobGuard};
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use platform::{attach, prepare_async, prepare_std, quota_requested, terminate, JobGuard};
 
 #[cfg(windows)]
@@ -386,6 +526,6 @@ pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
-    platform::preserve(guard)
+pub fn preserve_process(_guard: Option<JobGuard>) -> Result<(), String> {
+    Ok(())
 }
