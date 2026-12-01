@@ -279,9 +279,7 @@ impl RuntimeManager {
         }
 
         *self.active_profile.write().await = requested;
-        if requested == RuntimeProfile::General {
-            self.failover_active.store(false, Ordering::Release);
-        }
+        self.failover_active.store(false, Ordering::Release);
         Ok(json!({
             "active_profile": requested.as_str(),
             "model_id": target_model,
