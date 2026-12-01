@@ -154,7 +154,7 @@ pub async fn consolidate_memories(
         sqlx::query(
             "INSERT INTO cognitive_memory_nodes(
                 id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
-             ) VALUES(?,'category',?,NULL,?,?,0.5,'aggregate',?,?,?)
+             ) VALUES(?,'tier_root',?,NULL,?,?,0.5,'aggregate',?,?,?)
              ON CONFLICT(id) DO UPDATE SET
                 content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
         ).bind(&category_node_id).bind(&root_id).bind(tier).bind(&category)
