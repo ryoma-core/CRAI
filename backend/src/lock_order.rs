@@ -397,6 +397,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn tracked_mutexes_record_nested_acquisition_order_across_request_scopes() {
+        let first = TrackedMutex::new("test-tracked-lock-first", ());
+        let second = TrackedMutex::new("test-tracked-lock-second", ());
+        HELD_LOCKS.scope(RefCell::new(Vec::new()), async {
+            let first_guard = first.lock().await;
+            let second_guard = second.lock().await;
+            drop(second_guard);
+            drop(first_guard);
+        }).await;
+        HELD_LOCKS.scope(RefCell::new(Vec::new()), async {
+            let second_guard = second.lock().await;
+            let first_guard = first.lock().await;
+            drop(first_guard);
+            drop(second_guard);
+        }).await;
+
+        let observed = observed_lock_orders().lock().unwrap().clone();
+        assert!(observed.contains(&(
+            "test-tracked-lock-first".to_string(),
+            "test-tracked-lock-second".to_string(),
+        )));
+        assert!(observed.contains(&(
+            "test-tracked-lock-second".to_string(),
+            "test-tracked-lock-first".to_string(),
+        )));
+    }
+
     #[test]
     fn detects_opposite_lock_acquisition_orders() {
         let events = vec![
