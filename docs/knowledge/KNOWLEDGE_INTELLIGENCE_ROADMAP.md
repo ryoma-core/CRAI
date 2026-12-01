@@ -356,10 +356,10 @@ The following status is based on source inspection, not runtime or quality valid
 | 3 | Query-Adaptive Retrieval | BM25 and vector/ANN retrieval plus rank fusion exist; intent-driven strategy selection across graph, temporal, symbol, and lexical sources is not verified | Partial |
 | 4 | Knowledge Dependency Invalidation | Incremental source hashes, artifact fingerprints, and Generation rebuild paths exist; a complete processor/schema/model dependency graph is not verified | Partial |
 | 4 | Temporal Knowledge Management | No first-class valid-time and observed/transaction-time claim model verified | Planned |
-| 4 | Knowledge Confidence Model | Reviewer verdict probabilities and calibration metrics exist; source/evidence/freshness/conflict confidence for stored knowledge is not verified | Partial |
-| 5 | Entity Resolution | No canonical entity registry with evidence-backed alias resolution verified | Planned |
-| 5 | Knowledge Graph | No persisted typed entity/claim relationship graph verified | Planned |
-| 5 | Multi-Hop Graph Retrieval | No bounded graph traversal retrieval path verified | Planned |
+| 4 | Knowledge Confidence Model | Relation confidence is adjusted by source-claim status and preserved with provenance; confidence is a deterministic policy weight, not a calibrated probability across freshness, conflict, and evidence quality | Partial |
+| 5 | Entity Resolution | Canonical identity keys, typed entities, alias retention, exact resolution, and bounded fuzzy candidates exist; contextual/namespace-aware resolution and safe automatic merge policy remain incomplete | Partial |
+| 5 | Knowledge Graph | Persisted typed entity/relation graph with claim lineage, source digest, valid-time and observed-time fields, and status-adjusted confidence is implemented; upstream entity extraction and contradiction lifecycle remain incomplete | Partial |
+| 5 | Multi-Hop Graph Retrieval | Bounded bidirectional BFS (depth 1-3), one shortest path per reached entity, temporal/claim filters, confidence bottleneck, and chat A# evidence injection are implemented; semantic path ranking and alternative-path evaluation remain incomplete | Partial |
 | 6 | Knowledge Contradiction Detection | Answer evaluation can collect contradictory reviewer verdicts; knowledge-level contradiction candidates with scope/version handling are not verified | Partial |
 | 6 | Counterfactual Reasoning | No dedicated counterfactual execution/evaluation path verified | Planned |
 | 6 | Answer Calibration | Reviewer calibration includes Brier score and expected calibration error; calibrated user-facing answer uncertainty is not verified | Partial |
@@ -371,6 +371,7 @@ The following status is based on source inspection, not runtime or quality valid
 
 ### Audit interpretation
 
+- The Knowledge Intelligence rows above reflect the current repository implementation, including the bounded multi-hop traversal and chat retrieval integration. These are implementation capabilities, not a claim of target-environment CI or real-corpus quality validation.
 - **No Phase is fully quality-validated by this repository inspection.**
 - Phases 1–4 have meaningful foundations but still lack end-to-end lineage, semantic verification, or policy integration.
 - Phases 5–8 contain a mixture of foundations and unimplemented capabilities. In particular, the presence of agent roles, reviewer calibration, or acquisition utilities must not be mistaken for the complete roadmap feature.
