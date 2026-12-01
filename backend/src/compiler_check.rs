@@ -810,6 +810,11 @@ mod windows_job {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
+    pub fn quota_configuration_requested() -> bool {
+        std::env::var_os("CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB").is_some()
+            || std::env::var_os("CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT").is_some()
+    }
+
     pub struct JobGuard {
         handle: Handle,
         assigned: bool,
@@ -981,6 +986,14 @@ fn run_bounded_command(
     // Windows Job Objects keep Cargo build scripts and proc-macro descendants
     // attached to the check. Closing/terminating the job kills the whole tree.
     let process_tree = attach_process_tree(&child);
+    #[cfg(windows)]
+    if process_tree.is_none() && windows_job::quota_configuration_requested() {
+        terminate_process_tree(&mut child, None);
+        let _ = child.wait();
+        return Err(io::Error::other(
+            "Configured Windows Job Object quotas could not be enforced; refusing to run unbounded Toolchain work",
+        ));
+    }
 
     let stdout = child
         .stdout
