@@ -1,0 +1,94 @@
+# CRAI Execution Safety, Trace, and Verification
+
+This document records the executable scope of the current implementation. It deliberately distinguishes implemented behavior from integration work that still requires a paired Windows Agent, a game project, or runtime instrumentation.
+
+## Runtime lock-order analysis
+
+- `POST /api/runtime/locks/analyze` accepts bounded acquire/release traces grouped by thread.
+- The analyzer derives lock-order edges and reports directed cycles as potential deadlocks.
+- It rejects malformed identities, unmatched releases, and unsupported operations.
+- It does not hook Tokio mutexes or Windows synchronization primitives automatically. Call sites must emit stable lock identities and correctly ordered events before this becomes continuous runtime detection.
+
+## Program analysis
+
+- Rust analysis preserves branch-local taint state for `if/else` and `match` arms and annotates findings and data-flow edges with path conditions.
+- Direct named function calls within the same parsed Rust file produce argument-to-parameter edges and interprocedural backward-slice propagation.
+- Workspace reports aggregate those edges and slice nodes.
+- This is a syntax-derived path model, not rustc MIR or a compiler-grade executable CFG. Cross-crate resolution, aliases, trait dispatch, macros, sanitizers, and full pointer/heap analysis remain outside this pass.
+
+## Multi-agent arbitration evaluation
+
+Validated arbitration now reports:
+- total verdict count;
+- evidence-grounded accept/reject verdict count;
+- evidence-grounding rate;
+- deferral rate.
+
+Accept/reject citations must resolve to exact evidence tokens in the supplied Reviewer/Tester/tool context. A missing or fabricated reference invalidates the arbitration rather than being scored as agreement.
+
+## Cognitive memory hierarchy
+
+Consolidation now creates a deterministic hierarchy:
+
+`tier root -> category cluster -> experience node`
+
+Category cluster identifiers are normalized and bounded. Promotion into semantic/procedural tiers continues to require verified-success provenance. Category grouping is a structural partition, not an embedding-based semantic merge or contradiction-resolution system.
+
+## Blender interactive review
+
+- A succeeded Asset Job with an uploaded `asset.blend` can create an approval-gated `blender_interactive_review` job.
+- After approval, the paired Windows Agent resolves the source job directory under the registered Asset Project root and launches the local Blender executable with that file.
+- The original artifact is not modified by the review launcher.
+- This opens Blender's desktop UI; it is not an embedded browser 3D viewport, and it requires the Agent to be running in an interactive Windows user session.
+
+## Process quotas and sandbox boundary
+
+`backend/src/compiler_check.rs` applies Windows Job Object process-tree termination to bounded Toolchain execution and now supports optional quotas:
+
+| Environment variable | Meaning |
+|---|---|
+| `CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB` | Windows Job Object job memory ceiling in MiB. Unset or `0` leaves the memory ceiling disabled. |
+| `CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT` | Windows Job Object hard CPU cap from 1 to 100 percent. Unset leaves the CPU cap disabled. |
+
+These settings apply to the backend Toolchain process tree. They do not yet provide a restricted token/AppContainer, filesystem/network namespace isolation, or equivalent Linux cgroup limits. The Blender Asset Agent process tree does not inherit these Toolchain quotas.
+
+## Runtime failover
+
+General chat leases can use a configured fallback llama.cpp router when the primary router is unavailable:
+
+| Environment variable | Meaning |
+|---|---|
+| `CRAI_RUNTIME_FAILOVER_URL` | Secondary llama.cpp router base URL. |
+| `CRAI_RUNTIME_FAILOVER_TEXT_MODEL_ID` | Model ID already available or loadable on the secondary router. |
+
+The selected lease carries its router URL and model ID, and the chat request, tokenizer budget measurement, and context budgeting use that URL. The fallback is opt-in and does not automatically fail over separately configured Architect/Reviewer/Tester runtimes or the Asset/Vision profile.
+
+## Unified project trace
+
+`GET /api/projects/{project_id}/trace` returns a bounded time-ordered read model over:
+- project execution audit events (including their hash-chain event hashes);
+- Agent Runs;
+- Asset Jobs linked to the Game Project;
+- Asset Promotions;
+- Query Executions;
+- Retrieval Runs.
+
+The endpoint is read-only. The UI exposes filtering and event details in the Project Engineering workspace. Replay is intentionally not executable yet: deterministic replay requires captured request inputs, role/model fingerprints, tool outputs, runtime settings, and explicit authorization. The UI therefore marks replay as unavailable instead of silently re-running side effects.
+
+## Gameplay and multiplayer E2E contract
+
+The Asset Agent `game_e2e` harness now requires non-ignored tests in `tests/crai_e2e.rs` for:
+1. startup;
+2. scene spawn;
+3. player input;
+4. gameplay interaction;
+5. multiplayer session establishment;
+6. network state replication;
+7. disconnect/reconnect recovery;
+8. deterministic replay/state-hash consistency.
+
+The harness validates test presence and runs the project-owned test target. CRAI cannot claim the game behavior passes until a paired Game Project contains these real integration tests and the approved job is executed on its Agent.
+
+## Verification boundary
+
+Repository commits do not constitute compiler or runtime verification. Cargo/TypeScript checks, Windows Blender launch, actual GPU failover, and gameplay networking must be exercised by the corresponding CI jobs or paired local Agent.
