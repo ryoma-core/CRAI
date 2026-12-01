@@ -143,12 +143,14 @@ mod platform {
         true
     }
 
-    pub fn prepare_async(command: &mut Command) {
+    pub fn prepare_async(command: &mut Command) -> Result<(), String> {
         command.as_std_mut().creation_flags(0x00000004);
+        Ok(())
     }
 
-    pub fn prepare_std(command: &mut StdCommand) {
+    pub fn prepare_std(command: &mut StdCommand) -> Result<(), String> {
         command.creation_flags(0x00000004);
+        Ok(())
     }
 
     pub struct JobGuard {
@@ -468,20 +470,18 @@ mod platform {
 
     pub fn quota_requested() -> bool { true }
 
-    pub fn prepare_async(command: &mut Command) {
-        let result = configure(command.as_std_mut());
-        if let Err(error) = result {
-            command.env("CRAI_ASSET_SANDBOX_PREPARE_ERROR", error.to_string());
-        }
+    pub fn prepare_async(command: &mut Command) -> Result<(), String> {
+        configure(command.as_std_mut()).map_err(|error| error.to_string())
     }
 
-    pub fn prepare_std(command: &mut StdCommand) {
-        if let Err(error) = configure(command) {
-            command.env("CRAI_ASSET_SANDBOX_PREPARE_ERROR", error.to_string());
-        }
+    pub fn prepare_std(command: &mut StdCommand) -> Result<(), String> {
+        configure(command).map_err(|error| error.to_string())
     }
 
-    pub struct JobGuard { process_group: i32 }
+    pub struct JobGuard {
+        process_group: i32,
+        preserve_on_drop: bool,
+    }
 
     impl JobGuard {
         pub fn terminate(&self) {
@@ -493,11 +493,26 @@ mod platform {
         if process_id == 0 || process_id > i32::MAX as u32 {
             return Err("Invalid Linux Asset Agent process ID".into());
         }
-        Ok(Some(JobGuard { process_group: process_id as i32 }))
+        Ok(Some(JobGuard { process_group: process_id as i32, preserve_on_drop: false }))
     }
 
     pub fn terminate(guard: Option<&JobGuard>) {
         if let Some(guard) = guard { guard.terminate(); }
+    }
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            if !self.preserve_on_drop {
+                unsafe { let _ = kill(-self.process_group, SIGKILL); }
+            }
+        }
+    }
+
+    pub fn preserve(guard: Option<JobGuard>) -> Result<(), String> {
+        if let Some(mut guard) = guard {
+            guard.preserve_on_drop = true;
+        }
+        Ok(())
     }
 }
 
@@ -509,8 +524,8 @@ mod platform {
     pub struct JobGuard;
 
     pub fn quota_requested() -> bool { false }
-    pub fn prepare_async(_: &mut Command) {}
-    pub fn prepare_std(_: &mut StdCommand) {}
+    pub fn prepare_async(_: &mut Command) -> Result<(), String> { Ok(()) }
+    pub fn prepare_std(_: &mut StdCommand) -> Result<(), String> { Ok(()) }
     pub fn attach(_: u32) -> Result<Option<JobGuard>, String> { Ok(None) }
     pub fn terminate(_: Option<&JobGuard>) {}
 }
@@ -530,7 +545,12 @@ pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
+    platform::preserve(guard)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn preserve_process(_guard: Option<JobGuard>) -> Result<(), String> {
     Ok(())
 }
