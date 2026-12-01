@@ -439,42 +439,57 @@ pub async fn search_project_symbols(
             continue;
         };
         for symbol in symbols {
-            let name = symbol.get("name").and_then(Value::as_str).unwrap_or_default();
+            let name = symbol
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let qualified = symbol
                 .get("qualified_name")
                 .and_then(Value::as_str)
                 .unwrap_or(name);
             let name_lower = name.to_lowercase();
             let qualified_lower = qualified.to_lowercase();
-            let score = query_terms.iter().map(|term| {
-                if name_lower == *term || qualified_lower == *term {
-                    4
-                } else if name_lower.starts_with(term) || qualified_lower.starts_with(term) {
-                    3
-                } else if name_lower.contains(term) || qualified_lower.contains(term) {
-                    2
-                } else {
-                    0
-                }
-            }).sum::<i32>();
+            let score = query_terms
+                .iter()
+                .map(|term| {
+                    if name_lower == *term || qualified_lower == *term {
+                        4
+                    } else if name_lower.starts_with(term) || qualified_lower.starts_with(term) {
+                        3
+                    } else if name_lower.contains(term) || qualified_lower.contains(term) {
+                        2
+                    } else {
+                        0
+                    }
+                })
+                .sum::<i32>();
             if score > 0 {
                 matches.push((score, path.clone(), symbol.clone()));
             }
         }
     }
     matches.sort_by(|left, right| {
-        right.0.cmp(&left.0)
+        right
+            .0
+            .cmp(&left.0)
             .then_with(|| left.1.cmp(&right.1))
-            .then_with(|| left.2["qualified_name"].as_str().cmp(&right.2["qualified_name"].as_str()))
+            .then_with(|| {
+                left.2["qualified_name"]
+                    .as_str()
+                    .cmp(&right.2["qualified_name"].as_str())
+            })
     });
     matches.truncate(limit.clamp(1, 30));
-    let results = matches.into_iter().map(|(score, path, symbol)| {
-        json!({
-            "path": path,
-            "score": score,
-            "symbol": symbol
+    let results = matches
+        .into_iter()
+        .map(|(score, path, symbol)| {
+            json!({
+                "path": path,
+                "score": score,
+                "symbol": symbol
+            })
         })
-    }).collect::<Vec<_>>();
+        .collect::<Vec<_>>();
     Ok(json!({
         "status":"executed",
         "scan_id":scan_id,
