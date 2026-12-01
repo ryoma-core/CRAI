@@ -671,7 +671,11 @@ fn build_traversal_paths(
                     .collect::<Vec<_>>();
                 let path_confidences = next_relations
                     .iter()
-                    .filter_map(|index| edges[*index].relation["confidence"].as_f64())
+                    .map(|index| {
+                        edges[*index].relation["confidence"]
+                            .as_f64()
+                            .unwrap_or(0.0)
+                    })
                     .collect::<Vec<_>>();
                 let confidence_bottleneck = path_confidences
                     .iter()
