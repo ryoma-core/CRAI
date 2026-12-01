@@ -46,7 +46,7 @@ pub async fn project_trace(
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
 
     let query_rows = sqlx::query(
-        "SELECT id,schema_version,planner_version,status,project_id,outcome_json,CAST(strftime('%s',created_at) AS INTEGER) AS created_at_unix,completed_at
+        "SELECT id,schema_version,query_text,normalized_query,planned_queries_json,decomposed,planner_version,status,project_id,outcome_json,CAST(strftime('%s',created_at) AS INTEGER) AS created_at_unix,completed_at
          FROM query_executions WHERE project_id=? ORDER BY created_at DESC LIMIT ?",
     )
     .bind(&project_id)
@@ -179,6 +179,10 @@ pub async fn project_trace(
             "kind": "query_execution",
             "status": row.get::<String,_>("status"),
             "schema_version": row.get::<String,_>("schema_version"),
+            "query": row.get::<String,_>("query_text"),
+            "normalized_query": row.get::<String,_>("normalized_query"),
+            "planned_queries": serde_json::from_str::<Value>(&row.get::<String,_>("planned_queries_json")).unwrap_or(json!([])),
+            "decomposed": row.get::<i64,_>("decomposed") != 0,
             "planner_version": row.get::<String,_>("planner_version"),
             "outcome": outcome.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
             "replay": {"available": false, "reason": "Query replay requires an explicit user-initiated rerun against current data"}
