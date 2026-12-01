@@ -7549,6 +7549,23 @@ async fn chat(
     };
     if let Some(lease) = runtime_lease.as_ref() {
         chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
+        if chat_runtime_url != state.runtime_url.trim_end_matches('/') {
+            if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+                agent_control::record_event(
+                    &state,
+                    project_id,
+                    "runtime.failover.activated",
+                    lease.model_id(),
+                    json!({
+                        "primary_url": state.runtime_url,
+                        "active_url": chat_runtime_url,
+                        "model_id": lease.model_id(),
+                        "profile": "general"
+                    }),
+                )
+                .await?;
+            }
+        }
     }
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
         payload["model"] = json!(model_id);
