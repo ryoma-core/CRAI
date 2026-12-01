@@ -530,7 +530,9 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
             .filter_map(|input| {
                 if let FnArg::Typed(argument) = input {
                     if let Pat::Ident(pattern) = argument.pat.as_ref() {
-                        return Some(pattern.ident.to_string());
+                        if pattern.ident != "self" {
+                            return Some(pattern.ident.to_string());
+                        }
                     }
                 }
                 None
