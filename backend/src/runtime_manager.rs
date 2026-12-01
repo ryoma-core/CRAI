@@ -588,6 +588,7 @@ mod tests {
 
         let first = manager.lease(RuntimeProfile::General).await.unwrap();
         assert_eq!(first.failover_transition(), Some("activated"));
+        assert_eq!(manager.status_json(RuntimeProfile::General)["failover_active"], true);
         drop(first);
 
         let steady = manager.lease(RuntimeProfile::General).await.unwrap();
@@ -598,6 +599,7 @@ mod tests {
         let recovered = manager.lease(RuntimeProfile::General).await.unwrap();
         assert_eq!(recovered.base_url(), primary_url);
         assert_eq!(recovered.failover_transition(), Some("recovered"));
+        assert_eq!(manager.status_json(RuntimeProfile::General)["failover_active"], false);
 
         primary_server.abort();
         fallback_server.abort();
