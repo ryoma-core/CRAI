@@ -35,7 +35,7 @@ Implemented:
 - Rust AST-based local variable data-flow edges.
 - Heuristic taint propagation from selected request/input/environment sources to selected process, SQL, file, and network sinks.
 - Structural control-flow summary for branches, matches, loops, and returns.
-- Backward slice over recorded local data dependencies from tainted sink variables.
+- Function-scoped backward slice over recorded local data dependencies from tainted sink variables; same-named variables in different functions are not merged.
 - Workspace scans persist the report alongside existing semantic analysis.
 
 Endpoint:
@@ -45,7 +45,7 @@ Current limits:
 - Rust only.
 - Control-flow output is an AST structural summary, not a path-sensitive executable CFG.
 - Taint findings are review candidates, not confirmed vulnerabilities.
-- Alias analysis, sanitizer modeling, macro expansion, trait dispatch, and interprocedural propagation are not implemented.
+- Alias analysis, sanitizer modeling, macro expansion, trait dispatch, and interprocedural propagation are not implemented; backward-slice propagation is deliberately bounded to each function.
 - Backward slicing is currently taint-sink-oriented, not a general arbitrary program-slicing engine.
 
 ## 4. DAG Scheduler
@@ -60,7 +60,7 @@ Added:
 - Cycle detection uses Kahn's topological algorithm.
 - A dependency stall is not mislabeled as a runtime mutex deadlock.
 
-The diagnostics identify dependency cycles and stalled/expired-lease conditions. The response explicitly labels the scope as dependency-graph-only; arbitrary lock-order deadlocks inside worker code are not detected.
+The diagnostics identify dependency cycles and stalled/expired-lease conditions. The response explicitly labels the scope as dependency-graph-only and reports runtime lock-order deadlock detection as not implemented; arbitrary worker lock-order deadlocks are not detected.
 
 ## 5. Multi-Agent
 
@@ -81,7 +81,7 @@ Implemented:
 - Derived working, episodic, semantic, procedural, and archival-candidate tiers.
 - Persistent, rebuildable hierarchy projection in cognitive_memory_nodes.
 - Explicit consolidation endpoint.
-- Semantic/procedural promotion requires verified-success provenance.
+- Semantic/procedural promotion requires verified-success provenance, including distinct source and verifier runs, a safe relative artifact path, a SHA-256 digest, verifier identity, and verification timestamp.
 - Procedural records retain preconditions, steps, rationale, and verification.
 - Semantic records retain concept, statement, context, and supporting rationale.
 - Retrieval weighting prefers verified semantic/procedural memories while down-weighting archival candidates.
