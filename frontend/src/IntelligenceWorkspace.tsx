@@ -18,6 +18,7 @@ type GraphTraversal = {
   depth_limit: number
   paths: {
     seed_entity: string
+    target_entity_id: string
     nodes: string[]
     relations: { predicate: string; subject: string; object: string; source_claim_status: string; source_url?: string | null }[]
   }[]
