@@ -271,7 +271,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         })
         .collect();
     let roots = sqlx::query(
-        "SELECT id,tier FROM cognitive_memory_nodes WHERE node_kind='tier_root' ORDER BY tier",
+        "SELECT id,tier FROM cognitive_memory_nodes WHERE node_kind='tier_root' AND parent_id IS NULL ORDER BY tier",
     )
     .fetch_all(&state.agent_db)
     .await
@@ -284,6 +284,27 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
                 "tier":row.get::<String,_>("tier")
             })
         })
+        .collect();
+    let cluster_rows = sqlx::query(
+        "SELECT id,parent_id,tier,category,confidence,content_json,updated_at_unix
+         FROM cognitive_memory_nodes
+         WHERE node_kind='tier_root' AND parent_id IS NOT NULL
+         ORDER BY tier,category LIMIT 500",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let category_clusters: Vec<Value> = cluster_rows
+        .into_iter()
+        .map(|row| json!({
+            "id": row.get::<String,_>("id"),
+            "parent_id": row.get::<Option<String>,_>("parent_id"),
+            "tier": row.get::<String,_>("tier"),
+            "category": row.get::<String,_>("category"),
+            "confidence": row.get::<f64,_>("confidence"),
+            "summary": serde_json::from_str::<Value>(&row.get::<String,_>("content_json")).unwrap_or(json!({})),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix")
+        }))
         .collect();
     let rows = sqlx::query(
         "SELECT id,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,updated_at_unix
@@ -305,6 +326,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(Json(json!({
         "tiers":tiers,
         "tier_roots":tier_roots,
+        "category_clusters":category_clusters,
         "memories":memories,
         "memory_limit":200,
         "hierarchy":["working","episodic","semantic","procedural","archival_candidate"],
