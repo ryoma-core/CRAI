@@ -35,7 +35,8 @@ Implemented:
 - Rust AST-based local variable data-flow edges.
 - Heuristic taint propagation from selected request/input/environment sources to selected process, SQL, file, and network sinks.
 - Syntax-derived CFG nodes and branch edges for if/else, match arms, loops, break/continue, return exits, and backedges.
-- CFG labels and taint path conditions preserve the source predicates and match patterns, including loop conditions and match guards.
+- CFG labels and taint path conditions preserve source predicates and match patterns, including loop conditions and match guards.
+- Match CFG models ordered pattern fallthrough and routes a failed arm guard to the next pattern test instead of treating every arm as an independent selector branch.
 - Function-scoped backward slice over recorded local data dependencies from tainted sink variables; same-named variables in different functions are not merged.
 - Direct named-call argument-to-parameter edges support interprocedural backward propagation within a parsed file and unique direct-call matches across indexed workspace files.
 - Workspace scans persist the report alongside existing semantic analysis.
@@ -61,6 +62,8 @@ Added:
 - Ready-task response now reports blocked tasks, dependency-cycle state, missing dependency references, expired leases, and scheduler stall candidates.
 - Cycle detection uses Kahn's topological algorithm.
 - A dependency stall is not mislabeled as a runtime mutex deadlock.
+- Cycle membership uses iterative depth-first traversal, so a deep project dependency graph does not consume the backend process call stack.
+- Dispatch attempt and plan revision counters reject integer exhaustion rather than saturating or overflowing into ambiguous history.
 
 The scheduler diagnostics identify dependency cycles and stalled/expired-lease conditions. A separate authenticated runtime endpoint, POST /api/runtime/locks/analyze, accepts bounded per-thread acquire/release traces, builds a lock-order graph, and reports potential cycles. It is trace-derived: locks are not yet automatically instrumented across every backend/worker synchronization primitive, and a cycle is a potential deadlock rather than proof of a realized deadlock.
 
@@ -84,6 +87,7 @@ Implemented:
 - Persistent, rebuildable hierarchy projection in cognitive_memory_nodes.
 - Explicit consolidation endpoint.
 - Semantic/procedural promotion requires verified-success provenance, including distinct source and verifier runs, a safe relative artifact path, a SHA-256 digest, verifier identity, and verification timestamp.
+- Artifact path validation is host-independent and rejects Windows drive/UNC syntax, backslash traversal, dot segments, alternate data stream syntax, and control characters even when validation runs on Linux.
 - Procedural records retain preconditions, steps, rationale, and verification.
 - Semantic records retain concept, statement, context, and supporting rationale.
 - Retrieval weighting prefers verified semantic/procedural memories while down-weighting archival candidates.
@@ -114,7 +118,7 @@ The trace endpoint validates bounded per-thread acquire/release events and deriv
 
 ## Validation
 
-At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. The subsequent documentation, runtime lock-order, and Multi-Agent routing commits (`473d9fbd`, `a4f93cf3`, `580b7cb6`, `5eb60999`, `7ae6589e`, `fd5e30d6`, `9e26b364`) were pushed with `[skip ci]` and have not yet been compiled or tested by CI. This is repository CI evidence for the earlier exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
+At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. The subsequent documentation, runtime lock-order, Multi-Agent routing, structured CFG, runtime-budget, cognitive-memory path-validation, planning-counter, and DAG-scheduler commits (`473d9fbd`, `a4f93cf3`, `580b7cb6`, `5eb60999`, `7ae6589e`, `fd5e30d6`, `9e26b364`, `ffa09081`, `f543f4f0`, `41d634b4`, `d2a1236c`, `81276278`, `31224b11`, `23854991`, `62569431`) were pushed with `[skip ci]` and have not yet been compiled or tested by CI. This is repository CI evidence for the earlier exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
 
 The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
