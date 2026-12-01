@@ -42,11 +42,12 @@ fn record_lock_order_edge(lock_id: &'static str) {
         let held = held.borrow();
         if let Ok(mut observed) = observed_lock_orders().lock() {
             for previous in held.iter().copied() {
-                if previous != lock_id {
-                    observed.insert((previous.to_string(), lock_id.to_string()));
-                    if observed.len() >= 10_000 {
-                        break;
-                    }
+                // A repeated acquisition of the same non-reentrant Tokio mutex
+                // can wait forever. Preserve self-edges so the cycle detector
+                // reports this self-deadlock candidate instead of dropping it.
+                observed.insert((previous.to_string(), lock_id.to_string()));
+                if observed.len() >= 10_000 {
+                    break;
                 }
             }
         }
@@ -191,18 +192,18 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
                     return Err("A thread may hold at most 256 locks in one trace");
                 }
                 for previous in stack.iter() {
-                    if previous != &event.lock_id {
-                        edges.insert(LockEdge {
-                            before: previous.clone(),
-                            after: event.lock_id.clone(),
-                            thread_id: event.thread_id.clone(),
-                            sequence: event.sequence,
-                        });
-                        if edges.len() > 250_000 {
-                            return Err(
-                                "Lock-order trace produces too many edges; reduce held-lock depth",
-                            );
-                        }
+                    // Keep self-edges: reacquiring a non-reentrant lock already
+                    // held by this thread is a potential self-deadlock.
+                    edges.insert(LockEdge {
+                        before: previous.clone(),
+                        after: event.lock_id.clone(),
+                        thread_id: event.thread_id.clone(),
+                        sequence: event.sequence,
+                    });
+                    if edges.len() > 250_000 {
+                        return Err(
+                            "Lock-order trace produces too many edges; reduce held-lock depth",
+                        );
                     }
                 }
                 stack.push(event.lock_id.clone());
@@ -455,6 +456,32 @@ mod tests {
             "test-tracked-lock-second".to_string(),
             "test-tracked-lock-first".to_string(),
         )));
+    }
+
+    #[tokio::test]
+    async fn records_reacquisition_of_held_lock_as_self_deadlock_candidate() {
+        let lock_id = "test-self-deadlock-lock";
+        HELD_LOCKS
+            .scope(RefCell::new(vec![lock_id]), async {
+                record_lock_wait(lock_id);
+            })
+            .await;
+        let observed = observed_lock_orders().lock().unwrap().clone();
+        assert!(observed.contains(&(lock_id.to_string(), lock_id.to_string())));
+    }
+
+    #[test]
+    fn detects_single_lock_reacquisition_cycle() {
+        let events = vec![
+            event("thread-1", "A", "acquire", 1),
+            event("thread-1", "A", "acquire", 2),
+        ];
+        let report = analyze(&events).unwrap();
+        assert_eq!(report["cycle_count"], 1);
+        assert_eq!(
+            report["potential_deadlock_cycles"][0],
+            json!(["A", "A"])
+        );
     }
 
     #[test]
