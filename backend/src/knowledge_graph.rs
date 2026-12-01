@@ -887,17 +887,26 @@ pub(crate) async fn retrieve_graph_paths(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
+    let normalized_terms = terms
+        .iter()
+        .take(12)
+        .map(|term| term.replace('%', "").replace('_', ""))
+        .filter(|term| term.chars().count() >= 2 && term.len() <= 256)
+        .collect::<Vec<_>>();
+    if normalized_terms.is_empty() {
+        return Ok(Vec::new());
+    }
 
     const MAX_SEEDS: i64 = 50;
     const MAX_EDGE_SCAN: i64 = 5000;
     let mut seed_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id,canonical_name FROM knowledge_graph_entities WHERE ",
     );
-    for (index, term) in terms.iter().take(12).enumerate() {
+    for (index, term) in normalized_terms.iter().enumerate() {
         if index > 0 {
             seed_builder.push(" OR ");
         }
-        let pattern = format!("%{}%", term.replace('%', "").replace('_', ""));
+        let pattern = format!("%{term}%");
         seed_builder
             .push("(canonical_key LIKE ")
             .push_bind(pattern.clone())
