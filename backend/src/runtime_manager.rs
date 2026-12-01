@@ -532,9 +532,12 @@ mod tests {
         StatusCode::OK
     }
 
-    async fn start_mock_router(fail_load: Option<&str>) -> (String, tokio::task::JoinHandle<()>) {
+    async fn start_mock_router(
+        fail_load: Option<&str>,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<HashSet<String>>>) {
+        let loaded = Arc::new(Mutex::new(HashSet::from(["text-model".to_string()])));
         let state = MockRouterState {
-            loaded: Arc::new(Mutex::new(HashSet::from(["text-model".to_string()]))),
+            loaded: loaded.clone(),
             fail_load: fail_load.map(str::to_string),
         };
         let app = Router::new()
@@ -547,12 +550,12 @@ mod tests {
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        (format!("http://{address}"), task)
+        (format!("http://{address}"), task, loaded)
     }
 
     #[tokio::test]
     async fn general_lease_uses_loaded_failover_runtime_when_primary_is_unreachable() {
-        let (fallback_url, server) = start_mock_router(None).await;
+        let (fallback_url, server, _) = start_mock_router(None).await;
         let mut manager = Arc::new(RuntimeManager::new(
             Client::new(),
             "http://127.0.0.1:1".into(),
@@ -570,8 +573,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failover_transition_is_emitted_once_and_primary_recovery_is_detected() {
+        let (primary_url, primary_server, primary_loaded) = start_mock_router(None).await;
+        let (fallback_url, fallback_server, _) = start_mock_router(None).await;
+        let mut manager = Arc::new(RuntimeManager::new(
+            Client::new(),
+            primary_url.clone(),
+            "primary-text-model".into(),
+            "vision-model".into(),
+        ));
+        let config = Arc::get_mut(&mut manager).unwrap();
+        config.failover_url = Some(fallback_url);
+        config.failover_text_model_id = Some("text-model".into());
+
+        let first = manager.lease(RuntimeProfile::General).await.unwrap();
+        assert_eq!(first.failover_transition(), Some("activated"));
+        drop(first);
+
+        let steady = manager.lease(RuntimeProfile::General).await.unwrap();
+        assert_eq!(steady.failover_transition(), None);
+        drop(steady);
+
+        primary_loaded.lock().unwrap().insert("primary-text-model".into());
+        let recovered = manager.lease(RuntimeProfile::General).await.unwrap();
+        assert_eq!(recovered.base_url(), primary_url);
+        assert_eq!(recovered.failover_transition(), Some("recovered"));
+
+        primary_server.abort();
+        fallback_server.abort();
+    }
+
+    #[tokio::test]
     async fn active_lease_drains_before_profile_switch() {
-        let (url, server) = start_mock_router(None).await;
+        let (url, server, _) = start_mock_router(None).await;
         let manager = Arc::new(RuntimeManager::new(
             Client::new(),
             url,
@@ -602,7 +636,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_target_load_keeps_previous_profile_after_rollback() {
-        let (url, server) = start_mock_router(Some("vision-model")).await;
+        let (url, server, _) = start_mock_router(Some("vision-model")).await;
         let manager = RuntimeManager::new(
             Client::new(),
             url,
