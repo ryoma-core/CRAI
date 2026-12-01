@@ -9,8 +9,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$collector = Join-Path $PSScriptRoot 'scripts\Download-CRAIIntelligenceKnowledge.ps1'
-$sync = Join-Path $PSScriptRoot 'scripts\Download-EngineeringKnowledge.ps1'
+$collector = Join-Path $PSScriptRoot 'Download-CRAIIntelligenceKnowledge.ps1'
+$sync = Join-Path $PSScriptRoot 'Download-EngineeringKnowledge.ps1'
 foreach ($path in @($collector, $sync)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required CRAI Knowledge script not found: $path" }
 }
