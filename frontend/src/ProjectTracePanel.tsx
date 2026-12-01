@@ -96,7 +96,16 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
 
   useEffect(() => { void refresh() }, [refresh])
 
-  const events = (trace?.events ?? []).filter((event) => filter === 'all' || event.kind === filter)
+  const events = (trace?.events ?? []).filter((event) => {
+    if (filter === 'all' || event.kind === filter) return true
+    const type = event.event_type ?? ''
+    if (filter === 'runtime') return type.startsWith('runtime.')
+    if (filter === 'memory') return type.startsWith('cognitive.memory.') || type.startsWith('memory.')
+    if (filter === 'knowledge') return type.startsWith('knowledge.')
+    if (filter === 'security') return type.startsWith('security.') || type.startsWith('permission.')
+    if (filter === 'agent') return event.kind === 'agent_run' || event.kind === 'agent_role' || event.kind === 'agent_dispatch'
+    return false
+  })
   return (
     <section className="project-trace-panel" aria-label="Unified execution trace">
       <div className="project-trace-heading">
@@ -117,7 +126,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0}) · V2 {trace.audit_integrity?.hash_versions?.v2_identity_and_actor_bound ?? 0} · Legacy {trace.audit_integrity?.hash_versions?.v1_legacy_unbound ?? 0}</span>
           </div>
           <div className="project-trace-filters">
-            {['all', 'audit', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
+            {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
               <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => setFilter(kind)}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>
