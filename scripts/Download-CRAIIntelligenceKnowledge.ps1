@@ -2,9 +2,7 @@
 param(
     [string]$KnowledgeRoot,
     [string]$SourceRoot,
-    [string]$BaseUrl = 'http://127.0.0.1:8080',
-    [switch]$SkipExistingEngineering,
-    [Alias('RunEmbedding')][switch]$Sync
+    [switch]$SkipExistingEngineering
 )
 $ErrorActionPreference = 'Stop'
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -179,26 +177,3 @@ Write-Host "[DONE] Classified $($repos.Count) advanced repositories under $Root"
 Write-Host "Catalog: $catalogPath"
 Write-Host "Manifest: $manifestPath"
 Write-Host 'No downloaded executable was run; no checkout was reset or discarded.'
-
-if ($Sync) {
-    $uri = "$($BaseUrl.TrimEnd('/'))/api/knowledge/sync"
-    Write-Host "[SYNC] Incremental Knowledge Sync: $uri" -ForegroundColor Cyan
-    $result = Invoke-RestMethod -Method Post -Uri $uri -TimeoutSec 0
-    if ($result.success -ne $true) { throw 'Knowledge Sync did not report success. Inspect backend logs.' }
-    if ($null -eq $result.stats) { throw 'Sync returned no source stats.' }
-    if ($null -eq $result.embeddings -or $result.embeddings.enabled -ne $true) {
-        throw 'Incremental Sync completed, but the embedding provider is disabled or no embedding result was returned. Configure CRAI_EMBEDDING_URL and CRAI_EMBEDDING_MODEL before retrying.'
-    }
-    Write-Host '[SYNC-STATS]'
-    $result.stats | ConvertTo-Json -Depth 20 | Write-Host
-    Write-Host '[EMBEDDING-STATS]'
-    $result.embeddings | ConvertTo-Json -Depth 20 | Write-Host
-    if ($result.embeddings.skipped -ne $true -and $result.embeddings.total_chunks -gt 0 -and [string]::IsNullOrWhiteSpace([string]$result.embeddings.model_id)) {
-        throw 'Embedding vectors exist but the model_id is missing from the Sync response.'
-    }
-    $body = @{query='Capstone';top_k=10} | ConvertTo-Json -Depth 5
-    $search = Invoke-RestMethod -Method Post -Uri "$($BaseUrl.TrimEnd('/'))/api/knowledge/search" -ContentType 'application/json' -Body $body -TimeoutSec 120
-    if (@($search.results).Count -eq 0) { throw 'Sync completed but the new source catalog was not found by Knowledge Search.' }
-    Write-Host "[VERIFY] Knowledge Search returned $(@($search.results).Count) results." -ForegroundColor Green
-    Write-Host 'Check Sync stats for generated_embeddings, reused_embeddings and model_id to verify vector embedding.'
-}
