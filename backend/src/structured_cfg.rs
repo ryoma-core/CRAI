@@ -265,6 +265,17 @@ mod tests {
     }
 
     #[test]
+    fn preserves_if_predicates_and_match_patterns_in_cfg_labels() {
+        let syntax = syn::parse_file(
+            "fn decide(input: Option<bool>) { if input.is_some() { run(); } match input { Some(true) => run(), _ => stop() } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        assert!(nodes.iter().any(|node| node["label"].as_str().unwrap_or_default().contains("is_some")));
+        assert!(edges.iter().any(|edge| edge["branch"].as_str().unwrap_or_default().contains("Some")));
+    }
+
+    #[test]
     fn emits_loop_backedges_and_terminal_return_nodes() {
         let syntax = syn::parse_file(
             "fn repeat() { while ready() { work(); } return; }",

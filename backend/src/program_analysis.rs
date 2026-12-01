@@ -1044,11 +1044,11 @@ mod tests {
         assert_eq!(report.taint_findings.len(), 1);
         assert_eq!(
             report.taint_findings[0].path_conditions,
-            vec!["if.then".to_string()]
+            vec![format!("if.then({:?})", syn::parse_str::<syn::Expr>("condition").unwrap())]
         );
         assert!(report.data_flow_edges.iter().any(|edge| {
             edge.target_variable == "request"
-                && edge.path_conditions == vec!["if.then".to_string()]
+                && edge.path_conditions.len() == 1 && edge.path_conditions[0].contains("condition")
         }));
     }
 
