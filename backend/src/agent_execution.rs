@@ -14693,8 +14693,165 @@ pub async fn evaluate_arbitration_benchmark(
     Ok(Json(run_arbitration_benchmark()))
 }
 
+#[derive(Default)]
+struct ArbitrationHistoryAggregate {
+    samples: usize,
+    validated: usize,
+    invalid: usize,
+    missing: usize,
+    total_verdicts: usize,
+    accepted: usize,
+    rejected: usize,
+    deferred: usize,
+    evidence_evaluated: usize,
+    evidence_grounded: usize,
+    invalid_verdicts: usize,
+}
+
+impl ArbitrationHistoryAggregate {
+    fn add(&mut self, arbitration: &Value) {
+        self.samples = self.samples.saturating_add(1);
+        match arbitration.get("status").and_then(Value::as_str) {
+            Some("validated") => self.validated = self.validated.saturating_add(1),
+            Some("invalid") => self.invalid = self.invalid.saturating_add(1),
+            Some("missing") => self.missing = self.missing.saturating_add(1),
+            _ => self.invalid = self.invalid.saturating_add(1),
+        }
+        let summary = arbitration.get("summary").unwrap_or(&Value::Null);
+        let count = |key: &str| {
+            summary
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or(0)
+        };
+        let accepted = count("accepted");
+        let rejected = count("rejected");
+        let deferred = count("deferred");
+        let total = count("total_verdicts")
+            .max(accepted.saturating_add(rejected).saturating_add(deferred));
+        self.total_verdicts = self.total_verdicts.saturating_add(total);
+        self.accepted = self.accepted.saturating_add(accepted);
+        self.rejected = self.rejected.saturating_add(rejected);
+        self.deferred = self.deferred.saturating_add(deferred);
+        self.evidence_evaluated = self
+            .evidence_evaluated
+            .saturating_add(count("evidence_evaluated"));
+        self.evidence_grounded = self
+            .evidence_grounded
+            .saturating_add(count("evidence_grounded"));
+        self.invalid_verdicts = self
+            .invalid_verdicts
+            .saturating_add(count("invalid_verdicts"));
+    }
+
+    fn as_json(&self, rows_examined: usize) -> Value {
+        json!({
+            "scope":"persisted_developer_arbitration_outputs",
+            "rows_examined":rows_examined,
+            "arbitration_samples":self.samples,
+            "status_counts":{
+                "validated":self.validated,
+                "invalid":self.invalid,
+                "missing":self.missing
+            },
+            "verdict_counts":{
+                "total":self.total_verdicts,
+                "accepted":self.accepted,
+                "rejected":self.rejected,
+                "deferred":self.deferred,
+                "invalid":self.invalid_verdicts
+            },
+            "evidence":{
+                "evaluated":self.evidence_evaluated,
+                "grounded":self.evidence_grounded,
+                "grounding_rate":if self.evidence_evaluated == 0 { 0.0 } else {
+                    self.evidence_grounded as f64 / self.evidence_evaluated as f64
+                }
+            },
+            "rates":{
+                "deferral_rate":if self.total_verdicts == 0 { 0.0 } else {
+                    self.deferred as f64 / self.total_verdicts as f64
+                },
+                "decision_coverage_rate":if self.total_verdicts == 0 { 0.0 } else {
+                    self.evidence_evaluated as f64 / self.total_verdicts as f64
+                },
+                "invalid_verdict_rate":if self.total_verdicts == 0 { 0.0 } else {
+                    self.invalid_verdicts as f64 / self.total_verdicts as f64
+                }
+            },
+            "interpretation":"Observed aggregate of persisted arbitration evidence metrics; not a calibrated model-quality score or a labeled real-world benchmark."
+        })
+    }
+}
+
+pub async fn evaluate_arbitration_history(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    const HISTORY_LIMIT: i64 = 2000;
+    let rows = sqlx::query(
+        "SELECT output_json FROM agent_run_role_states
+         WHERE role='Developer' AND status IN ('completed','warning','failed')
+         ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT ?",
+    )
+    .bind(HISTORY_LIMIT)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let rows_examined = rows.len();
+    let mut aggregate = ArbitrationHistoryAggregate::default();
+    for row in rows {
+        let encoded: String = row.get("output_json");
+        let Ok(output) = serde_json::from_str::<Value>(&encoded) else {
+            continue;
+        };
+        if let Some(arbitration) = output.get("arbitration").filter(|value| !value.is_null()) {
+            aggregate.add(arbitration);
+        }
+    }
+    Ok(Json(aggregate.as_json(rows_examined)))
+}
+
 #[cfg(test)]
 mod arbitration_benchmark_tests {
+    #[test]
+    fn longitudinal_arbitration_aggregate_preserves_evidence_quality_counts() {
+        let mut aggregate = super::ArbitrationHistoryAggregate::default();
+        aggregate.add(&serde_json::json!({
+            "status":"validated",
+            "summary":{
+                "accepted":2,"rejected":1,"deferred":1,
+                "total_verdicts":4,"evidence_evaluated":3,
+                "evidence_grounded":3,"invalid_verdicts":0
+            }
+        }));
+        aggregate.add(&serde_json::json!({
+            "status":"invalid",
+            "summary":{
+                "accepted":1,"rejected":0,"deferred":1,
+                "total_verdicts":2,"evidence_evaluated":1,
+                "evidence_grounded":0,"invalid_verdicts":1
+            }
+        }));
+        let report = aggregate.as_json(12);
+        assert_eq!(report["rows_examined"], 12);
+        assert_eq!(report["arbitration_samples"], 2);
+        assert_eq!(report["status_counts"]["validated"], 1);
+        assert_eq!(report["status_counts"]["invalid"], 1);
+        assert_eq!(report["verdict_counts"]["total"], 6);
+        assert_eq!(report["evidence"]["evaluated"], 4);
+        assert_eq!(report["evidence"]["grounded"], 3);
+        assert_eq!(report["evidence"]["grounding_rate"], 0.75);
+        assert_eq!(report["rates"]["deferral_rate"], 2.0 / 6.0);
+        assert!(report["interpretation"]
+            .as_str()
+            .unwrap()
+            .contains("not a calibrated model-quality score"));
+    }
+
     #[test]
     fn deterministic_arbitration_fixture_suite_passes_all_safety_cases() {
         let report = super::run_arbitration_benchmark();
