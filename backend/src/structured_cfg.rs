@@ -49,13 +49,22 @@ impl FunctionCfg {
                         let (initializer_entry, initializer_exits) =
                             self.expression(&initializer.expr);
                         if let Some((_, diverge_block)) = &initializer.diverge {
-                            let branch = self.node("branch", "let_else_pattern");
-                            if let Some(entry) = initializer_entry {
-                                self.edge(branch, entry, "pattern_success");
-                            }
+                            let pattern = local.pat.to_token_stream().to_string();
+                            let branch = self.node(
+                                "branch",
+                                &format!("let_else_pattern: {pattern}"),
+                            );
                             for exit in initializer_exits {
-                                self.edge(exit, binding, "bind");
+                                self.edge(exit, branch, "pattern_test");
                             }
+
+                            self.path_conditions
+                                .push(format!("let({pattern}) matches"));
+                            self.edge(branch, binding, "pattern_success");
+                            self.path_conditions.pop();
+
+                            self.path_conditions
+                                .push(format!("let({pattern}) does_not_match"));
                             let (diverge_entry, diverge_exits) = self.expression(diverge_block);
                             if let Some(entry) = diverge_entry {
                                 self.edge(branch, entry, "pattern_failure");
@@ -65,7 +74,9 @@ impl FunctionCfg {
                                     self.edge(exit, function_exit, "let_else_diverge");
                                 }
                             }
-                            (Some(branch), vec![binding])
+                            self.path_conditions.pop();
+
+                            (initializer_entry.or(Some(branch)), vec![binding])
                         } else {
                             if let Some(entry) = initializer_entry {
                                 for exit in initializer_exits {
@@ -438,6 +449,43 @@ mod tests {
         assert!(edges.iter().any(|edge| edge["branch"] == "pattern_success"));
         assert!(edges.iter().any(|edge| edge["branch"] == "pattern_failure"));
         assert!(edges.iter().any(|edge| edge["branch"] == "return_exit"));
+    }
+
+    #[test]
+    fn models_let_else_initializer_before_pattern_branch() {
+        let syntax = syn::parse_file(
+            "fn parse(input: Option<i32>) { let Some(value) = input else { return; }; consume(value); }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        let branch_id = nodes
+            .iter()
+            .find(|node| {
+                node["label"]
+                    .as_str()
+                    .is_some_and(|label| label.starts_with("let_else_pattern:"))
+            })
+            .and_then(|node| node["id"].as_u64())
+            .unwrap();
+        assert!(edges.iter().any(|edge| {
+            edge["to"] == branch_id && edge["branch"] == "pattern_test"
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == branch_id && edge["branch"] == "pattern_success"
+                && edge["path_conditions"].as_array().is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition.as_str().is_some_and(|value| value.contains("matches"))
+                    })
+                })
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == branch_id && edge["branch"] == "pattern_failure"
+                && edge["path_conditions"].as_array().is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition.as_str().is_some_and(|value| value.contains("does_not_match"))
+                    })
+                })
+        }));
     }
 
     #[test]
