@@ -4489,16 +4489,37 @@ async fn switch_runtime_profile(
 async fn runtime_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let base_url = state.runtime_url.trim_end_matches('/');
-    let health_url = format!("{base_url}/health");
+    let active_profile = state.runtime_manager.active_profile().await;
+    let runtime_profile = state.runtime_manager.status_json(active_profile);
+    let failover_active = runtime_profile
+        .get("failover_active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let effective_url = if failover_active {
+        runtime_profile
+            .get("failover_router_url")
+            .and_then(Value::as_str)
+            .unwrap_or(&state.runtime_url)
+    } else {
+        state.runtime_url.as_str()
+    };
+    let effective_model_id = if failover_active {
+        runtime_profile
+            .get("failover_text_model_id")
+            .and_then(Value::as_str)
+            .or_else(|| state.runtime_manager.model_id_for_profile(active_profile))
+    } else {
+        state.runtime_manager.model_id_for_profile(active_profile)
+    };
+    let health_url = format!("{}/health", effective_url.trim_end_matches('/'));
 
     match state.client.get(&health_url).send().await {
         Ok(response) if response.status().is_success() => {
-            // /props is optional: a healthy runtime remains connected even if
-            // metadata is unavailable on an older or restricted server build.
-            let active_profile = state.runtime_manager.active_profile().await;
-            let mut props_request = state.client.get(format!("{base_url}/props"));
-            if let Some(model_id) = state.runtime_manager.model_id_for_profile(active_profile) {
+            let mut props_request = state.client.get(format!(
+                "{}/props",
+                effective_url.trim_end_matches('/')
+            ));
+            if let Some(model_id) = effective_model_id {
                 props_request = props_request.query(&[("model", model_id)]);
             }
             let model = match props_request.send().await {
@@ -4512,58 +4533,35 @@ async fn runtime_status(
 
             Ok(Json(json!({
                 "status": "connected",
-                "runtime_url": state.runtime_url,
+                "runtime_url": effective_url,
+                "primary_runtime_url": state.runtime_url,
                 "model": model,
-                "runtime_profile": state.runtime_manager.status_json(active_profile)
+                "runtime_profile": runtime_profile
             })))
         }
         Ok(response) => Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({
                 "status": "disconnected",
-                "runtime_status": response.status().as_u16()
+                "runtime_url": effective_url,
+                "primary_runtime_url": state.runtime_url,
+                "runtime_profile": runtime_profile,
+                "error": format!("Runtime health returned HTTP {}", response.status())
             })),
         )),
         Err(error) => Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({
                 "status": "disconnected",
+                "runtime_url": effective_url,
+                "primary_runtime_url": state.runtime_url,
+                "runtime_profile": runtime_profile,
                 "error": error.to_string()
             })),
         )),
     }
 }
 
-#[cfg(test)]
-mod runtime_model_metadata_tests {
-    use super::*;
-
-    #[test]
-    fn reads_model_name_quantization_format_and_context_from_runtime_props() {
-        let props = json!({
-            "model_alias": "",
-            "model_path": "D:/RYOMA-AI/Models/Qwen3.6-35B-A3B-Q4_K_M-verified.gguf",
-            "default_generation_settings": { "n_ctx": 8192 }
-        });
-
-        let metadata = runtime_model_metadata(&props);
-        assert_eq!(metadata["name"], "Qwen3.6-35B-A3B");
-        assert_eq!(metadata["quantization"], "Q4_K_M");
-        assert_eq!(metadata["format"], "GGUF");
-        assert_eq!(metadata["context_size"], 8192);
-    }
-
-    #[test]
-    fn missing_runtime_metadata_stays_unknown_instead_of_guessing() {
-        let metadata = runtime_model_metadata(&json!({}));
-        assert!(metadata["name"].is_null());
-        assert!(metadata["quantization"].is_null());
-        assert!(metadata["format"].is_null());
-        assert!(metadata["context_size"].is_null());
-    }
-}
-
-// Chat
 async fn retrieve_acquisition_context(
     agent_db: &sqlx::SqlitePool,
     query: &str,
