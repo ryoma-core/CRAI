@@ -615,6 +615,86 @@ struct TraversalEdge {
     relation: Value,
 }
 
+fn build_traversal_paths(
+    seeds: &[(String, String)],
+    edges: &[TraversalEdge],
+    depth: usize,
+    limit: usize,
+) -> Vec<Value> {
+    let mut adjacency = BTreeMap::<String, Vec<usize>>::new();
+    let mut entity_names = BTreeMap::<String, String>::new();
+    for (id, name) in seeds {
+        entity_names.insert(id.clone(), name.clone());
+    }
+    for (index, edge) in edges.iter().enumerate() {
+        adjacency.entry(edge.subject_id.clone()).or_default().push(index);
+        adjacency.entry(edge.object_id.clone()).or_default().push(index);
+        entity_names
+            .entry(edge.subject_id.clone())
+            .or_insert_with(|| edge.subject_name.clone());
+        entity_names
+            .entry(edge.object_id.clone())
+            .or_insert_with(|| edge.object_name.clone());
+    }
+
+    let mut paths = Vec::<Value>::new();
+    for (seed_id, seed_name) in seeds {
+        let mut visited = BTreeSet::from([seed_id.clone()]);
+        let mut queue = VecDeque::from([(
+            seed_id.clone(),
+            vec![seed_id.clone()],
+            Vec::<usize>::new(),
+        )]);
+        while let Some((current_id, node_ids, relation_indices)) = queue.pop_front() {
+            if relation_indices.len() >= depth || paths.len() >= limit {
+                continue;
+            }
+            let Some(incident) = adjacency.get(&current_id) else {
+                continue;
+            };
+            for edge_index in incident {
+                let edge = &edges[*edge_index];
+                let next_id = if edge.subject_id == current_id {
+                    edge.object_id.clone()
+                } else {
+                    edge.subject_id.clone()
+                };
+                if !visited.insert(next_id.clone()) {
+                    continue;
+                }
+                let mut next_nodes = node_ids.clone();
+                next_nodes.push(next_id.clone());
+                let mut next_relations = relation_indices.clone();
+                next_relations.push(*edge_index);
+                let node_names = next_nodes
+                    .iter()
+                    .map(|id| entity_names.get(id).cloned().unwrap_or_else(|| id.clone()))
+                    .collect::<Vec<_>>();
+                paths.push(json!({
+                    "seed_entity_id":seed_id,
+                    "seed_entity":seed_name,
+                    "target_entity_id":next_id,
+                    "depth":next_relations.len(),
+                    "nodes":node_names,
+                    "relations":next_relations.iter()
+                        .map(|index| edges[*index].relation.clone())
+                        .collect::<Vec<_>>()
+                }));
+                if next_relations.len() < depth && paths.len() < limit {
+                    queue.push_back((next_id, next_nodes, next_relations));
+                }
+                if paths.len() >= limit {
+                    break;
+                }
+            }
+        }
+        if paths.len() >= limit {
+            break;
+        }
+    }
+    paths
+}
+
 /// Bounded breadth-first traversal over evidence-backed, temporally valid edges.
 /// Each seed returns at most one shortest path per reached entity; relation
 /// direction is preserved in the evidence even though discovery is bidirectional.
@@ -739,80 +819,7 @@ pub async fn traverse_graph(
         })
         .collect::<Vec<_>>();
 
-    let mut adjacency = BTreeMap::<String, Vec<usize>>::new();
-    for (index, edge) in edges.iter().enumerate() {
-        adjacency.entry(edge.subject_id.clone()).or_default().push(index);
-        adjacency.entry(edge.object_id.clone()).or_default().push(index);
-    }
-
-    let mut paths = Vec::<Value>::new();
-    for (seed_id, seed_name) in &seeds {
-        let mut visited = BTreeSet::from([seed_id.clone()]);
-        let mut queue = VecDeque::from([(
-            seed_id.clone(),
-            vec![seed_id.clone()],
-            Vec::<usize>::new(),
-        )]);
-        while let Some((current_id, node_ids, relation_indices)) = queue.pop_front() {
-            if relation_indices.len() >= depth || paths.len() >= limit {
-                continue;
-            }
-            let Some(incident) = adjacency.get(&current_id) else {
-                continue;
-            };
-            for edge_index in incident {
-                let edge = &edges[*edge_index];
-                let next_id = if edge.subject_id == current_id {
-                    edge.object_id.clone()
-                } else {
-                    edge.subject_id.clone()
-                };
-                if !visited.insert(next_id.clone()) {
-                    continue;
-                }
-                let mut next_nodes = node_ids.clone();
-                next_nodes.push(next_id.clone());
-                let mut next_relations = relation_indices.clone();
-                next_relations.push(*edge_index);
-                let node_names = next_nodes
-                    .iter()
-                    .map(|id| {
-                        if id == seed_id {
-                            seed_name.clone()
-                        } else {
-                            let last_edge = &edges[*edge_index];
-                            if id == &last_edge.subject_id {
-                                last_edge.subject_name.clone()
-                            } else if id == &last_edge.object_id {
-                                last_edge.object_name.clone()
-                            } else {
-                                id.clone()
-                            }
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                paths.push(json!({
-                    "seed_entity_id":seed_id,
-                    "seed_entity":seed_name,
-                    "target_entity_id":next_id,
-                    "depth":next_relations.len(),
-                    "nodes":node_names,
-                    "relations":next_relations.iter()
-                        .map(|index| edges[*index].relation.clone())
-                        .collect::<Vec<_>>()
-                }));
-                if next_relations.len() < depth && paths.len() < limit {
-                    queue.push_back((next_id, next_nodes, next_relations));
-                }
-                if paths.len() >= limit {
-                    break;
-                }
-            }
-        }
-        if paths.len() >= limit {
-            break;
-        }
-    }
+    let paths = build_traversal_paths(&seeds, &edges, depth, limit);
 
     Ok(Json(json!({
         "query":query.q,
@@ -936,6 +943,45 @@ pub async fn list_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn graph_traversal_returns_bounded_shortest_paths_with_entity_names() {
+        let edges = vec![
+            super::TraversalEdge {
+                id: "r1".into(),
+                subject_id: "a".into(),
+                subject_name: "Alpha".into(),
+                object_id: "b".into(),
+                object_name: "Beta".into(),
+                relation: json!({"id":"r1","predicate":"owns","source_claim_status":"verified"}),
+            },
+            super::TraversalEdge {
+                id: "r2".into(),
+                subject_id: "b".into(),
+                subject_name: "Beta".into(),
+                object_id: "c".into(),
+                object_name: "Gamma".into(),
+                relation: json!({"id":"r2","predicate":"hosts","source_claim_status":"verified"}),
+            },
+            super::TraversalEdge {
+                id: "r3".into(),
+                subject_id: "c".into(),
+                subject_name: "Gamma".into(),
+                object_id: "d".into(),
+                object_name: "Delta".into(),
+                relation: json!({"id":"r3","predicate":"uses","source_claim_status":"verified"}),
+            },
+        ];
+        let seeds = vec![("a".to_string(), "Alpha".to_string())];
+        let paths = super::build_traversal_paths(&seeds, &edges, 2, 10);
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0]["nodes"], json!(["Alpha", "Beta"]));
+        assert_eq!(paths[1]["nodes"], json!(["Alpha", "Beta", "Gamma"]));
+        assert_eq!(paths[1]["relations"][1]["id"], "r2");
+
+        let bounded = super::build_traversal_paths(&seeds, &edges, 3, 1);
+        assert_eq!(bounded.len(), 1);
+    }
+
     #[tokio::test]
     async fn initialize_migrates_legacy_entity_identity_without_losing_rows() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
