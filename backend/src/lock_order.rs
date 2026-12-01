@@ -256,6 +256,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_non_monotonic_sequences_and_excessive_held_lock_depth() {
+        assert!(analyze(&[
+            event("t1", "A", "acquire", 4),
+            event("t1", "B", "acquire", 4),
+        ]).is_err());
+
+        let mut too_deep = Vec::new();
+        for index in 0..257 {
+            too_deep.push(event("t1", &format!("L{index}"), "acquire", index + 1));
+        }
+        assert!(analyze(&too_deep).is_err());
+    }
+
+    #[test]
     fn rejects_unmatched_release_and_unknown_operations() {
         assert!(analyze(&[event("t1", "A", "release", 1)]).is_err());
         assert!(analyze(&[event("t1", "A", "lock", 1)]).is_err());
