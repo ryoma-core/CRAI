@@ -3,7 +3,7 @@ mod runtime_budget;
 
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +33,7 @@ pub struct RuntimeLease {
     _guard: OwnedRwLockReadGuard<()>,
     model_id: Option<String>,
     base_url: String,
+    failover_transition: Option<&'static str>,
 }
 
 impl RuntimeLease {
@@ -42,6 +43,10 @@ impl RuntimeLease {
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    pub fn failover_transition(&self) -> Option<&'static str> {
+        self.failover_transition
     }
 }
 
@@ -74,6 +79,7 @@ pub struct RuntimeManager {
     failover_text_model_id: Option<String>,
     gate: Arc<RwLock<()>>,
     active_profile: RwLock<RuntimeProfile>,
+    failover_active: AtomicBool,
     operation_timeout: Duration,
 }
 
@@ -99,6 +105,7 @@ impl RuntimeManager {
                 .filter(|value| !value.is_empty()),
             gate: Arc::new(RwLock::new(())),
             active_profile: RwLock::new(RuntimeProfile::General),
+            failover_active: AtomicBool::new(false),
             operation_timeout: Duration::from_secs(180),
         }
     }
@@ -174,10 +181,13 @@ impl RuntimeManager {
             let model_id = model_id.expect("checked above");
             let model_loaded = self.model_is_loaded(&model_id).await.unwrap_or(false);
             if active == requested && model_loaded {
+                let recovered = requested == RuntimeProfile::General
+                    && self.failover_active.swap(false, Ordering::AcqRel);
                 return Ok(RuntimeLease {
                     _guard: guard,
                     model_id: Some(model_id),
                     base_url: self.base_url.clone(),
+                    failover_transition: if recovered { Some("recovered") } else { None },
                 });
             }
 
@@ -195,11 +205,13 @@ impl RuntimeManager {
                     };
                     drop(failover_write_guard);
                     if failover_ready {
+                        let activated = !self.failover_active.swap(true, Ordering::AcqRel);
                         let fallback_guard = self.gate.clone().read_owned().await;
                         return Ok(RuntimeLease {
                             _guard: fallback_guard,
                             model_id: Some(failover_model.to_string()),
                             base_url: failover_url.to_string(),
+                            failover_transition: if activated { Some("activated") } else { None },
                         });
                     }
                 }
@@ -264,6 +276,9 @@ impl RuntimeManager {
         }
 
         *self.active_profile.write().await = requested;
+        if requested == RuntimeProfile::General {
+            self.failover_active.store(false, Ordering::Release);
+        }
         Ok(json!({
             "active_profile": requested.as_str(),
             "model_id": target_model,
