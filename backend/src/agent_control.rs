@@ -685,7 +685,7 @@ pub async fn record_event_as(
                 external_event_id: Uuid::new_v4().to_string(),
                 correlation_id: Some(
                     resource_id
-                        .map(str::to_string)
+                        .map(|value| value.to_string())
                         .unwrap_or_else(|| project_id.to_string()),
                 ),
                 actor: Some(actor.to_string()),
