@@ -40,7 +40,7 @@ pub async fn project_trace(
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
 
     let query_rows = sqlx::query(
-        "SELECT id,schema_version,planner_version,status,project_id,outcome_json,created_at,completed_at
+        "SELECT id,schema_version,planner_version,status,project_id,outcome_json,CAST(strftime('%s',created_at) AS INTEGER) AS created_at_unix,completed_at
          FROM query_executions WHERE project_id=? ORDER BY created_at DESC LIMIT ?",
     )
     .bind(&project_id)
@@ -50,7 +50,7 @@ pub async fn project_trace(
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
 
     let retrieval_rows = sqlx::query(
-        "SELECT rr.id,rr.query_execution_id,rr.strategy,rr.top_k,rr.status,rr.metadata_json,rr.created_at
+        "SELECT rr.id,rr.query_execution_id,rr.strategy,rr.top_k,rr.status,rr.metadata_json,CAST(strftime('%s',rr.created_at) AS INTEGER) AS created_at_unix
          FROM retrieval_runs rr
          INNER JOIN query_executions qe ON qe.id=rr.query_execution_id
          WHERE qe.project_id=? ORDER BY rr.created_at DESC LIMIT ?",
@@ -78,9 +78,8 @@ pub async fn project_trace(
     }
 
     for row in query_rows {
-        let created: String = row.get("created_at");
+        let timestamp: i64 = row.get("created_at_unix");
         let completed: Option<String> = row.get("completed_at");
-        let timestamp = created.parse::<i64>().unwrap_or_else(|_| now_unix());
         let outcome: Option<String> = row.get("outcome_json");
         events.push(json!({
             "id": row.get::<String,_>("id"),
@@ -96,8 +95,7 @@ pub async fn project_trace(
     }
 
     for row in retrieval_rows {
-        let created: String = row.get("created_at");
-        let timestamp = created.parse::<i64>().unwrap_or_else(|_| now_unix());
+        let timestamp: i64 = row.get("created_at_unix");
         let metadata: String = row.get("metadata_json");
         events.push(json!({
             "id": row.get::<String,_>("id"),
