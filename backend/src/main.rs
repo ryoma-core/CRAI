@@ -130,8 +130,14 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
     let base_url = env::var("CRAI_EMBEDDING_URL").ok()?;
     let model_id = env::var("CRAI_EMBEDDING_MODEL").ok()?;
     let api_key = env::var("CRAI_EMBEDDING_API_KEY").ok();
-    // Knowledge Sync is a long-running local batch job; use a 30-day safety ceiling.
-    let embedding_request_timeout = Duration::from_secs(30 * 24 * 60 * 60);
+    // Query-time embedding must be bounded independently from the long-running
+    // Knowledge ingestion job. A stuck provider must not stall interactive search.
+    let embedding_request_timeout = env::var("CRAI_EMBEDDING_QUERY_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (10..=300).contains(value))
+        .unwrap_or(60);
+    let embedding_request_timeout = Duration::from_secs(embedding_request_timeout);
 
     match OpenAiCompatibleEmbeddingProvider::new(
         base_url,

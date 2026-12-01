@@ -54,3 +54,11 @@ The PowerShell Sync timeout bounds how long the caller waits. A client timeout d
 - Primary and secondary embedding artifacts remain separate.
 - The active generation is not switched until configured embedding passes and primary retriever loading succeed.
 - No FullRebuild, destructive cleanup, or checkpoint deletion is performed by `CRAI sync`.
+## Runtime resource governor
+
+- CRAI_EMBEDDING_GPU_BATCH_GOVERNOR defaults to enabled. Set it to 0 only when the embedding endpoint is remote or local NVIDIA telemetry is not representative.
+- When nvidia-smi is available, the backend samples the minimum free VRAM across visible NVIDIA GPUs. The probe is killed after two seconds if it hangs.
+- CRAI_EMBEDDING_VRAM_RESERVE_MIB defaults to 2048 MiB and accepts 512..8192 MiB. Remaining free VRAM selects a conservative embedding request batch ceiling (8..512); adaptive latency and 8..512 MiB text-payload limits still apply.
+- This governor limits request batch pressure only. CUDA allocation, model residency, GPU layer offload and hard VRAM quotas remain the responsibility of the embedding server. A remote server's VRAM cannot be inferred from local nvidia-smi.
+- Interactive query embedding uses CRAI_EMBEDDING_QUERY_TIMEOUT_SECS (10..300 seconds, default 60), separate from ingestion's 30..3600 second request timeout and 1..168 hour job timeout.
+- Primary and secondary embedding passes are deliberately sequential on a shared GPU. They read the same generation chunks but keep model-scoped checkpoints and separate embeddings.jsonl / embeddings.secondary.jsonl artifacts. The secondary artifact is retained separately; the current default Retriever continues to use the primary artifact.

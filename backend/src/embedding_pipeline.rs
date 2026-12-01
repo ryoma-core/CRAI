@@ -8,6 +8,7 @@ use std::{
     fs,
     io::{BufRead, Read},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 use tokio::io::AsyncBufReadExt;
@@ -39,12 +40,90 @@ fn configured_embedding_batch_memory_bytes() -> usize {
 }
 
 fn configured_embedding_batch_ceiling() -> usize {
-    std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
+    let configured = std::env::var("CRAI_EMBEDDING_BATCH_SIZE")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_MAX_EMBEDDING_BATCH_SIZE)
-        .min(MAX_EMBEDDING_BATCH_SIZE)
+        .min(MAX_EMBEDDING_BATCH_SIZE);
+
+    let governor_enabled = !std::env::var("CRAI_EMBEDDING_GPU_BATCH_GOVERNOR")
+        .ok()
+        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"));
+    if !governor_enabled {
+        return configured;
+    }
+
+    match query_free_vram_mib() {
+        Some(free_mib) => {
+            let reserve_mib = std::env::var("CRAI_EMBEDDING_VRAM_RESERVE_MIB")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| (512..=8192).contains(value))
+                .unwrap_or(2048);
+            let headroom_mib = free_mib.saturating_sub(reserve_mib);
+            let gpu_ceiling = vram_batch_ceiling(headroom_mib);
+            let selected = configured.min(gpu_ceiling);
+            eprintln!(
+                "Knowledge GPU batch governor: free_vram_mib={}, reserve_mib={}, safe_headroom_mib={}, configured_ceiling={}, selected_ceiling={}",
+                free_mib, reserve_mib, headroom_mib, configured, selected
+            );
+            selected
+        }
+        None => {
+            eprintln!("Knowledge GPU batch governor: nvidia-smi unavailable or timed out; retaining conservative configured batch ceiling={configured}");
+            configured
+        }
+    }
+}
+
+/// Converts free VRAM after the configured safety reserve into a conservative
+/// request-size ceiling. This shapes inference activation pressure; it does not
+/// allocate/free CUDA memory or change model GPU-layer residency in the server.
+fn vram_batch_ceiling(headroom_mib: u64) -> usize {
+    match headroom_mib {
+        8192.. => 512,
+        6144..=8191 => 384,
+        4096..=6143 => 256,
+        2048..=4095 => 128,
+        1024..=2047 => 64,
+        512..=1023 => 32,
+        _ => 8,
+    }
+}
+
+/// Reads the minimum free memory across visible NVIDIA GPUs. nvidia-smi is
+/// bounded to two seconds so a broken driver cannot stall Knowledge Sync.
+fn query_free_vram_mib() -> Option<u64> {
+    let mut child = Command::new("nvidia-smi")
+        .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+
+    let mut output = String::new();
+    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    output
+        .lines()
+        .filter_map(|line| line.trim().parse::<u64>().ok())
+        .min()
 }
 
 fn adapt_embedding_batch_size(current: usize, ceiling: usize, elapsed: Duration) -> usize {
@@ -1096,6 +1175,17 @@ mod tests {
         assert!(reused.get("old-chunk").is_none());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn gpu_vram_governor_reduces_batch_size_as_free_memory_falls() {
+        assert_eq!(vram_batch_ceiling(10_240), 512);
+        assert_eq!(vram_batch_ceiling(7_000), 384);
+        assert_eq!(vram_batch_ceiling(5_000), 256);
+        assert_eq!(vram_batch_ceiling(3_000), 128);
+        assert_eq!(vram_batch_ceiling(1_500), 64);
+        assert_eq!(vram_batch_ceiling(700), 32);
+        assert_eq!(vram_batch_ceiling(100), 8);
     }
 
     #[test]
