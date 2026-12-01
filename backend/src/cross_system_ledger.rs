@@ -170,10 +170,7 @@ fn event_hash(
 }
 
 /// Verifies the append-only per-project hash chain in insertion order.
-pub async fn verify_project_ledger(
-    pool: &SqlitePool,
-    project_id: &str,
-) -> Result<Value, String> {
+pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Result<Value, String> {
     let rows = sqlx::query(
         "SELECT id,source,event_type,external_event_id,correlation_id,actor,occurred_at_unix,
                 payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
