@@ -225,13 +225,24 @@ async fn append_audit(
     resource_id: Option<&str>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
+    append_audit_as(conn, project_id, event_type, resource_id, "local_user", details).await
+}
+
+async fn append_audit_as(
+    conn: &mut SqliteConnection,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    actor: &str,
+    details: Value,
+) -> Result<(), sqlx::Error> {
     let previous: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
     ).bind(project_id).fetch_optional(&mut *conn).await?;
     let created_at = now();
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
-    let actor = "local_user";
+    let actor = actor.trim();
     let event_hash = audit_event_hash_v2(
         &id,
         project_id,
@@ -531,12 +542,27 @@ pub async fn record_event(
     resource_id: Option<&str>,
     details: Value,
 ) -> Result<(), (StatusCode, Json<Value>)> {
+    record_event_as(state, project_id, event_type, resource_id, "local_user", details).await
+}
+
+pub async fn record_event_as(
+    state: &AppState,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    actor: &str,
+    details: Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let actor = actor.trim();
+    if actor.is_empty() || actor.len() > 128 {
+        return Err(err(StatusCode::BAD_REQUEST, "Audit actor must contain 1..=128 bytes"));
+    }
     let mut tx = state
         .agent_db
         .begin()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    append_audit(&mut tx, project_id, event_type, resource_id, details)
+    append_audit_as(&mut tx, project_id, event_type, resource_id, actor, details)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     tx.commit()

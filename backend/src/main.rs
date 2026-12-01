@@ -7203,10 +7203,11 @@ async fn chat(
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
             agent_control::require_permission(&state, project_id, "workspace.read", "project")
                 .await?;
-            agent_control::record_event(
+            agent_control::record_event_as(
                 &state,
                 project_id,
                 "query.execution.planned",
+                "system:query-planner",
                 query_execution_id.as_deref(),
                 json!({
                     "planner_version": "query-planner/1.0.0",
@@ -7350,10 +7351,11 @@ async fn chat(
             )
         })?;
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
-            agent_control::record_event(
+            agent_control::record_event_as(
                 &state,
                 project_id,
                 "query.retrieval.completed",
+                "system:retrieval-engine",
                 retrieval_run_id.as_deref(),
                 json!({
                     "query_execution_id": query_execution_id,
@@ -7572,10 +7574,11 @@ async fn chat(
                     "recovered" => "runtime.failover.recovered",
                     _ => "runtime.failover.transition",
                 };
-                agent_control::record_event(
+                agent_control::record_event_as(
                     &state,
                     project_id,
                     event_type,
+                    "system:runtime-manager",
                     lease.model_id(),
                     json!({
                         "primary_url": state.runtime_url,
