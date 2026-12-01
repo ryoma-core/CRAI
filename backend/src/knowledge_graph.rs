@@ -873,6 +873,122 @@ pub async fn traverse_graph(
     })))
 }
 
+
+/// Retrieval-facing graph traversal used by chat context construction. Unlike
+/// the interactive endpoint, terms are supplied by the query planner and the
+/// caller decides whether historical valid-time intervals should be included.
+pub(crate) async fn retrieve_graph_paths(
+    pool: &SqlitePool,
+    terms: &[String],
+    include_temporal: bool,
+    depth: usize,
+    limit: usize,
+) -> Result<Vec<Value>, sqlx::Error> {
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    const MAX_SEEDS: i64 = 50;
+    const MAX_EDGE_SCAN: i64 = 5000;
+    let mut seed_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id,canonical_name FROM knowledge_graph_entities WHERE ",
+    );
+    for (index, term) in terms.iter().take(12).enumerate() {
+        if index > 0 {
+            seed_builder.push(" OR ");
+        }
+        let pattern = format!("%{}%", term.replace('%', "").replace('_', ""));
+        seed_builder
+            .push("(canonical_key LIKE ")
+            .push_bind(pattern.clone())
+            .push(" OR aliases_json LIKE ")
+            .push_bind(pattern)
+            .push(")");
+    }
+    seed_builder.push(" ORDER BY canonical_key,id LIMIT ").push_bind(MAX_SEEDS);
+    let seed_rows = seed_builder.build().fetch_all(pool).await?;
+    let seeds = seed_rows
+        .into_iter()
+        .map(|row| (row.get::<String, _>("id"), row.get::<String, _>("canonical_name")))
+        .collect::<Vec<_>>();
+    if seeds.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let edge_rows = sqlx::query(
+        "SELECT r.id,r.subject_entity_id,r.object_entity_id,r.predicate,r.confidence,
+                r.extraction_confidence,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,
+                r.observed_at_unix,subject.canonical_name AS subject_name,
+                object.canonical_name AS object_name,c.claim_text,c.evidence_reference,
+                c.validation_status,source.canonical_url AS source_url,
+                source.title AS source_title,version.content_sha256 AS source_sha256
+         FROM knowledge_graph_relations r
+         JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+         JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
+         JOIN knowledge_claims c ON c.id=r.source_claim_id
+         LEFT JOIN knowledge_artifacts artifact ON artifact.id=c.artifact_id
+         LEFT JOIN knowledge_source_versions version ON version.id=artifact.source_version_id
+         LEFT JOIN knowledge_sources source ON source.id=version.source_id
+         WHERE (?=1 OR (
+             r.valid_from_unix<=CAST(strftime('%s','now') AS INTEGER)
+             AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=CAST(strftime('%s','now') AS INTEGER))
+         ))
+           AND c.validation_status='verified'
+         ORDER BY r.valid_from_unix DESC,r.confidence DESC,r.observed_at_unix DESC,r.id
+         LIMIT ?",
+    )
+    .bind(include_temporal as i64)
+    .bind(MAX_EDGE_SCAN + 1)
+    .fetch_all(pool)
+    .await?;
+    let edges = edge_rows
+        .into_iter()
+        .take(MAX_EDGE_SCAN as usize)
+        .map(|row| {
+            let id: String = row.get("id");
+            let subject_id: String = row.get("subject_entity_id");
+            let object_id: String = row.get("object_entity_id");
+            let subject_name: String = row.get("subject_name");
+            let object_name: String = row.get("object_name");
+            let relation = json!({
+                "id":id,
+                "subject_entity_id":subject_id.clone(),
+                "subject":subject_name.clone(),
+                "predicate":row.get::<String,_>("predicate"),
+                "object_entity_id":object_id.clone(),
+                "object":object_name.clone(),
+                "confidence":row.get::<f64,_>("confidence"),
+                "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
+                "source_claim_id":row.get::<String,_>("source_claim_id"),
+                "source_claim_text":row.get::<String,_>("claim_text"),
+                "source_claim_status":row.get::<String,_>("validation_status"),
+                "source_url":row.get::<Option<String>,_>("source_url"),
+                "source_title":row.get::<Option<String>,_>("source_title"),
+                "source_sha256":row.get::<Option<String>,_>("source_sha256"),
+                "evidence_reference":row.get::<Option<String>,_>("evidence_reference")
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+                "valid_from_unix":row.get::<i64,_>("valid_from_unix"),
+                "valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),
+                "observed_at_unix":row.get::<i64,_>("observed_at_unix")
+            });
+            TraversalEdge {
+                subject_id,
+                subject_name,
+                object_id,
+                object_name,
+                relation,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    Ok(build_traversal_paths(
+        &seeds,
+        &edges,
+        depth.clamp(1, 3),
+        limit.clamp(1, 100),
+    ))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct GraphQuery {
     pub entity_type: Option<String>,
