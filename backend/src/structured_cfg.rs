@@ -501,6 +501,16 @@ mod tests {
                     })
                 })
         }));
+        assert!(nodes.iter().any(|node| {
+            node["label"] == "return"
+                && node["path_conditions"].as_array().is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition.as_str().is_some_and(|value| value.contains("does_not_match"))
+                    }) && !conditions.iter().any(|condition| {
+                        condition.as_str().is_some_and(|value| value.contains("matches"))
+                    })
+                })
+        }));
     }
 
     #[test]
