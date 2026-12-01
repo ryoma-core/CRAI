@@ -1167,13 +1167,13 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "retrieval_fallback_note": if vector_index_usable && secondary_vector_index_usable {
             Value::Null
         } else if vector_index_usable {
-            "Primary ANN is active; secondary ANN is unavailable or not configured."
+            json!("Primary ANN is active; secondary ANN is unavailable or not configured.")
         } else if secondary_vector_index_usable {
-            "Primary ANN is unavailable; secondary ANN and BM25 retrieval are active."
+            json!("Primary ANN is unavailable; secondary ANN and BM25 retrieval are active.")
         } else if retriever.has_vector_index() {
-            "Primary ANN artifact and active embedding provider use different model identities; requests use BM25."
+            json!("Primary ANN artifact and active embedding provider use different model identities; requests use BM25.")
         } else {
-            "Vector retrieval is unavailable; requests use BM25."
+            json!("Vector retrieval is unavailable; requests use BM25.")
         },
         "indexed_chunks": retriever.document_count(),
         "chunks_file": retriever.source_path().map(|path| path.to_string_lossy().to_string())
