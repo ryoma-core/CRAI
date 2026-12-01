@@ -246,6 +246,12 @@ pub async fn replan(
             ),
         ));
     }
+    let new_revision = current_revision.checked_add(1).ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Plan revision counter is exhausted; refusing to wrap the revision",
+        )
+    })?;
 
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM project_tasks WHERE project_id = ? ORDER BY id",
@@ -372,7 +378,6 @@ pub async fn replan(
         }
     }
 
-    let new_revision = current_revision + 1;
     let revision_id = Uuid::new_v4().to_string();
     let plan_snapshot = snapshot_tasks(&tasks);
     sqlx::query(
