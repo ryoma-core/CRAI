@@ -1,0 +1,241 @@
+use serde_json::{json, Value};
+use syn::visit::{self, Visit};
+use syn::{Block, Expr, ItemFn, Stmt};
+
+#[derive(Default)]
+struct FunctionCfg {
+    function: String,
+    nodes: Vec<Value>,
+    edges: Vec<Value>,
+    next_id: usize,
+}
+
+impl FunctionCfg {
+    fn node(&mut self, kind: &str, label: &str) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.nodes.push(json!({
+            "id": id,
+            "function": self.function,
+            "kind": kind,
+            "label": label
+        }));
+        id
+    }
+
+    fn edge(&mut self, from: usize, to: usize, branch: &str) {
+        self.edges.push(json!({
+            "from": from,
+            "to": to,
+            "function": self.function,
+            "branch": branch
+        }));
+    }
+
+    fn sequence(&mut self, block: &Block) -> (Option<usize>, Vec<usize>) {
+        let mut entry = None;
+        let mut exits = Vec::new();
+        for statement in &block.stmts {
+            let (next_entry, next_exits) = match statement {
+                Stmt::Local(_) => {
+                    let id = self.node("statement", "local_binding");
+                    (Some(id), vec![id])
+                }
+                Stmt::Item(_) => {
+                    let id = self.node("statement", "item_declaration");
+                    (Some(id), vec![id])
+                }
+                Stmt::Macro(_) => {
+                    let id = self.node("statement", "macro_invocation");
+                    (Some(id), vec![id])
+                }
+                Stmt::Expr(expression, _) => self.expression(expression),
+            };
+            if let Some(next_id) = next_entry {
+                if entry.is_none() {
+                    entry = Some(next_id);
+                }
+                for previous in exits {
+                    self.edge(previous, next_id, "next");
+                }
+            }
+            exits = next_exits;
+        }
+        (entry, exits)
+    }
+
+    fn expression(&mut self, expression: &Expr) -> (Option<usize>, Vec<usize>) {
+        match expression {
+            Expr::If(branch) => {
+                let condition = self.node("branch", "if_condition");
+                let join = self.node("join", "if_join");
+                let (then_entry, then_exits) = self.sequence(&branch.then_branch);
+                if let Some(entry) = then_entry {
+                    self.edge(condition, entry, "true");
+                    for exit in then_exits {
+                        self.edge(exit, join, "join");
+                    }
+                } else {
+                    self.edge(condition, join, "true_empty");
+                }
+                if let Some((_, else_expression)) = &branch.else_branch {
+                    let (else_entry, else_exits) = self.expression(else_expression);
+                    if let Some(entry) = else_entry {
+                        self.edge(condition, entry, "false");
+                        for exit in else_exits {
+                            self.edge(exit, join, "join");
+                        }
+                    } else {
+                        self.edge(condition, join, "false_empty");
+                    }
+                } else {
+                    self.edge(condition, join, "false");
+                }
+                (Some(condition), vec![join])
+            }
+            Expr::Match(expression) => {
+                let selector = self.node("branch", "match_selector");
+                let join = self.node("join", "match_join");
+                for (index, arm) in expression.arms.iter().enumerate() {
+                    let (arm_entry, arm_exits) = self.expression(&arm.body);
+                    if let Some(entry) = arm_entry {
+                        self.edge(selector, entry, &format!("arm_{index}"));
+                        for exit in arm_exits {
+                            self.edge(exit, join, "join");
+                        }
+                    }
+                }
+                if expression.arms.is_empty() {
+                    self.edge(selector, join, "empty_match");
+                }
+                (Some(selector), vec![join])
+            }
+            Expr::While(loop_expression) => {
+                self.loop_expression("while_condition", &loop_expression.body)
+            }
+            Expr::ForLoop(loop_expression) => {
+                self.loop_expression("for_iterator", &loop_expression.body)
+            }
+            Expr::Loop(loop_expression) => {
+                self.loop_expression("loop_header", &loop_expression.body)
+            }
+            Expr::Block(block) => {
+                let (entry, exits) = self.sequence(&block.block);
+                if entry.is_some() {
+                    (entry, exits)
+                } else {
+                    let id = self.node("statement", "empty_block");
+                    (Some(id), vec![id])
+                }
+            }
+            Expr::Return(_) => {
+                let id = self.node("terminal", "return");
+                (Some(id), Vec::new())
+            }
+            Expr::Break(_) => {
+                let id = self.node("terminal", "break");
+                (Some(id), Vec::new())
+            }
+            Expr::Continue(_) => {
+                let id = self.node("terminal", "continue");
+                (Some(id), Vec::new())
+            }
+            _ => {
+                let label = match expression {
+                    Expr::Call(_) => "function_call",
+                    Expr::MethodCall(_) => "method_call",
+                    Expr::Assign(_) => "assignment",
+                    Expr::Binary(_) => "binary_expression",
+                    Expr::Unary(_) => "unary_expression",
+                    Expr::Path(_) => "path_expression",
+                    Expr::Lit(_) => "literal",
+                    Expr::Await(_) => "await",
+                    _ => "expression",
+                };
+                let id = self.node("statement", label);
+                (Some(id), vec![id])
+            }
+        }
+    }
+
+    fn loop_expression(&mut self, label: &str, body: &Block) -> (Option<usize>, Vec<usize>) {
+        let header = self.node("loop_header", label);
+        let exit = self.node("join", "loop_exit");
+        let (body_entry, body_exits) = self.sequence(body);
+        if let Some(entry) = body_entry {
+            self.edge(header, entry, "loop_body");
+            for body_exit in body_exits {
+                self.edge(body_exit, header, "backedge");
+            }
+        }
+        self.edge(header, exit, "loop_exit");
+        (Some(header), vec![exit])
+    }
+
+    fn finish(mut self, body: &Block) -> (Vec<Value>, Vec<Value>) {
+        let entry = self.node("entry", "function_entry");
+        let exit = self.node("exit", "function_exit");
+        let (body_entry, body_exits) = self.sequence(body);
+        if let Some(body_entry) = body_entry {
+            self.edge(entry, body_entry, "entry");
+            for body_exit in body_exits {
+                self.edge(body_exit, exit, "exit");
+            }
+        } else {
+            self.edge(entry, exit, "empty_function");
+        }
+        (self.nodes, self.edges)
+    }
+}
+
+#[derive(Default)]
+struct CfgCollector {
+    nodes: Vec<Value>,
+    edges: Vec<Value>,
+}
+
+impl<'ast> Visit<'ast> for CfgCollector {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        let builder = FunctionCfg {
+            function: node.sig.ident.to_string(),
+            ..FunctionCfg::default()
+        };
+        let (mut nodes, mut edges) = builder.finish(&node.block);
+        self.nodes.append(&mut nodes);
+        self.edges.append(&mut edges);
+        visit::visit_item_fn(self, node);
+    }
+}
+
+pub fn analyze(file: &syn::File) -> (Vec<Value>, Vec<Value>) {
+    let mut collector = CfgCollector::default();
+    collector.visit_file(file);
+    (collector.nodes, collector.edges)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn emits_branch_labeled_edges_and_join_nodes() {
+        let syntax = syn::parse_file(
+            "fn decide(input: bool) { if input { run(); } else { stop(); } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        assert!(nodes.iter().any(|node| node["kind"] == "branch"));
+        assert!(nodes.iter().any(|node| node["kind"] == "join"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "true"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "false"));
+    }
+
+    #[test]
+    fn emits_loop_backedges_and_terminal_return_nodes() {
+        let syntax = syn::parse_file(
+            "fn repeat() { while ready() { work(); } return; }",
+        )
+        .unwrap();
+        let (_, edges) = super::analyze(&syntax);
+        assert!(edges.iter().any(|edge| edge["branch"] == "backedge"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "exit"));
+    }
+}
