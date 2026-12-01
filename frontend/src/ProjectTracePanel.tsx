@@ -12,6 +12,14 @@ type TraceEvent = {
   strategy?: string
   top_k?: number
   query_execution_id?: string
+  role?: string
+  stage?: string
+  task_id?: string
+  run_id?: string
+  output?: unknown
+  output_preview?: string
+  attempt?: number
+  lease_epoch?: number
   details?: unknown
   outcome?: unknown
   metadata?: unknown
@@ -80,7 +88,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
         <div>
           <span>UNIFIED EXECUTION TRACE</span>
           <h3>실행 이벤트 타임라인</h3>
-          <p>Project Audit, Query Planner, Retrieval 기록을 하나의 시간순으로 확인합니다.</p>
+          <p>Audit, Agent Role, DAG Dispatch, Asset, Query Planner, Retrieval 기록을 하나의 시간순으로 확인합니다.</p>
         </div>
         <button type="button" onClick={() => void refresh()} disabled={busy}>{busy ? '불러오는 중…' : '새로고침'}</button>
       </div>
@@ -124,7 +132,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                     <time>{new Date(event.timestamp_unix * 1000).toLocaleString()}</time>
                   </div>
                   <strong>{event.event_type ?? event.status ?? event.strategy ?? event.id}</strong>
-                  <small>{event.actor ?? event.resource_id ?? event.query_execution_id ?? event.id}</small>
+                  <small>{event.actor ?? event.role ?? event.stage ?? event.task_id ?? event.resource_id ?? event.query_execution_id ?? event.id}</small>
                   <div className="project-trace-event-actions">
                     <button type="button" onClick={() => setExpanded(expanded === event.id ? null : event.id)}>
                       {expanded === event.id ? '상세 닫기' : '상세 보기'}
