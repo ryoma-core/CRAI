@@ -14746,10 +14746,12 @@ impl ArbitrationHistoryAggregate {
             .saturating_add(count("invalid_verdicts"));
     }
 
-    fn as_json(&self, rows_examined: usize) -> Value {
+    fn as_json(&self, rows_examined: usize, history_truncated: bool) -> Value {
         json!({
             "scope":"persisted_developer_arbitration_outputs",
             "rows_examined":rows_examined,
+            "history_limit":2000,
+            "history_truncated":history_truncated,
             "arbitration_samples":self.samples,
             "status_counts":{
                 "validated":self.validated,
@@ -14797,14 +14799,15 @@ pub async fn evaluate_arbitration_history(
          WHERE role='Developer' AND status IN ('completed','warning','failed')
          ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT ?",
     )
-    .bind(HISTORY_LIMIT)
+    .bind(HISTORY_LIMIT + 1)
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let rows_examined = rows.len();
+    let history_truncated = rows.len() as i64 > HISTORY_LIMIT;
+    let rows_examined = rows.len().min(HISTORY_LIMIT as usize);
     let mut aggregate = ArbitrationHistoryAggregate::default();
-    for row in rows {
+    for row in rows.into_iter().take(HISTORY_LIMIT as usize) {
         let encoded: String = row.get("output_json");
         let Ok(output) = serde_json::from_str::<Value>(&encoded) else {
             continue;
@@ -14813,7 +14816,7 @@ pub async fn evaluate_arbitration_history(
             aggregate.add(arbitration);
         }
     }
-    Ok(Json(aggregate.as_json(rows_examined)))
+    Ok(Json(aggregate.as_json(rows_examined, history_truncated)))
 }
 
 #[cfg(test)]
@@ -14837,7 +14840,7 @@ mod arbitration_benchmark_tests {
                 "evidence_grounded":0,"invalid_verdicts":1
             }
         }));
-        let report = aggregate.as_json(12);
+        let report = aggregate.as_json(12, false);
         assert_eq!(report["rows_examined"], 12);
         assert_eq!(report["arbitration_samples"], 2);
         assert_eq!(report["status_counts"]["validated"], 1);
@@ -14855,7 +14858,7 @@ mod arbitration_benchmark_tests {
 
     #[test]
     fn empty_longitudinal_arbitration_history_reports_zero_rates() {
-        let report = super::ArbitrationHistoryAggregate::default().as_json(0);
+        let report = super::ArbitrationHistoryAggregate::default().as_json(0, false);
         assert_eq!(report["arbitration_samples"], 0);
         assert_eq!(report["evidence"]["grounding_rate"], 0.0);
         assert_eq!(report["rates"]["deferral_rate"], 0.0);
