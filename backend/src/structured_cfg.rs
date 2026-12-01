@@ -59,9 +59,10 @@ impl FunctionCfg {
                                 self.edge(exit, branch, "pattern_test");
                             }
 
-                            self.path_conditions
-                                .push(format!("let({pattern}) matches"));
+                            let success_condition = format!("let({pattern}) matches");
+                            self.path_conditions.push(success_condition.clone());
                             self.edge(branch, binding, "pattern_success");
+                            self.path_conditions.pop();
 
                             self.path_conditions
                                 .push(format!("let({pattern}) does_not_match"));
@@ -76,6 +77,9 @@ impl FunctionCfg {
                             }
                             self.path_conditions.pop();
 
+                            // Only the successful pattern remains true for the
+                            // rest of this lexical block.
+                            self.path_conditions.push(success_condition);
                             (initializer_entry.or(Some(branch)), vec![binding])
                         } else {
                             if let Some(entry) = initializer_entry {
