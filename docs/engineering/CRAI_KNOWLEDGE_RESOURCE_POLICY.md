@@ -16,7 +16,7 @@ The Knowledge pipeline is intentionally bounded per request and per retry. It do
 | `CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS` | 300 seconds | 30..3600 | Deadline for one embedding HTTP request |
 | `CRAI_EMBEDDING_MAX_ATTEMPTS` | 8 | 1..20 | Total attempts for retryable embedding failures |
 | `CRAI_EMBEDDING_JOB_TIMEOUT_SECS` | 86400 seconds | 3600..604800 | Cooperative per-model embedding job deadline |
-| PowerShell `SyncTimeoutSec` | 21600 seconds | 60..86400 | Client wait limit for the Sync HTTP request |
+| PowerShell `SyncTimeoutSec` | 86400 seconds | 60..86400 | Client wait limit, aligned with the default 24-hour embedding job deadline |
 
 A failed embedding batch is not committed to the model store. Completed batches are checkpointed before insertion, so a later Sync can reuse durable progress. The primary and secondary model artifacts and checkpoints are isolated.
 

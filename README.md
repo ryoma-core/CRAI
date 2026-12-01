@@ -684,8 +684,8 @@ Embedding / Generation 모델 역할:
 # 전체 Knowledge 수집, 분류 및 Incremental Sync를 한 번에 실행
 .\CRAI.ps1 sync
 
-# 필요 시 Sync HTTP 대기 한도 조정 (기본 6시간, 최대 24시간)
-.\CRAI.ps1 sync -SyncTimeoutSec 21600
+# 필요 시 Sync HTTP 대기 한도 조정 (기본 24시간, 최대 24시간)
+.\CRAI.ps1 sync -SyncTimeoutSec 86400
 
 # 두 번째 Embedding 모델까지 반드시 실행하려는 경우
 .\CRAI.ps1 sync -RequireSecondaryEmbedding

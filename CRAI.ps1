@@ -4,7 +4,7 @@ param(
     [string]$KnowledgeRoot,
     [string]$SourceRoot,
     [string]$BaseUrl = 'http://127.0.0.1:8080',
-    [ValidateRange(60,86400)][int]$SyncTimeoutSec = 21600,
+    [ValidateRange(60,86400)][int]$SyncTimeoutSec = 86400,
     [switch]$IncludeBevy,
     [string]$BevyVersion = 'v0.20.1',
     [switch]$RequireSecondaryEmbedding
