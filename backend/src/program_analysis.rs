@@ -651,6 +651,8 @@ pub async fn analyze_project(
     let mut data_flow_edges = Vec::new();
     let mut taint_findings = Vec::new();
     let mut backward_slice_variables = BTreeSet::new();
+    let mut interprocedural_edges = Vec::new();
+    let mut interprocedural_backward_slice = BTreeSet::new();
     let mut control = ControlFlowSummary {
         representation: "syntax_control_flow_summary_not_executable_cfg",
         ..ControlFlowSummary::default()
@@ -688,6 +690,25 @@ pub async fn analyze_project(
                     backward_slice_variables.insert(variable.to_string());
                 }
             }
+            if let Some(edges) = program
+                .get("interprocedural_edges")
+                .and_then(Value::as_array)
+            {
+                interprocedural_edges.extend(edges.iter().cloned().map(|mut edge| {
+                    if let Some(object) = edge.as_object_mut() {
+                        object.insert("path".into(), json!(path));
+                    }
+                    edge
+                }));
+            }
+            if let Some(slice) = program
+                .get("interprocedural_backward_slice")
+                .and_then(Value::as_array)
+            {
+                for item in slice.iter().filter_map(Value::as_str) {
+                    interprocedural_backward_slice.insert(item.to_string());
+                }
+            }
             if let Some(summary) = program.get("control_flow") {
                 control.functions += summary
                     .get("functions")
@@ -714,6 +735,8 @@ pub async fn analyze_project(
             "data_flow_edges":data_flow_edges.len(),
             "taint_findings":taint_findings.len(),
             "backward_slice_variables":backward_slice_variables.len(),
+            "interprocedural_edges":interprocedural_edges.len(),
+            "interprocedural_slice_nodes":interprocedural_backward_slice.len(),
             "functions":control.functions,
             "branches":control.branches,
             "matches":control.matches,
@@ -726,11 +749,13 @@ pub async fn analyze_project(
         "data_flow_edges":data_flow_edges,
         "taint_findings":taint_findings,
         "backward_slice_variables":backward_slice_variables.into_iter().collect::<Vec<_>>(),
+        "interprocedural_edges":interprocedural_edges,
+        "interprocedural_backward_slice":interprocedural_backward_slice.into_iter().collect::<Vec<_>>(),
         "limitations":[
             "Analysis currently covers Rust files only.",
             "Control-flow output is a structural AST summary, not an executable or path-sensitive CFG.",
             "Taint findings are heuristic review candidates, not confirmed vulnerabilities.",
-            "A complete program slice requires alias-aware and interprocedural analysis, which is not yet implemented."
+            "Interprocedural slicing resolves direct named calls in the same Rust file; cross-crate, trait-dispatched, macro-generated, and alias-mediated calls remain outside the model."
         ]
     })))
 }
