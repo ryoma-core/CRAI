@@ -22,14 +22,21 @@ async fn spawn_sandboxed_async(
     mut command: AsyncCommand,
     context: &str,
 ) -> Result<(tokio::process::Child, Option<windows_job::JobGuard>), String> {
+    if !windows_job::quota_requested() {
+        return Err(format!(
+            "{context}: this operating system has no enforced Asset Agent process quota backend"
+        ));
+    }
     windows_job::prepare_async(&mut command)
         .map_err(|error| format!("{context}: sandbox configuration failed: {error}"))?;
     let mut child = command
         .spawn()
         .map_err(|error| format!("{context}: {error}"))?;
-    let process_id = child
-        .id()
-        .ok_or_else(|| format!("{context}: child process ID is unavailable"))?;
+    let Some(process_id) = child.id() else {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return Err(format!("{context}: child process ID is unavailable"));
+    };
     match windows_job::attach(process_id) {
         Ok(guard) => Ok((child, guard)),
         Err(error) => {
@@ -46,6 +53,11 @@ fn spawn_sandboxed_std(
     mut command: Command,
     context: &str,
 ) -> Result<(std::process::Child, Option<windows_job::JobGuard>), String> {
+    if !windows_job::quota_requested() {
+        return Err(format!(
+            "{context}: this operating system has no enforced Asset Agent process quota backend"
+        ));
+    }
     windows_job::prepare_std(&mut command)
         .map_err(|error| format!("{context}: sandbox configuration failed: {error}"))?;
     let mut child = command
