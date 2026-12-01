@@ -1557,7 +1557,7 @@ mod verified_experience_provenance_tests {
             .await
             .unwrap();
         sqlx::raw_sql(
-            "CREATE TABLE agent_runs(
+            r#"CREATE TABLE agent_runs(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
                 started_at_unix INTEGER NOT NULL,finished_at_unix INTEGER
              );
@@ -1578,12 +1578,12 @@ mod verified_experience_provenance_tests {
              INSERT INTO agent_run_role_states VALUES
                 ('source','project-1','Developer','completed','{}',150),
                 ('verify','project-1','Reviewer','completed',
-                 '{""runtime_execution"":{""identity_verified"":true}}',200);
+                 '{"runtime_execution":{"identity_verified":true}}',200);
              INSERT INTO snapshots VALUES('snapshot','project-1','complete',140);
              INSERT INTO snapshot_files VALUES(
                 'snapshot','src/main.rs',
                 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-             );",
+             );"#,
         )
         .execute(&pool)
         .await
