@@ -501,7 +501,7 @@ mod tests {
         second_request.external_event_id = "export-43".into();
         second_request.event_type = "scene.review.completed".into();
         let second = validate_event(second_request, 102).unwrap();
-        let second_hash = event_hash("event-2", "project-1", &second, Some(&first_hash), 103);
+        let second_hash = event_hash("event-2", "project-1", &second, Some(first_hash.as_str()), 103);
         sqlx::query(
             "INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
