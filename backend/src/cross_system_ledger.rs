@@ -1,0 +1,344 @@
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::Row;
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+use crate::{agent_control, AppState};
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+const MAX_EVENT_BYTES: usize = 64 * 1024;
+const MAX_EVIDENCE_REFS: usize = 64;
+
+#[derive(Debug, Deserialize)]
+pub struct EventIngestRequest {
+    pub source: String,
+    pub event_type: String,
+    pub external_event_id: String,
+    #[serde(default)]
+    pub correlation_id: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub occurred_at_unix: Option<i64>,
+    pub payload: Value,
+    #[serde(default)]
+    pub evidence_refs: Vec<String>,
+}
+
+#[derive(Debug)]
+struct ValidatedEvent {
+    source: String,
+    event_type: String,
+    external_event_id: String,
+    correlation_id: Option<String>,
+    actor: String,
+    occurred_at_unix: i64,
+    payload_json: String,
+    evidence_refs_json: String,
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn bounded_identifier(value: &str, max: usize) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= max
+        && !value.chars().any(char::is_control)
+}
+
+fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEvent, String> {
+    let source = request.source.trim().to_ascii_lowercase();
+    if !matches!(
+        source.as_str(),
+        "blender" | "game" | "ui" | "runtime" | "asset" | "agent" | "knowledge"
+    ) {
+        return Err("source must be one of blender, game, ui, runtime, asset, agent, knowledge".into());
+    }
+    let event_type = request.event_type.trim().to_string();
+    if !bounded_identifier(&event_type, 128)
+        || !event_type
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+    {
+        return Err("event_type must be 1..=128 ASCII letters, digits, '.', '_', ':', or '-'".into());
+    }
+    if !bounded_identifier(&request.external_event_id, 128) {
+        return Err("external_event_id must contain 1..=128 printable bytes".into());
+    }
+    let correlation_id = request.correlation_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if correlation_id.as_deref().is_some_and(|value| !bounded_identifier(value, 128)) {
+        return Err("correlation_id must contain at most 128 printable bytes".into());
+    }
+    let actor = request.actor
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("external:{source}"));
+    if !bounded_identifier(&actor, 128) {
+        return Err("actor must contain 1..=128 printable bytes".into());
+    }
+    if !request.payload.is_object() {
+        return Err("payload must be a JSON object".into());
+    }
+    if request.evidence_refs.len() > MAX_EVIDENCE_REFS
+        || request.evidence_refs.iter().any(|value| !bounded_identifier(value, 256))
+    {
+        return Err("evidence_refs must contain at most 64 non-empty identifiers of 256 bytes or fewer".into());
+    }
+    let occurred_at_unix = request.occurred_at_unix.unwrap_or(now);
+    if occurred_at_unix < 0 || occurred_at_unix > now.saturating_add(86_400) {
+        return Err("occurred_at_unix is outside the accepted clock-skew window".into());
+    }
+    let payload_json = serde_json::to_string(&request.payload)
+        .map_err(|error| format!("payload serialization failed: {error}"))?;
+    let evidence_refs_json = serde_json::to_string(&request.evidence_refs)
+        .map_err(|error| format!("evidence_refs serialization failed: {error}"))?;
+    if payload_json.len().saturating_add(evidence_refs_json.len()) > MAX_EVENT_BYTES {
+        return Err(format!("event payload exceeds the {} byte limit", MAX_EVENT_BYTES));
+    }
+    Ok(ValidatedEvent {
+        source,
+        event_type,
+        external_event_id: request.external_event_id.trim().to_string(),
+        correlation_id,
+        actor,
+        occurred_at_unix,
+        payload_json,
+        evidence_refs_json,
+    })
+}
+
+fn event_hash(
+    id: &str,
+    project_id: &str,
+    event: &ValidatedEvent,
+    previous_hash: Option<&str>,
+    received_at_unix: i64,
+) -> String {
+    let canonical = json!([
+        1,
+        id,
+        project_id,
+        event.source,
+        event.event_type,
+        event.external_event_id,
+        event.correlation_id,
+        event.actor,
+        event.occurred_at_unix,
+        event.payload_json,
+        event.evidence_refs_json,
+        previous_hash.unwrap_or(""),
+        received_at_unix
+    ])
+    .to_string();
+    hex::encode(Sha256::digest(canonical.as_bytes()))
+}
+
+/// Authenticated append-only event ingestion for Blender, Game, UI, Runtime and
+/// other CRAI subsystems. Events are evidence records, never executable actions.
+pub async fn ingest_event(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<EventIngestRequest>,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+
+    let received_at = now_unix();
+    let event = validate_event(request, received_at).map_err(|message| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":message})),
+        )
+    })?;
+
+    let mut tx = state.agent_db.begin().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
+    let existing = sqlx::query(
+        "SELECT id,event_hash FROM cross_system_events
+         WHERE project_id=? AND source=? AND external_event_id=?",
+    )
+    .bind(&project_id)
+    .bind(&event.source)
+    .bind(&event.external_event_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
+    if let Some(row) = existing {
+        let id: String = row.get("id");
+        let hash: String = row.get("event_hash");
+        tx.rollback().await.ok();
+        return Ok(Json(json!({
+            "success":true,
+            "id":id,
+            "event_hash":hash,
+            "idempotent_replay":true,
+            "append_only":true
+        })));
+    }
+
+    let previous_hash: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(&project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
+    let id = Uuid::new_v4().to_string();
+    let hash = event_hash(&id, &project_id, &event, previous_hash.as_deref(), received_at);
+    sqlx::query(
+        "INSERT INTO cross_system_events(
+            id,project_id,source,event_type,external_event_id,correlation_id,actor,
+            occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(&project_id)
+    .bind(&event.source)
+    .bind(&event.event_type)
+    .bind(&event.external_event_id)
+    .bind(&event.correlation_id)
+    .bind(&event.actor)
+    .bind(event.occurred_at_unix)
+    .bind(&event.payload_json)
+    .bind(&event.evidence_refs_json)
+    .bind(&previous_hash)
+    .bind(&hash)
+    .bind(received_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
+    agent_control::record_event_in_transaction_as(
+        &mut tx,
+        &project_id,
+        "cross_system.event_ingested",
+        Some(&id),
+        &event.actor,
+        json!({
+            "source":event.source,
+            "event_type":event.event_type,
+            "external_event_id":event.external_event_id,
+            "correlation_id":event.correlation_id,
+            "event_hash":hash
+        }),
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
+    Ok(Json(json!({
+        "success":true,
+        "id":id,
+        "event_hash":hash,
+        "previous_hash":previous_hash,
+        "idempotent_replay":false,
+        "append_only":true,
+        "replay_available":false
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> EventIngestRequest {
+        EventIngestRequest {
+            source: "Blender".into(),
+            event_type: "scene.export.completed".into(),
+            external_event_id: "export-42".into(),
+            correlation_id: Some("asset-job-9".into()),
+            actor: None,
+            occurred_at_unix: Some(100),
+            payload: json!({"path":"Assets/room.glb","sha256":"abc"}),
+            evidence_refs: vec!["sha256:abc".into()],
+        }
+    }
+
+    #[test]
+    fn validates_supported_producers_and_normalizes_source() {
+        let event = validate_event(request(), 100).unwrap();
+        assert_eq!(event.source, "blender");
+        assert_eq!(event.actor, "external:blender");
+    }
+
+    #[test]
+    fn rejects_unknown_sources_and_non_object_payloads() {
+        let mut value = request();
+        value.source = "shell".into();
+        assert!(validate_event(value, 100).is_err());
+        let mut value = request();
+        value.payload = json!([1, 2, 3]);
+        assert!(validate_event(value, 100).is_err());
+    }
+
+    #[test]
+    fn rejects_future_clock_skew_and_oversized_evidence_lists() {
+        let mut value = request();
+        value.occurred_at_unix = Some(100 + 86_401);
+        assert!(validate_event(value, 100).is_err());
+        let mut value = request();
+        value.evidence_refs = (0..=MAX_EVIDENCE_REFS).map(|index| format!("evidence-{index}")).collect();
+        assert!(validate_event(value, 100).is_err());
+    }
+
+    #[test]
+    fn hash_chain_changes_when_predecessor_or_payload_changes() {
+        let event = validate_event(request(), 100).unwrap();
+        let baseline = event_hash("id-1", "project-1", &event, None, 101);
+        assert_ne!(baseline, event_hash("id-1", "project-1", &event, Some("previous"), 101));
+        let mut changed = validate_event(request(), 100).unwrap();
+        changed.payload_json = "{\"path\":\"different.glb\"}".into();
+        assert_ne!(baseline, event_hash("id-1", "project-1", &changed, None, 101));
+    }
+}

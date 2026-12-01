@@ -23,6 +23,7 @@ mod completeness_validator;
 mod config;
 mod context_budget;
 mod context_builder;
+mod cross_system_ledger;
 mod database;
 mod disk_bm25;
 mod domain_intelligence;
@@ -501,6 +502,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{project_id}/trace",
             get(project_trace::project_trace),
+        )
+        .route(
+            "/api/projects/{project_id}/events",
+            post(cross_system_ledger::ingest_event).layer(DefaultBodyLimit::max(96 * 1024)),
         )
         .route(
             "/api/runtime/profile",

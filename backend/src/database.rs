@@ -732,6 +732,37 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_project_execution_audit_chain
             ON project_execution_audit(project_id, created_at_unix);
+        -- External Blender/Game/UI/Runtime producers append evidence only; commands are never replayed.
+        CREATE TABLE IF NOT EXISTS cross_system_events (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            source TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            external_event_id TEXT NOT NULL,
+            correlation_id TEXT,
+            actor TEXT NOT NULL,
+            occurred_at_unix INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            evidence_refs_json TEXT NOT NULL,
+            previous_hash TEXT,
+            event_hash TEXT NOT NULL,
+            received_at_unix INTEGER NOT NULL,
+            UNIQUE(project_id, source, external_event_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_cross_system_events_project_time
+            ON cross_system_events(project_id, occurred_at_unix DESC, received_at_unix DESC);
+        CREATE INDEX IF NOT EXISTS idx_cross_system_events_correlation
+            ON cross_system_events(project_id, correlation_id);
+        CREATE TRIGGER IF NOT EXISTS trg_cross_system_events_no_update
+        BEFORE UPDATE ON cross_system_events
+        BEGIN
+            SELECT RAISE(ABORT, 'cross_system_events is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_cross_system_events_no_delete
+        BEFORE DELETE ON cross_system_events
+        BEGIN
+            SELECT RAISE(ABORT, 'cross_system_events is append-only');
+        END;
         CREATE TRIGGER IF NOT EXISTS trg_project_execution_audit_no_update
         BEFORE UPDATE ON project_execution_audit
         BEGIN

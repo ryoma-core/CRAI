@@ -190,6 +190,23 @@ pub async fn project_trace(
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
 
+    let ledger_rows = sqlx::query(
+        "SELECT id,source,event_type,external_event_id,correlation_id,actor,
+                occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+         FROM cross_system_events WHERE project_id=?
+         ORDER BY occurred_at_unix DESC,received_at_unix DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
     let mut events = Vec::<Value>::new();
     for row in audit_rows {
         let details: String = row.get("details_json");
@@ -203,6 +220,25 @@ pub async fn project_trace(
             "details": parse_bounded_json(&details, 16 * 1024),
             "event_hash": row.get::<String,_>("event_hash"),
             "replay": {"available": false, "reason": "Audit records are evidence, not executable commands"}
+        }));
+    }
+
+    for row in ledger_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("occurred_at_unix"),
+            "received_at_unix": row.get::<i64,_>("received_at_unix"),
+            "kind": "cross_system_event",
+            "source": row.get::<String,_>("source"),
+            "event_type": row.get::<String,_>("event_type"),
+            "external_event_id": row.get::<String,_>("external_event_id"),
+            "correlation_id": row.get::<Option<String>,_>("correlation_id"),
+            "actor": row.get::<String,_>("actor"),
+            "payload": parse_bounded_json(&row.get::<String,_>("payload_json"), 16 * 1024),
+            "evidence_refs": parse_bounded_json(&row.get::<String,_>("evidence_refs_json"), 8 * 1024),
+            "previous_hash": row.get::<Option<String>,_>("previous_hash"),
+            "event_hash": row.get::<String,_>("event_hash"),
+            "replay": {"available": false, "reason": "External events are immutable evidence and are never replayed as commands"}
         }));
     }
 
@@ -340,7 +376,7 @@ pub async fn project_trace(
         "generated_at_unix": now_unix(),
         "event_count": events.len(),
         "audit_integrity": audit_integrity,
-        "sources": ["project_execution_audit", "agent_runs", "agent_run_role_states", "agent_task_dispatches", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
+        "sources": ["project_execution_audit", "cross_system_events", "agent_runs", "agent_run_role_states", "agent_task_dispatches", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
         "events": events,
         "replay_contract": {
             "mode": "evidence_only",
@@ -348,8 +384,8 @@ pub async fn project_trace(
             "reason": "A trace can be inspected without granting permission to rerun commands, mutate projects, or call external providers"
         },
         "limitations": [
-            "This timeline includes the durable audit, query-planning, and retrieval records currently persisted by CRAI.",
-            "Blender, game, and UI traces are not yet independently collected unless their lifecycle is represented by an Agent Run, Asset Job, or project audit event.",
+            "This timeline merges append-only external system events with durable audit, agent, asset, query-planning, and retrieval records.",
+            "Blender, game, UI, and runtime producers must submit events through the authenticated cross-system event ingestion endpoint; producers are not implicitly trusted.",
             "Replay is deliberately non-executing; deterministic replay requires captured inputs, model/runtime identity, tool outputs, and explicit authorization."
         ]
     })))
