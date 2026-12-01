@@ -372,7 +372,7 @@ pub async fn build_generation_secondary_embeddings(
     let output_path = generation_dir.join("embeddings.secondary.jsonl");
     let checkpoint_dir = checkpoint_directory(knowledge_root, &model_id);
     let mut store = if output_path.is_file() {
-        EmbeddingStore::load(&output_path, model_id.clone())?
+        load_secondary_store(&output_path, &model_id)?
     } else {
         let pointer = knowledge_root.join("State").join("active-generation.txt");
         let previous_path = if pointer.is_file() {
@@ -386,11 +386,7 @@ pub async fn build_generation_secondary_embeddings(
         } else {
             PathBuf::new()
         };
-        if previous_path.is_file() {
-            EmbeddingStore::load(&previous_path, model_id.clone())?
-        } else {
-            EmbeddingStore::new(model_id.clone())?
-        }
+        load_secondary_store(&previous_path, &model_id)?
     };
     let checkpoint_count = load_checkpoint_store(knowledge_root, &model_id, &mut store)?;
 
@@ -615,6 +611,25 @@ fn checkpoint_directory(knowledge_root: &Path, model_id: &str) -> PathBuf {
         .join("State")
         .join("EmbeddingCheckpoints")
         .join(model_hash)
+}
+
+fn load_secondary_store(path: &Path, model_id: &str) -> Result<EmbeddingStore, String> {
+    if !path.is_file() {
+        return EmbeddingStore::new(model_id.to_string());
+    }
+    match EmbeddingStore::load(path, model_id.to_string()) {
+        Ok(store) => Ok(store),
+        Err(error)
+            if error.contains("Embedding model mismatch")
+                || error.contains("Embedding dimension mismatch") =>
+        {
+            eprintln!(
+                "Secondary embedding cache is incompatible with the configured model; rebuilding into a new isolated artifact: {error}"
+            );
+            EmbeddingStore::new(model_id.to_string())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn cleanup_embedding_checkpoints(knowledge_root: &Path, model_id: &str) -> Result<(), String> {
@@ -885,6 +900,30 @@ fn save_checkpoint_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_embedding_store_rebuilds_on_model_identity_change() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-secondary-model-mismatch-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("embeddings.secondary.jsonl");
+        let mut old = EmbeddingStore::new("old-model@http://old").unwrap();
+        old.upsert([EmbeddingRecord {
+            chunk_id: "chunk-a".into(),
+            model_id: "old-model@http://old".into(),
+            dimensions: 2,
+            embedding: vec![0.1, 0.2],
+        }]).unwrap();
+        old.save(&path).unwrap();
+
+        let rebuilt = load_secondary_store(&path, "new-model@http://new").unwrap();
+        assert!(rebuilt.is_empty());
+        assert_eq!(rebuilt.model_id(), "new-model@http://new");
+        assert!(path.is_file(), "the old artifact must remain untouched until a new pass succeeds");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn adaptive_batch_size_grows_and_shrinks_with_provider_latency() {
