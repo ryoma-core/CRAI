@@ -466,6 +466,18 @@ mod tests {
                     })
                 })
         }));
+        assert!(nodes.iter().any(|node| {
+            node["label"] == "function_call"
+                && node["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("does_not_match Some(number)"))
+                        })
+                    })
+        }));
     }
 
     #[test]
