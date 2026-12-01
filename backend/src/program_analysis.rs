@@ -1453,6 +1453,19 @@ mod tests {
         assert!(edges.iter().any(|edge| {
             edge.path_conditions.iter().any(|condition| condition.contains("if.else"))
         }));
+        assert_eq!(
+            report
+                .direct_call_sites
+                .iter()
+                .filter(|site| site.caller == "caller" && site.callee == "consume")
+                .count(),
+            2
+        );
+        assert!(report.direct_call_sites.iter().any(|site| {
+            site.caller == "caller"
+                && site.callee == "consume"
+                && site.path_conditions.iter().any(|condition| condition.contains("if.then"))
+        }));
     }
 
     #[test]
