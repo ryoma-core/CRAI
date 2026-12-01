@@ -1586,6 +1586,84 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
 }
 
 #[cfg(test)]
+mod relation_schema_migration_tests {
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn migrates_existing_relation_constraint_and_preserves_rows() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE cognitive_memory_nodes (
+                id TEXT PRIMARY KEY,
+                node_kind TEXT NOT NULL,
+                parent_id TEXT,
+                source_experience_id TEXT,
+                tier TEXT NOT NULL,
+                category TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                outcome_class TEXT NOT NULL,
+                content_json TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL
+            );
+            INSERT INTO cognitive_memory_nodes VALUES
+                ('source','experience',NULL,NULL,'episodic','test',0.9,'verified_success','{}',1,1),
+                ('target','experience',NULL,NULL,'episodic','test',0.2,'failure_or_unresolved','{}',1,1);
+            CREATE TABLE cognitive_memory_relations (
+                id TEXT PRIMARY KEY,
+                source_node_id TEXT NOT NULL,
+                target_node_id TEXT NOT NULL,
+                relation_kind TEXT NOT NULL CHECK(relation_kind IN ('similar_context','reinforces')),
+                similarity REAL NOT NULL CHECK(similarity BETWEEN 0 AND 1),
+                algorithm_version TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                UNIQUE(source_node_id,target_node_id,relation_kind),
+                FOREIGN KEY(source_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE,
+                FOREIGN KEY(target_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE
+            );
+            INSERT INTO cognitive_memory_relations VALUES
+                ('old-link','source','target','similar_context',0.9,'lexical_jaccard_v1',1);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        super::initialize(&pool).await.unwrap();
+
+        let preserved: String = sqlx::query_scalar(
+            "SELECT relation_kind FROM cognitive_memory_relations WHERE id='old-link'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(preserved, "similar_context");
+
+        sqlx::query(
+            "INSERT INTO cognitive_memory_relations(
+                id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
+             ) VALUES('conflict-link','source','target','contradicts',0.95,'context_action_outcome_v2',2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cognitive_memory_relations WHERE relation_kind='contradicts'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        pool.close().await;
+    }
+}
+
+#[cfg(test)]
 mod context_tests {
     use serde_json::json;
 
