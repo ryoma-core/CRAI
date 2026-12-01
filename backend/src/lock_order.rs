@@ -23,6 +23,8 @@ tokio::task_local! {
     static HELD_LOCKS: RefCell<Vec<&'static str>>;
 }
 
+const MAX_OBSERVED_LOCK_ORDERS: usize = 10_000;
+
 static OBSERVED_LOCK_ORDERS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
 
 fn observed_lock_orders() -> &'static Mutex<BTreeSet<(String, String)>> {
@@ -37,6 +39,17 @@ pub async fn track_request(request: Request, next: Next) -> Response {
         .await
 }
 
+fn insert_observed_edge(
+    observed: &mut BTreeSet<(String, String)>,
+    before: &str,
+    after: &str,
+) {
+    let edge = (before.to_string(), after.to_string());
+    if observed.contains(&edge) || observed.len() < MAX_OBSERVED_LOCK_ORDERS {
+        observed.insert(edge);
+    }
+}
+
 fn record_lock_order_edge(lock_id: &'static str) {
     let _ = HELD_LOCKS.try_with(|held| {
         let held = held.borrow();
@@ -45,10 +58,13 @@ fn record_lock_order_edge(lock_id: &'static str) {
                 // A repeated acquisition of the same non-reentrant Tokio mutex
                 // can wait forever. Preserve self-edges so the cycle detector
                 // reports this self-deadlock candidate instead of dropping it.
-                observed.insert((previous.to_string(), lock_id.to_string()));
-                if observed.len() >= 10_000 {
-                    break;
+                if observed.len() >= MAX_OBSERVED_LOCK_ORDERS {
+                    let edge = (previous.to_string(), lock_id.to_string());
+                    if !observed.contains(&edge) {
+                        break;
+                    }
                 }
+                insert_observed_edge(&mut observed, previous, lock_id);
             }
         }
     });
@@ -411,6 +427,22 @@ mod tests {
             operation: operation.into(),
             sequence,
         }
+    }
+
+    #[test]
+    fn observed_lock_order_storage_has_a_strict_global_bound() {
+        let mut observed = BTreeSet::new();
+        for index in 0..MAX_OBSERVED_LOCK_ORDERS {
+            insert_observed_edge(&mut observed, &format!("before-{index}"), "after");
+        }
+        assert_eq!(observed.len(), MAX_OBSERVED_LOCK_ORDERS);
+
+        insert_observed_edge(&mut observed, "one-more", "after");
+        assert_eq!(observed.len(), MAX_OBSERVED_LOCK_ORDERS);
+
+        // Existing edges remain idempotent even after the cap is reached.
+        insert_observed_edge(&mut observed, "before-0", "after");
+        assert_eq!(observed.len(), MAX_OBSERVED_LOCK_ORDERS);
     }
 
     #[tokio::test]
