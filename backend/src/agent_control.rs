@@ -686,7 +686,14 @@ mod audit_order_tests {
 
         // The second event is inserted later, but its wall-clock timestamp is earlier.
         let second_hash = audit_event_hash_v2(
-            "second", project_id, "second", None, "test", Some(&first_hash), 100, details,
+            "second",
+            project_id,
+            "second",
+            None,
+            "test",
+            Some(&first_hash),
+            100,
+            details,
         );
         sqlx::query(
             "INSERT INTO project_execution_audit
