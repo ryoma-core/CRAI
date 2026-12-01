@@ -83,7 +83,8 @@ fn record_lock_wait(lock_id: &'static str) {
 }
 
 fn record_lock_acquire(lock_id: &'static str) {
-    record_lock_order_edge(lock_id);
+    // The requested order was recorded before awaiting the mutex. Recording
+    // it again here would double-count dropped edges when telemetry is full.
     let _ = HELD_LOCKS.try_with(|held| held.borrow_mut().push(lock_id));
 }
 
