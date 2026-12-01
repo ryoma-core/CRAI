@@ -13,6 +13,16 @@ type MemoryHierarchy = {
   relations: { id: string; relation_kind: string; similarity: number; source_category: string; target_category: string; algorithm_version: string }[]
   relation_summary: { relation_kind: string; relation_count: number; mean_similarity: number | null }[]
 }
+type GraphTraversal = {
+  path_count: number
+  depth_limit: number
+  paths: {
+    seed_entity: string
+    nodes: string[]
+    relations: { predicate: string; subject: string; object: string; source_claim_status: string; source_url?: string | null }[]
+  }[]
+  policy: string
+}
 
 
 const API = '/api'
@@ -43,6 +53,9 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [profileDraft, setProfileDraft] = useState<Record<keyof Profile, string>>({ personality: '{}', philosophy: '{}', communication: '{}', boundaries: '{}' })
   const [experiences, setExperiences] = useState<Experience[]>([])
   const [memoryHierarchy, setMemoryHierarchy] = useState<MemoryHierarchy | null>(null)
+  const [graphQuery, setGraphQuery] = useState('')
+  const [graphDepth, setGraphDepth] = useState('2')
+  const [graphTraversal, setGraphTraversal] = useState<GraphTraversal | null>(null)
   const [domains, setDomains] = useState<DomainPack[]>([])
   const [domainEvaluation, setDomainEvaluation] = useState<{ total: number; passed: number; failed: number; accuracy: number; results: { case: string; expected: string; actual: string; passed: boolean }[] } | null>(null)
   const [selectedDomain, setSelectedDomain] = useState('')
@@ -75,6 +88,26 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const loadMemoryHierarchy = useCallback(async () => {
     return request<MemoryHierarchy>('/cognitive/memory/hierarchy')
   }, [])
+
+  const traverseKnowledgeGraph = async () => {
+    if (graphQuery.trim().length < 2) {
+      setError('Graph 검색어는 두 글자 이상 입력해 주세요.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const query = new URLSearchParams({ q: graphQuery.trim(), depth: graphDepth, limit: '50' })
+      const result = await request<GraphTraversal>('/knowledge/graph/traverse?' + query.toString())
+      setGraphTraversal(result)
+      setNotice(`Knowledge Graph traversal · ${result.path_count} paths · depth ${result.depth_limit}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Knowledge Graph traversal failed')
+    } finally {
+      setBusy(false)
+    }
+  }
   const loadDomains = useCallback(async () => {
     const data = await request<{ domains: DomainPack[] }>('/domains')
     return data.domains || []
@@ -300,6 +333,26 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
             <strong>{item.category}</strong><p>{item.situation}</p><span>판단: {item.decision}</span>
             {item.outcome && <span>결과: {item.outcome}</span>}<small>{new Date(item.created_at).toLocaleString()} · confidence {item.confidence}</small>
           </article>)}{!experiences.length && <p className="intelligence-help">아직 기록된 경험이 없습니다.</p>}</div>
+        </article>
+        <article className="intelligence-panel">
+          <div className="project-management-heading">Knowledge Graph · Multi-hop Traversal</div>
+          <p className="intelligence-help">Entity 이름이나 별칭으로 시작점을 찾고, 검증 상태와 유효 기간을 통과한 관계를 최대 3단계까지 탐색해. 각 경로는 원본 Claim과 출처를 유지해.</p>
+          <label>Entity / 검색어<input value={graphQuery} onChange={(event) => setGraphQuery(event.target.value)} maxLength={512} placeholder="예: Active Directory" /></label>
+          <label>Traversal depth<select value={graphDepth} onChange={(event) => setGraphDepth(event.target.value)}>
+            <option value="1">1 hop</option><option value="2">2 hops</option><option value="3">3 hops</option>
+          </select></label>
+          <button className="new-chat-button" onClick={() => void traverseKnowledgeGraph()} disabled={busy || graphQuery.trim().length < 2}>Graph 탐색</button>
+          {graphTraversal && <div className="intelligence-record-list">
+            {graphTraversal.paths.map((path, index) => <article key={path.target_entity_id + '-' + index}>
+              <strong>{path.nodes.join(' → ')}</strong>
+              {path.relations.map((relation, relationIndex) => <span key={relationIndex}>
+                {relation.subject} · {relation.predicate} · {relation.object} · {relation.source_claim_status}
+                {relation.source_url && <a href={relation.source_url} target="_blank" rel="noreferrer"> source</a>}
+              </span>)}
+            </article>)}
+            {!graphTraversal.paths.length && <p className="intelligence-help">조건에 맞는 연결 경로가 없습니다.</p>}
+          </div>}
+          {graphTraversal && <small>{graphTraversal.policy}</small>}
         </article>
         <article className="intelligence-panel">
           <div className="project-management-heading">계층형 Cognitive Memory</div>
