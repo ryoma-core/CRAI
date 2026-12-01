@@ -432,12 +432,15 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
     if arbitration.get("status").and_then(Value::as_str) != Some("validated") {
         return arbitration;
     }
-    for verdict in arbitration
+    let verdicts = arbitration
         .get("verdicts")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+        .cloned()
+        .unwrap_or_default();
+    let mut evaluated = 0usize;
+    let mut deferred = 0usize;
+    let mut grounded = 0usize;
+    for verdict in &verdicts {
         let finding_id = verdict
             .get("finding_id")
             .and_then(Value::as_str)
@@ -450,8 +453,10 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             });
         }
         if verdict.get("decision").and_then(Value::as_str) == Some("defer") {
+            deferred += 1;
             continue;
         }
+        evaluated += 1;
         let refs = verdict
             .get("evidence_refs")
             .and_then(Value::as_array)
@@ -471,8 +476,25 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
                 "evidence_refs":refs
             });
         }
+        grounded += 1;
     }
-    arbitration
+    let mut result = arbitration;
+    let total = verdicts.len();
+    if let Some(summary) = result.get_mut("summary").and_then(Value::as_object_mut) {
+        summary.insert("total_verdicts".into(), json!(total));
+        summary.insert("deferred".into(), json!(deferred));
+        summary.insert("evidence_evaluated".into(), json!(evaluated));
+        summary.insert("evidence_grounded".into(), json!(grounded));
+        summary.insert(
+            "evidence_grounding_rate".into(),
+            json!(if evaluated == 0 { 1.0 } else { grounded as f64 / evaluated as f64 }),
+        );
+        summary.insert(
+            "deferral_rate".into(),
+            json!(if total == 0 { 0.0 } else { deferred as f64 / total as f64 }),
+        );
+    }
+    result
 }
 
 fn parse_specialist_findings(content: &str, role: &str) -> Value {
@@ -13114,6 +13136,22 @@ mod tests {
             "invalid",
             "all arbitration citations must resolve to supplied specialist/tool evidence"
         );
+    }
+
+    #[test]
+    fn arbitration_evaluation_reports_grounding_and_deferral_rates() {
+        let parsed = parse_agent_arbitration(
+            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"Supported.","evidence_refs":["src/agent.rs:42"]},{"finding_id":"T-1","decision":"defer","rationale":"Insufficient evidence.","evidence_refs":[]}]}</crai_arbitration>"#,
+        );
+        let evaluated = validate_arbitration_evidence(
+            parsed,
+            "Reviewer finding R-1 evidence: src/agent.rs:42; Tester finding T-1",
+        );
+        assert_eq!(evaluated["status"], "validated");
+        assert_eq!(evaluated["summary"]["total_verdicts"], 2);
+        assert_eq!(evaluated["summary"]["evidence_grounded"], 1);
+        assert_eq!(evaluated["summary"]["evidence_grounding_rate"], 1.0);
+        assert_eq!(evaluated["summary"]["deferral_rate"], 0.5);
     }
 
     #[tokio::test]
