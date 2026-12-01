@@ -1,6 +1,7 @@
 #[cfg(windows)]
 mod platform {
     use std::{
+        ffi::c_void,
         io,
         os::windows::process::CommandExt,
         process::Command as StdCommand,
