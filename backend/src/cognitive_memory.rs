@@ -51,6 +51,20 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             ON cognitive_memory_nodes(tier,node_kind,updated_at_unix DESC);
         CREATE INDEX IF NOT EXISTS idx_cognitive_memory_nodes_parent
             ON cognitive_memory_nodes(parent_id,tier);
+        CREATE TABLE IF NOT EXISTS cognitive_memory_relations (
+            id TEXT PRIMARY KEY,
+            source_node_id TEXT NOT NULL,
+            target_node_id TEXT NOT NULL,
+            relation_kind TEXT NOT NULL CHECK(relation_kind IN ('similar_context','reinforces')),
+            similarity REAL NOT NULL CHECK(similarity BETWEEN 0 AND 1),
+            algorithm_version TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(source_node_id,target_node_id,relation_kind),
+            FOREIGN KEY(source_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE,
+            FOREIGN KEY(target_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_cognitive_memory_relations_source
+            ON cognitive_memory_relations(source_node_id,similarity DESC);
         "#,
     ).execute(pool).await?;
     Ok(())
@@ -98,6 +112,7 @@ pub async fn consolidate_memories(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut similarity_links_created = 0usize;
     for row in rows {
         let id: String = row.get("id");
         let category: String = row.get("category");
@@ -209,8 +224,71 @@ pub async fn consolidate_memories(
                 content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
         ).bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier)
          .bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class)
-         .bind(content).bind(now).bind(now)
+         .bind(content.clone()).bind(now).bind(now)
          .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+
+        let current_node_id: String = sqlx::query_scalar(
+            "SELECT id FROM cognitive_memory_nodes WHERE source_experience_id=?",
+        )
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        sqlx::query(
+            "DELETE FROM cognitive_memory_relations WHERE source_node_id=? OR target_node_id=?",
+        )
+        .bind(&current_node_id)
+        .bind(&current_node_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let current_content = serde_json::from_str::<Value>(&content).unwrap_or(json!({}));
+        let sibling_rows = sqlx::query(
+            "SELECT id,content_json,outcome_class,tier FROM cognitive_memory_nodes
+             WHERE parent_id=? AND node_kind='experience' AND id<>?
+             ORDER BY updated_at_unix DESC,id LIMIT 500",
+        )
+        .bind(&category_node_id)
+        .bind(&current_node_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        for sibling in sibling_rows {
+            let sibling_id: String = sibling.get("id");
+            let sibling_content = serde_json::from_str::<Value>(
+                &sibling.get::<String, _>("content_json"),
+            ).unwrap_or(json!({}));
+            let similarity = memory_similarity(&current_content, &sibling_content);
+            if similarity < 0.82 {
+                continue;
+            }
+            let sibling_outcome: String = sibling.get("outcome_class");
+            let sibling_tier: String = sibling.get("tier");
+            let relation_kind = if outcome_class == "verified_success"
+                && sibling_outcome == "verified_success"
+                && matches!(tier, "semantic" | "procedural")
+                && matches!(sibling_tier.as_str(), "semantic" | "procedural")
+            {
+                "reinforces"
+            } else {
+                "similar_context"
+            };
+            sqlx::query(
+                "INSERT OR IGNORE INTO cognitive_memory_relations(
+                    id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
+                 ) VALUES(?,?,?,?,?,'lexical_jaccard_v1',?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&current_node_id)
+            .bind(&sibling_id)
+            .bind(relation_kind)
+            .bind(similarity)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            similarity_links_created += 1;
+        }
 
         let category_stats = sqlx::query(
             "SELECT COUNT(*) AS member_count,COALESCE(AVG(confidence),0.5) AS mean_confidence
@@ -251,6 +329,8 @@ pub async fn consolidate_memories(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "consolidated":counts.values().sum::<usize>(),
+        "similarity_links_created":similarity_links_created,
+        "similarity_policy":"same-category lexical Jaccard >= 0.82; source experiences and verification provenance remain independent",
         "tiers":counts,
         "limit":limit,
         "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"
@@ -314,6 +394,40 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
             "updated_at_unix": row.get::<i64,_>("updated_at_unix")
         }))
         .collect();
+    let relation_rows = sqlx::query(
+        "SELECT relation_kind,COUNT(*) AS relation_count,AVG(similarity) AS mean_similarity
+         FROM cognitive_memory_relations GROUP BY relation_kind ORDER BY relation_kind",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let relation_summary: Vec<Value> = relation_rows.into_iter().map(|row| json!({
+        "relation_kind": row.get::<String,_>("relation_kind"),
+        "relation_count": row.get::<i64,_>("relation_count"),
+        "mean_similarity": row.get::<Option<f64>,_>("mean_similarity")
+    })).collect();
+    let recent_relations = sqlx::query(
+        "SELECT r.id,r.source_node_id,r.target_node_id,r.relation_kind,r.similarity,r.algorithm_version,r.created_at_unix,
+                source.category AS source_category,target.category AS target_category
+         FROM cognitive_memory_relations r
+         JOIN cognitive_memory_nodes source ON source.id=r.source_node_id
+         JOIN cognitive_memory_nodes target ON target.id=r.target_node_id
+         ORDER BY r.created_at_unix DESC,r.similarity DESC LIMIT 200",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let relations: Vec<Value> = recent_relations.into_iter().map(|row| json!({
+        "id": row.get::<String,_>("id"),
+        "source_node_id": row.get::<String,_>("source_node_id"),
+        "target_node_id": row.get::<String,_>("target_node_id"),
+        "source_category": row.get::<String,_>("source_category"),
+        "target_category": row.get::<String,_>("target_category"),
+        "relation_kind": row.get::<String,_>("relation_kind"),
+        "similarity": row.get::<f64,_>("similarity"),
+        "algorithm_version": row.get::<String,_>("algorithm_version"),
+        "created_at_unix": row.get::<i64,_>("created_at_unix")
+    })).collect();
     let rows = sqlx::query(
         "SELECT id,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,updated_at_unix
          FROM cognitive_memory_nodes WHERE node_kind='experience'
@@ -336,6 +450,8 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         "tier_roots":tier_roots,
         "category_clusters":category_clusters,
         "memories":memories,
+        "relations":relations,
+        "relation_summary":relation_summary,
         "memory_limit":200,
         "hierarchy":["working","episodic","semantic","procedural","archival_candidate"],
         "source_of_truth":"cognitive_experiences",
@@ -846,6 +962,33 @@ fn memory_retention_score(tier: &str, confidence: f64, outcome_class: &str, age_
         .clamp(0.0, 1.0)
 }
 
+fn memory_signature_tokens(content: &Value) -> std::collections::BTreeSet<String> {
+    let representation = content.get("representation").unwrap_or(content);
+    let fields = [
+        "preconditions", "situation", "steps", "statement", "decision", "context",
+        "rationale", "supporting_rationale", "verification", "outcome",
+    ];
+    fields.iter()
+        .filter_map(|field| representation.get(*field).and_then(Value::as_str))
+        .flat_map(|value| value.split(|character: char| !character.is_alphanumeric()))
+        .filter(|token| token.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Deterministic lexical similarity used only to create navigable memory links.
+/// It never merges or deletes source experiences.
+fn memory_similarity(left: &Value, right: &Value) -> f64 {
+    let left_tokens = memory_signature_tokens(left);
+    let right_tokens = memory_signature_tokens(right);
+    if left_tokens.is_empty() || right_tokens.is_empty() {
+        return 0.0;
+    }
+    let intersection = left_tokens.intersection(&right_tokens).count();
+    let union = left_tokens.union(&right_tokens).count();
+    if union == 0 { 0.0 } else { intersection as f64 / union as f64 }
+}
+
 fn memory_category_key(category: &str) -> String {
     let normalized = category
         .trim()
@@ -965,6 +1108,25 @@ mod memory_category_tests {
         assert_eq!(super::memory_category_key("Rust Systems"), "rust-systems");
         assert_eq!(super::memory_category_key("  "), "uncategorized");
         assert!(super::memory_category_key(&"A".repeat(100)).len() <= 48);
+    }
+}
+
+#[cfg(test)]
+mod similarity_link_tests {
+    use serde_json::json;
+
+    #[test]
+    fn lexical_similarity_links_related_experiences_without_merging_them() {
+        let left = json!({"representation":{"situation":"cargo build fails with missing feature","decision":"enable the required feature flag"}});
+        let related = json!({"representation":{"situation":"cargo build fails due to missing feature","decision":"enable the required feature flag"}});
+        let unrelated = json!({"representation":{"situation":"piano practice scales","decision":"adjust wrist posture"}});
+        assert!(super::memory_similarity(&left, &related) >= 0.82);
+        assert_eq!(super::memory_similarity(&left, &unrelated), 0.0);
+    }
+
+    #[test]
+    fn empty_memory_signatures_never_create_similarity_links() {
+        assert_eq!(super::memory_similarity(&json!({}), &json!({})), 0.0);
     }
 }
 
