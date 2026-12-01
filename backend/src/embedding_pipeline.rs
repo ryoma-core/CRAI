@@ -112,11 +112,15 @@ pub async fn build_generation_embeddings(
     // Bound each provider request. A timed-out batch remains uncommitted and is
     // safely retried; durable checkpoints from earlier batches remain reusable.
     let timeout_secs = std::env::var("CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS")
-        .ok().and_then(|value| value.parse::<u64>().ok())
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=3600).contains(value))
         .unwrap_or(DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS);
     let provider = OpenAiCompatibleEmbeddingProvider::new(
-        base_url, model_id.clone(), api_key, Duration::from_secs(timeout_secs)
+        base_url,
+        model_id.clone(),
+        api_key,
+        Duration::from_secs(timeout_secs),
     )?;
 
     let chunks_path = generation_dir.join("chunks.jsonl");
@@ -386,13 +390,17 @@ pub async fn build_generation_secondary_embeddings(
     };
     let model_id = format!("{}@{}", provider_model, base_url.trim_end_matches('/'));
     let api_key = std::env::var("CRAI_EMBEDDING_SECONDARY_API_KEY")
-        .ok().or_else(|| std::env::var("CRAI_EMBEDDING_API_KEY").ok());
+        .ok()
+        .or_else(|| std::env::var("CRAI_EMBEDDING_API_KEY").ok());
     let timeout_secs = std::env::var("CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS")
         .ok().and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=3600).contains(value))
         .unwrap_or(DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS);
     let provider = OpenAiCompatibleEmbeddingProvider::new(
-        base_url, provider_model, api_key, Duration::from_secs(timeout_secs)
+        base_url,
+        provider_model,
+        api_key,
+        Duration::from_secs(timeout_secs),
     )?;
 
     let output_path = generation_dir.join("embeddings.secondary.jsonl");
@@ -402,13 +410,21 @@ pub async fn build_generation_secondary_embeddings(
     } else {
         let pointer = knowledge_root.join("State").join("active-generation.txt");
         let previous_path = if pointer.is_file() {
-            let previous = fs::read_to_string(&pointer)
-                .map_err(|error| format!("Secondary active generation pointer read failed: {error}"))?;
+            let previous = fs::read_to_string(&pointer).map_err(|error| {
+                format!("Secondary active generation pointer read failed: {error}")
+            })?;
             let previous = previous.trim();
-            if previous.is_empty() || previous.contains('/') || previous.contains('\\') || previous.contains("..") {
+            if previous.is_empty()
+                || previous.contains('/')
+                || previous.contains('\\')
+                || previous.contains("..")
+            {
                 return Err("Invalid active generation ID for secondary embedding reuse".into());
             }
-            knowledge_root.join("Generations").join(previous).join("embeddings.secondary.jsonl")
+            knowledge_root
+                .join("Generations")
+                .join(previous)
+                .join("embeddings.secondary.jsonl")
         } else {
             PathBuf::new()
         };
@@ -417,7 +433,8 @@ pub async fn build_generation_secondary_embeddings(
     let checkpoint_count = load_checkpoint_store(knowledge_root, &model_id, &mut store)?;
 
     let chunks_path = generation_dir.join("chunks.jsonl");
-    let file = tokio::fs::File::open(&chunks_path).await
+    let file = tokio::fs::File::open(&chunks_path)
+        .await
         .map_err(|error| format!("Secondary chunks open failed: {error}"))?;
     let mut lines = tokio::io::BufReader::new(file).lines();
     let ceiling = configured_embedding_batch_ceiling();
@@ -434,25 +451,40 @@ pub async fn build_generation_secondary_embeddings(
     let started = Instant::now();
     let embedding_job_timeout = configured_embedding_job_timeout();
 
-    while let Some(line) = lines.next_line().await
-        .map_err(|error| format!("Secondary chunk read failed at line {}: {error}", line_number + 1))? {
+    while let Some(line) = lines.next_line().await.map_err(|error| {
+        format!(
+            "Secondary chunk read failed at line {}: {error}",
+            line_number + 1
+        )
+    })? {
         line_number += 1;
         if started.elapsed() > embedding_job_timeout {
             return Err(format!("Secondary embedding job exceeded {:?}; completed batch checkpoints are preserved for the next Sync", embedding_job_timeout));
         }
-        let Some(chunk) = parse_chunk_line(&line, line_number)? else { continue; };
+        let Some(chunk) = parse_chunk_line(&line, line_number)? else {
+            continue;
+        };
         if !seen.insert(chunk.chunk_id.clone()) {
-            return Err(format!("Duplicate chunk ID in secondary generation at line {line_number}: {}", chunk.chunk_id));
+            return Err(format!(
+                "Duplicate chunk ID in secondary generation at line {line_number}: {}",
+                chunk.chunk_id
+            ));
         }
         total += 1;
-        if store.get(&chunk.chunk_id).is_some() { reused += 1; continue; }
+        if store.get(&chunk.chunk_id).is_some() {
+            reused += 1;
+            continue;
+        }
         let chunk_bytes = chunk.content.len();
         if !batch.is_empty()
             && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
         {
             batch_number += 1;
             generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
-                .await.map_err(|error| format!("Secondary memory-bounded batch {batch_number} failed: {error}"))?;
+                .await
+                .map_err(|error| {
+                    format!("Secondary memory-bounded batch {batch_number} failed: {error}")
+                })?;
             batch.clear();
             batch_memory_bytes = 0;
         }
@@ -462,7 +494,10 @@ pub async fn build_generation_secondary_embeddings(
             batch_number += 1;
             let batch_started = Instant::now();
             generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
-                .await.map_err(|error| format!("Secondary embedding batch {batch_number} failed: {error}"))?;
+                .await
+                .map_err(|error| {
+                    format!("Secondary embedding batch {batch_number} failed: {error}")
+                })?;
             batch_limit = adapt_embedding_batch_size(batch_limit, ceiling, batch_started.elapsed());
             batch.clear();
             batch_memory_bytes = 0;
@@ -471,16 +506,25 @@ pub async fn build_generation_secondary_embeddings(
     if !batch.is_empty() {
         batch_number += 1;
         generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
-            .await.map_err(|error| format!("Secondary final embedding batch {batch_number} failed: {error}"))?;
+            .await
+            .map_err(|error| {
+                format!("Secondary final embedding batch {batch_number} failed: {error}")
+            })?;
     }
 
     store.retain_chunk_ids(seen.iter().map(String::as_str));
     let missing = store.missing_ids(seen.iter().map(String::as_str));
     if !missing.is_empty() || store.len() != seen.len() {
-        return Err(format!("Secondary embedding coverage mismatch: chunks={}, vectors={}, missing={}", seen.len(), store.len(), missing.len()));
+        return Err(format!(
+            "Secondary embedding coverage mismatch: chunks={}, vectors={}, missing={}",
+            seen.len(),
+            store.len(),
+            missing.len()
+        ));
     }
     let save_path = output_path.clone();
-    tokio::task::spawn_blocking(move || store.save(&save_path)).await
+    tokio::task::spawn_blocking(move || store.save(&save_path))
+        .await
         .map_err(|error| format!("Secondary embedding save task failed: {error}"))??;
 
     Ok(Some(EmbeddingPipelineStats {
@@ -955,13 +999,17 @@ mod tests {
             model_id: "old-model@http://old".into(),
             dimensions: 2,
             embedding: vec![0.1, 0.2],
-        }]).unwrap();
+        }])
+        .unwrap();
         old.save(&path).unwrap();
 
         let rebuilt = load_secondary_store(&path, "new-model@http://new").unwrap();
         assert!(rebuilt.is_empty());
         assert_eq!(rebuilt.model_id(), "new-model@http://new");
-        assert!(path.is_file(), "the old artifact must remain untouched until a new pass succeeds");
+        assert!(
+            path.is_file(),
+            "the old artifact must remain untouched until a new pass succeeds"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

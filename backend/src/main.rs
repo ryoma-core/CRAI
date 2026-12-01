@@ -8202,22 +8202,26 @@ async fn run_knowledge_pipeline(
         }
     };
 
-    let secondary_embedding_stats =
-        match embedding_pipeline::build_generation_secondary_embeddings(&generation_dir, &knowledge_root).await {
-            Ok(result) => result,
-            Err(error) => {
-                eprintln!("Secondary Knowledge embedding failed; generation activation aborted: generation_id={}, error={error}", stats.generation_id);
-                return Err((
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({
-                        "error": "Secondary Knowledge embedding preparation failed",
-                        "details": error,
-                        "generation_id": stats.generation_id,
-                        "active_generation_unchanged": true
-                    })),
-                ));
-            }
-        };
+    let secondary_embedding_stats = match embedding_pipeline::build_generation_secondary_embeddings(
+        &generation_dir,
+        &knowledge_root,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("Secondary Knowledge embedding failed; generation activation aborted: generation_id={}, error={error}", stats.generation_id);
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "Secondary Knowledge embedding preparation failed",
+                    "details": error,
+                    "generation_id": stats.generation_id,
+                    "active_generation_unchanged": true
+                })),
+            ));
+        }
+    };
     if let Some(result) = &secondary_embedding_stats {
         println!(
             "Secondary Knowledge embeddings prepared: {} generated, {} reused, {} total (model: {})",
@@ -8316,7 +8320,10 @@ async fn run_knowledge_pipeline(
         }
     }
 
-    if let Some(model_id) = secondary_embedding_stats.as_ref().and_then(|stats| stats.model_id.as_deref()) {
+    if let Some(model_id) = secondary_embedding_stats
+        .as_ref()
+        .and_then(|stats| stats.model_id.as_deref())
+    {
         if let Err(error) =
             embedding_pipeline::cleanup_embedding_checkpoints(&knowledge_root, model_id)
         {
