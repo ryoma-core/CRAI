@@ -33,6 +33,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState('all')
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [replayIndex, setReplayIndex] = useState<number | null>(null)
 
   const refresh = useCallback(async () => {
     if (!projectId) return
@@ -88,6 +89,20 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
               </button>
             ))}
           </div>
+          {replayIndex !== null && events[replayIndex] && (
+            <div className="project-trace-replay">
+              <div>
+                <strong>TRACE REPLAY · {replayIndex + 1} / {events.length}</strong>
+                <span>{events[replayIndex].kind.replace('_', ' ')} · {new Date(events[replayIndex].timestamp_unix * 1000).toLocaleString()}</span>
+              </div>
+              <pre>{JSON.stringify(events[replayIndex], null, 2)}</pre>
+              <div>
+                <button type="button" onClick={() => setReplayIndex(Math.max(0, replayIndex - 1))} disabled={replayIndex === 0}>이전 이벤트</button>
+                <button type="button" onClick={() => setReplayIndex(Math.min(events.length - 1, replayIndex + 1))} disabled={replayIndex >= events.length - 1}>다음 이벤트</button>
+                <button type="button" onClick={() => setReplayIndex(null)}>Replay 종료</button>
+              </div>
+            </div>
+          )}
           <div className="project-trace-events">
             {events.map((event) => (
               <article className="project-trace-event" key={event.kind + ':' + event.id}>
@@ -103,8 +118,8 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                     <button type="button" onClick={() => setExpanded(expanded === event.id ? null : event.id)}>
                       {expanded === event.id ? '상세 닫기' : '상세 보기'}
                     </button>
-                    <button type="button" disabled title={event.replay?.reason ?? 'Deterministic replay is not available for this event'}>
-                      Replay unavailable
+                    <button type="button" onClick={() => setReplayIndex(events.findIndex((item) => item.id === event.id && item.kind === event.kind))}>
+                      Replay from here
                     </button>
                   </div>
                   {expanded === event.id && <pre>{JSON.stringify(event, null, 2)}</pre>}
