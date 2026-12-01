@@ -14717,7 +14717,8 @@ impl ArbitrationHistoryAggregate {
             Some("missing") => self.missing = self.missing.saturating_add(1),
             _ => self.invalid = self.invalid.saturating_add(1),
         }
-        let summary = arbitration.get("summary").unwrap_or(&Value::Null);
+        let empty_summary = Value::Null;
+        let summary = arbitration.get("summary").unwrap_or(&empty_summary);
         let count = |key: &str| {
             summary
                 .get(key)
