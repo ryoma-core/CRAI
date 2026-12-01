@@ -7,7 +7,9 @@ This document records the executable scope of the current implementation. It del
 - `POST /api/runtime/locks/analyze` accepts bounded acquire/release traces grouped by thread.
 - The analyzer derives lock-order edges and reports directed cycles as potential deadlocks.
 - It rejects malformed identities, unmatched releases, and unsupported operations.
-- It does not hook Tokio mutexes or Windows synchronization primitives automatically. Call sites must emit stable lock identities and correctly ordered events before this becomes continuous runtime detection.
+- `GET /api/runtime/locks/status` exposes the live lock-order graph.
+- The backend wraps the AppState pipeline, snapshot-storage, project-lifecycle, and Asset Vision QA mutexes in `TrackedMutex`; the Axum request middleware scopes held-lock state across async worker-thread migration and records successful nested acquisitions.
+- The live graph detects inversions after both orders have been observed. Unwrapped Tokio locks, `std::sync` mutexes, OS locks, and background tasks outside request scopes are not observed; this is not a universal process-wide lock interceptor.
 
 ## Program analysis
 
@@ -61,7 +63,11 @@ General chat leases can use a configured fallback llama.cpp router when the prim
 | `CRAI_RUNTIME_FAILOVER_URL` | Secondary llama.cpp router base URL. |
 | `CRAI_RUNTIME_FAILOVER_TEXT_MODEL_ID` | Model ID already available or loadable on the secondary router. |
 
-The selected lease carries its router URL and model ID, and the chat request, tokenizer budget measurement, and context budgeting use that URL. The fallback is opt-in and does not automatically fail over separately configured Architect/Reviewer/Tester runtimes or the Asset/Vision profile.
+The selected lease carries its router URL and model ID, and the chat request, tokenizer budget measurement, and context budgeting use that URL. Failover activation and primary recovery are emitted once per transition to the project audit ledger; runtime status exposes whether failover is currently active. The fallback is opt-in and does not automatically fail over separately configured Architect/Reviewer/Tester runtimes or the Asset/Vision profile.
+
+## Persistent cross-system audit ledger
+
+Project-scoped lifecycle operations append to `project_execution_audit` through the shared transactional audit writer. New records use a v2 SHA-256 hash over canonical JSON fields including event ID, actor, project, event type, resource, predecessor hash, timestamp, and details. Verification accepts legacy v1 records for continuity, reports v1/v2 counts, and explicitly notes that v1 did not bind event ID or actor.
 
 ## Unified project trace
 
