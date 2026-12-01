@@ -521,6 +521,7 @@ impl FunctionCallIndex {
 impl<'ast> Visit<'ast> for FunctionCallIndex {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         let previous = std::mem::replace(&mut self.current_function, node.sig.ident.to_string());
+        let previous_paths = std::mem::take(&mut self.path_conditions);
         let parameters = node
             .sig
             .inputs
@@ -537,6 +538,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
         self.register_signature(self.current_function.clone(), parameters);
         visit::visit_item_fn(self, node);
         self.current_function = previous;
+        self.path_conditions = previous_paths;
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
@@ -544,6 +546,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
             &mut self.current_function,
             format!("method:{}", node.sig.ident),
         );
+        let previous_paths = std::mem::take(&mut self.path_conditions);
         let parameters = node
             .sig
             .inputs
@@ -561,6 +564,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
             .insert(self.current_function.clone(), parameters);
         visit::visit_impl_item_fn(self, node);
         self.current_function = previous;
+        self.path_conditions = previous_paths;
     }
 
     fn visit_block(&mut self, node: &'ast syn::Block) {
