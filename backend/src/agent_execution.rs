@@ -447,6 +447,10 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             .get("finding_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let is_deferred = verdict.get("decision").and_then(Value::as_str) == Some("defer");
+        if !is_deferred {
+            evaluated += 1;
+        }
         if finding_id.is_empty() || !evidence_contains_exact_token(evidence_context, finding_id) {
             invalid_verdicts += 1;
             if first_invalid_finding.is_none() {
@@ -454,11 +458,10 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             }
             continue;
         }
-        if verdict.get("decision").and_then(Value::as_str) == Some("defer") {
+        if is_deferred {
             deferred += 1;
             continue;
         }
-        evaluated += 1;
         let refs = verdict
             .get("evidence_refs")
             .and_then(Value::as_array)
