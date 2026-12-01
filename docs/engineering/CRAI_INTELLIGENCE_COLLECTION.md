@@ -27,29 +27,30 @@ It also generates `00-CRAI-INTELLIGENCE-SOURCE-CATALOG.md` and `CRAI_INTELLIGENC
 
 ## Run
 
-From the CRAI repository root in PowerShell:
+Run source collection and indexing as two separate, explicit operations.
 
 ```powershell
-# Download/classify sources and generate the source manifest only
+# 1. Download/classify the new intelligence sources and run the existing source collector
 .\scripts\Download-CRAIIntelligenceKnowledge.ps1
 
-# Only the newly added categorized repositories
+# 2. Run the existing incremental-only Knowledge Sync
+.\scripts\Download-EngineeringKnowledge.ps1 -Sync
+
+# Optional: collect only the newly added categorized repositories
 .\scripts\Download-CRAIIntelligenceKnowledge.ps1 -SkipExistingEngineering
-
-# Full collection, then incremental extraction/chunking/embedding/index publication
-.\scripts\Download-CRAIIntelligenceKnowledge.ps1 -Sync
-
-# Equivalent explicit alias
-.\scripts\Download-CRAIIntelligenceKnowledge.ps1 -RunEmbedding
 ```
 
-The default run invokes `Download-EngineeringKnowledge.ps1` after the additional source checkouts. Use `-SkipExistingEngineering` to collect only the new categorized repositories. Paths can be overridden with `-KnowledgeRoot` and `-SourceRoot`, or the existing CRAI environment variables.
+The first script only downloads sources and writes the catalog/manifest. It does not call any Knowledge API. The second command uses the already-existing `Download-EngineeringKnowledge.ps1 -Sync` workflow and the backend's `POST /api/knowledge/sync` endpoint. The backend explicitly selects `BuildMode::Incremental`; do not use `/api/knowledge/rebuild` for routine collection updates.
 
-## Embedding behavior
+The default collector invokes `Download-EngineeringKnowledge.ps1` without `-Sync` to refresh the existing Rust/Blender/glTF materials and copy the Engineering policy documents. The separate second command runs that collector idempotently and then requests Incremental Sync. Use `-SkipExistingEngineering` if you want only the new repositories in the first step. Paths can be overridden with `-KnowledgeRoot` and `-SourceRoot`, or the existing CRAI environment variables.
 
-There is no separate local embedding command in this workflow. CRAI's incremental `POST /api/knowledge/sync` runs the configured pipeline, including extraction, chunking, and the embedding stage when `CRAI_EMBEDDING_URL` and `CRAI_EMBEDDING_MODEL` are configured. The embedding pipeline reuses existing vectors/checkpoints by chunk and model identity.
+## Incremental Sync and embedding behavior
 
-`-Sync` invokes only incremental Sync, prints the returned statistics, and performs a Knowledge Search smoke test. It does not invoke FullRebuild. Treat embedding as verified only when the returned stats show the expected model and generated/reused embedding counts, and the new source material is searchable. A successful HTTP response alone is not proof that vectors were generated.
+The existing backend incremental pipeline compares source state and reuses unchanged files, prior extraction results, chunks, and embeddings where their identities still match. New/modified content is processed, and the generation is activated only after the retriever loads successfully.
+
+The existing `-Sync` command prints the backend response and performs a Knowledge Search smoke test for the Agent Engineering Rules document. Review the response fields `stats`, `embeddings`, and `incremental_reuse`, especially `added`, `modified`, `unchanged`, `generated_embeddings`, `reused_embeddings`, `total_chunk_embeddings`, and `model_id`. A successful HTTP response alone is not proof that the new sources are searchable; run targeted searches for the new Assembly/Reverse Engineering sources after Sync.
+
+No new embedding endpoint or alternate checkpoint mechanism is introduced by the collection script. The configured embedding provider and the existing checkpoint/reuse behavior remain owned by CRAI's current pipeline.
 
 ## Safety and repeatability
 
