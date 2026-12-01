@@ -310,14 +310,14 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.visit_expr(&node.cond);
 
         let baseline = self.tainted.clone();
-        self.path_conditions.push("if.then".to_string());
+        self.path_conditions.push(format!("if.then({:?})", node.cond));
         self.tainted = baseline.clone();
         self.visit_block(&node.then_branch);
         let then_tainted = self.tainted.clone();
         self.path_conditions.pop();
 
         let else_tainted = if let Some((_, expression)) = &node.else_branch {
-            self.path_conditions.push("if.else".to_string());
+            self.path_conditions.push(format!("if.else(!{:?})", node.cond));
             self.tainted = baseline.clone();
             self.visit_expr(expression);
             let result = self.tainted.clone();
@@ -338,7 +338,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         let mut merged = BTreeSet::new();
         for (index, arm) in node.arms.iter().enumerate() {
             self.tainted = baseline.clone();
-            self.path_conditions.push(format!("match.arm.{index}"));
+            self.path_conditions.push(format!("match.arm.{index}({:?})", arm.pat));
             if let Some((_, guard)) = &arm.guard {
                 self.visit_expr(guard);
             }

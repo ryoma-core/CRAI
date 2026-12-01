@@ -69,7 +69,8 @@ impl FunctionCfg {
     fn expression(&mut self, expression: &Expr) -> (Option<usize>, Vec<usize>) {
         match expression {
             Expr::If(branch) => {
-                let condition = self.node("branch", "if_condition");
+                let condition_label = format!("if_condition: {:?}", branch.cond);
+                let condition = self.node("branch", &condition_label);
                 let join = self.node("join", "if_join");
                 let (then_entry, then_exits) = self.sequence(&branch.then_branch);
                 if let Some(entry) = then_entry {
@@ -96,12 +97,13 @@ impl FunctionCfg {
                 (Some(condition), vec![join])
             }
             Expr::Match(expression) => {
-                let selector = self.node("branch", "match_selector");
+                let selector_label = format!("match_selector: {:?}", expression.expr);
+                let selector = self.node("branch", &selector_label);
                 let join = self.node("join", "match_join");
                 for (index, arm) in expression.arms.iter().enumerate() {
                     let (arm_entry, arm_exits) = self.expression(&arm.body);
                     if let Some(entry) = arm_entry {
-                        self.edge(selector, entry, &format!("arm_{index}"));
+                        self.edge(selector, entry, &format!("arm_{index}: {:?}", arm.pat));
                         for exit in arm_exits {
                             self.edge(exit, join, "join");
                         }
@@ -113,10 +115,10 @@ impl FunctionCfg {
                 (Some(selector), vec![join])
             }
             Expr::While(loop_expression) => {
-                self.loop_expression("while_condition", &loop_expression.body, true)
+                self.loop_expression(&format!("while_condition: {:?}", loop_expression.cond), &loop_expression.body, true)
             }
             Expr::ForLoop(loop_expression) => {
-                self.loop_expression("for_iterator", &loop_expression.body, true)
+                self.loop_expression(&format!("for_iterator: {:?}", loop_expression.expr), &loop_expression.body, true)
             }
             Expr::Loop(loop_expression) => {
                 self.loop_expression("loop_header", &loop_expression.body, false)
