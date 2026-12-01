@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import './ProjectTracePanel.css'
 
 type TraceEvent = {
   id: string

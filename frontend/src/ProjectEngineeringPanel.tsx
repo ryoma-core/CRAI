@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './ProjectEngineeringPanel.css'
+import ProjectTracePanel from './ProjectTracePanel'
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
@@ -610,6 +611,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   return (
     <section className="project-engineering-panel">
       <div className="project-management-heading">엔지니어링 에이전트 · 코드 분석</div>
+      <ProjectTracePanel projectId={projectId} />
       <section className="studio-workflow-card" aria-label="Game Studio workflow">
         <div className="studio-workflow-heading">
           <strong>STUDIO WORKFLOW</strong>
