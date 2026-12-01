@@ -7,6 +7,13 @@ type Experience = { id: string; category: string; situation: string; decision: s
 type DomainPack = { id: string; name: string; description: string; focus: string[]; source_policy: string[]; evaluation: string[]; instructions: string }
 type Grant = { id: string; capability: string; resource_scope: string; expires_at_unix: number | null; one_time: boolean; consumed_at_unix: number | null; revoked_at_unix: number | null }
 type AuditEvent = { id: string; event_type: string; resource_id: string | null; actor: string; event_hash: string; created_at_unix: number }
+type MemoryHierarchy = {
+  tiers: { tier: string; node_count: number; mean_confidence: number | null; latest_update_unix: number | null }[]
+  memories: { id: string; tier: string; category: string; confidence: number; outcome_class: string; content: { retention?: { score?: number } } }[]
+  relations: { id: string; relation_kind: string; similarity: number; source_category: string; target_category: string; algorithm_version: string }[]
+  relation_summary: { relation_kind: string; relation_count: number; mean_similarity: number | null }[]
+}
+
 
 const API = '/api'
 const emptyProfile: Profile = {
@@ -35,6 +42,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [tab, setTab] = useState<'cognitive' | 'domains' | 'security'>('cognitive')
   const [profileDraft, setProfileDraft] = useState<Record<keyof Profile, string>>({ personality: '{}', philosophy: '{}', communication: '{}', boundaries: '{}' })
   const [experiences, setExperiences] = useState<Experience[]>([])
+  const [memoryHierarchy, setMemoryHierarchy] = useState<MemoryHierarchy | null>(null)
   const [domains, setDomains] = useState<DomainPack[]>([])
   const [domainEvaluation, setDomainEvaluation] = useState<{ total: number; passed: number; failed: number; accuracy: number; results: { case: string; expected: string; actual: string; passed: boolean }[] } | null>(null)
   const [selectedDomain, setSelectedDomain] = useState('')
@@ -64,6 +72,9 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     const data = await request<{ items: Experience[] }>('/cognitive/experiences?limit=100')
     return data.items || []
   }, [])
+  const loadMemoryHierarchy = useCallback(async () => {
+    return request<MemoryHierarchy>('/cognitive/memory/hierarchy')
+  }, [])
   const loadDomains = useCallback(async () => {
     const data = await request<{ domains: DomainPack[] }>('/domains')
     return data.domains || []
@@ -86,8 +97,8 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
 
   useEffect(() => {
     let cancelled = false
-    void Promise.all([loadProfile(), loadExperiences(), loadDomains()])
-      .then(([profile, nextExperiences, nextDomains]) => {
+    void Promise.all([loadProfile(), loadExperiences(), loadDomains(), loadMemoryHierarchy()])
+      .then(([profile, nextExperiences, nextDomains, nextMemoryHierarchy]) => {
         if (cancelled) return
         setProfileDraft({
           personality: pretty(profile.personality),
@@ -96,6 +107,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           boundaries: pretty(profile.boundaries),
         })
         setExperiences(nextExperiences)
+        setMemoryHierarchy(nextMemoryHierarchy)
         setDomains(nextDomains)
         setSelectedDomain((current) => current || nextDomains[0]?.id || '')
       })
@@ -103,7 +115,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         if (!cancelled) setError(err instanceof Error ? err.message : 'Intelligence data load failed')
       })
     return () => { cancelled = true }
-  }, [loadProfile, loadExperiences, loadDomains])
+  }, [loadProfile, loadExperiences, loadDomains, loadMemoryHierarchy])
 
   useEffect(() => {
     if (tab !== 'security') return
@@ -157,6 +169,20 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       setNotice('Experience Memory 기록 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Experience save failed') }
     finally { setBusy(false) }
+  }
+
+  const consolidateMemory = async () => {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await request<{ consolidated: number; similarity_links_created: number; tiers: Record<string, number> }>(
+        '/cognitive/memory/consolidate',
+        { method: 'POST', body: JSON.stringify({ limit: 500 }) },
+      )
+      setMemoryHierarchy(await loadMemoryHierarchy())
+      setNotice(`메모리 ${result.consolidated}개 통합, 유사 경험 링크 ${result.similarity_links_created}개 생성`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Memory consolidation failed')
+    } finally { setBusy(false) }
   }
 
   const createGrant = async () => {
@@ -274,6 +300,29 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
             <strong>{item.category}</strong><p>{item.situation}</p><span>판단: {item.decision}</span>
             {item.outcome && <span>결과: {item.outcome}</span>}<small>{new Date(item.created_at).toLocaleString()} · confidence {item.confidence}</small>
           </article>)}{!experiences.length && <p className="intelligence-help">아직 기록된 경험이 없습니다.</p>}</div>
+        </article>
+        <article className="intelligence-panel">
+          <div className="project-management-heading">계층형 Cognitive Memory</div>
+          <p className="intelligence-help">검증된 경험은 Semantic/Procedural로 승격하고, 관련 경험은 원본 증거를 합치지 않은 관계 링크로 연결해. Retention 점수는 우선순위 메타데이터이며 검증 상태를 바꾸지 않아.</p>
+          <button className="new-chat-button" onClick={() => void consolidateMemory()} disabled={busy}>메모리 통합 실행</button>
+          <div className="intelligence-record-list">
+            {(memoryHierarchy?.tiers ?? []).map((tier) => <article key={tier.tier}>
+              <strong>{tier.tier} · {tier.node_count}</strong>
+              <span>평균 신뢰도 {tier.mean_confidence == null ? 'N/A' : tier.mean_confidence.toFixed(2)}</span>
+            </article>)}
+            {(memoryHierarchy?.relation_summary ?? []).map((relation) => <article key={relation.relation_kind}>
+              <strong>{relation.relation_kind} · {relation.relation_count}</strong>
+              <span>평균 유사도 {relation.mean_similarity == null ? 'N/A' : relation.mean_similarity.toFixed(2)}</span>
+            </article>)}
+            {!memoryHierarchy?.tiers?.length && <p className="intelligence-help">아직 통합된 메모리 계층이 없습니다.</p>}
+          </div>
+          <div className="intelligence-record-list">
+            {(memoryHierarchy?.relations ?? []).slice(0, 20).map((relation) => <article key={relation.id}>
+              <strong>{relation.source_category} ↔ {relation.target_category}</strong>
+              <span>{relation.relation_kind} · similarity {relation.similarity.toFixed(2)}</span>
+              <small>{relation.algorithm_version}</small>
+            </article>)}
+          </div>
         </article>
       </div>}
 
