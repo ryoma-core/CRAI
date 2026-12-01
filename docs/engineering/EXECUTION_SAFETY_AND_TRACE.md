@@ -48,7 +48,9 @@ Category cluster identifiers are normalized and bounded, with member count and m
 
 These settings apply to backend Toolchain process trees. The Windows Asset Agent places Cargo, Bevy, and Blender worker processes in Job Objects. By default, each worker is capped at 75% of detected physical RAM and 85% of total CPU capacity. `CRAI_ASSET_MEMORY_LIMIT_MIB` and `CRAI_ASSET_CPU_LIMIT_PERCENT` override those defaults; set either to `0` to disable that individual ceiling. Interactive Blender Review preserves its Job Object CPU/memory limits while allowing the desktop process to outlive the Agent's local handle.
 
-These controls provide process-tree containment and resource ceilings, not a restricted token/AppContainer or filesystem/network namespace isolation. Equivalent Linux cgroup v2 limits are not implemented.
+On Linux, Asset Agent workers enter a dedicated process group and receive inherited `RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_CORE=0`, `RLIMIT_NOFILE=512`, and `PR_SET_NO_NEW_PRIVS` before `exec`. The default address-space ceiling is 75% of the smaller detected host/cgroup memory limit, and CPU-time defaults to 900 seconds. Linux CPU-time is a cumulative ceiling, not a CPU bandwidth percentage.
+
+These controls provide process-tree containment and resource ceilings, not a restricted token/AppContainer, filesystem/network isolation, Landlock/seccomp policy, or Linux cgroup CPU bandwidth quotas.
 
 ## Runtime failover
 
