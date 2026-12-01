@@ -56,9 +56,7 @@ fn now_unix() -> i64 {
 }
 
 fn bounded_identifier(value: &str, max: usize) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= max
-        && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
 fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEvent, String> {
@@ -67,7 +65,9 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         source.as_str(),
         "blender" | "game" | "ui" | "runtime" | "asset" | "agent" | "knowledge"
     ) {
-        return Err("source must be one of blender, game, ui, runtime, asset, agent, knowledge".into());
+        return Err(
+            "source must be one of blender, game, ui, runtime, asset, agent, knowledge".into(),
+        );
     }
     let event_type = request.event_type.trim().to_string();
     if !bounded_identifier(&event_type, 128)
@@ -75,18 +75,25 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
     {
-        return Err("event_type must be 1..=128 ASCII letters, digits, '.', '_', ':', or '-'".into());
+        return Err(
+            "event_type must be 1..=128 ASCII letters, digits, '.', '_', ':', or '-'".into(),
+        );
     }
     if !bounded_identifier(&request.external_event_id, 128) {
         return Err("external_event_id must contain 1..=128 printable bytes".into());
     }
-    let correlation_id = request.correlation_id
+    let correlation_id = request
+        .correlation_id
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    if correlation_id.as_deref().is_some_and(|value| !bounded_identifier(value, 128)) {
+    if correlation_id
+        .as_deref()
+        .is_some_and(|value| !bounded_identifier(value, 128))
+    {
         return Err("correlation_id must contain at most 128 printable bytes".into());
     }
-    let actor = request.actor
+    let actor = request
+        .actor
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| format!("external:{source}"));
@@ -97,9 +104,15 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         return Err("payload must be a JSON object".into());
     }
     if request.evidence_refs.len() > MAX_EVIDENCE_REFS
-        || request.evidence_refs.iter().any(|value| !bounded_identifier(value, 256))
+        || request
+            .evidence_refs
+            .iter()
+            .any(|value| !bounded_identifier(value, 256))
     {
-        return Err("evidence_refs must contain at most 64 non-empty identifiers of 256 bytes or fewer".into());
+        return Err(
+            "evidence_refs must contain at most 64 non-empty identifiers of 256 bytes or fewer"
+                .into(),
+        );
     }
     let occurred_at_unix = request.occurred_at_unix.unwrap_or(now);
     if occurred_at_unix < 0 || occurred_at_unix > now.saturating_add(86_400) {
@@ -110,7 +123,10 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
     let evidence_refs_json = serde_json::to_string(&request.evidence_refs)
         .map_err(|error| format!("evidence_refs serialization failed: {error}"))?;
     if payload_json.len().saturating_add(evidence_refs_json.len()) > MAX_EVENT_BYTES {
-        return Err(format!("event payload exceeds the {} byte limit", MAX_EVENT_BYTES));
+        return Err(format!(
+            "event payload exceeds the {} byte limit",
+            MAX_EVENT_BYTES
+        ));
     }
     Ok(ValidatedEvent {
         source,
@@ -219,7 +235,13 @@ pub async fn ingest_event(
     })?;
 
     let id = Uuid::new_v4().to_string();
-    let hash = event_hash(&id, &project_id, &event, previous_hash.as_deref(), received_at);
+    let hash = event_hash(
+        &id,
+        &project_id,
+        &event,
+        previous_hash.as_deref(),
+        received_at,
+    );
     sqlx::query(
         "INSERT INTO cross_system_events(
             id,project_id,source,event_type,external_event_id,correlation_id,actor,
@@ -328,7 +350,9 @@ mod tests {
         value.occurred_at_unix = Some(100 + 86_401);
         assert!(validate_event(value, 100).is_err());
         let mut value = request();
-        value.evidence_refs = (0..=MAX_EVIDENCE_REFS).map(|index| format!("evidence-{index}")).collect();
+        value.evidence_refs = (0..=MAX_EVIDENCE_REFS)
+            .map(|index| format!("evidence-{index}"))
+            .collect();
         assert!(validate_event(value, 100).is_err());
     }
 
@@ -336,9 +360,15 @@ mod tests {
     fn hash_chain_changes_when_predecessor_or_payload_changes() {
         let event = validate_event(request(), 100).unwrap();
         let baseline = event_hash("id-1", "project-1", &event, None, 101);
-        assert_ne!(baseline, event_hash("id-1", "project-1", &event, Some("previous"), 101));
+        assert_ne!(
+            baseline,
+            event_hash("id-1", "project-1", &event, Some("previous"), 101)
+        );
         let mut changed = validate_event(request(), 100).unwrap();
         changed.payload_json = "{\"path\":\"different.glb\"}".into();
-        assert_ne!(baseline, event_hash("id-1", "project-1", &changed, None, 101));
+        assert_ne!(
+            baseline,
+            event_hash("id-1", "project-1", &changed, None, 101)
+        );
     }
 }
