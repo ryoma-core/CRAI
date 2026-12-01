@@ -834,6 +834,61 @@ fn apply_experience_verification_weight(score: f64, outcome_class: &str) -> f64 
 }
 
 #[cfg(test)]
+mod provenance_gate_tests {
+    #[test]
+    fn memory_promotion_requires_independent_verified_run_and_safe_artifact_lineage() {
+        let digest = "a".repeat(64);
+        let valid = super::experience_provenance_is_valid(
+            Some("run-source"),
+            Some("run-verifier"),
+            Some("artifacts/build.log"),
+            &digest,
+            "independent-verifier",
+            Some(1_800_000_000),
+            "verified",
+        );
+        assert!(valid);
+
+        assert!(!super::experience_provenance_is_valid(
+            Some("same-run"),
+            Some("same-run"),
+            Some("artifacts/build.log"),
+            &digest,
+            "independent-verifier",
+            Some(1_800_000_000),
+            "verified",
+        ));
+        assert!(!super::experience_provenance_is_valid(
+            Some("run-source"),
+            Some("run-verifier"),
+            Some("../outside/build.log"),
+            &digest,
+            "independent-verifier",
+            Some(1_800_000_000),
+            "verified",
+        ));
+        assert!(!super::experience_provenance_is_valid(
+            Some("run-source"),
+            Some("run-verifier"),
+            Some("artifacts/build.log"),
+            "not-a-sha256",
+            "independent-verifier",
+            Some(1_800_000_000),
+            "verified",
+        ));
+        assert!(!super::experience_provenance_is_valid(
+            Some("run-source"),
+            Some("run-verifier"),
+            Some("artifacts/build.log"),
+            &digest,
+            "independent-verifier",
+            Some(1_800_000_000),
+            "unverified",
+        ));
+    }
+}
+
+#[cfg(test)]
 mod verification_weight_tests {
     #[test]
     fn only_provenance_verified_success_receives_reuse_ranking_bonus() {
