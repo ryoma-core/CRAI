@@ -161,6 +161,7 @@ impl RuntimeManager {
                     return Ok(RuntimeLease {
                         _guard: guard,
                         model_id: None,
+                        base_url: self.base_url.clone(),
                     });
                 }
                 drop(guard);
@@ -186,11 +187,13 @@ impl RuntimeManager {
                     self.failover_url.as_deref(),
                     self.failover_text_model_id.as_deref(),
                 ) {
+                    let failover_write_guard = self.gate.clone().write_owned().await;
                     let failover_ready = match self.model_is_loaded_at(failover_url, failover_model).await {
                         Ok(true) => true,
                         Ok(false) => self.load_model_at(failover_url, failover_model).await.is_ok(),
                         Err(_) => self.load_model_at(failover_url, failover_model).await.is_ok(),
                     };
+                    drop(failover_write_guard);
                     if failover_ready {
                         let fallback_guard = self.gate.clone().read_owned().await;
                         return Ok(RuntimeLease {
