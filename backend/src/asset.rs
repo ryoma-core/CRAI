@@ -2673,6 +2673,52 @@ pub async fn report_job_result(
             }));
         }
     }
+    let target_project_id: Option<String> = sqlx::query_scalar(
+        "SELECT target_project_id FROM asset_projects WHERE id=?",
+    )
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Some(target_project_id) = target_project_id {
+        let lifecycle_event = if cancelled {
+            "asset.job.cancelled"
+        } else if effective_success {
+            "asset.job.succeeded"
+        } else {
+            "asset.job.failed"
+        };
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            &target_project_id,
+            lifecycle_event,
+            Some(&job_id),
+            json!({
+                "asset_project_id": project_id,
+                "job_type": job_type,
+                "status": if cancelled { "cancelled" } else if effective_success { "succeeded" } else { "failed" },
+                "output_files": p.output_files.iter().take(16).collect::<Vec<_>>(),
+                "verification_report": p.verification_report,
+                "error": p.error.as_deref().map(|value| value.chars().take(2000).collect::<String>())
+            }),
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if let Some(followup) = followup_job.as_ref() {
+            crate::agent_control::record_event_in_transaction(
+                &mut *tx,
+                &target_project_id,
+                "asset.job.rework_requested",
+                followup.get("id").and_then(Value::as_str),
+                json!({
+                    "source_job_id": job_id,
+                    "followup_job": followup
+                }),
+            )
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        }
+    }
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
