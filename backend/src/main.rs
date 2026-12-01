@@ -7188,6 +7188,21 @@ async fn chat(
             execution_owner_id,
             fencing_token,
         ));
+        if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+            agent_control::record_event(
+                &state,
+                project_id,
+                "query.execution.planned",
+                query_execution_id.as_deref(),
+                json!({
+                    "planner_version": "query-planner/1.0.0",
+                    "decomposed": query_plan.decomposed,
+                    "planned_query_count": query_count,
+                    "retrieval_top_k": retrieval_top_k
+                }),
+            )
+            .await?;
+        }
 
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
@@ -7320,6 +7335,23 @@ async fn chat(
                 })),
             )
         })?;
+        if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+            agent_control::record_event(
+                &state,
+                project_id,
+                "query.retrieval.completed",
+                retrieval_run_id.as_deref(),
+                json!({
+                    "query_execution_id": query_execution_id,
+                    "candidate_count": chunks.len(),
+                    "retrieval_top_k": retrieval_top_k,
+                    "strategy": "multi_query_hybrid_rrf",
+                    "vector_channel_available": vector_usable,
+                    "fallback_reasons": retrieval_trace.fallback_reasons
+                }),
+            )
+            .await?;
+        }
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
             .map_err(|error| {
