@@ -282,7 +282,11 @@ mod tests {
         assert!(plan.recommended_channels.contains(&"ann"));
         assert!(plan.recommended_channels.contains(&"graph"));
         assert!(plan.recommended_channels.contains(&"temporal"));
-        assert_eq!(plan.planned_only_channels, vec!["temporal"]);
+        assert!(plan.planned_only_channels.is_empty());
+        assert_eq!(
+            plan.as_json()["execution_contract"]["temporal"],
+            "executed_by_temporal_graph_validity_filter_when_selected"
+        );
     }
 
     #[test]

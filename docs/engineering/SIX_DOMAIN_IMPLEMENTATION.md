@@ -27,7 +27,7 @@ Implemented:
 - Adaptive candidate budget for the existing BM25/ANN hybrid path.
 - Existing claim/evidence verification and answer evaluation remain authoritative.
 
-The AdaptiveRetrievalProfile changes BM25/ANN candidate breadth. RetrievalRoutePlan recommends BM25/ANN/Graph/Temporal/Symbol channels from query intent and runtime capabilities, and persists recommendations and unavailable channels in retrieval-run metadata and the retrieval_completed hook event. BM25 remains the baseline; ANN is selected only when its index is usable. Graph routing now gates the bounded, claim-backed graph enrichment in acquisition context; it remains a distinct context pass rather than part of the BM25/ANN candidate trace. Temporal and Symbol are explicitly marked planned-only until dedicated execution paths are included in the authoritative retrieval trace. The reasoning plan is guidance; metadata distinguishes recommended work from steps proven to have executed.
+The AdaptiveRetrievalProfile changes BM25/ANN candidate breadth. RetrievalRoutePlan recommends BM25/ANN/Graph/Temporal/Symbol channels from query intent and runtime capabilities, and persists recommendations and unavailable channels in retrieval-run metadata and the retrieval_completed hook event. BM25 remains the baseline; ANN is selected only when its index is usable. Graph routing now gates the bounded, claim-backed graph enrichment in acquisition context; it remains a distinct context pass rather than part of the BM25/ANN candidate trace. Temporal routing now executes the bounded Knowledge Graph query with historical valid-time intervals included; non-temporal graph requests remain restricted to currently valid relations. Symbol remains recommendation-only until a dedicated execution path is included in the authoritative retrieval trace. The reasoning plan is guidance; metadata distinguishes recommended work from steps proven to have executed.
 
 ## 3. Project Engineering
 
@@ -60,7 +60,7 @@ Added:
 - Cycle detection uses Kahn's topological algorithm.
 - A dependency stall is not mislabeled as a runtime mutex deadlock.
 
-The diagnostics identify dependency cycles and stalled/expired-lease conditions. They do not prove or detect arbitrary lock-order deadlocks inside worker code.
+The diagnostics identify dependency cycles and stalled/expired-lease conditions. The response explicitly labels the scope as dependency-graph-only; arbitrary lock-order deadlocks inside worker code are not detected.
 
 ## 5. Multi-Agent
 
@@ -94,6 +94,6 @@ cognitive_experiences remains the source of truth. The hierarchy table is a rebu
 
 ## Validation
 
-All changes in this increment were committed directly to master with [skip ci], in accordance with the repository workflow. The latest uploaded OCI Full Test log was generated from source commit b5840e33. It failed Backend Cargo Check and Backend Cargo Test on a missing closing delimiter in backend/src/workspace.rs:2982; the delimiter was corrected in e4c061ac. Subsequent scheduler, graph retrieval, memory-ranking, and analysis changes have not yet been run on OCI. No compile, unit-test, integration-test, or runtime success is claimed for the current HEAD.
+All changes in this increment were committed directly to master with [skip ci], in accordance with the repository workflow. The latest successful uploaded OCI Full Test log was generated from source commit f0a9e18b and reported Backend Cargo Check PASS, 711 backend tests passed, 1 ignored, Asset Agent QA 18 passed, Compose validation PASS, and Frontend Docker Build PASS. The later commits beginning at 725abb3d introduced retrieval routing, and commits 064bb594 and 752491cb further changed Project Engineering and temporal retrieval. Those later changes have not yet been run on OCI. No compile, unit-test, integration-test, or runtime success is claimed for the current HEAD.
 
 After pulling the latest master on the OCI host, run ./test.sh and select Full Test (menu option 8). Validate the new endpoints with a disposable project/database before enabling them in a production workspace.
