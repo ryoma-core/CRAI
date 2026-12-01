@@ -416,8 +416,17 @@ mod platform {
             .and_then(|value| value.parse::<u64>().ok())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Could not read MemTotal from /proc/meminfo"))?;
         let host_limit = total_kib.saturating_mul(1024).saturating_mul(3) / 4;
-        let cgroup_limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
+        let cgroup_path = std::fs::read_to_string("/proc/self/cgroup")
             .ok()
+            .and_then(|content| content.lines().find_map(|line| line.strip_prefix("0::").map(str::to_string)));
+        let cgroup_limit = cgroup_path
+            .map(|relative| {
+                let relative = relative.trim_start_matches('/');
+                std::path::Path::new("/sys/fs/cgroup")
+                    .join(relative)
+                    .join("memory.max")
+            })
+            .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|value| *value > 0)
             .map(|value| value.saturating_mul(3) / 4);
