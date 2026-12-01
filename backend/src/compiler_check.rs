@@ -738,11 +738,11 @@ mod linux_limits {
         Ok((seconds > 0).then_some(seconds))
     }
 
-    pub fn prepare(command: &mut tokio::process::Command) -> io::Result<()> {
+    pub fn prepare(command: &mut std::process::Command) -> io::Result<()> {
         let memory = memory_limit_bytes()?;
         let cpu = cpu_limit_seconds()?;
         unsafe {
-            command.as_std_mut().pre_exec(move || {
+            command.pre_exec(move || {
                 for (resource, value) in [
                     (RLIMIT_AS, memory),
                     (RLIMIT_CPU, cpu),
