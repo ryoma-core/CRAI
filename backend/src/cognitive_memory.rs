@@ -317,7 +317,7 @@ pub async fn consolidate_memories(
             .bind(&sibling_id)
             .bind(&current_node_id)
             .bind(relation_kind)
-            .bind(similarity)
+            .bind(relation_similarity)
             .bind(now)
             .execute(&mut *tx)
             .await
