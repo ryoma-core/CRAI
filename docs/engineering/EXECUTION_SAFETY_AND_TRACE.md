@@ -12,7 +12,7 @@ This document records the executable scope of the current implementation. It del
 ## Program analysis
 
 - Rust analysis preserves branch-local taint state for `if/else` and `match` arms and annotates findings and data-flow edges with path conditions.
-- Direct named function calls within the same parsed Rust file produce argument-to-parameter edges and interprocedural backward-slice propagation.
+- Direct named function calls and uniquely named Rust `impl` methods produce argument-to-parameter edges and interprocedural backward-slice propagation.
 - Workspace reports also resolve unique direct named calls across indexed Rust files, preserving source paths and propagating backward slices across those file boundaries.
 - This is a syntax-derived path model, not rustc MIR or a compiler-grade executable CFG. Cross-crate resolution, aliases, trait dispatch, macros, sanitizers, and full pointer/heap analysis remain outside this pass.
 
