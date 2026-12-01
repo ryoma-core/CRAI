@@ -456,6 +456,90 @@ mod tests {
         assert!(validate_event(value, 100).is_err());
     }
 
+    #[tokio::test]
+    async fn verifies_batched_hash_chain_and_detects_payload_tampering() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE cross_system_events(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,source TEXT NOT NULL,event_type TEXT NOT NULL,
+                external_event_id TEXT NOT NULL,correlation_id TEXT,actor TEXT NOT NULL,occurred_at_unix INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,evidence_refs_json TEXT NOT NULL,previous_hash TEXT,event_hash TEXT NOT NULL,
+                received_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let first = validate_event(request(), 100).unwrap();
+        let first_hash = event_hash("event-1", "project-1", &first, None, 101);
+        sqlx::query(
+            "INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        )
+        .bind("event-1")
+        .bind("project-1")
+        .bind(&first.source)
+        .bind(&first.event_type)
+        .bind(&first.external_event_id)
+        .bind(&first.correlation_id)
+        .bind(&first.actor)
+        .bind(first.occurred_at_unix)
+        .bind(&first.payload_json)
+        .bind(&first.evidence_refs_json)
+        .bind(Option::<String>::None)
+        .bind(&first_hash)
+        .bind(101i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut second_request = request();
+        second_request.external_event_id = "export-43".into();
+        second_request.event_type = "scene.review.completed".into();
+        let second = validate_event(second_request, 102).unwrap();
+        let second_hash = event_hash("event-2", "project-1", &second, Some(&first_hash), 103);
+        sqlx::query(
+            "INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        )
+        .bind("event-2")
+        .bind("project-1")
+        .bind(&second.source)
+        .bind(&second.event_type)
+        .bind(&second.external_event_id)
+        .bind(&second.correlation_id)
+        .bind(&second.actor)
+        .bind(second.occurred_at_unix)
+        .bind(&second.payload_json)
+        .bind(&second.evidence_refs_json)
+        .bind(&first_hash)
+        .bind(&second_hash)
+        .bind(103i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let valid = super::verify_project_ledger(&pool, "project-1")
+            .await
+            .unwrap();
+        assert_eq!(valid["verified"], true);
+        assert_eq!(valid["checked_events"], 2);
+
+        sqlx::query("UPDATE cross_system_events SET payload_json='{}' WHERE id='event-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let tampered = super::verify_project_ledger(&pool, "project-1")
+            .await
+            .unwrap();
+        assert_eq!(tampered["verified"], false);
+        assert_eq!(tampered["failed_event_id"], "event-1");
+        pool.close().await;
+    }
+
     #[test]
     fn hash_chain_changes_when_predecessor_or_payload_changes() {
         let event = validate_event(request(), 100).unwrap();
