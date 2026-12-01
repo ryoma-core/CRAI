@@ -815,7 +815,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
                 parameters: parameters.clone(),
             }
         }).collect(),
-        direct_call_sites: call_index.calls.iter().map(|(caller, callee, arguments)| {
+        direct_call_sites: call_index.calls.iter().map(|(caller, callee, arguments, _)| {
             DirectCallSite {
                 caller: caller.clone(),
                 callee: callee.clone(),
