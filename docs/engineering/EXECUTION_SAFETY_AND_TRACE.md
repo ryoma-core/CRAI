@@ -65,7 +65,8 @@ The selected lease carries its router URL and model ID, and the chat request, to
 
 `GET /api/projects/{project_id}/trace` returns a bounded time-ordered read model over:
 - project execution audit events (including their hash-chain event hashes);
-- Agent Runs;
+- Agent Runs and per-role outputs (Architect/Developer/Reviewer/Tester);
+- DAG task dispatches and lease lifecycle;
 - Asset Jobs linked to the Game Project;
 - Asset Promotions;
 - Query Executions;
