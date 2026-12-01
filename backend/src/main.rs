@@ -1078,9 +1078,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok::<_, String>(retriever)
             } else {
                 println!("No active generation found. Loading legacy index.");
-                retriever::Retriever::load_latest_with_provider(
+                let secondary_provider = configured_secondary_embedding_provider();
+                let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+                retriever::Retriever::load_latest_with_providers(
                     &knowledge_root_for_load.join("Chunks"),
                     startup_embedding_provider,
+                    secondary_provider,
+                    ann_enabled,
                 )
             }
         }).await.map_err(|error| format!("Retriever initialization task failed: {error}"))
@@ -1159,10 +1164,14 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "sample_unmatched_embedding_ids": retriever.sample_unmatched_embedding_ids(),
         "sample_missing_chunk_ids": retriever.sample_missing_chunk_ids(),
         "retrieval_capability": if vector_index_usable || secondary_vector_index_usable { "hybrid_available" } else { "bm25_only" },
-        "retrieval_fallback_note": if vector_index_usable {
-            "Per-query embedding or dimension failures may still fall back to BM25."
+        "retrieval_fallback_note": if vector_index_usable && secondary_vector_index_usable {
+            Value::Null
+        } else if vector_index_usable {
+            "Primary ANN is active; secondary ANN is unavailable or not configured."
+        } else if secondary_vector_index_usable {
+            "Primary ANN is unavailable; secondary ANN and BM25 retrieval are active."
         } else if retriever.has_vector_index() {
-            "ANN artifact and active embedding provider use different model identities; requests use BM25."
+            "Primary ANN artifact and active embedding provider use different model identities; requests use BM25."
         } else {
             "Vector retrieval is unavailable; requests use BM25."
         },
