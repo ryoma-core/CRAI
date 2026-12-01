@@ -57,7 +57,9 @@ fn configured_embedding_batch_memory_bytes() -> usize {
         }
     };
 
-    selected_mib.saturating_mul(1024 * 1024).min(usize::MAX as u64) as usize
+    selected_mib
+        .saturating_mul(1024 * 1024)
+        .min(usize::MAX as u64) as usize
 }
 
 fn ram_batch_budget_mib(available_mib: u64, reserve_mib: u64, configured_mib: u64) -> u64 {
@@ -75,7 +77,12 @@ fn query_available_ram_mib() -> Option<u64> {
             if name != "MemAvailable" {
                 return None;
             }
-            value.split_whitespace().next()?.parse::<u64>().ok().map(|kib| kib / 1024)
+            value
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+                .map(|kib| kib / 1024)
         });
     }
 
@@ -128,7 +135,12 @@ fn configured_embedding_batch_ceiling() -> usize {
 
     let governor_enabled = !std::env::var("CRAI_EMBEDDING_GPU_BATCH_GOVERNOR")
         .ok()
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"));
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off"
+            )
+        });
     if !governor_enabled {
         return configured;
     }
