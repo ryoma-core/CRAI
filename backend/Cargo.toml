@@ -23,6 +23,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1.26.1", features = ["v4"] }
 ignore = "0.4"
 syn = { version = "2", features = ["full", "visit"] }
+quote = "1"
 
 tree-sitter = "0.25"
 tree-sitter-cpp = "0.23.4"
