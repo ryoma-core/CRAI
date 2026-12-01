@@ -154,14 +154,14 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
           {replayIndex !== null && events[replayIndex] && (
             <div className="project-trace-replay">
               <div>
-                <strong>TRACE REPLAY · {replayIndex + 1} / {events.length}</strong>
+                <strong>TRACE TIMELINE · {replayIndex + 1} / {events.length}</strong>
                 <span>{events[replayIndex].kind.replace('_', ' ')} · {new Date(events[replayIndex].timestamp_unix * 1000).toLocaleString()}</span>
               </div>
               <pre>{JSON.stringify(events[replayIndex], null, 2)}</pre>
               <div>
                 <button type="button" onClick={() => setReplayIndex(Math.max(0, replayIndex - 1))} disabled={replayIndex === 0}>이전 이벤트</button>
                 <button type="button" onClick={() => setReplayIndex(Math.min(events.length - 1, replayIndex + 1))} disabled={replayIndex >= events.length - 1}>다음 이벤트</button>
-                <button type="button" onClick={() => setReplayIndex(null)}>Replay 종료</button>
+                <button type="button" onClick={() => setReplayIndex(null)}>타임라인 닫기</button>
               </div>
             </div>
           )}
@@ -188,7 +188,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                       {expanded === event.id ? '상세 닫기' : '상세 보기'}
                     </button>
                     <button type="button" onClick={() => setReplayIndex(events.findIndex((item) => item.id === event.id && item.kind === event.kind))}>
-                      Replay from here
+                      이 이벤트부터 보기
                     </button>
                   </div>
                   {expanded === event.id && <pre>{JSON.stringify(event, null, 2)}</pre>}
