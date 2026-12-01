@@ -107,6 +107,23 @@ impl AgentRole {
             .unwrap_or_else(|| fallback.trim().to_string())
     }
 
+    fn runtime_route_is_configured(self, request_payload: &Value) -> bool {
+        let persisted = self
+            .runtime_key()
+            .and_then(|key| {
+                request_payload
+                    .pointer("/crai_agent_runtime_urls")
+                    .and_then(|routes| routes.get(key))
+            })
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty());
+        let environment = self
+            .runtime_env_key()
+            .and_then(|key| std::env::var(key).ok())
+            .is_some_and(|value| !value.trim().is_empty());
+        persisted || environment
+    }
+
     fn runtime_url_for_request(self, request_payload: &Value, fallback: &str) -> String {
         let persisted = self
             .runtime_key()
@@ -4572,11 +4589,8 @@ async fn run_tool_followup_inner(
     let runtime_url = role.runtime_url_for_request(request_payload, &state.runtime_url);
     if route_plan.isolation_required
         && route_plan.runtime_key.is_some()
+        && role.runtime_route_is_configured(request_payload)
         && runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/')
-        && role
-            .runtime_env_key()
-            .and_then(|key| std::env::var(key).ok())
-            .is_some()
     {
         return Err(format!(
             "{} capability route is configured as isolated but resolved to the shared runtime",
@@ -12030,6 +12044,13 @@ mod tests {
         let shared_routes = json!({"crai_agent_runtime_urls":{
             "reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"
         }});
+        // A persisted specialist URL is configuration too. It must not bypass
+        // the isolation guard merely because the matching environment variable
+        // is absent.
+        assert!(AgentRole::Reviewer.runtime_route_is_configured(&shared_routes));
+        assert!(!AgentRole::Reviewer.runtime_route_is_configured(&json!({
+            "crai_agent_runtime_urls":{"reviewer":"  "}
+        })));
         assert!(!parallel_specialist_consultation_enabled(
             &shared_routes,
             "http://127.0.0.1:8081"
