@@ -171,63 +171,75 @@ fn event_hash(
 
 /// Verifies the append-only per-project hash chain in insertion order.
 pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Result<Value, String> {
-    let rows = sqlx::query(
-        "SELECT id,source,event_type,external_event_id,correlation_id,actor,occurred_at_unix,
-                payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
-         FROM cross_system_events WHERE project_id=? ORDER BY rowid ASC",
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("Cross-system ledger read failed: {error}"))?;
-
     let mut previous_hash: Option<String> = None;
     let mut checked = 0usize;
-    for row in rows {
-        let id: String = row.get("id");
-        let source: String = row.get("source");
-        let event = ValidatedEvent {
-            source,
-            event_type: row.get("event_type"),
-            external_event_id: row.get("external_event_id"),
-            correlation_id: row.get("correlation_id"),
-            actor: row.get("actor"),
-            occurred_at_unix: row.get("occurred_at_unix"),
-            occurred_at_explicit: true,
-            payload_json: row.get("payload_json"),
-            evidence_refs_json: row.get("evidence_refs_json"),
-        };
-        let stored_previous: Option<String> = row.get("previous_hash");
-        let stored_hash: String = row.get("event_hash");
-        let received_at: i64 = row.get("received_at_unix");
-        if stored_previous != previous_hash {
-            return Ok(json!({
-                "status":"corrupt",
-                "verified":false,
-                "checked_events":checked,
-                "failed_event_id":id,
-                "reason":"previous_hash_mismatch"
-            }));
+    let mut last_rowid = 0i64;
+
+    loop {
+        let rows = sqlx::query(
+            "SELECT rowid AS ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
+                    occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+             FROM cross_system_events
+             WHERE project_id=? AND rowid>?
+             ORDER BY rowid ASC LIMIT 512",
+        )
+        .bind(project_id)
+        .bind(last_rowid)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("Cross-system ledger read failed: {error}"))?;
+
+        if rows.is_empty() {
+            break;
         }
-        let expected = event_hash(
-            &id,
-            project_id,
-            &event,
-            previous_hash.as_deref(),
-            received_at,
-        );
-        if expected != stored_hash {
-            return Ok(json!({
-                "status":"corrupt",
-                "verified":false,
-                "checked_events":checked,
-                "failed_event_id":id,
-                "reason":"event_hash_mismatch"
-            }));
+
+        for row in rows {
+            last_rowid = row.get("ledger_rowid");
+            let id: String = row.get("id");
+            let event = ValidatedEvent {
+                source: row.get("source"),
+                event_type: row.get("event_type"),
+                external_event_id: row.get("external_event_id"),
+                correlation_id: row.get("correlation_id"),
+                actor: row.get("actor"),
+                occurred_at_unix: row.get("occurred_at_unix"),
+                occurred_at_explicit: true,
+                payload_json: row.get("payload_json"),
+                evidence_refs_json: row.get("evidence_refs_json"),
+            };
+            let stored_previous: Option<String> = row.get("previous_hash");
+            let stored_hash: String = row.get("event_hash");
+            let received_at: i64 = row.get("received_at_unix");
+            if stored_previous != previous_hash {
+                return Ok(json!({
+                    "status":"corrupt",
+                    "verified":false,
+                    "checked_events":checked,
+                    "failed_event_id":id,
+                    "reason":"previous_hash_mismatch"
+                }));
+            }
+            let expected = event_hash(
+                &id,
+                project_id,
+                &event,
+                previous_hash.as_deref(),
+                received_at,
+            );
+            if expected != stored_hash {
+                return Ok(json!({
+                    "status":"corrupt",
+                    "verified":false,
+                    "checked_events":checked,
+                    "failed_event_id":id,
+                    "reason":"event_hash_mismatch"
+                }));
+            }
+            previous_hash = Some(stored_hash);
+            checked += 1;
         }
-        previous_hash = Some(stored_hash);
-        checked += 1;
     }
+
     Ok(json!({
         "status":"verified",
         "verified":true,
