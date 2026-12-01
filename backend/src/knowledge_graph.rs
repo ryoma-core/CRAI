@@ -45,7 +45,7 @@ fn normalized_similarity(left: &str, right: &str) -> f64 {
     for (i, left_char) in left.iter().enumerate() {
         current[0] = i + 1;
         for (j, right_char) in right.iter().enumerate() {
-            let substitution = previous[j] + usize::from(left_char != right_char);
+            let substitution = previous[j] + if left_char == right_char { 0 } else { 1 };
             current[j + 1] = (previous[j + 1] + 1)
                 .min(current[j] + 1)
                 .min(substitution);

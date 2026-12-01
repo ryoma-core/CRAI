@@ -96,7 +96,7 @@ fn estimate_kv_cache_mib(
         .saturating_mul(kv_heads as u128)
         .saturating_mul(head_dim as u128)
         .saturating_mul(element_bytes as u128);
-    Some(((bytes + 1024 * 1024 - 1) / (1024 * 1024))
+    Some((bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024))
         .min(u64::MAX as u128) as u64)
 }
 
