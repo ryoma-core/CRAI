@@ -31,6 +31,30 @@ fn canonical_key(value: &str) -> String {
         .join(" ")
         .to_lowercase()
 }
+
+/// Character-level normalized similarity for candidate discovery only.
+/// Fuzzy matches are never promoted to canonical identity automatically.
+fn normalized_similarity(left: &str, right: &str) -> f64 {
+    let left = left.chars().collect::<Vec<_>>();
+    let right = right.chars().collect::<Vec<_>>();
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let mut previous = (0..=right.len()).collect::<Vec<usize>>();
+    let mut current = vec![0usize; right.len() + 1];
+    for (i, left_char) in left.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, right_char) in right.iter().enumerate() {
+            let substitution = previous[j] + usize::from(left_char != right_char);
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(substitution);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    let distance = previous[right.len()];
+    1.0 - distance as f64 / left.len().max(right.len()) as f64
+}
 fn evidence_factor(status: &str) -> Option<f64> {
     match status {
         "verified" => Some(1.0),
@@ -338,6 +362,8 @@ pub async fn ingest(
 pub struct EntityResolveQuery {
     pub name: String,
     pub entity_type: Option<String>,
+    #[serde(default)]
+    pub fuzzy: bool,
 }
 
 pub async fn resolve_entity(
@@ -374,6 +400,7 @@ pub async fn resolve_entity(
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let scan_truncated = rows.len() > 2000;
     let mut matches = Vec::new();
+    let mut fuzzy_candidates = Vec::<(f64, Value)>::new();
     for row in rows.into_iter().take(2000) {
         let name: String = row.get("canonical_name");
         let aliases: Vec<String> =
@@ -388,33 +415,55 @@ pub async fn resolve_entity(
         } else {
             None
         };
+        let id: String = row.get("id");
+        let entity_type_value: String = row.get("entity_type");
+        let identity_key: String = row.get("identity_key");
         if let Some(matched_by) = matched_by {
             matches.push(json!({
-                "id":row.get::<String,_>("id"),
-                "entity_type":row.get::<String,_>("entity_type"),
+                "id":id,
+                "entity_type":entity_type_value,
                 "name":name,
-                "identity_key":row.get::<String,_>("identity_key"),
+                "identity_key":identity_key,
                 "matched_by":matched_by
             }));
+        } else if query.fuzzy {
+            let best_score = std::iter::once(&name)
+                .chain(aliases.iter())
+                .map(|candidate| normalized_similarity(&requested, &canonical_key(candidate)))
+                .fold(0.0_f64, f64::max);
+            if best_score >= 0.82 {
+                fuzzy_candidates.push((best_score, json!({
+                    "id":id,
+                    "entity_type":entity_type_value,
+                    "name":name,
+                    "identity_key":identity_key,
+                    "similarity":(best_score * 1000.0).round() / 1000.0,
+                    "matched_by":"fuzzy_candidate"
+                })));
+            }
         }
     }
+    fuzzy_candidates.sort_by(|left, right| right.0.total_cmp(&left.0));
+    fuzzy_candidates.truncate(10);
     let status = if scan_truncated {
         "incomplete"
+    } else if !matches.is_empty() {
+        if matches.len() == 1 { "resolved" } else { "ambiguous" }
+    } else if query.fuzzy && !fuzzy_candidates.is_empty() {
+        "fuzzy_candidates"
     } else {
-        match matches.len() {
-            0 => "unresolved",
-            1 => "resolved",
-            _ => "ambiguous",
-        }
+        "unresolved"
     };
     Ok(Json(json!({
         "status":status,
         "query":query.name,
         "entity_type":entity_type,
         "matches":matches,
+        "fuzzy_candidates":fuzzy_candidates.into_iter().map(|(_,candidate)| candidate).collect::<Vec<_>>(),
+        "fuzzy_enabled":query.fuzzy,
         "scan_limit":2000,
         "scan_truncated":scan_truncated,
-        "policy":"Exact canonical-name/alias matching only; ambiguous identities are returned, never merged automatically. An incomplete scan is not a definitive resolution."
+        "policy":"Exact canonical-name/alias matches remain authoritative. Fuzzy matches are ranked suggestions only and never merge or resolve identities automatically; incomplete scans are not definitive."
     })))
 }
 
@@ -692,6 +741,13 @@ mod tests {
     #[test]
     fn canonical_key_collapses_whitespace_and_case_for_display_only() {
         assert_eq!(canonical_key("  Active   Directory "), "active directory");
+    }
+
+    #[test]
+    fn fuzzy_similarity_ranks_typographical_candidates_without_identity_merge() {
+        assert!(normalized_similarity("active directory", "active directroy") >= 0.82);
+        assert!(normalized_similarity("active directory", "unrelated service") < 0.82);
+        assert_eq!(normalized_similarity("", "entity"), 0.0);
     }
     #[test]
     fn rejected_claims_cannot_support_edges() {
