@@ -1130,8 +1130,8 @@ mod tests {
             super::TraversalEdge {
                 subject_id: "d".into(),
                 subject_name: "Delta".into(),
-                object_id: "a".into(),
-                object_name: "Alpha".into(),
+                object_id: "b".into(),
+                object_name: "Beta".into(),
                 relation: json!({"id":"r4","predicate":"loops_to","confidence":0.4,"source_claim_status":"verified"}),
             },
         ];
