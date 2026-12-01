@@ -139,15 +139,17 @@ impl FunctionCfg {
             }
             Expr::Break(_) => {
                 let id = self.node("terminal", "break");
-                if let Some((_, exit)) = self.loop_targets.last() {
-                    self.edge(id, *exit, "break");
+                let loop_exit = self.loop_targets.last().map(|(_, exit)| *exit);
+                if let Some(loop_exit) = loop_exit {
+                    self.edge(id, loop_exit, "break");
                 }
                 (Some(id), Vec::new())
             }
             Expr::Continue(_) => {
                 let id = self.node("terminal", "continue");
-                if let Some((header, _)) = self.loop_targets.last() {
-                    self.edge(id, *header, "continue");
+                let loop_header = self.loop_targets.last().map(|(header, _)| *header);
+                if let Some(loop_header) = loop_header {
+                    self.edge(id, loop_header, "continue");
                 }
                 (Some(id), Vec::new())
             }
