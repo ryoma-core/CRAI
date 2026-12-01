@@ -847,6 +847,25 @@ pub async fn complete_command(
                 "Promotion record was not queued for this Agent",
             ));
         }
+        let game_project_id = payload
+            .get("game_project_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Promotion result has no Game Project ID"))?;
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            game_project_id,
+            if p.success { "asset.promotion.completed" } else { "asset.promotion.failed" },
+            Some(promotion_id),
+            json!({
+                "asset_project_id": project_id,
+                "job_id": payload.get("job_id"),
+                "sha256": payload.get("sha256"),
+                "destination_relative_path": payload.get("destination_relative_path"),
+                "error": p.error.as_deref()
+            }),
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if let Some(job_id) = payload.get("job_id").and_then(Value::as_str) {
             let message = if p.success {
                 format!(
@@ -2966,6 +2985,20 @@ pub async fn promote_asset(
     ).bind(&promotion_id).bind(&project_id).bind(&game_project_id).bind(&job_id).bind(&agent_id)
      .bind(&digest).bind(&destination).bind(timestamp).bind(timestamp)
      .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    crate::agent_control::record_event_in_transaction(
+        &mut *tx,
+        &game_project_id,
+        "asset.promotion.requested",
+        Some(&promotion_id),
+        json!({
+            "asset_project_id": project_id,
+            "job_id": job_id,
+            "sha256": digest,
+            "destination_relative_path": destination
+        }),
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query(
         "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
          VALUES(?,?,?,'promote_asset',?,?)"
