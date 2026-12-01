@@ -412,8 +412,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn records_requested_lock_order_before_acquisition_can_block() {
+    #[tokio::test]
+    async fn records_requested_lock_order_before_acquisition_can_block() {
         let before = "test-wait-held-lock";
         let requested = "test-wait-requested-lock";
         HELD_LOCKS

@@ -170,7 +170,9 @@ fn is_sanitizer_candidate_name(name: &str) -> bool {
         "percent_encode",
     ]
     .iter()
-    .any(|candidate| normalized == *candidate || normalized.ends_with(&format!("::{candidate}")))
+    .any(|candidate| {
+        normalized == *candidate || normalized.ends_with(&format!("::{candidate}"))
+    })
 }
 
 fn expression_has_sanitizer_candidate(expression: &Expr) -> bool {
