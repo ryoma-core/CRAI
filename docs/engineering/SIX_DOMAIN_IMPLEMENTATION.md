@@ -114,7 +114,7 @@ The trace endpoint validates bounded per-thread acquire/release events and deriv
 
 ## Validation
 
-The previously successful OCI Full Test log is historical and does not validate the current HEAD. The latest changes in path-sensitive CFG labels/loop conditions, tracked runtime locks, Linux Asset Agent and Toolchain process limits, failover transition handling, memory similarity/retention retrieval, and the versioned audit ledger have not yet been compiled or executed in this environment. GitLab file/commit operations do not constitute Cargo, TypeScript, Blender, or gameplay verification.
+The previously successful OCI Full Test log is historical and does not validate the current HEAD. One final pipeline was triggered during this implementation batch. Frontend verification failed on the synchronous initial trace refresh effect; the refresh was deferred afterward. Backend and Asset Agent verification stopped at rustfmt differences; the exact rustfmt hunks from those job traces were applied afterward. The later Linux Toolchain command-adapter correction and final UI ordering/nullability fixes were also committed after that pipeline. No post-fix Cargo compile/test, TypeScript verification, Blender execution, or gameplay run has been performed.
 
-Run the repository's Full Test workflow once after the implementation batch is complete. The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
+The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
