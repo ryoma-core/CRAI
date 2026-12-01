@@ -31,12 +31,91 @@ fn configured_embedding_job_timeout() -> Duration {
 }
 
 fn configured_embedding_batch_memory_bytes() -> usize {
-    let mib = std::env::var("CRAI_EMBEDDING_BATCH_MEMORY_MIB")
+    let configured_mib = std::env::var("CRAI_EMBEDDING_BATCH_MEMORY_MIB")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (8..=512).contains(value))
         .unwrap_or(DEFAULT_EMBEDDING_BATCH_MEMORY_MIB);
-    mib.saturating_mul(1024 * 1024).min(usize::MAX as u64) as usize
+
+    let selected_mib = match query_available_ram_mib() {
+        Some(available_mib) => {
+            let reserve_mib = std::env::var("CRAI_EMBEDDING_RAM_RESERVE_MIB")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| (1024..=16384).contains(value))
+                .unwrap_or(4096);
+            let selected = ram_batch_budget_mib(available_mib, reserve_mib, configured_mib);
+            eprintln!(
+                "Knowledge RAM batch governor: available_ram_mib={}, reserve_mib={}, configured_payload_mib={}, selected_payload_mib={}",
+                available_mib, reserve_mib, configured_mib, selected
+            );
+            selected
+        }
+        None => {
+            eprintln!("Knowledge RAM batch governor: system memory telemetry unavailable; retaining configured payload budget={configured_mib} MiB");
+            configured_mib
+        }
+    };
+
+    selected_mib.saturating_mul(1024 * 1024).min(usize::MAX as u64) as usize
+}
+
+fn ram_batch_budget_mib(available_mib: u64, reserve_mib: u64, configured_mib: u64) -> u64 {
+    let headroom_mib = available_mib.saturating_sub(reserve_mib);
+    let safe_budget_mib = (headroom_mib / 64).clamp(8, 512);
+    configured_mib.min(safe_budget_mib)
+}
+
+fn query_available_ram_mib() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let contents = fs::read_to_string("/proc/meminfo").ok()?;
+        return contents.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name != "MemAvailable" {
+                return None;
+            }
+            value.split_whitespace().next()?.parse::<u64>().ok().map(|kib| kib / 1024)
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Write([Math]::Floor((Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory / 1024))",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) => return None,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        let mut output = String::new();
+        child.stdout.take()?.read_to_string(&mut output).ok()?;
+        return output.trim().parse::<u64>().ok();
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
 }
 
 fn configured_embedding_batch_ceiling() -> usize {
@@ -1175,6 +1254,14 @@ mod tests {
         assert!(reused.get("old-chunk").is_none());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ram_batch_budget_respects_reserve_and_configured_ceiling() {
+        assert_eq!(ram_batch_budget_mib(65_536, 4_096, 64), 64);
+        assert_eq!(ram_batch_budget_mib(8_192, 4_096, 256), 64);
+        assert_eq!(ram_batch_budget_mib(5_120, 4_096, 256), 16);
+        assert_eq!(ram_batch_budget_mib(2_048, 4_096, 256), 8);
     }
 
     #[test]

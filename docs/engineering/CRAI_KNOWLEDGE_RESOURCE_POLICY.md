@@ -39,7 +39,7 @@ If only one secondary setting is present, Sync fails closed and does not activat
 ## CPU, RAM and GPU/VRAM
 
 - CPU hashing workers default to the OS-reported logical parallelism and can be lowered with `CRAI_KNOWLEDGE_WORKERS`.
-- Chunk input is streamed and embedding requests are bounded by both item count and an in-flight text-payload budget. The embedding cache/vector store is still memory-resident; there is not yet a hard process-wide RAM quota or automatic free-RAM-based eviction.
+- Chunk input is streamed and embedding requests are bounded by item count and an in-flight text-payload budget. The budget is reduced using OS-reported available RAM (Linux MemAvailable or Windows CIM), with a configurable 4 GiB default reserve. The embedding cache/vector store remains memory-resident; this is backpressure, not a hard process-wide RAM quota or automatic cache eviction.
 - The embedding backend sends requests to an OpenAI-compatible server. Actual CUDA offload, GPU layer count, VRAM reservation, and model residency are controlled by that server/runtime, not by the Knowledge HTTP client.
 - `CRAI_VRAM_TOTAL_MIB` and `CRAI_VRAM_RESERVE_MIB` feed the existing conservative runtime budget estimate. They are configuration inputs, not live VRAM telemetry or enforcement.
 - Use the existing Windows resource telemetry collector for measured CPU/RAM/GPU memory observations. Missing `nvidia-smi` data is reported as unknown, not zero.
@@ -56,6 +56,7 @@ The PowerShell Sync timeout bounds how long the caller waits. A client timeout d
 - No FullRebuild, destructive cleanup, or checkpoint deletion is performed by `CRAI sync`.
 ## Runtime resource governor
 
+- CRAI_EMBEDDING_RAM_RESERVE_MIB defaults to 4096 MiB and accepts 1024..16384 MiB. The request payload budget is capped to a conservative fraction of available RAM, never exceeds CRAI_EMBEDDING_BATCH_MEMORY_MIB, and remains between 8 and 512 MiB.
 - CRAI_EMBEDDING_GPU_BATCH_GOVERNOR defaults to enabled. Set it to 0 only when the embedding endpoint is remote or local NVIDIA telemetry is not representative.
 - When nvidia-smi is available, the backend samples the minimum free VRAM across visible NVIDIA GPUs. The probe is killed after two seconds if it hangs.
 - CRAI_EMBEDDING_VRAM_RESERVE_MIB defaults to 2048 MiB and accepts 512..8192 MiB. Remaining free VRAM selects a conservative embedding request batch ceiling (8..512); adaptive latency and 8..512 MiB text-payload limits still apply.
