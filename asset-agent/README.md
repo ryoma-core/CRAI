@@ -70,7 +70,8 @@ Supported initial jobs:
 - Outputs are isolated under `.crai\jobs\`. No existing project files are overwritten.
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
 - The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
-- Cancellation, OS-level resource quotas, full sandboxing, revision branching/promotion, and automated Bevy re-import are subsequent slices.
+- Worker process-tree termination and finite OS resource quotas are implemented: Windows uses Job Objects with a CPU hard cap and job-memory ceiling; Linux uses isolated process groups plus inherited RLIMIT_AS/RLIMIT_CPU/RLIMIT_CORE/RLIMIT_NOFILE and PR_SET_NO_NEW_PRIVS. Unsupported operating systems fail closed rather than launching unbounded workers.
+- These controls provide resource containment, not a complete filesystem/network namespace sandbox. Full filesystem/network isolation, revision branching/promotion, and automated Bevy re-import remain subsequent slices.
 
 ## Artifact storage
 
