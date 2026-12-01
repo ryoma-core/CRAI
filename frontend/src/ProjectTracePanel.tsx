@@ -147,20 +147,18 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   const replayEvents = [...events].reverse()
 
   useEffect(() => {
-    if (!replayPlaying || replayIndex === null || replayEvents.length === 0) return
+    if (!replayPlaying || replayIndex === null || replayEvents.length === 0
+      || replayIndex >= replayEvents.length - 1) return
     const timer = window.setInterval(() => {
       setReplayIndex((index) => index === null
         ? 0
         : Math.min(index + 1, replayEvents.length - 1))
     }, 900)
     return () => window.clearInterval(timer)
-  }, [replayPlaying, replayEvents.length])
-
-  useEffect(() => {
-    if (replayPlaying && replayIndex !== null && replayIndex >= replayEvents.length - 1) {
-      setReplayPlaying(false)
-    }
   }, [replayPlaying, replayIndex, replayEvents.length])
+
+  const replayAtEnd = replayIndex !== null && replayIndex >= replayEvents.length - 1
+  const replayIsPlaying = replayPlaying && !replayAtEnd
 
   return (
     <section className="project-trace-panel" aria-label="Unified execution trace">
@@ -207,8 +205,14 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
               <pre>{JSON.stringify(replayEvents[replayIndex], null, 2)}</pre>
               <div>
                 <button type="button" onClick={() => setReplayIndex(0)}>처음부터</button>
-                <button type="button" onClick={() => setReplayPlaying(!replayPlaying)} disabled={replayEvents.length < 2}>
-                  {replayPlaying ? '일시정지' : '재생'}
+                <button type="button" onClick={() => {
+                  if (replayIsPlaying) setReplayPlaying(false)
+                  else {
+                    if (replayAtEnd) setReplayIndex(0)
+                    setReplayPlaying(true)
+                  }
+                }} disabled={replayEvents.length < 2}>
+                  {replayIsPlaying ? '일시정지' : '재생'}
                 </button>
                 <button type="button" onClick={() => { setReplayPlaying(false); setReplayIndex(Math.max(0, replayIndex - 1)) }} disabled={replayIndex === 0}>이전 이벤트</button>
                 <button type="button" onClick={() => { setReplayPlaying(false); setReplayIndex(Math.min(replayEvents.length - 1, replayIndex + 1)) }} disabled={replayIndex >= replayEvents.length - 1}>다음 이벤트</button>

@@ -67,7 +67,8 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         "blender" | "game" | "ui" | "runtime" | "asset" | "agent" | "knowledge" | "policy"
     ) {
         return Err(
-            "source must be one of blender, game, ui, runtime, asset, agent, knowledge, policy".into(),
+            "source must be one of blender, game, ui, runtime, asset, agent, knowledge, policy"
+                .into(),
         );
     }
     let event_type = request.event_type.trim().to_string();
