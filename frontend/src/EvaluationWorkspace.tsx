@@ -38,6 +38,8 @@ export default function EvaluationWorkspace() {
   } | null>(null)
   const [arbitrationHistory, setArbitrationHistory] = useState<{
     rows_examined: number
+    history_limit: number
+    history_truncated: boolean
     arbitration_samples: number
     status_counts: { validated: number; invalid: number; missing: number }
     verdict_counts: { total: number; accepted: number; rejected: number; deferred: number; invalid: number }
@@ -230,6 +232,7 @@ export default function EvaluationWorkspace() {
         </div>
         {arbitrationHistory && <div className="project-diff-stats">
           <span>Samples: {arbitrationHistory.arbitration_samples} / {arbitrationHistory.rows_examined} rows</span>
+          {arbitrationHistory.history_truncated && <span>Showing newest {arbitrationHistory.history_limit} rows only</span>}
           <span>Grounding: {(arbitrationHistory.evidence.grounding_rate * 100).toFixed(1)}% ({arbitrationHistory.evidence.grounded}/{arbitrationHistory.evidence.evaluated})</span>
           <span>Deferral: {(arbitrationHistory.rates.deferral_rate * 100).toFixed(1)}%</span>
           <span>Invalid verdicts: {arbitrationHistory.verdict_counts.invalid}</span>
