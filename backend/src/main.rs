@@ -8316,6 +8316,14 @@ async fn run_knowledge_pipeline(
         }
     }
 
+    if let Some(model_id) = secondary_embedding_stats.as_ref().and_then(|stats| stats.model_id.as_deref()) {
+        if let Err(error) =
+            embedding_pipeline::cleanup_embedding_checkpoints(&knowledge_root, model_id)
+        {
+            eprintln!("Secondary embedding checkpoint cleanup deferred: {error}");
+        }
+    }
+
     let ann_artifact_build = if std::env::var("CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE")
         .ok()
         .is_some_and(|value| {
@@ -8352,6 +8360,7 @@ async fn run_knowledge_pipeline(
         "stats": stats,
         "loaded_chunks": loaded_count,
         "embeddings": embedding_stats,
+        "secondary_embeddings": secondary_embedding_stats,
         "ann_artifact_build": ann_artifact_build,
         "incremental_reuse": {
             "unchanged_files_reused_without_re_extraction": stats.unchanged,
@@ -8360,7 +8369,10 @@ async fn run_knowledge_pipeline(
             "deleted_files": stats.deleted,
             "chunk_embeddings_reused_without_regeneration": embedding_stats.reused_embeddings,
             "chunk_embeddings_generated": embedding_stats.generated_embeddings,
-            "total_chunk_embeddings": embedding_stats.total_chunks
+            "total_chunk_embeddings": embedding_stats.total_chunks,
+            "secondary_chunk_embeddings_reused": secondary_embedding_stats.as_ref().map(|value| value.reused_embeddings),
+            "secondary_chunk_embeddings_generated": secondary_embedding_stats.as_ref().map(|value| value.generated_embeddings),
+            "secondary_total_chunk_embeddings": secondary_embedding_stats.as_ref().map(|value| value.total_chunks)
         }
     })))
 }
