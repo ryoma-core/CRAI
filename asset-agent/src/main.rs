@@ -2597,7 +2597,14 @@ async fn run_job_internal(
                 "source_job_id": source_job_id,
                 "blender_executable": blender.to_string_lossy(),
                 "process_id": child.id(),
-                "message": "Blender was launched with the selected .blend file in the local interactive desktop session."
+                "message": "Blender was launched with the selected .blend file in the local interactive desktop session.",
+                "verification_report": {
+                    "kind": "interactive_blender_review",
+                    "source_job_id": source_job_id,
+                    "process_id": child.id(),
+                    "launched": true,
+                    "interactive_desktop_required": true
+                }
             }),
         ).await?;
         return Ok(());
