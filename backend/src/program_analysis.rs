@@ -660,8 +660,10 @@ pub async fn analyze_project(
     let mut backward_slice_variables = BTreeSet::new();
     let mut interprocedural_edges = Vec::new();
     let mut interprocedural_backward_slice = BTreeSet::new();
+    let mut cfg_nodes = Vec::new();
+    let mut cfg_edges = Vec::new();
     let mut control = ControlFlowSummary {
-        representation: "syntax_control_flow_summary_not_executable_cfg",
+        representation: "structured_rust_cfg_with_path_labeled_edges",
         ..ControlFlowSummary::default()
     };
     let mut malformed = 0usize;
@@ -696,6 +698,22 @@ pub async fn analyze_project(
                 for variable in slice.iter().filter_map(Value::as_str) {
                     backward_slice_variables.insert(variable.to_string());
                 }
+            }
+            if let Some(nodes) = program.get("cfg_nodes").and_then(Value::as_array) {
+                cfg_nodes.extend(nodes.iter().cloned().map(|mut node| {
+                    if let Some(object) = node.as_object_mut() {
+                        object.insert("path".into(), json!(path));
+                    }
+                    node
+                }));
+            }
+            if let Some(edges) = program.get("cfg_edges").and_then(Value::as_array) {
+                cfg_edges.extend(edges.iter().cloned().map(|mut edge| {
+                    if let Some(object) = edge.as_object_mut() {
+                        object.insert("path".into(), json!(path));
+                    }
+                    edge
+                }));
             }
             if let Some(edges) = program
                 .get("interprocedural_edges")
@@ -744,6 +762,8 @@ pub async fn analyze_project(
             "backward_slice_variables":backward_slice_variables.len(),
             "interprocedural_edges":interprocedural_edges.len(),
             "interprocedural_slice_nodes":interprocedural_backward_slice.len(),
+            "cfg_nodes":cfg_nodes.len(),
+            "cfg_edges":cfg_edges.len(),
             "functions":control.functions,
             "branches":control.branches,
             "matches":control.matches,
@@ -758,9 +778,11 @@ pub async fn analyze_project(
         "backward_slice_variables":backward_slice_variables.into_iter().collect::<Vec<_>>(),
         "interprocedural_edges":interprocedural_edges,
         "interprocedural_backward_slice":interprocedural_backward_slice.into_iter().collect::<Vec<_>>(),
+        "cfg_nodes":cfg_nodes,
+        "cfg_edges":cfg_edges,
         "limitations":[
             "Analysis currently covers Rust files only.",
-            "Control-flow output is a structural AST summary, not an executable or path-sensitive CFG.",
+            "CFG is syntax-derived and path-labeled; compiler lowering, implicit drop/unwind edges, macro expansion, and cross-crate call resolution are not modeled.",
             "Taint findings are heuristic review candidates, not confirmed vulnerabilities.",
             "Interprocedural slicing resolves direct named calls in the same Rust file; cross-crate, trait-dispatched, macro-generated, and alias-mediated calls remain outside the model."
         ]
