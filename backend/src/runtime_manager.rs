@@ -169,6 +169,7 @@ impl RuntimeManager {
                         _guard: guard,
                         model_id: None,
                         base_url: self.base_url.clone(),
+                        failover_transition: None,
                     });
                 }
                 drop(guard);
