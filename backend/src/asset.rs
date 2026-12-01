@@ -957,6 +957,23 @@ pub async fn create_job(
                 "blender_interactive_review requires a valid source_job_id",
             ));
         }
+        let source_exists: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM asset_jobs j
+             INNER JOIN asset_artifacts a ON a.job_id=j.id AND a.asset_project_id=j.asset_project_id
+             WHERE j.id=? AND j.asset_project_id=? AND j.status='succeeded'
+               AND a.filename='asset.blend' LIMIT 1",
+        )
+        .bind(source_job_id)
+        .bind(&id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if source_exists.is_none() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Interactive review source must be a succeeded job in this Asset Project with an uploaded asset.blend",
+            ));
+        }
     }
     if job_type == "cargo_run" {
         let Some(binary) = params.get("binary").and_then(Value::as_str) else {
