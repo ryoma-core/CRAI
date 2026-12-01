@@ -57,6 +57,19 @@ if (-not $AllowSingleEmbedding -and $embeddingStatus.secondary_embedding_configu
 }
 Write-Host ("Embedding preflight: primary={0}, secondary={1}, secondary_artifact_active={2}" -f $embeddingStatus.provider_model, $embeddingStatus.secondary_embedding_model, $embeddingStatus.secondary_embedding_artifact_ready) -ForegroundColor Green
 
+    # Verify that the configured endpoints actually answer before collecting
+    # repositories or starting a potentially long Generation build.
+    $primaryProbeBody = @{ text = 'CRAI primary embedding preflight' } | ConvertTo-Json -Compress
+    $primaryProbe = Invoke-RestMethod -Method Post -Uri "$base/api/embedding/test" -ContentType 'application/json' -Body $primaryProbeBody -TimeoutSec 70
+    if ($primaryProbe.success -ne $true) { throw 'Primary embedding endpoint preflight failed.' }
+    Write-Host ("Primary embedding endpoint ready: model={0}, dimensions={1}, elapsed_ms={2}" -f $primaryProbe.model, $primaryProbe.dimensions, $primaryProbe.elapsed_ms) -ForegroundColor Green
+
+    if ($embeddingStatus.secondary_embedding_configured -eq $true) {
+        $secondaryProbe = Invoke-RestMethod -Method Post -Uri "$base/api/embedding/secondary/test" -TimeoutSec 25
+        if ($secondaryProbe.success -ne $true) { throw 'Secondary embedding endpoint preflight failed.' }
+        Write-Host ("Secondary embedding endpoint ready: model={0}, dimensions={1}, elapsed_ms={2}" -f $secondaryProbe.model, $secondaryProbe.dimensions, $secondaryProbe.elapsed_ms) -ForegroundColor Green
+    }
+
     $startedAt = Get-Date
     Write-Host '==================================================' -ForegroundColor Cyan
     Write-Host 'CRAI UNIFIED KNOWLEDGE SYNC' -ForegroundColor Cyan
