@@ -61,6 +61,40 @@ pub async fn project_trace(
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
 
+    let agent_rows = sqlx::query(
+        "SELECT id,status,request_text,started_at_unix,updated_at_unix,finished_at_unix,error_text
+         FROM agent_runs WHERE project_id=? ORDER BY started_at_unix DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let asset_rows = sqlx::query(
+        "SELECT aj.id,aj.job_type,aj.title,aj.status,aj.result_json,aj.created_at_unix,aj.updated_at_unix
+         FROM asset_jobs aj
+         INNER JOIN asset_projects ap ON ap.id=aj.asset_project_id
+         WHERE ap.target_project_id=?
+         ORDER BY aj.created_at_unix DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let promotion_rows = sqlx::query(
+        "SELECT id,job_id,game_project_id,status,sha256,destination_relative_path,error_text,created_at_unix,updated_at_unix
+         FROM asset_promotions WHERE game_project_id=?
+         ORDER BY created_at_unix DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
     let mut events = Vec::<Value>::new();
     for row in audit_rows {
         let details: String = row.get("details_json");
@@ -74,6 +108,51 @@ pub async fn project_trace(
             "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
             "event_hash": row.get::<String,_>("event_hash"),
             "replay": {"available": false, "reason": "Audit records are evidence, not executable commands"}
+        }));
+    }
+
+    for row in agent_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("started_at_unix"),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+            "finished_at_unix": row.get::<Option<i64>,_>("finished_at_unix"),
+            "kind": "agent_run",
+            "status": row.get::<String,_>("status"),
+            "request": row.get::<String,_>("request_text"),
+            "error": row.get::<Option<String>,_>("error_text"),
+            "replay": {"available": false, "reason": "Agent replay requires captured role outputs, tool responses, model fingerprints, and explicit authorization"}
+        }));
+    }
+
+    for row in asset_rows {
+        let result: Option<String> = row.get("result_json");
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+            "kind": "asset_job",
+            "job_type": row.get::<String,_>("job_type"),
+            "title": row.get::<String,_>("title"),
+            "status": row.get::<String,_>("status"),
+            "result": result.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+            "replay": {"available": false, "reason": "Asset jobs can mutate files and require a new approval-gated revision"}
+        }));
+    }
+
+    for row in promotion_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+            "kind": "asset_promotion",
+            "job_id": row.get::<String,_>("job_id"),
+            "game_project_id": row.get::<String,_>("game_project_id"),
+            "status": row.get::<String,_>("status"),
+            "sha256": row.get::<String,_>("sha256"),
+            "destination": row.get::<String,_>("destination_relative_path"),
+            "error": row.get::<Option<String>,_>("error_text"),
+            "replay": {"available": false, "reason": "Promotion writes are not replayed automatically"}
         }));
     }
 
@@ -123,7 +202,7 @@ pub async fn project_trace(
         "project_id": project_id,
         "generated_at_unix": now_unix(),
         "event_count": events.len(),
-        "sources": ["project_execution_audit", "query_executions", "retrieval_runs"],
+        "sources": ["project_execution_audit", "agent_runs", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
         "events": events,
         "replay_contract": {
             "mode": "evidence_only",
@@ -132,7 +211,7 @@ pub async fn project_trace(
         },
         "limitations": [
             "This timeline includes the durable audit, query-planning, and retrieval records currently persisted by CRAI.",
-            "Agent, asset, Blender, game, and UI traces are included only when their lifecycle emits a project audit event.",
+            "Blender, game, and UI traces are not yet independently collected unless their lifecycle is represented by an Agent Run, Asset Job, or project audit event.",
             "Replay is deliberately non-executing; deterministic replay requires captured inputs, model/runtime identity, tool outputs, and explicit authorization."
         ]
     })))
