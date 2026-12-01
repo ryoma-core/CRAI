@@ -744,6 +744,23 @@ pub async fn traverse_graph(
         .take(MAX_SEEDS as usize)
         .map(|row| (row.get::<String, _>("id"), row.get::<String, _>("canonical_name")))
         .collect::<Vec<_>>();
+    if seeds.is_empty() {
+        return Ok(Json(json!({
+            "query":query.q,
+            "normalized_query":needle,
+            "as_of_unix":as_of,
+            "depth_limit":depth,
+            "seed_count":0,
+            "seed_limit":MAX_SEEDS,
+            "seeds_truncated":false,
+            "edge_scan_limit":MAX_EDGE_SCAN,
+            "edge_scan_truncated":false,
+            "path_limit":limit,
+            "path_count":0,
+            "paths":[],
+            "policy":"No matching seed entity was found; no relation scan was performed."
+        })));
+    }
 
     let edge_rows = sqlx::query(
         "SELECT r.id,r.subject_entity_id,r.object_entity_id,r.predicate,r.confidence,
