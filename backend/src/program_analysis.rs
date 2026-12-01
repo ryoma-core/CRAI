@@ -927,7 +927,9 @@ mod tests {
         assert!(report
             .control_flow
             .representation
-            .contains("not_executable_cfg"));
+            .contains("structured_rust_cfg"));
+        assert!(!report.cfg_nodes.is_empty());
+        assert!(!report.cfg_edges.is_empty());
         assert!(!report.limitations.is_empty());
     }
 }
