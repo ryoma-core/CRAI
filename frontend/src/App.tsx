@@ -139,6 +139,7 @@ type RuntimeModelInfo = {
 type RuntimeStatus = {
   status: string
   runtime_url?: string
+  primary_runtime_url?: string
   model?: RuntimeModelInfo | null
   runtime_profile?: {
     failover_active?: boolean
@@ -2592,10 +2593,10 @@ ${fileContext}`
               {runtimeInfo?.runtime_url?.replace(/^https?:\/\//, '') ?? 'Runtime 미연결'}
             </span>
           </div>
-          {runtimeInfo?.runtime_url && !/:8081(?:\/|$)/i.test(runtimeInfo.runtime_url) && (
+          {(runtimeInfo?.primary_runtime_url ?? runtimeInfo?.runtime_url) && !/:8081(?:\/|$)/i.test(runtimeInfo.primary_runtime_url ?? runtimeInfo.runtime_url ?? '') && (
             <div className="runtime-config-warning" role="status">
               <strong>Runtime endpoint 불일치</strong>
-              <span>현재 {runtimeInfo.runtime_url} 에 연결 중입니다. CRAI의 Generation Runtime은 8081로 설정되어야 합니다. Windows 서비스의 CRAI_RUNTIME_URL을 확인하세요.</span>
+              <span>Primary Runtime은 {runtimeInfo.primary_runtime_url ?? runtimeInfo.runtime_url} 입니다. CRAI의 기본 Generation Runtime은 8081로 설정되어야 합니다. Windows 서비스의 CRAI_RUNTIME_URL을 확인하세요. 현재 유효 Runtime은 {runtimeInfo.runtime_url} 입니다.</span>
             </div>
           )}
         </section>
