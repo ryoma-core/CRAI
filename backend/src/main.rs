@@ -1050,9 +1050,23 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let retriever = state.retriever.read().await.clone();
     let provider = state.embedding_provider.as_ref();
     let vector_index_usable = retriever.vector_index_usable();
+    let secondary_url_configured = env::var_os("CRAI_EMBEDDING_SECONDARY_URL").is_some();
+    let secondary_model = env::var("CRAI_EMBEDDING_SECONDARY_MODEL").ok();
+    let secondary_embedding_configured = secondary_url_configured && secondary_model.is_some();
+    let secondary_embedding_configuration_valid =
+        secondary_url_configured == secondary_model.is_some();
+    let secondary_artifact_ready = retriever
+        .source_path()
+        .and_then(|path| path.parent())
+        .map(|parent| parent.join("embeddings.secondary.jsonl").is_file())
+        .unwrap_or(false);
 
     Json(json!({
         "provider_configured": provider.is_some(),
+        "secondary_embedding_configured": secondary_embedding_configured,
+        "secondary_embedding_configuration_valid": secondary_embedding_configuration_valid,
+        "secondary_embedding_model": secondary_model,
+        "secondary_embedding_artifact_ready": secondary_artifact_ready,
         "provider_model": provider.map(|value| value.model_id()),
         "vector_index_artifact_ready": retriever.has_vector_index(),
         "vector_index_ready": vector_index_usable,

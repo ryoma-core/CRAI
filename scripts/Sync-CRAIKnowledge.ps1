@@ -5,7 +5,8 @@ param(
     [string]$BaseUrl = 'http://127.0.0.1:8080',
     [ValidateRange(60, 86400)][int]$SyncTimeoutSec = 21600,
     [switch]$IncludeBevy,
-    [string]$BevyVersion = 'v0.20.1'
+    [string]$BevyVersion = 'v0.20.1',
+    [switch]$AllowSingleEmbedding
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +42,20 @@ try {
     } catch {
         throw "A CRAI Knowledge sync is already running for '$KnowledgeRoot'. Lock: $lockPath"
     }
+
+    # Verify model configuration before downloading or touching the active generation.
+$base = $BaseUrl.TrimEnd('/')
+$embeddingStatus = Invoke-RestMethod -Method Get -Uri "$base/api/embedding/status" -TimeoutSec 15
+if ($embeddingStatus.provider_configured -ne $true) {
+    throw 'Primary embedding provider is not configured in the running CRAI backend. Configure CRAI_EMBEDDING_URL and CRAI_EMBEDDING_MODEL before Sync.'
+}
+if ($embeddingStatus.secondary_embedding_configuration_valid -ne $true) {
+    throw 'Secondary embedding configuration is incomplete. Set both CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL, or explicitly use -AllowSingleEmbedding.'
+}
+if (-not $AllowSingleEmbedding -and $embeddingStatus.secondary_embedding_configured -ne $true) {
+    throw 'Dual embedding is required for this Sync. Configure CRAI_EMBEDDING_SECONDARY_URL and CRAI_EMBEDDING_SECONDARY_MODEL, or explicitly use -AllowSingleEmbedding.'
+}
+Write-Host ("Embedding preflight: primary={0}, secondary={1}, secondary_artifact_active={2}" -f $embeddingStatus.provider_model, $embeddingStatus.secondary_embedding_model, $embeddingStatus.secondary_embedding_artifact_ready) -ForegroundColor Green
 
     $startedAt = Get-Date
     Write-Host '==================================================' -ForegroundColor Cyan
