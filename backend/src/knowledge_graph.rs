@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -593,6 +594,240 @@ pub async fn search_graph(
         "row_limit":limit,
         "row_truncated":row_truncated,
         "policy":"Only relations supported by non-rejected claims are returned. Claim status and evidence references remain visible; substring matching is lexical, not semantic."
+    })))
+}
+
+
+#[derive(Debug, Deserialize)]
+pub struct GraphTraverseQuery {
+    pub q: String,
+    pub as_of_unix: Option<i64>,
+    pub depth: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+struct TraversalEdge {
+    id: String,
+    subject_id: String,
+    subject_name: String,
+    object_id: String,
+    object_name: String,
+    relation: Value,
+}
+
+/// Bounded breadth-first traversal over evidence-backed, temporally valid edges.
+/// Each seed returns at most one shortest path per reached entity; relation
+/// direction is preserved in the evidence even though discovery is bidirectional.
+pub async fn traverse_graph(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<GraphTraverseQuery>,
+) -> ApiResult {
+    if query.q.len() > 512 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Graph traversal query exceeds 512 bytes",
+        ));
+    }
+    let needle = canonical_key(&query.q).replace('%', "").replace('_', "");
+    if needle.chars().count() < 2 || needle.len() > 256 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Graph traversal query must contain 2..=256 normalized bytes",
+        ));
+    }
+    let depth = query.depth.unwrap_or(2);
+    if !(1..=3).contains(&depth) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Graph traversal depth must be between 1 and 3",
+        ));
+    }
+    const MAX_SEEDS: i64 = 50;
+    const MAX_EDGE_SCAN: i64 = 5000;
+    let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
+    let as_of = query.as_of_unix.unwrap_or_else(now_unix);
+    let pattern = format!("%{needle}%");
+
+    let seed_rows = sqlx::query(
+        "SELECT id,canonical_name FROM knowledge_graph_entities
+         WHERE canonical_key LIKE ? OR aliases_json LIKE ?
+         ORDER BY canonical_key,id LIMIT ?",
+    )
+    .bind(&pattern)
+    .bind(&pattern)
+    .bind(MAX_SEEDS + 1)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let seeds_truncated = seed_rows.len() as i64 > MAX_SEEDS;
+    let seeds = seed_rows
+        .into_iter()
+        .take(MAX_SEEDS as usize)
+        .map(|row| (row.get::<String, _>("id"), row.get::<String, _>("canonical_name")))
+        .collect::<Vec<_>>();
+
+    let edge_rows = sqlx::query(
+        "SELECT r.id,r.subject_entity_id,r.object_entity_id,r.predicate,r.confidence,
+                r.extraction_confidence,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,
+                r.observed_at_unix,subject.canonical_name AS subject_name,
+                object.canonical_name AS object_name,c.claim_text,c.evidence_reference,
+                c.validation_status,source.canonical_url AS source_url,
+                source.title AS source_title,version.content_sha256 AS source_sha256
+         FROM knowledge_graph_relations r
+         JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+         JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
+         JOIN knowledge_claims c ON c.id=r.source_claim_id
+         LEFT JOIN knowledge_artifacts artifact ON artifact.id=c.artifact_id
+         LEFT JOIN knowledge_source_versions version ON version.id=artifact.source_version_id
+         LEFT JOIN knowledge_sources source ON source.id=version.source_id
+         WHERE r.valid_from_unix<=?
+           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
+           AND c.validation_status IN ('verified','unverified','conflicted')
+         ORDER BY CASE c.validation_status
+                    WHEN 'verified' THEN 0
+                    WHEN 'unverified' THEN 1
+                    WHEN 'conflicted' THEN 2
+                    ELSE 3
+                  END,r.confidence DESC,r.id
+         LIMIT ?",
+    )
+    .bind(as_of)
+    .bind(as_of)
+    .bind(MAX_EDGE_SCAN + 1)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let edges_truncated = edge_rows.len() as i64 > MAX_EDGE_SCAN;
+    let edges = edge_rows
+        .into_iter()
+        .take(MAX_EDGE_SCAN as usize)
+        .map(|row| {
+            let id: String = row.get("id");
+            let subject_id: String = row.get("subject_entity_id");
+            let object_id: String = row.get("object_entity_id");
+            let subject_name: String = row.get("subject_name");
+            let object_name: String = row.get("object_name");
+            let relation = json!({
+                "id":id,
+                "subject_entity_id":subject_id,
+                "subject":subject_name,
+                "predicate":row.get::<String,_>("predicate"),
+                "object_entity_id":object_id,
+                "object":object_name,
+                "confidence":row.get::<f64,_>("confidence"),
+                "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
+                "source_claim_id":row.get::<String,_>("source_claim_id"),
+                "source_claim_text":row.get::<String,_>("claim_text"),
+                "source_claim_status":row.get::<String,_>("validation_status"),
+                "source_url":row.get::<Option<String>,_>("source_url"),
+                "source_title":row.get::<Option<String>,_>("source_title"),
+                "source_sha256":row.get::<Option<String>,_>("source_sha256"),
+                "evidence_reference":row.get::<Option<String>,_>("evidence_reference")
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+                "valid_from_unix":row.get::<i64,_>("valid_from_unix"),
+                "valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),
+                "observed_at_unix":row.get::<i64,_>("observed_at_unix")
+            });
+            TraversalEdge {
+                id,
+                subject_id,
+                subject_name,
+                object_id,
+                object_name,
+                relation,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let mut adjacency = BTreeMap::<String, Vec<usize>>::new();
+    for (index, edge) in edges.iter().enumerate() {
+        adjacency.entry(edge.subject_id.clone()).or_default().push(index);
+        adjacency.entry(edge.object_id.clone()).or_default().push(index);
+    }
+
+    let mut paths = Vec::<Value>::new();
+    for (seed_id, seed_name) in &seeds {
+        let mut visited = BTreeSet::from([seed_id.clone()]);
+        let mut queue = VecDeque::from([(
+            seed_id.clone(),
+            vec![seed_id.clone()],
+            Vec::<usize>::new(),
+        )]);
+        while let Some((current_id, node_ids, relation_indices)) = queue.pop_front() {
+            if relation_indices.len() >= depth || paths.len() >= limit {
+                continue;
+            }
+            let Some(incident) = adjacency.get(&current_id) else {
+                continue;
+            };
+            for edge_index in incident {
+                let edge = &edges[*edge_index];
+                let next_id = if edge.subject_id == current_id {
+                    edge.object_id.clone()
+                } else {
+                    edge.subject_id.clone()
+                };
+                if !visited.insert(next_id.clone()) {
+                    continue;
+                }
+                let mut next_nodes = node_ids.clone();
+                next_nodes.push(next_id.clone());
+                let mut next_relations = relation_indices.clone();
+                next_relations.push(*edge_index);
+                let node_names = next_nodes
+                    .iter()
+                    .map(|id| {
+                        if id == seed_id {
+                            seed_name.clone()
+                        } else {
+                            let last_edge = &edges[*edge_index];
+                            if id == &last_edge.subject_id {
+                                last_edge.subject_name.clone()
+                            } else if id == &last_edge.object_id {
+                                last_edge.object_name.clone()
+                            } else {
+                                id.clone()
+                            }
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                paths.push(json!({
+                    "seed_entity_id":seed_id,
+                    "seed_entity":seed_name,
+                    "target_entity_id":next_id,
+                    "depth":next_relations.len(),
+                    "nodes":node_names,
+                    "relations":next_relations.iter()
+                        .map(|index| edges[*index].relation.clone())
+                        .collect::<Vec<_>>()
+                }));
+                if next_relations.len() < depth && paths.len() < limit {
+                    queue.push_back((next_id, next_nodes, next_relations));
+                }
+                if paths.len() >= limit {
+                    break;
+                }
+            }
+        }
+        if paths.len() >= limit {
+            break;
+        }
+    }
+
+    Ok(Json(json!({
+        "query":query.q,
+        "normalized_query":needle,
+        "as_of_unix":as_of,
+        "depth_limit":depth,
+        "seed_count":seeds.len(),
+        "seed_limit":MAX_SEEDS,
+        "seeds_truncated":seeds_truncated,
+        "edge_scan_limit":MAX_EDGE_SCAN,
+        "edge_scan_truncated":edges_truncated,
+        "path_limit":limit,
+        "path_count":paths.len(),
+        "paths":paths,
+        "policy":"Traversal is bidirectional for discovery but preserves relation direction and claim provenance. It returns one shortest path per reached entity and excludes rejected or temporally invalid claims."
     })))
 }
 
