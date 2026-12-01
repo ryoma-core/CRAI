@@ -457,6 +457,30 @@ pub async fn create_grant(
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     append_audit(&mut tx,&project_id,"permission.granted",Some(&id),json!({"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"code_execution_acknowledged":p.code_execution_acknowledged.unwrap_or(false)}))
         .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::cross_system_ledger::append_trusted_event_in_transaction(
+        &mut *tx,
+        &project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source: "policy".into(),
+            event_type: "policy.permission.granted".into(),
+            external_event_id: format!("permission-grant:{id}:granted"),
+            correlation_id: Some(id.clone()),
+            actor: Some("local_user".into()),
+            occurred_at_unix: Some(created),
+            payload: json!({
+                "grant_id": id,
+                "capability": p.capability,
+                "resource_scope": scope,
+                "expires_at_unix": expires,
+                "one_time": p.one_time.unwrap_or(false),
+                "code_execution_acknowledged": p.code_execution_acknowledged.unwrap_or(false)
+            }),
+            evidence_refs: vec![format!("permission-grant:{id}")],
+        },
+        created,
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -483,12 +507,30 @@ pub async fn revoke_grant(
             "Active permission grant not found",
         ));
     }
+    let revoked_at = now();
     append_audit(
         &mut tx,
         &project_id,
         "permission.revoked",
         Some(&grant_id),
-        json!({}),
+        json!({"revoked_at_unix": revoked_at}),
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::cross_system_ledger::append_trusted_event_in_transaction(
+        &mut *tx,
+        &project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source: "policy".into(),
+            event_type: "policy.permission.revoked".into(),
+            external_event_id: format!("permission-grant:{grant_id}:revoked"),
+            correlation_id: Some(grant_id.clone()),
+            actor: Some("local_user".into()),
+            occurred_at_unix: Some(revoked_at),
+            payload: json!({"grant_id": grant_id, "revoked_at_unix": revoked_at}),
+            evidence_refs: vec![format!("permission-grant:{grant_id}")],
+        },
+        revoked_at,
     )
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -667,9 +709,10 @@ pub async fn require_permission(
             "Permission grant does not cover this resource",
         ));
     }
+    let consumed_at = now();
     if one_time != 0 {
         let updated=sqlx::query("UPDATE project_permission_grants SET consumed_at_unix=? WHERE id=? AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
-            .bind(now()).bind(&grant_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .bind(consumed_at).bind(&grant_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         if updated.rows_affected() != 1 {
             return Err(err(
                 StatusCode::CONFLICT,
@@ -682,10 +725,35 @@ pub async fn require_permission(
         project_id,
         "permission.consumed",
         Some(&grant_id),
-        json!({"capability":capability,"resource":resource,"one_time":one_time!=0}),
+        json!({"capability":capability,"resource":resource,"one_time":one_time!=0,"consumed_at_unix":consumed_at}),
     )
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if one_time != 0 {
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: "policy".into(),
+                event_type: "policy.permission.consumed".into(),
+                external_event_id: format!("permission-grant:{grant_id}:consumed"),
+                correlation_id: Some(grant_id.clone()),
+                actor: Some("policy-engine".into()),
+                occurred_at_unix: Some(consumed_at),
+                payload: json!({
+                    "grant_id": grant_id,
+                    "capability": capability,
+                    "resource": resource,
+                    "one_time": true,
+                    "consumed_at_unix": consumed_at
+                }),
+                evidence_refs: vec![format!("permission-grant:{grant_id}")],
+            },
+            consumed_at,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;

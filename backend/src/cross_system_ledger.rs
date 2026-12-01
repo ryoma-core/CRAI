@@ -64,10 +64,10 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
     let source = request.source.trim().to_ascii_lowercase();
     if !matches!(
         source.as_str(),
-        "blender" | "game" | "ui" | "runtime" | "asset" | "agent" | "knowledge"
+        "blender" | "game" | "ui" | "runtime" | "asset" | "agent" | "knowledge" | "policy"
     ) {
         return Err(
-            "source must be one of blender, game, ui, runtime, asset, agent, knowledge".into(),
+            "source must be one of blender, game, ui, runtime, asset, agent, knowledge, policy".into(),
         );
     }
     let event_type = request.event_type.trim().to_string();
@@ -518,6 +518,10 @@ mod tests {
         let event = validate_event(request(), 100).unwrap();
         assert_eq!(event.source, "blender");
         assert_eq!(event.actor, "external:blender");
+        let mut policy = request();
+        policy.source = "Policy".into();
+        policy.event_type = "policy.permission.granted".into();
+        assert_eq!(validate_event(policy, 100).unwrap().source, "policy");
     }
 
     #[test]
