@@ -18,13 +18,9 @@ This document records the executable scope of the current implementation. It del
 
 ## Multi-agent arbitration evaluation
 
-Validated arbitration now reports:
-- total verdict count;
-- evidence-grounded accept/reject verdict count;
-- evidence-grounding rate;
-- deferral rate.
+Arbitration evaluation reports total verdicts, evidence-grounded accept/reject verdicts, evidence-grounding rate, invalid verdict count, and deferral rate, including partial scores when an arbitration is rejected.
 
-Accept/reject citations must resolve to exact evidence tokens in the supplied Reviewer/Tester/tool context. A missing or fabricated reference invalidates the arbitration rather than being scored as agreement.
+Accept/reject citations must resolve to exact evidence tokens in the supplied Reviewer/Tester/tool context. A missing or fabricated reference invalidates the arbitration and lowers the grounding score rather than being scored as agreement.
 
 ## Cognitive memory hierarchy
 
