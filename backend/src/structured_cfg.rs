@@ -8,6 +8,7 @@ struct FunctionCfg {
     nodes: Vec<Value>,
     edges: Vec<Value>,
     next_id: usize,
+    loop_targets: Vec<(usize, usize)>,
 }
 
 impl FunctionCfg {
@@ -111,13 +112,13 @@ impl FunctionCfg {
                 (Some(selector), vec![join])
             }
             Expr::While(loop_expression) => {
-                self.loop_expression("while_condition", &loop_expression.body)
+                self.loop_expression("while_condition", &loop_expression.body, true)
             }
             Expr::ForLoop(loop_expression) => {
-                self.loop_expression("for_iterator", &loop_expression.body)
+                self.loop_expression("for_iterator", &loop_expression.body, true)
             }
             Expr::Loop(loop_expression) => {
-                self.loop_expression("loop_header", &loop_expression.body)
+                self.loop_expression("loop_header", &loop_expression.body, false)
             }
             Expr::Block(block) => {
                 let (entry, exits) = self.sequence(&block.block);
@@ -134,10 +135,16 @@ impl FunctionCfg {
             }
             Expr::Break(_) => {
                 let id = self.node("terminal", "break");
+                if let Some((_, exit)) = self.loop_targets.last() {
+                    self.edge(id, *exit, "break");
+                }
                 (Some(id), Vec::new())
             }
             Expr::Continue(_) => {
                 let id = self.node("terminal", "continue");
+                if let Some((header, _)) = self.loop_targets.last() {
+                    self.edge(id, *header, "continue");
+                }
                 (Some(id), Vec::new())
             }
             _ => {
@@ -158,17 +165,26 @@ impl FunctionCfg {
         }
     }
 
-    fn loop_expression(&mut self, label: &str, body: &Block) -> (Option<usize>, Vec<usize>) {
+    fn loop_expression(
+        &mut self,
+        label: &str,
+        body: &Block,
+        condition_can_exit: bool,
+    ) -> (Option<usize>, Vec<usize>) {
         let header = self.node("loop_header", label);
         let exit = self.node("join", "loop_exit");
+        self.loop_targets.push((header, exit));
         let (body_entry, body_exits) = self.sequence(body);
+        self.loop_targets.pop();
         if let Some(entry) = body_entry {
             self.edge(header, entry, "loop_body");
             for body_exit in body_exits {
                 self.edge(body_exit, header, "backedge");
             }
         }
-        self.edge(header, exit, "loop_exit");
+        if condition_can_exit {
+            self.edge(header, exit, "loop_exit");
+        }
         (Some(header), vec![exit])
     }
 
