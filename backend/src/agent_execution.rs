@@ -440,17 +440,19 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
     let mut evaluated = 0usize;
     let mut deferred = 0usize;
     let mut grounded = 0usize;
+    let mut invalid_verdicts = 0usize;
+    let mut first_invalid_finding: Option<String> = None;
     for verdict in &verdicts {
         let finding_id = verdict
             .get("finding_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
         if finding_id.is_empty() || !evidence_contains_exact_token(evidence_context, finding_id) {
-            return json!({
-                "status":"invalid",
-                "reason":"Verdict references a finding ID that is absent from the supplied specialist evidence",
-                "finding_id":finding_id
-            });
+            invalid_verdicts += 1;
+            if first_invalid_finding.is_none() {
+                first_invalid_finding = Some(finding_id.to_string());
+            }
+            continue;
         }
         if verdict.get("decision").and_then(Value::as_str) == Some("defer") {
             deferred += 1;
@@ -468,16 +470,16 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
                     evidence_contains_exact_token(evidence_context, reference)
                 })
             });
-        if !evidence_is_grounded {
-            return json!({
-                "status":"invalid",
-                "reason":"Accept/reject verdict cites no evidence reference present in the supplied Reviewer/Tester findings or tool results",
-                "finding_id":verdict.get("finding_id"),
-                "evidence_refs":refs
-            });
+        if evidence_is_grounded {
+            grounded += 1;
+        } else {
+            invalid_verdicts += 1;
+            if first_invalid_finding.is_none() {
+                first_invalid_finding = Some(finding_id.to_string());
+            }
         }
-        grounded += 1;
     }
+
     let mut result = arbitration;
     let total = verdicts.len();
     if let Some(summary) = result.get_mut("summary").and_then(Value::as_object_mut) {
@@ -485,6 +487,7 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
         summary.insert("deferred".into(), json!(deferred));
         summary.insert("evidence_evaluated".into(), json!(evaluated));
         summary.insert("evidence_grounded".into(), json!(grounded));
+        summary.insert("invalid_verdicts".into(), json!(invalid_verdicts));
         summary.insert(
             "evidence_grounding_rate".into(),
             json!(if evaluated == 0 { 1.0 } else { grounded as f64 / evaluated as f64 }),
@@ -493,6 +496,11 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             "deferral_rate".into(),
             json!(if total == 0 { 0.0 } else { deferred as f64 / total as f64 }),
         );
+    }
+    if invalid_verdicts > 0 {
+        result["status"] = json!("invalid");
+        result["reason"] = json!("One or more arbitration verdicts reference absent findings or unsupported evidence");
+        result["finding_id"] = json!(first_invalid_finding);
     }
     result
 }
