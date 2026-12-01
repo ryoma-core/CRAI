@@ -103,7 +103,7 @@ Endpoints:
 - POST /api/runtime/locks/analyze
 - GET /api/runtime/locks/status
 
-The trace endpoint validates bounded per-thread acquire/release events and derives lock-order edges. Live tracking wraps the AppState pipeline, snapshot-storage, project-lifecycle, and Asset Vision QA mutexes; request-scoped task-local state follows async worker-thread migration. The status endpoint reports observed edges and potential cycles. Unwrapped Tokio locks, OS synchronization, and background tasks outside request scopes remain uninstrumented. A directed cycle is a potential lock-order deadlock, not proof of a realized deadlock.
+The trace endpoint validates bounded per-thread acquire/release events and derives lock-order edges. Live tracking wraps the AppState pipeline, snapshot-storage, project-lifecycle, and Asset Vision QA mutexes; request-scoped task-local state follows async worker-thread migration. Live telemetry retains at most 10,000 distinct order edges. Reacquiring an already-held non-reentrant lock is retained as a self-edge and reported as a potential self-deadlock cycle. The status endpoint reports observed edges and potential cycles. Unwrapped Tokio locks, OS synchronization, and background tasks outside request scopes remain uninstrumented. A directed cycle is a potential lock-order deadlock, not proof of a realized deadlock.
 
 ## 8. Unified Trace, Replay, and Event Ledger
 
@@ -114,7 +114,7 @@ The trace endpoint validates bounded per-thread acquire/release events and deriv
 
 ## Validation
 
-At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. This is repository CI evidence for that exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
+At commit `aa0ec100f692ad0fd27e05a8885c75189c03ec86`, GitLab pipeline `3136580175` completed successfully: `backend_verify`, `frontend_verify`, and `asset_agent_verify` all reported success. The subsequent documentation and runtime lock-order commits (`473d9fbd`, `a4f93cf3`, `580b7cb6`) were pushed with `[skip ci]` and have not yet been compiled or tested by CI. This is repository CI evidence for the earlier exact commit, not a substitute for deployment-specific runtime acceptance. Blender interactive review, Windows Job Object behavior, Linux worker isolation under production limits, and gameplay/multiplayer E2E still require their paired workstation/game-project acceptance runs.
 
 The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
