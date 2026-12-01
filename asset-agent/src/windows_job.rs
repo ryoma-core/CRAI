@@ -55,6 +55,18 @@ mod platform {
         control_flags: u32,
         cpu_rate: u32,
     }
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_physical: u64,
+        available_physical: u64,
+        total_page_file: u64,
+        available_page_file: u64,
+        total_virtual: u64,
+        available_virtual: u64,
+        available_extended_virtual: u64,
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -64,6 +76,7 @@ mod platform {
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
     }
     #[link(name = "ntdll")]
     unsafe extern "system" {
@@ -71,42 +84,63 @@ mod platform {
     }
 
     fn memory_limit_bytes() -> io::Result<Option<usize>> {
-        let Ok(raw) = std::env::var("CRAI_ASSET_MEMORY_LIMIT_MIB") else {
-            return Ok(None);
-        };
-        let mib = raw.parse::<usize>().map_err(|_| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CRAI_ASSET_MEMORY_LIMIT_MIB must be a positive integer",
-        ))?;
-        if mib == 0 {
-            return Ok(None);
+        if let Ok(raw) = std::env::var("CRAI_ASSET_MEMORY_LIMIT_MIB") {
+            let mib = raw.parse::<usize>().map_err(|_| io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_MEMORY_LIMIT_MIB must be zero or a positive integer",
+            ))?;
+            if mib == 0 {
+                return Ok(None);
+            }
+            return mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_MEMORY_LIMIT_MIB overflows addressable memory",
+            ));
         }
-        mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
+
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_physical: 0,
+            available_physical: 0,
+            total_page_file: 0,
+            available_page_file: 0,
+            total_virtual: 0,
+            available_virtual: 0,
+            available_extended_virtual: 0,
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 || status.total_physical == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let default_limit = status.total_physical.saturating_mul(3) / 4;
+        usize::try_from(default_limit).map(Some).map_err(|_| io::Error::new(
             io::ErrorKind::InvalidInput,
-            "CRAI_ASSET_MEMORY_LIMIT_MIB overflows addressable memory",
+            "Detected physical memory limit does not fit this process architecture",
         ))
     }
 
     fn cpu_rate() -> io::Result<Option<u32>> {
-        let Ok(raw) = std::env::var("CRAI_ASSET_CPU_LIMIT_PERCENT") else {
-            return Ok(None);
-        };
-        let percent = raw.parse::<u32>().map_err(|_| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CRAI_ASSET_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
-        ))?;
-        if !(1..=100).contains(&percent) {
-            return Err(io::Error::new(
+        if let Ok(raw) = std::env::var("CRAI_ASSET_CPU_LIMIT_PERCENT") {
+            let percent = raw.parse::<u32>().map_err(|_| io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CRAI_ASSET_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
-            ));
+                "CRAI_ASSET_CPU_LIMIT_PERCENT must be zero or an integer from 1 to 100",
+            ))?;
+            if percent == 0 {
+                return Ok(None);
+            }
+            if percent > 100 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_ASSET_CPU_LIMIT_PERCENT must be zero or an integer from 1 to 100",
+                ));
+            }
+            return Ok(Some(percent * 100));
         }
-        Ok(Some(percent * 100))
+        Ok(Some(8500))
     }
 
     pub fn quota_requested() -> bool {
-        std::env::var_os("CRAI_ASSET_MEMORY_LIMIT_MIB").is_some()
-            || std::env::var_os("CRAI_ASSET_CPU_LIMIT_PERCENT").is_some()
+        true
     }
 
     pub fn prepare_async(command: &mut Command) {
