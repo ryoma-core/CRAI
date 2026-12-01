@@ -7418,6 +7418,7 @@ async fn chat(
             .await;
         let primary_vector_usable = retriever.vector_index_usable();
         let secondary_vector_usable = retriever.secondary_vector_index_usable();
+        let vector_usable = primary_vector_usable || secondary_vector_usable;
         let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
             query,
             payload.get("project_id").and_then(Value::as_str).is_some(),
@@ -7495,9 +7496,17 @@ async fn chat(
             "channels": {
                 "bm25": { "enabled": true, "score_semantics": "BM25 score" },
                 "ann": {
-                    "enabled": vector_usable,
+                    "enabled": primary_vector_usable,
                     "model_id": retriever.ann_model_id(),
                     "index_state": retriever.vector_index_state(),
+                    "score_semantics": "HNSW distance; lower is nearer"
+                },
+                "ann_secondary": {
+                    "enabled": secondary_vector_usable,
+                    "provider_model_id": retriever.secondary_embedding_model_id(),
+                    "index_model_id": retriever.secondary_ann_model_id(),
+                    "index_state": retriever.secondary_vector_index_state(),
+                    "index_error": retriever.secondary_vector_index_error(),
                     "score_semantics": "HNSW distance; lower is nearer"
                 }
             },
