@@ -7207,8 +7207,8 @@ async fn chat(
                 &state,
                 project_id,
                 "query.execution.planned",
-                "system:query-planner",
                 query_execution_id.as_deref(),
+                "system:query-planner",
                 json!({
                     "planner_version": "query-planner/1.0.0",
                     "decomposed": query_plan.decomposed,
@@ -7355,8 +7355,8 @@ async fn chat(
                 &state,
                 project_id,
                 "query.retrieval.completed",
-                "system:retrieval-engine",
                 retrieval_run_id.as_deref(),
+                "system:retrieval-engine",
                 json!({
                     "query_execution_id": query_execution_id,
                     "candidate_count": chunks.len(),
@@ -7578,8 +7578,8 @@ async fn chat(
                     &state,
                     project_id,
                     event_type,
-                    "system:runtime-manager",
                     lease.model_id(),
+                    "system:runtime-manager",
                     json!({
                         "primary_url": state.runtime_url,
                         "active_url": chat_runtime_url,
