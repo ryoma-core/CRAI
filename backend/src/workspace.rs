@@ -3025,7 +3025,8 @@ pub async fn list_ready_project_tasks(
             "missing_dependency_references":missing_dependency_count,
             "deadlock_suspected":deadlock_suspected,
             "deadlock_scope":"dependency_graph_only",
-            "runtime_lock_deadlock_detection":"not_implemented",
+            "runtime_lock_deadlock_detection":"trace_analysis_available_instrumentation_not_automatic",
+            "runtime_lock_trace_endpoint":"/api/runtime/locks/analyze",
             "interpretation":"A blocked dependency graph without active dispatches is a stall candidate, not proof of a runtime mutex deadlock."
         }
     })))
