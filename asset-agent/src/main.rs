@@ -2586,6 +2586,15 @@ async fn run_job_internal(
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("Launch interactive Blender review: {error}"))?;
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("Check interactive Blender process: {error}"))?
+        {
+            return Err(format!(
+                "Blender exited before the interactive review session became available (exit: {status})"
+            ));
+        }
         post_json(
             client,
             config,
