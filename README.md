@@ -667,3 +667,22 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 - LLM이 확실하지 않은 분석을 사실처럼 단정하지 않고, Evidence 부족/도구 추정/검증 완료를 구분하는가?
 
 **최종 목표:** CRAI가 단순히 Assembly 문법이나 API 문서를 찾아주는 수준을 넘어서, 소스 코드·컴파일러·ABI·기계어·OS·Runtime의 연결 관계를 설명하고, 분석 결과를 재현 가능한 Evidence와 함께 제시하도록 만드는 것이다.
+
+## CRAI Intelligence Knowledge 수집 및 임베딩 실행
+
+Assembly, Reverse Engineering, Compiler/OS Internals, Concurrency 자료를 분야별로 내려받고 Manifest를 생성한다.
+
+```powershell
+# 전체 Engineering 자료 수집 및 분류
+.\scripts\Download-CRAIIntelligenceKnowledge.ps1
+
+# 수집 후 CRAI Incremental Sync 실행
+.\scripts\Download-CRAIIntelligenceKnowledge.ps1 -Sync
+```
+
+- 저장 위치: `D:\RYOMA-AI\Knowledge\Sources\Engineering\<Domain>\<Repository>`
+- 생성 파일: `00-CRAI-INTELLIGENCE-SOURCE-CATALOG.md`, `CRAI_INTELLIGENCE_SOURCE_MANIFEST.json`
+- `-Sync`는 기존 Embedding 설정을 사용해 Extraction → Chunking → Embedding → Generation 게시를 포함하는 Incremental Knowledge Sync를 요청한다.
+- Embedding 검증은 Sync 통계의 model/generated/reused 값과 Knowledge Search 결과를 함께 확인한다.
+- FullRebuild는 호출하지 않는다. 기존 로컬 변경 checkout은 보존하며 다운로드한 코드를 실행하지 않는다.
+- 자세한 범위와 안전 정책: [CRAI Intelligence Knowledge Collection](docs/engineering/CRAI_INTELLIGENCE_COLLECTION.md)
