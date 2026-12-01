@@ -21,7 +21,7 @@ variables:
 backend_verify:
   stage: verify
 
-  image: rust:1.89-bookworm
+  image: rust:1.90-bookworm
 
   cache:
     key:
@@ -58,7 +58,7 @@ backend_verify:
 # ==========================================
 asset_agent_verify:
   stage: verify
-  image: rust:1.89-bookworm
+  image: rust:1.90-bookworm
 
   cache:
     key: "asset-agent-cargo-${CI_COMMIT_REF_SLUG}"
