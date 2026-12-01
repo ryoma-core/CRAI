@@ -144,6 +144,7 @@ impl RuntimeManager {
             "active_profile": profile.as_str(),
             "router_url": self.base_url,
             "failover_configured": self.failover_url.is_some() && self.failover_text_model_id.is_some(),
+            "failover_active": self.failover_active.load(Ordering::Acquire),
             "failover_router_url": self.failover_url,
             "failover_text_model_configured": self.failover_text_model_id.is_some(),
             "text_model_configured": !self.text_model_id.is_empty(),
