@@ -2548,6 +2548,56 @@ async fn run_job_internal(
         }
         return Ok(());
     }
+    if job.job_type == "blender_interactive_review" {
+        let root = config
+            .directories
+            .get(&config.asset_project_id)
+            .ok_or("No local directory registered for this Asset Project")?;
+        let root = PathBuf::from(root)
+            .canonicalize()
+            .map_err(|error| format!("Resolve Asset Project root: {error}"))?;
+        let source_job_id = job.parameters
+            .get("source_job_id")
+            .and_then(Value::as_str)
+            .ok_or("Interactive review requires source_job_id")?;
+        let source_work = safe_job_dir(&root, source_job_id)?;
+        let blend_file = source_work.join("asset.blend")
+            .canonicalize()
+            .map_err(|error| format!("Resolve source Blender file: {error}"))?;
+        if !blend_file.starts_with(&source_work) || !blend_file.is_file() {
+            return Err("Source .blend file is missing or outside its job directory".into());
+        }
+        let blender = config
+            .blender_exe
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+            .or_else(find_blender)
+            .ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
+        let child = Command::new(&blender)
+            .arg(&blend_file)
+            .current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("Launch interactive Blender review: {error}"))?;
+        post_json(
+            client,
+            config,
+            &format!("/api/asset-agent/jobs/{}/result", job.id),
+            json!({
+                "success": true,
+                "output_files": [],
+                "interactive_review": true,
+                "source_job_id": source_job_id,
+                "blender_executable": blender.to_string_lossy(),
+                "process_id": child.id(),
+                "message": "Blender was launched with the selected .blend file in the local interactive desktop session."
+            }),
+        ).await?;
+        return Ok(());
+    }
     if job.job_type == "bevy_reload_check" {
         return run_bevy_reload_check(client, config, job).await;
     }

@@ -921,6 +921,7 @@ pub async fn create_job(
         && job_type != "lod_generation"
         && job_type != "bevy_reload_check"
         && job_type != "asset_pipeline_e2e"
+        && job_type != "blender_interactive_review"
         && !matches!(
             job_type.as_str(),
             "cargo_test"
@@ -940,6 +941,23 @@ pub async fn create_job(
     } else {
         json!({})
     };
+    if job_type == "blender_interactive_review" {
+        let source_job_id = params
+            .get("source_job_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if source_job_id.is_empty()
+            || source_job_id.len() > 64
+            || !source_job_id
+                .chars()
+                .all(|character| character.is_ascii_hexdigit() || character == '-')
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "blender_interactive_review requires a valid source_job_id",
+            ));
+        }
+    }
     if job_type == "cargo_run" {
         let Some(binary) = params.get("binary").and_then(Value::as_str) else {
             return Err(err(

@@ -2535,6 +2535,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                     | "image_to_3d"
                     | "bevy_reload_check"
                     | "asset_pipeline_e2e"
+                    | "blender_interactive_review"
             ) || title.trim().is_empty()
                 || title.chars().count() > 80
                 || brief.trim().is_empty()
@@ -2621,6 +2622,18 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                         "image_to_3d reference_image must be a safe relative PNG/JPG/WebP path"
                             .into(),
                     );
+                }
+            }
+            if job_type == "blender_interactive_review" {
+                let source_job_id = parameters
+                    .get("source_job_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if source_job_id.is_empty()
+                    || source_job_id.len() > 64
+                    || !source_job_id.chars().all(|character| character.is_ascii_hexdigit() || character == '-')
+                {
+                    return Err("blender_interactive_review requires a valid source_job_id".into());
                 }
             }
             if job_type == "bevy_reload_check" {
