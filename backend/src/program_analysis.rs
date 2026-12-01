@@ -474,7 +474,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     visitor
         .findings
         .sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
-    visitor.control.representation = "path_annotated_structured_ast_not_executable_cfg";
+    visitor.control.representation = "structured_rust_cfg_with_path_labeled_edges";
 
     Ok(ProgramAnalysis {
         language: "rust",
