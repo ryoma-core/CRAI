@@ -1,0 +1,330 @@
+#[cfg(windows)]
+mod platform {
+    use std::{
+        ffi::c_void,
+        io,
+        os::windows::process::CommandExt,
+        process::Command as StdCommand,
+    };
+    use tokio::process::Command;
+
+    type Handle = *mut c_void;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION: u32 = 15;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x00000200;
+    const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x00000001;
+    const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x00000004;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+
+    #[repr(C)]
+    struct BasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+    #[repr(C)]
+    struct ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+    #[repr(C)]
+    struct CpuRateControlInformation {
+        control_flags: u32,
+        cpu_rate: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: Handle) -> i32;
+    }
+
+    fn memory_limit_bytes() -> io::Result<Option<usize>> {
+        let Ok(raw) = std::env::var("CRAI_ASSET_MEMORY_LIMIT_MIB") else {
+            return Ok(None);
+        };
+        let mib = raw.parse::<usize>().map_err(|_| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_ASSET_MEMORY_LIMIT_MIB must be a positive integer",
+        ))?;
+        if mib == 0 {
+            return Ok(None);
+        }
+        mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_ASSET_MEMORY_LIMIT_MIB overflows addressable memory",
+        ))
+    }
+
+    fn cpu_rate() -> io::Result<Option<u32>> {
+        let Ok(raw) = std::env::var("CRAI_ASSET_CPU_LIMIT_PERCENT") else {
+            return Ok(None);
+        };
+        let percent = raw.parse::<u32>().map_err(|_| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_ASSET_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
+        ))?;
+        if !(1..=100).contains(&percent) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
+            ));
+        }
+        Ok(Some(percent * 100))
+    }
+
+    pub fn quota_requested() -> bool {
+        std::env::var_os("CRAI_ASSET_MEMORY_LIMIT_MIB").is_some()
+            || std::env::var_os("CRAI_ASSET_CPU_LIMIT_PERCENT").is_some()
+    }
+
+    pub fn prepare_async(command: &mut Command) {
+        command.as_std_mut().creation_flags(0x00000004);
+    }
+
+    pub fn prepare_std(command: &mut StdCommand) {
+        command.creation_flags(0x00000004);
+    }
+
+    pub struct JobGuard {
+        handle: Handle,
+        memory_limit: Option<usize>,
+        assigned: bool,
+    }
+
+    impl JobGuard {
+        pub fn attach(process_id: u32) -> io::Result<Self> {
+            let process = unsafe {
+                OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION | PROCESS_SUSPEND_RESUME,
+                    0,
+                    process_id,
+                )
+            };
+            if process.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let result = Self::attach_handle(process);
+            unsafe { CloseHandle(process); }
+            result
+        }
+
+        fn attach_handle(process: Handle) -> io::Result<Self> {
+            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+            if handle.is_null() {
+                let error = io::Error::last_os_error();
+                let _ = unsafe { NtResumeProcess(process) };
+                return Err(error);
+            }
+            let mut guard = Self {
+                handle,
+                memory_limit: None,
+                assigned: false,
+            };
+            let configured = (|| {
+                let memory_limit = memory_limit_bytes()?;
+                let cpu_rate = cpu_rate()?;
+                let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let mut job_memory_limit = 0usize;
+                if let Some(bytes) = memory_limit {
+                    flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+                    job_memory_limit = bytes;
+                }
+                guard.memory_limit = memory_limit;
+                let mut limits = ExtendedLimitInformation {
+                    basic_limit_information: BasicLimitInformation {
+                        per_process_user_time_limit: 0,
+                        per_job_user_time_limit: 0,
+                        limit_flags: flags,
+                        minimum_working_set_size: 0,
+                        maximum_working_set_size: 0,
+                        active_process_limit: 0,
+                        affinity: 0,
+                        priority_class: 0,
+                        scheduling_class: 0,
+                    },
+                    io_info: IoCounters {
+                        read_operation_count: 0,
+                        write_operation_count: 0,
+                        other_operation_count: 0,
+                        read_transfer_count: 0,
+                        write_transfer_count: 0,
+                        other_transfer_count: 0,
+                    },
+                    process_memory_limit: 0,
+                    job_memory_limit,
+                    peak_process_memory_used: 0,
+                    peak_job_memory_used: 0,
+                };
+                let configured = unsafe {
+                    SetInformationJobObject(
+                        handle,
+                        JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                        &mut limits as *mut _ as *const c_void,
+                        std::mem::size_of::<ExtendedLimitInformation>() as u32,
+                    )
+                };
+                if configured == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some(cpu_rate) = cpu_rate {
+                    let mut cpu = CpuRateControlInformation {
+                        control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                        cpu_rate,
+                    };
+                    let configured = unsafe {
+                        SetInformationJobObject(
+                            handle,
+                            JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                            &mut cpu as *mut _ as *const c_void,
+                            std::mem::size_of::<CpuRateControlInformation>() as u32,
+                        )
+                    };
+                    if configured == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                let assigned = unsafe { AssignProcessToJobObject(handle, process) };
+                if assigned == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                guard.assigned = true;
+                let resumed = unsafe { NtResumeProcess(process) };
+                if resumed != 0 {
+                    return Err(io::Error::other(format!("NtResumeProcess failed: 0x{:08x}", resumed as u32)));
+                }
+                Ok(())
+            })();
+            if let Err(error) = configured {
+                if !guard.assigned {
+                    let _ = unsafe { NtResumeProcess(process) };
+                }
+                return Err(error);
+            }
+            Ok(guard)
+        }
+
+        pub fn terminate(&self) {
+            if self.assigned {
+                unsafe { let _ = TerminateJobObject(self.handle, 1); }
+            }
+        }
+
+        /// Keep the interactive Blender process and its resource limits alive
+        /// after the Agent releases its local job handle.
+        pub fn preserve_process(self) -> io::Result<()> {
+            let mut flags = 0u32;
+            let mut memory_limit = 0usize;
+            if let Some(bytes) = self.memory_limit {
+                flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+                memory_limit = bytes;
+            }
+            let mut limits = ExtendedLimitInformation {
+                basic_limit_information: BasicLimitInformation {
+                    per_process_user_time_limit: 0,
+                    per_job_user_time_limit: 0,
+                    limit_flags: flags,
+                    minimum_working_set_size: 0,
+                    maximum_working_set_size: 0,
+                    active_process_limit: 0,
+                    affinity: 0,
+                    priority_class: 0,
+                    scheduling_class: 0,
+                },
+                io_info: IoCounters {
+                    read_operation_count: 0,
+                    write_operation_count: 0,
+                    other_operation_count: 0,
+                    read_transfer_count: 0,
+                    write_transfer_count: 0,
+                    other_transfer_count: 0,
+                },
+                process_memory_limit: 0,
+                job_memory_limit: memory_limit,
+                peak_process_memory_used: 0,
+                peak_job_memory_used: 0,
+            };
+            let updated = unsafe {
+                SetInformationJobObject(
+                    self.handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &mut limits as *mut _ as *const c_void,
+                    std::mem::size_of::<ExtendedLimitInformation>() as u32,
+                )
+            };
+            if updated == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe { let _ = CloseHandle(self.handle); }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use std::process::Command as StdCommand;
+    use tokio::process::Command;
+
+    pub struct JobGuard;
+
+    pub fn quota_requested() -> bool { false }
+    pub fn prepare_async(_: &mut Command) {}
+    pub fn prepare_std(_: &mut StdCommand) {}
+    pub fn attach(_: u32) -> Result<Option<JobGuard>, String> { Ok(None) }
+    pub fn terminate(_: Option<&JobGuard>) {}
+    pub fn preserve(_: Option<JobGuard>) -> Result<(), String> { Ok(()) }
+}
+
+pub use platform::{attach, prepare_async, prepare_std, quota_requested, terminate, JobGuard};
+
+#[cfg(windows)]
+pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
+    match guard {
+        Some(guard) => guard.preserve_process().map_err(|error| error.to_string()),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
+    platform::preserve(guard)
+}
