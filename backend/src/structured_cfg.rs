@@ -131,13 +131,18 @@ impl FunctionCfg {
                 (Some(condition), vec![join])
             }
             Expr::Match(expression) => {
-                let selector_label = format!("match_selector: {}", expression.expr.to_token_stream());
+                let selector_label =
+                    format!("match_selector: {}", expression.expr.to_token_stream());
                 let selector = self.node("branch", &selector_label);
                 let join = self.node("join", "match_join");
                 for (index, arm) in expression.arms.iter().enumerate() {
                     let (arm_entry, arm_exits) = self.expression(&arm.body);
                     if let Some(entry) = arm_entry {
-                        self.edge(selector, entry, &format!("arm_{index}: {}", arm.pat.to_token_stream()));
+                        self.edge(
+                            selector,
+                            entry,
+                            &format!("arm_{index}: {}", arm.pat.to_token_stream()),
+                        );
                         for exit in arm_exits {
                             self.edge(exit, join, "join");
                         }
@@ -149,7 +154,10 @@ impl FunctionCfg {
                 (Some(selector), vec![join])
             }
             Expr::While(loop_expression) => self.loop_expression(
-                &format!("while_condition: {}", loop_expression.cond.to_token_stream()),
+                &format!(
+                    "while_condition: {}",
+                    loop_expression.cond.to_token_stream()
+                ),
                 &loop_expression.body,
                 true,
             ),

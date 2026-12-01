@@ -3,6 +3,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use quote::ToTokens;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
@@ -10,7 +11,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, FnArg, ItemFn, Pat};
 
@@ -374,8 +374,11 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         for (index, arm) in node.arms.iter().enumerate() {
             self.tainted = baseline.clone();
             if let Some((_, guard)) = &arm.guard {
-                self.path_conditions
-                    .push(format!("match.arm.{index}({}) if {}", arm.pat.to_token_stream(), guard.to_token_stream()));
+                self.path_conditions.push(format!(
+                    "match.arm.{index}({}) if {}",
+                    arm.pat.to_token_stream(),
+                    guard.to_token_stream()
+                ));
                 self.visit_expr(guard);
             } else {
                 self.path_conditions
@@ -392,8 +395,11 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.control.loops += 1;
         self.visit_expr(&node.expr);
         let baseline = self.tainted.clone();
-        self.path_conditions
-            .push(format!("for.body({} in {})", node.pat.to_token_stream(), node.expr.to_token_stream()));
+        self.path_conditions.push(format!(
+            "for.body({} in {})",
+            node.pat.to_token_stream(),
+            node.expr.to_token_stream()
+        ));
         self.tainted = baseline.clone();
         self.visit_block(&node.body);
         let body_tainted = self.tainted.clone();
@@ -1120,7 +1126,9 @@ mod tests {
             report.taint_findings[0].path_conditions,
             vec![format!(
                 "if.then({})",
-                syn::parse_str::<syn::Expr>("condition").unwrap().to_token_stream()
+                syn::parse_str::<syn::Expr>("condition")
+                    .unwrap()
+                    .to_token_stream()
             )]
         );
         assert!(report.data_flow_edges.iter().any(|edge| {
