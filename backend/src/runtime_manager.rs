@@ -32,11 +32,16 @@ impl RuntimeProfile {
 pub struct RuntimeLease {
     _guard: OwnedRwLockReadGuard<()>,
     model_id: Option<String>,
+    base_url: String,
 }
 
 impl RuntimeLease {
     pub fn model_id(&self) -> Option<&str> {
         self.model_id.as_deref()
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
     }
 }
 
@@ -65,6 +70,8 @@ pub struct RuntimeManager {
     base_url: String,
     text_model_id: String,
     vision_model_id: String,
+    failover_url: Option<String>,
+    failover_text_model_id: Option<String>,
     gate: Arc<RwLock<()>>,
     active_profile: RwLock<RuntimeProfile>,
     operation_timeout: Duration,
@@ -82,6 +89,14 @@ impl RuntimeManager {
             base_url: base_url.trim_end_matches('/').to_string(),
             text_model_id: text_model_id.trim().to_string(),
             vision_model_id: vision_model_id.trim().to_string(),
+            failover_url: std::env::var("CRAI_RUNTIME_FAILOVER_URL")
+                .ok()
+                .map(|value| value.trim_end_matches('/').to_string())
+                .filter(|value| !value.is_empty()),
+            failover_text_model_id: std::env::var("CRAI_RUNTIME_FAILOVER_TEXT_MODEL_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
             gate: Arc::new(RwLock::new(())),
             active_profile: RwLock::new(RuntimeProfile::General),
             operation_timeout: Duration::from_secs(180),
@@ -121,6 +136,9 @@ impl RuntimeManager {
             "resource_budget": resource_budget.as_json(),
             "active_profile": profile.as_str(),
             "router_url": self.base_url,
+            "failover_configured": self.failover_url.is_some() && self.failover_text_model_id.is_some(),
+            "failover_router_url": self.failover_url,
+            "failover_text_model_configured": self.failover_text_model_id.is_some(),
             "text_model_configured": !self.text_model_id.is_empty(),
             "vision_model_configured": !self.vision_model_id.is_empty(),
             "text_model_id": if self.text_model_id.is_empty() { Value::Null } else { json!(self.text_model_id) },
@@ -158,10 +176,31 @@ impl RuntimeManager {
                 return Ok(RuntimeLease {
                     _guard: guard,
                     model_id: Some(model_id),
+                    base_url: self.base_url.clone(),
                 });
             }
 
             drop(guard);
+            if requested == RuntimeProfile::General {
+                if let (Some(failover_url), Some(failover_model)) = (
+                    self.failover_url.as_deref(),
+                    self.failover_text_model_id.as_deref(),
+                ) {
+                    let failover_ready = match self.model_is_loaded_at(failover_url, failover_model).await {
+                        Ok(true) => true,
+                        Ok(false) => self.load_model_at(failover_url, failover_model).await.is_ok(),
+                        Err(_) => self.load_model_at(failover_url, failover_model).await.is_ok(),
+                    };
+                    if failover_ready {
+                        let fallback_guard = self.gate.clone().read_owned().await;
+                        return Ok(RuntimeLease {
+                            _guard: fallback_guard,
+                            model_id: Some(failover_model.to_string()),
+                            base_url: failover_url.to_string(),
+                        });
+                    }
+                }
+            }
             self.switch_to(requested).await?;
         }
     }
@@ -232,9 +271,13 @@ impl RuntimeManager {
     }
 
     async fn model_status(&self, model_id: &str) -> Result<String, String> {
+        self.model_status_at(&self.base_url, model_id).await
+    }
+
+    async fn model_status_at(&self, base_url: &str, model_id: &str) -> Result<String, String> {
         let response = self
             .client
-            .get(format!("{}/models", self.base_url))
+            .get(format!("{base_url}/models"))
             .timeout(Duration::from_secs(10))
             .send()
             .await
@@ -275,13 +318,26 @@ impl RuntimeManager {
     }
 
     async fn model_is_loaded(&self, model_id: &str) -> Result<bool, String> {
-        Ok(self.model_status(model_id).await? == "loaded")
+        self.model_is_loaded_at(&self.base_url, model_id).await
+    }
+
+    async fn model_is_loaded_at(&self, base_url: &str, model_id: &str) -> Result<bool, String> {
+        Ok(self.model_status_at(base_url, model_id).await? == "loaded")
     }
 
     async fn wait_for_model_state(&self, model_id: &str, loaded: bool) -> Result<(), String> {
+        self.wait_for_model_state_at(&self.base_url, model_id, loaded).await
+    }
+
+    async fn wait_for_model_state_at(
+        &self,
+        base_url: &str,
+        model_id: &str,
+        loaded: bool,
+    ) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + self.operation_timeout;
         loop {
-            let status = self.model_status(model_id).await?;
+            let status = self.model_status_at(base_url, model_id).await?;
             if loaded && status == "loaded" {
                 return Ok(());
             }
@@ -313,9 +369,13 @@ impl RuntimeManager {
     }
 
     async fn load_model(&self, model_id: &str) -> Result<(), String> {
+        self.load_model_at(&self.base_url, model_id).await
+    }
+
+    async fn load_model_at(&self, base_url: &str, model_id: &str) -> Result<(), String> {
         let response = self
             .client
-            .post(format!("{}/models/load", self.base_url))
+            .post(format!("{base_url}/models/load"))
             .json(&json!({ "model": model_id }))
             .timeout(self.operation_timeout)
             .send()
@@ -330,7 +390,7 @@ impl RuntimeManager {
                 body.chars().take(500).collect::<String>()
             ));
         }
-        self.wait_for_model_state(model_id, true).await
+        self.wait_for_model_state_at(base_url, model_id, true).await
     }
 
     async fn unload_model(&self, model_id: &str) -> Result<(), String> {
