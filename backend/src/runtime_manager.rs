@@ -143,8 +143,13 @@ impl RuntimeManager {
         *self.active_profile.read().await
     }
 
-    pub fn status_json(&self, profile: RuntimeProfile) -> Value {
-        let resource_budget = runtime_budget::RuntimeBudget::from_environment();
+    pub fn status_json(
+        &self,
+        profile: RuntimeProfile,
+        live_free_vram_mib: Option<u64>,
+    ) -> Value {
+        let resource_budget =
+            runtime_budget::RuntimeBudget::from_environment_with_live_vram(live_free_vram_mib);
         json!({
             "resource_budget": resource_budget.as_json(),
             "active_profile": profile.as_str(),

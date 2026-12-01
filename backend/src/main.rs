@@ -4674,7 +4674,12 @@ async fn runtime_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let active_profile = state.runtime_manager.active_profile().await;
-    let runtime_profile = state.runtime_manager.status_json(active_profile);
+    let live_free_vram_mib = tokio::task::spawn_blocking(embedding_pipeline::query_free_vram_mib)
+        .await
+        .unwrap_or(None);
+    let runtime_profile = state
+        .runtime_manager
+        .status_json(active_profile, live_free_vram_mib);
     let failover_active = runtime_profile
         .get("failover_active")
         .and_then(Value::as_bool)

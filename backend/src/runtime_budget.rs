@@ -12,12 +12,17 @@ pub struct RuntimeBudget {
     reserve_vram_mib: u64,
     kv_cache_mib: Option<u64>,
     available_vram_mib: Option<u64>,
+    live_free_vram_mib: Option<u64>,
     status: &'static str,
     recommendation: &'static str,
 }
 
 impl RuntimeBudget {
     pub fn from_environment() -> Self {
+        Self::from_environment_with_live_vram(None)
+    }
+
+    pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
         let total_vram_mib = env_u64("CRAI_VRAM_TOTAL_MIB");
         let reserve_vram_mib = env_u64("CRAI_VRAM_RESERVE_MIB").unwrap_or(1024);
         let context = env_u64("CRAI_KV_CONTEXT_TOKENS");
@@ -35,7 +40,9 @@ impl RuntimeBudget {
             _ => None,
         };
 
-        let available_vram_mib = total_vram_mib.map(|total| total.saturating_sub(reserve_vram_mib));
+        let available_vram_mib = live_free_vram_mib
+            .map(|free| free.saturating_sub(reserve_vram_mib))
+            .or_else(|| total_vram_mib.map(|total| total.saturating_sub(reserve_vram_mib)));
 
         let (status, recommendation) = match (available_vram_mib, kv_cache_mib) {
             (Some(available), Some(required)) if required > available => {
@@ -58,6 +65,7 @@ impl RuntimeBudget {
             reserve_vram_mib,
             kv_cache_mib,
             available_vram_mib,
+            live_free_vram_mib,
             status,
             recommendation,
         }
@@ -65,8 +73,13 @@ impl RuntimeBudget {
 
     pub fn as_json(&self) -> Value {
         json!({
-            "source": "environment_estimate_not_live_telemetry",
+            "source": if self.live_free_vram_mib.is_some() {
+                "nvidia_smi_live_free_memory_with_configured_kv_estimate"
+            } else {
+                "environment_estimate_not_live_telemetry"
+            },
             "total_vram_mib": self.total_vram_mib,
+            "live_free_vram_mib_min_visible_gpu": self.live_free_vram_mib,
             "reserve_vram_mib": self.reserve_vram_mib,
             "available_vram_mib": self.available_vram_mib,
             "estimated_kv_cache_mib": self.kv_cache_mib,
@@ -128,6 +141,7 @@ mod tests {
             reserve_vram_mib: 1024,
             kv_cache_mib: None,
             available_vram_mib: None,
+            live_free_vram_mib: None,
             status: "unknown",
             recommendation: "configure_vram_and_kv_model_metadata",
         };

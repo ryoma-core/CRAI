@@ -185,7 +185,7 @@ fn vram_batch_ceiling(headroom_mib: u64) -> usize {
 
 /// Reads the minimum free memory across visible NVIDIA GPUs. nvidia-smi is
 /// bounded to two seconds so a broken driver cannot stall Knowledge Sync.
-fn query_free_vram_mib() -> Option<u64> {
+pub(crate) fn query_free_vram_mib() -> Option<u64> {
     let mut child = Command::new("nvidia-smi")
         .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
         .stdout(Stdio::piped())
