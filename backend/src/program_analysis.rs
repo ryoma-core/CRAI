@@ -1434,9 +1434,9 @@ mod tests {
             fn consume(input: String) {}
             fn caller(flag: bool, request: String) {
                 if flag {
-                    consume(request.clone());
+                    consume(request);
                 } else {
-                    consume(request.clone());
+                    consume(request);
                 }
             }
         "#;
