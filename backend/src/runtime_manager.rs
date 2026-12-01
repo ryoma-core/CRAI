@@ -535,6 +535,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn general_lease_uses_loaded_failover_runtime_when_primary_is_unreachable() {
+        let (fallback_url, server) = start_mock_router(None).await;
+        let mut manager = RuntimeManager::new(
+            Client::new(),
+            "http://127.0.0.1:1".into(),
+            "primary-text-model".into(),
+            "vision-model".into(),
+        );
+        manager.failover_url = Some(fallback_url.clone());
+        manager.failover_text_model_id = Some("text-model".into());
+
+        let lease = manager.lease(RuntimeProfile::General).await.unwrap();
+        assert_eq!(lease.base_url(), fallback_url);
+        assert_eq!(lease.model_id(), Some("text-model"));
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn active_lease_drains_before_profile_switch() {
         let (url, server) = start_mock_router(None).await;
         let manager = Arc::new(RuntimeManager::new(
