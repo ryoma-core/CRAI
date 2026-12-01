@@ -982,21 +982,21 @@ mod tests {
                 subject_name: "Alpha".into(),
                 object_id: "b".into(),
                 object_name: "Beta".into(),
-                relation: json!({"id":"r1","predicate":"owns","source_claim_status":"verified"}),
+                relation: json!({"id":"r1","predicate":"owns","confidence":0.9,"source_claim_status":"verified"}),
             },
             super::TraversalEdge {
                 subject_id: "b".into(),
                 subject_name: "Beta".into(),
                 object_id: "c".into(),
                 object_name: "Gamma".into(),
-                relation: json!({"id":"r2","predicate":"hosts","source_claim_status":"verified"}),
+                relation: json!({"id":"r2","predicate":"hosts","confidence":0.6,"source_claim_status":"verified"}),
             },
             super::TraversalEdge {
                 subject_id: "c".into(),
                 subject_name: "Gamma".into(),
                 object_id: "d".into(),
                 object_name: "Delta".into(),
-                relation: json!({"id":"r3","predicate":"uses","source_claim_status":"verified"}),
+                relation: json!({"id":"r3","predicate":"uses","confidence":0.5,"source_claim_status":"verified"}),
             },
         ];
         let seeds = vec![("a".to_string(), "Alpha".to_string())];
@@ -1005,8 +1005,8 @@ mod tests {
         assert_eq!(paths[0]["nodes"], json!(["Alpha", "Beta"]));
         assert_eq!(paths[1]["nodes"], json!(["Alpha", "Beta", "Gamma"]));
         assert_eq!(paths[1]["relations"][1]["id"], "r2");
-        assert_eq!(paths[1]["confidence_bottleneck"], 0.0);
-        assert_eq!(paths[1]["mean_relation_confidence"], 0.0);
+        assert_eq!(paths[1]["confidence_bottleneck"], 0.6);
+        assert_eq!(paths[1]["mean_relation_confidence"], 0.75);
 
         let bounded = super::build_traversal_paths(&seeds, &edges, 3, 1);
         assert_eq!(bounded.len(), 1);
