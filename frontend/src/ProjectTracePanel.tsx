@@ -146,7 +146,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
           </div>
           <div className="project-trace-filters">
             {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
-              <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => setFilter(kind)}>
+              <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { setFilter(kind); setReplayIndex(null) }}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>
             ))}
