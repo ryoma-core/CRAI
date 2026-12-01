@@ -829,7 +829,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
             "Rust only; other languages are not analyzed by this pass.",
             "CFG nodes and true/false, match-arm, loop, break, continue, and backedge links are derived from Rust syntax; compiler lowering, implicit drop edges, panic/unwind edges, and macro expansion are not modeled.",
             "Taint sources and sinks are conservative name-based heuristics and require human review.",
-            "Interprocedural argument-to-parameter slicing is syntax-based and resolves only direct named functions in the same parsed file.",
+            "Interprocedural argument-to-parameter slicing is syntax-based, preserves call-site path conditions, and resolves direct named functions plus uniquely named impl methods in the same parsed file; ambiguous method names remain unresolved.",
             "Alias analysis, sanitizers, macros, dynamic dispatch, generic monomorphization, and cross-crate call resolution are not modeled.",
         ],
     })
