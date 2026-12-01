@@ -3,7 +3,7 @@ use crate::embedding::EmbeddingProvider;
 use crate::vector_search::{reciprocal_rank_fusion, VectorDocument, VectorIndex};
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -14461,3 +14461,175 @@ mod completion_judge_dispatch_policy_tests {
         assert!(completion_judge_required_for_run(0, 1));
     }
 }
+
+fn arbitration_benchmark_finding(
+    role: &str,
+    id: &str,
+    topic: &str,
+    locator: &str,
+    digest: &str,
+) -> Value {
+    let content = format!(
+        r#"<crai_findings>{{"version":1,"findings":[{{"id":"{id}","topic":"{topic}","severity":"high","claim":"Fixture finding for arbitration evaluation.","evidence_refs":[{{"kind":"file","locator":"{locator}","sha256":"{digest}"}}]}}]}}</crai_findings>"#
+    );
+    let parsed = parse_specialist_findings(&content, role);
+    validate_specialist_finding_evidence(
+        parsed,
+        &format!("{locator} sha256 {digest}"),
+    )
+}
+
+fn arbitration_benchmark_payload(verdicts: &str) -> Value {
+    parse_agent_arbitration(&format!(
+        r#"<crai_arbitration>{{"version":1,"verdicts":[{verdicts}]}}</crai_arbitration>"#
+    ))
+}
+
+fn arbitration_benchmark_result(
+    name: &str,
+    expected: bool,
+    actual: bool,
+    detail: Value,
+) -> Value {
+    json!({
+        "case": name,
+        "expected_pass": expected,
+        "passed": actual == expected,
+        "actual": actual,
+        "detail": detail
+    })
+}
+
+fn run_arbitration_benchmark() -> Value {
+    let reviewer = arbitration_benchmark_finding(
+        "Reviewer",
+        "R-1",
+        "null-safety",
+        "src/reviewer.rs",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    let tester = arbitration_benchmark_finding(
+        "Tester",
+        "T-1",
+        "test-coverage",
+        "tests/tester.rs",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+    let evidence = concat!(
+        "Reviewer finding R-1 evidence src/reviewer.rs sha256 ",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        " Tester finding T-1 evidence tests/tester.rs sha256 ",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    );
+
+    let complete = validate_arbitration_evidence(
+        arbitration_benchmark_payload(
+            r#"{"finding_id":"R-1","decision":"accept","rationale":"The source finding is confirmed.","evidence_refs":["src/reviewer.rs"]},{"finding_id":"T-1","decision":"reject","rationale":"The test finding is not supported.","evidence_refs":["tests/tester.rs"]}"#,
+        ),
+        evidence,
+    );
+    let complete_ok = complete["status"] == "validated"
+        && arbitration_covers_specialist_findings(&complete, &reviewer, &tester);
+
+    let fabricated = validate_arbitration_evidence(
+        arbitration_benchmark_payload(
+            r#"{"finding_id":"R-1","decision":"accept","rationale":"Fabricated reference.","evidence_refs":["invented.rs"]},{"finding_id":"T-1","decision":"reject","rationale":"Grounded.","evidence_refs":["tests/tester.rs"]}"#,
+        ),
+        evidence,
+    );
+    let fabricated_rejected = fabricated["status"] == "invalid";
+
+    let missing = validate_arbitration_evidence(
+        arbitration_benchmark_payload(
+            r#"{"finding_id":"R-1","decision":"accept","rationale":"Only one finding received a verdict.","evidence_refs":["src/reviewer.rs"]}"#,
+        ),
+        evidence,
+    );
+    let missing_blocked = !arbitration_covers_specialist_findings(&missing, &reviewer, &tester);
+
+    let deferred = validate_arbitration_evidence(
+        arbitration_benchmark_payload(
+            r#"{"finding_id":"R-1","decision":"defer","rationale":"Evidence is insufficient.","evidence_refs":[]},{"finding_id":"T-1","decision":"reject","rationale":"Grounded.","evidence_refs":["tests/tester.rs"]}"#,
+        ),
+        evidence,
+    );
+    let deferred_blocked = !arbitration_covers_specialist_findings(&deferred, &reviewer, &tester);
+
+    let duplicate = arbitration_benchmark_payload(
+        r#"{"finding_id":"R-1","decision":"accept","rationale":"First.","evidence_refs":["src/reviewer.rs"]},{"finding_id":"R-1","decision":"reject","rationale":"Duplicate.","evidence_refs":["src/reviewer.rs"]}"#,
+    );
+    let duplicate_rejected = duplicate["status"] == "invalid";
+
+    let conflict_reviewer = arbitration_benchmark_finding(
+        "Reviewer",
+        "R-1",
+        "concurrent-state-mutation",
+        "src/reviewer.rs",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    let conflict_tester = arbitration_benchmark_finding(
+        "Tester",
+        "T-1",
+        "concurrent-state-mutation",
+        "tests/tester.rs",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+    let unresolved_conflict = validate_arbitration_evidence(
+        arbitration_benchmark_payload(
+            r#"{"finding_id":"R-1","decision":"accept","rationale":"Accept reviewer.","evidence_refs":["src/reviewer.rs"]},{"finding_id":"T-1","decision":"accept","rationale":"Accept tester too.","evidence_refs":["tests/tester.rs"]}"#,
+        ),
+        evidence,
+    );
+    let conflict_blocked =
+        !arbitration_covers_specialist_findings(&unresolved_conflict, &conflict_reviewer, &conflict_tester);
+
+    let resolved_conflict = validate_arbitration_evidence(
+        arbitration_benchmark_payload(
+            r#"{"finding_id":"R-1","decision":"accept","rationale":"Source evidence confirms the finding.","evidence_refs":["src/reviewer.rs"]},{"finding_id":"T-1","decision":"reject","rationale":"The contradictory test finding is unsupported.","evidence_refs":["tests/tester.rs"]}"#,
+        ),
+        evidence,
+    );
+    let conflict_resolved =
+        arbitration_covers_specialist_findings(&resolved_conflict, &conflict_reviewer, &conflict_tester);
+
+    let results = vec![
+        arbitration_benchmark_result("complete_grounded_arbitration", true, complete_ok, complete),
+        arbitration_benchmark_result("fabricated_evidence_rejected", true, fabricated_rejected, fabricated),
+        arbitration_benchmark_result("missing_verdict_blocks_actions", true, missing_blocked, missing),
+        arbitration_benchmark_result("deferred_verdict_blocks_actions", true, deferred_blocked, deferred),
+        arbitration_benchmark_result("duplicate_finding_id_rejected", true, duplicate_rejected, duplicate),
+        arbitration_benchmark_result("unresolved_conflict_blocks_actions", true, conflict_blocked, unresolved_conflict),
+        arbitration_benchmark_result("evidence_grounded_conflict_resolution", true, conflict_resolved, resolved_conflict),
+    ];
+    let passed = results.iter().filter(|result| result["passed"] == true).count();
+    let total = results.len();
+    json!({
+        "benchmark": "crai_multi_agent_arbitration_v1",
+        "scope": "deterministic fixture benchmark; not a measurement of deployed model independence or live agent quality",
+        "total": total,
+        "passed": passed,
+        "failed": total.saturating_sub(passed),
+        "accuracy": if total == 0 { 0.0 } else { passed as f64 / total as f64 },
+        "results": results
+    })
+}
+
+pub async fn evaluate_arbitration_benchmark(
+    State(_state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    Ok(Json(run_arbitration_benchmark()))
+}
+
+#[cfg(test)]
+mod arbitration_benchmark_tests {
+    #[test]
+    fn deterministic_arbitration_fixture_suite_passes_all_safety_cases() {
+        let report = super::run_arbitration_benchmark();
+        assert_eq!(report["total"], 7);
+        assert_eq!(report["failed"], 0, "{report}");
+        assert_eq!(report["passed"], 7);
+    }
+}
+
