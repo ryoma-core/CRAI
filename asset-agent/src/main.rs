@@ -1,3 +1,4 @@
+mod windows_job;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +17,45 @@ use tokio::{
     time::{sleep, timeout},
 };
 use uuid::Uuid;
+
+async fn spawn_sandboxed_async(
+    mut command: AsyncCommand,
+    context: &str,
+) -> Result<(tokio::process::Child, Option<windows_job::JobGuard>), String> {
+    windows_job::prepare_async(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{context}: {error}"))?;
+    let process_id = child
+        .id()
+        .ok_or_else(|| format!("{context}: child process ID is unavailable"))?;
+    match windows_job::attach(process_id) {
+        Ok(guard) => Ok((child, guard)),
+        Err(error) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(format!("{context}: could not enforce Asset Agent process limits: {error}"))
+        }
+    }
+}
+
+fn spawn_sandboxed_std(
+    mut command: Command,
+    context: &str,
+) -> Result<(std::process::Child, Option<windows_job::JobGuard>), String> {
+    windows_job::prepare_std(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{context}: {error}"))?;
+    match windows_job::attach(child.id()) {
+        Ok(guard) => Ok((child, guard)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("{context}: could not enforce Asset Agent process limits: {error}"))
+        }
+    }
+}
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONFIG_FILE: &str = "asset-agent.json";
@@ -1485,9 +1525,8 @@ async fn run_toolchain_project_job(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Launch approved toolchain command: {e}"))?;
+    let (mut child, job_guard) =
+        spawn_sandboxed_async(command, "Launch approved toolchain command").await?;
     let process_id = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
@@ -1730,9 +1769,8 @@ async fn run_bevy_physics_check(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Launch Bevy physics entity check: {error}"))?;
+    let (mut child, job_guard) =
+        spawn_sandboxed_async(command, "Launch Bevy physics entity check").await?;
     let cargo_pid = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
@@ -2069,9 +2107,8 @@ async fn run_bevy_reload_check(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Launch approved Bevy reload check: {e}"))?;
+    let (mut child, job_guard) =
+        spawn_sandboxed_async(command, "Launch approved Bevy reload check").await?;
     let cargo_pid = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
@@ -2578,14 +2615,15 @@ async fn run_job_internal(
             .filter(|path| path.is_file())
             .or_else(find_blender)
             .ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
-        let child = Command::new(&blender)
+        let mut command = Command::new(&blender);
+        command
             .arg(&blend_file)
             .current_dir(&root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("Launch interactive Blender review: {error}"))?;
+            .stderr(Stdio::null());
+        let (mut child, job_guard) =
+            spawn_sandboxed_std(command, "Launch interactive Blender review")?;
         tokio::time::sleep(Duration::from_millis(750)).await;
         if let Some(status) = child
             .try_wait()
@@ -2595,6 +2633,8 @@ async fn run_job_internal(
                 "Blender exited before the interactive review session became available (exit: {status})"
             ));
         }
+        windows_job::preserve_process(job_guard)
+            .map_err(|error| format!("Preserve interactive Blender resource limits: {error}"))?;
         post_json(
             client,
             config,
@@ -2794,9 +2834,8 @@ async fn run_job_internal(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Launch Blender: {e}"))?;
+    let (mut child, job_guard) =
+        spawn_sandboxed_async(command, "Launch Blender").await?;
     let mut cancelled = false;
     let monitored = timeout(Duration::from_secs(900), async {
         loop {
