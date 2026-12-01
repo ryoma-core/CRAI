@@ -37,9 +37,9 @@ pub async fn track_request(request: Request, next: Next) -> Response {
         .await
 }
 
-fn record_lock_acquire(lock_id: &'static str) {
+fn record_lock_order_edge(lock_id: &'static str) {
     let _ = HELD_LOCKS.try_with(|held| {
-        let mut held = held.borrow_mut();
+        let held = held.borrow();
         if let Ok(mut observed) = observed_lock_orders().lock() {
             for previous in held.iter().copied() {
                 if previous != lock_id {
@@ -50,8 +50,19 @@ fn record_lock_acquire(lock_id: &'static str) {
                 }
             }
         }
-        held.push(lock_id);
     });
+}
+
+fn record_lock_wait(lock_id: &'static str) {
+    // Record the requested order before awaiting the mutex. If this task is
+    // blocked forever, its lock-order edge must still be visible to the
+    // potential-deadlock detector.
+    record_lock_order_edge(lock_id);
+}
+
+fn record_lock_acquire(lock_id: &'static str) {
+    record_lock_order_edge(lock_id);
+    let _ = HELD_LOCKS.try_with(|held| held.borrow_mut().push(lock_id));
 }
 
 fn record_lock_release(lock_id: &'static str) {
@@ -78,6 +89,7 @@ impl<T> TrackedMutex<T> {
     }
 
     pub async fn lock(&self) -> TrackedMutexGuard<'_, T> {
+        record_lock_wait(self.lock_id);
         let guard = self.inner.lock().await;
         record_lock_acquire(self.lock_id);
         TrackedMutexGuard {
@@ -398,6 +410,19 @@ mod tests {
             operation: operation.into(),
             sequence,
         }
+    }
+
+    #[test]
+    fn records_requested_lock_order_before_acquisition_can_block() {
+        let before = "test-wait-held-lock";
+        let requested = "test-wait-requested-lock";
+        HELD_LOCKS
+            .scope(RefCell::new(vec![before]), async {
+                record_lock_wait(requested);
+            })
+            .await;
+        let observed = observed_lock_orders().lock().unwrap().clone();
+        assert!(observed.contains(&(before.to_string(), requested.to_string())));
     }
 
     #[tokio::test]
