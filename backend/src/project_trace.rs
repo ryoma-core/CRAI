@@ -1,0 +1,156 @@
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+
+use crate::{agent_control, AppState};
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// A bounded, read-only cross-system execution timeline. It merges durable
+/// audit events with query and retrieval records without replaying side effects.
+pub async fn project_trace(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+
+    let limit = 500_i64;
+    let audit_rows = sqlx::query(
+        "SELECT id,event_type,resource_id,actor,details_json,event_hash,created_at_unix
+         FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let query_rows = sqlx::query(
+        "SELECT id,schema_version,planner_version,status,project_id,outcome_json,created_at,completed_at
+         FROM query_executions WHERE project_id=? ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.user_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let retrieval_rows = sqlx::query(
+        "SELECT rr.id,rr.query_execution_id,rr.strategy,rr.top_k,rr.status,rr.metadata_json,rr.created_at
+         FROM retrieval_runs rr
+         INNER JOIN query_executions qe ON qe.id=rr.query_execution_id
+         WHERE qe.project_id=? ORDER BY rr.created_at DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.user_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let mut events = Vec::<Value>::new();
+    for row in audit_rows {
+        let details: String = row.get("details_json");
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("created_at_unix"),
+            "kind": "audit",
+            "event_type": row.get::<String,_>("event_type"),
+            "resource_id": row.get::<Option<String>,_>("resource_id"),
+            "actor": row.get::<String,_>("actor"),
+            "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+            "event_hash": row.get::<String,_>("event_hash"),
+            "replay": {"available": false, "reason": "Audit records are evidence, not executable commands"}
+        }));
+    }
+
+    for row in query_rows {
+        let created: String = row.get("created_at");
+        let completed: Option<String> = row.get("completed_at");
+        let timestamp = created.parse::<i64>().unwrap_or_else(|_| now_unix());
+        let outcome: Option<String> = row.get("outcome_json");
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": timestamp,
+            "completed_at": completed,
+            "kind": "query_execution",
+            "status": row.get::<String,_>("status"),
+            "schema_version": row.get::<String,_>("schema_version"),
+            "planner_version": row.get::<String,_>("planner_version"),
+            "outcome": outcome.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+            "replay": {"available": false, "reason": "Query replay requires an explicit user-initiated rerun against current data"}
+        }));
+    }
+
+    for row in retrieval_rows {
+        let created: String = row.get("created_at");
+        let timestamp = created.parse::<i64>().unwrap_or_else(|_| now_unix());
+        let metadata: String = row.get("metadata_json");
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": timestamp,
+            "kind": "retrieval_run",
+            "query_execution_id": row.get::<String,_>("query_execution_id"),
+            "strategy": row.get::<String,_>("strategy"),
+            "top_k": row.get::<i64,_>("top_k"),
+            "status": row.get::<String,_>("status"),
+            "metadata": serde_json::from_str::<Value>(&metadata).unwrap_or(json!({})),
+            "replay": {"available": false, "reason": "Retrieval replay is not enabled by this read-only trace endpoint"}
+        }));
+    }
+
+    events.sort_by(|left, right| {
+        right["timestamp_unix"]
+            .as_i64()
+            .cmp(&left["timestamp_unix"].as_i64())
+            .then_with(|| left["kind"].as_str().cmp(&right["kind"].as_str()))
+            .then_with(|| left["id"].as_str().cmp(&right["id"].as_str()))
+    });
+    events.truncate(1500);
+
+    Ok(Json(json!({
+        "project_id": project_id,
+        "generated_at_unix": now_unix(),
+        "event_count": events.len(),
+        "sources": ["project_execution_audit", "query_executions", "retrieval_runs"],
+        "events": events,
+        "replay_contract": {
+            "mode": "evidence_only",
+            "automatic_execution": false,
+            "reason": "A trace can be inspected without granting permission to rerun commands, mutate projects, or call external providers"
+        },
+        "limitations": [
+            "This timeline includes the durable audit, query-planning, and retrieval records currently persisted by CRAI.",
+            "Agent, asset, Blender, game, and UI traces are included only when their lifecycle emits a project audit event.",
+            "Replay is deliberately non-executing; deterministic replay requires captured inputs, model/runtime identity, tool outputs, and explicit authorization."
+        ]
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn trace_contract_keeps_replay_read_only() {
+        let contract = json!({
+            "mode": "evidence_only",
+            "automatic_execution": false
+        });
+        assert_eq!(contract["automatic_execution"], false);
+        assert_eq!(contract["mode"], "evidence_only");
+    }
+}

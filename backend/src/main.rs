@@ -46,6 +46,7 @@ mod patch_engine;
 mod pipeline;
 mod program_analysis;
 mod project_evidence;
+mod project_trace;
 mod provenance;
 mod query_planner;
 mod response_planner;
@@ -429,6 +430,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
         .route("/api/runtime/locks/analyze", post(lock_order::analyze_lock_trace))
+        .route("/api/projects/{project_id}/trace", get(project_trace::project_trace))
         .route(
             "/api/runtime/profile",
             get(runtime_profile_status).post(switch_runtime_profile),
