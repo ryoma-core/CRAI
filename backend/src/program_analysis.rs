@@ -70,6 +70,7 @@ pub struct InterproceduralEdge {
     pub callee: String,
     pub argument: String,
     pub parameter: String,
+    pub path_conditions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -501,7 +502,7 @@ struct FunctionCallIndex {
     current_function: String,
     parameters: BTreeMap<String, Vec<String>>,
     ambiguous_functions: BTreeSet<String>,
-    calls: Vec<(String, String, Vec<Option<String>>)>,
+    calls: Vec<(String, String, Vec<Option<String>>, Vec<String>)>,
 }
 
 impl FunctionCallIndex {
@@ -562,6 +563,107 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
         self.current_function = previous;
     }
 
+    fn visit_block(&mut self, node: &'ast syn::Block) {
+        let initial_path_depth = self.path_conditions.len();
+        for statement in &node.stmts {
+            self.visit_stmt(statement);
+            if let syn::Stmt::Local(local) = statement {
+                if local
+                    .init
+                    .as_ref()
+                    .is_some_and(|initializer| initializer.diverge.is_some())
+                {
+                    let pattern = local.pat.to_token_stream().to_string();
+                    self.path_conditions
+                        .push(format!("let({pattern}) matches"));
+                }
+            }
+        }
+        self.path_conditions.truncate(initial_path_depth);
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        if let Some(initializer) = &node.init {
+            self.visit_expr(&initializer.expr);
+            if let Some((_, diverge)) = &initializer.diverge {
+                let pattern = node.pat.to_token_stream().to_string();
+                self.path_conditions
+                    .push(format!("let({pattern}) does_not_match"));
+                self.visit_expr(diverge);
+                self.path_conditions.pop();
+            }
+        }
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        let predicate = node.cond.to_token_stream().to_string();
+        self.visit_expr(&node.cond);
+        self.path_conditions
+            .push(format!("if.then({predicate})"));
+        self.visit_block(&node.then_branch);
+        self.path_conditions.pop();
+        if let Some((_, else_expression)) = &node.else_branch {
+            self.path_conditions
+                .push(format!("if.else({predicate})"));
+            self.visit_expr(else_expression);
+            self.path_conditions.pop();
+        }
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+        let selector = node.expr.to_token_stream().to_string();
+        self.visit_expr(&node.expr);
+        let outer_path_depth = self.path_conditions.len();
+        let mut prior_failures = Vec::<String>::new();
+        for arm in &node.arms {
+            for failure in &prior_failures {
+                self.path_conditions.push(failure.clone());
+            }
+            let pattern = arm.pat.to_token_stream().to_string();
+            self.path_conditions
+                .push(format!("match({selector}) matches {pattern}"));
+            if let Some((_, guard)) = &arm.guard {
+                let guard_expression = guard.to_token_stream().to_string();
+                self.visit_expr(guard);
+                self.path_conditions
+                    .push(format!("guard({guard_expression}) == true"));
+                self.visit_expr(&arm.body);
+                self.path_conditions.truncate(outer_path_depth);
+                prior_failures.push(format!("match({selector}) does_not_match {pattern}"));
+                prior_failures.push(format!("guard({guard_expression}) == false"));
+            } else {
+                self.visit_expr(&arm.body);
+                self.path_conditions.truncate(outer_path_depth);
+                prior_failures.push(format!("match({selector}) does_not_match {pattern}"));
+            }
+        }
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
+        let predicate = node.cond.to_token_stream().to_string();
+        self.path_conditions
+            .push(format!("while.condition({predicate})"));
+        self.visit_expr(&node.cond);
+        self.path_conditions.pop();
+        self.path_conditions.push(format!("while.body({predicate})"));
+        self.visit_block(&node.body);
+        self.path_conditions.pop();
+    }
+
+    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        let iterator = node.expr.to_token_stream().to_string();
+        self.visit_expr(&node.expr);
+        self.path_conditions.push(format!("for.body({iterator})"));
+        self.visit_block(&node.body);
+        self.path_conditions.pop();
+    }
+
+    fn visit_expr_loop(&mut self, node: &'ast syn::ExprLoop) {
+        self.path_conditions.push("loop.body".to_string());
+        self.visit_block(&node.body);
+        self.path_conditions.pop();
+    }
+
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
         let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
         if !self.current_function.is_empty() {
@@ -569,6 +671,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
                 self.current_function.clone(),
                 format!("method:{}", node.method),
                 arguments,
+                self.path_conditions.clone(),
             ));
         }
         visit::visit_expr_method_call(self, node);
@@ -580,8 +683,12 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
                 let callee = segment.ident.to_string();
                 let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
                 if !self.current_function.is_empty() {
-                    self.calls
-                        .push((self.current_function.clone(), callee, arguments));
+                    self.calls.push((
+                        self.current_function.clone(),
+                        callee,
+                        arguments,
+                        self.path_conditions.clone(),
+                    ));
                 }
             }
         }
@@ -601,7 +708,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     let mut call_index = FunctionCallIndex::default();
     call_index.visit_file(&syntax);
     let mut interprocedural_edges = Vec::new();
-    for (caller, callee, arguments) in &call_index.calls {
+    for (caller, callee, arguments, path_conditions) in &call_index.calls {
         if let Some(parameters) = call_index.parameters.get(callee) {
             for (argument, parameter) in arguments.iter().zip(parameters.iter()) {
                 if let Some(argument) = argument {
@@ -610,24 +717,34 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
                         callee: callee.clone(),
                         argument: argument.clone(),
                         parameter: parameter.clone(),
+                        path_conditions: path_conditions.clone(),
                     });
                 }
             }
         }
     }
     interprocedural_edges.sort_by(|left, right| {
-        (&left.caller, &left.callee, &left.argument, &left.parameter).cmp(&(
-            &right.caller,
-            &right.callee,
-            &right.argument,
-            &right.parameter,
-        ))
+        (
+            &left.caller,
+            &left.callee,
+            &left.argument,
+            &left.parameter,
+            &left.path_conditions,
+        )
+            .cmp(&(
+                &right.caller,
+                &right.callee,
+                &right.argument,
+                &right.parameter,
+                &right.path_conditions,
+            ))
     });
     interprocedural_edges.dedup_by(|left, right| {
         left.caller == right.caller
             && left.callee == right.callee
             && left.argument == right.argument
             && left.parameter == right.parameter
+            && left.path_conditions == right.path_conditions
     });
 
     let mut changed = true;
@@ -1243,6 +1360,33 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| condition.contains("ready")));
+    }
+
+    #[test]
+    fn preserves_path_conditions_on_interprocedural_call_edges() {
+        let source = r#"
+            fn consume(input: String) {}
+            fn caller(flag: bool, request: String) {
+                if flag {
+                    consume(request.clone());
+                } else {
+                    consume(request.clone());
+                }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        let edges = report
+            .interprocedural_edges
+            .iter()
+            .filter(|edge| edge.caller == "caller" && edge.callee == "consume")
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().any(|edge| {
+            edge.path_conditions.iter().any(|condition| condition.contains("if.then"))
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge.path_conditions.iter().any(|condition| condition.contains("if.else"))
+        }));
     }
 
     #[test]
