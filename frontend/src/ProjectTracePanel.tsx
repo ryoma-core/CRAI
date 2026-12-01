@@ -24,6 +24,13 @@ type TraceResponse = {
   sources: string[]
   events: TraceEvent[]
   replay_contract: { mode: string; automatic_execution: boolean; reason: string }
+  audit_integrity?: {
+    valid: boolean
+    checked_events: number
+    first_invalid_event_id?: string | null
+    hash_versions?: { v2_identity_and_actor_bound?: number; v1_legacy_unbound?: number }
+    legacy_identity_actor_tamper_protection?: string
+  }
   limitations: string[]
 }
 
@@ -84,7 +91,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <strong>{trace.event_count.toLocaleString()} events</strong>
             <span>{trace.sources.join(' · ')}</span>
             <span>Replay · {trace.replay_contract.mode}</span>
-            <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0})</span>
+            <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0}) · V2 {trace.audit_integrity?.hash_versions?.v2_identity_and_actor_bound ?? 0} · Legacy {trace.audit_integrity?.hash_versions?.v1_legacy_unbound ?? 0}</span>
           </div>
           <div className="project-trace-filters">
             {['all', 'audit', 'agent_run', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
