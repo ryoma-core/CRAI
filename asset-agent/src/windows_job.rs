@@ -1,7 +1,6 @@
 #[cfg(windows)]
 mod platform {
     use std::{
-        ffi::c_void,
         io,
         os::windows::process::CommandExt,
         process::Command as StdCommand,
@@ -414,7 +413,13 @@ mod platform {
             .and_then(|value| value.split_whitespace().next())
             .and_then(|value| value.parse::<u64>().ok())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Could not read MemTotal from /proc/meminfo"))?;
-        Ok(total_kib.saturating_mul(1024).saturating_mul(3) / 4)
+        let host_limit = total_kib.saturating_mul(1024).saturating_mul(3) / 4;
+        let cgroup_limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|value| *value > 0)
+            .map(|value| value.saturating_mul(3) / 4);
+        Ok(cgroup_limit.map_or(host_limit, |limit| host_limit.min(limit)))
     }
 
     fn cpu_limit_seconds() -> io::Result<u64> {
