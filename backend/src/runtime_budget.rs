@@ -49,7 +49,7 @@ impl RuntimeBudget {
                 ("over_budget", "reduce_context_or_offload")
             }
             (Some(available), Some(required))
-                if required.saturating_mul(5) > available.saturating_mul(4) =>
+                if is_constrained(required, available) =>
             {
                 ("constrained", "prefer_single_runtime_and_monitor_vram")
             }
@@ -94,6 +94,13 @@ impl RuntimeBudget {
     }
 }
 
+fn is_constrained(required_mib: u64, available_mib: u64) -> bool {
+    // Compare the 80% threshold in a wider integer domain. Saturating u64
+    // multiplication can collapse distinct very-large values to u64::MAX
+    // and make the threshold comparison lose its ordering information.
+    (required_mib as u128) * 5 > (available_mib as u128) * 4
+}
+
 fn estimate_kv_cache_mib(
     context_tokens: u64,
     layers: u64,
@@ -132,6 +139,14 @@ mod tests {
     #[test]
     fn kv_cache_estimate_rejects_zero_dimensions() {
         assert_eq!(estimate_kv_cache_mib(4096, 0, 8, 128, 2), None);
+    }
+
+    #[test]
+    fn constrained_threshold_preserves_ordering_for_large_values() {
+        assert!(is_constrained(u64::MAX, u64::MAX - 1));
+        assert!(!is_constrained(u64::MAX - 1, u64::MAX));
+        assert!(is_constrained(81, 100));
+        assert!(!is_constrained(80, 100));
     }
 
     #[test]
