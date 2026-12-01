@@ -668,21 +668,21 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 
 **최종 목표:** CRAI가 단순히 Assembly 문법이나 API 문서를 찾아주는 수준을 넘어서, 소스 코드·컴파일러·ABI·기계어·OS·Runtime의 연결 관계를 설명하고, 분석 결과를 재현 가능한 Evidence와 함께 제시하도록 만드는 것이다.
 
-## CRAI Intelligence Knowledge 수집 및 임베딩 실행
+## CRAI Intelligence Knowledge 수집 및 Incremental Sync
 
-Assembly, Reverse Engineering, Compiler/OS Internals, Concurrency 자료를 분야별로 내려받고 Manifest를 생성한다.
+자료 수집과 Knowledge Sync는 별도 단계로 실행한다. 수집 스크립트는 다운로드·분류·Manifest 생성만 수행하며 Sync API를 직접 호출하지 않는다.
 
 ```powershell
-# 전체 Engineering 자료 수집 및 분류
+# 1. 신규 Intelligence 자료 수집 및 기존 Engineering 수집기 연동
 .\scripts\Download-CRAIIntelligenceKnowledge.ps1
 
-# 수집 후 CRAI Incremental Sync 실행
-.\scripts\Download-CRAIIntelligenceKnowledge.ps1 -Sync
+# 2. 기존 CRAI Incremental Sync 실행 (신규/변경 자료만 처리)
+.\scripts\Download-EngineeringKnowledge.ps1 -Sync
 ```
 
 - 저장 위치: `D:\RYOMA-AI\Knowledge\Sources\Engineering\<Domain>\<Repository>`
-- 생성 파일: `00-CRAI-INTELLIGENCE-SOURCE-CATALOG.md`, `CRAI_INTELLIGENCE_SOURCE_MANIFEST.json`
-- `-Sync`는 기존 Embedding 설정을 사용해 Extraction → Chunking → Embedding → Generation 게시를 포함하는 Incremental Knowledge Sync를 요청한다.
-- Embedding 검증은 Sync 통계의 model/generated/reused 값과 Knowledge Search 결과를 함께 확인한다.
-- FullRebuild는 호출하지 않는다. 기존 로컬 변경 checkout은 보존하며 다운로드한 코드를 실행하지 않는다.
+- 수집 결과: `00-CRAI-INTELLIGENCE-SOURCE-CATALOG.md`, `CRAI_INTELLIGENCE_SOURCE_MANIFEST.json`
+- Sync는 기존 `Download-EngineeringKnowledge.ps1 -Sync` 및 Backend `POST /api/knowledge/sync` 경로를 사용한다.
+- Backend는 `BuildMode::Incremental`로 동작하며 변경 없는 파일, Chunk 및 Embedding은 기존 상태를 재사용한다.
+- FullRebuild는 사용하지 않는다. Sync 후 `stats`, `embeddings`, `incremental_reuse`와 신규 자료 검색 결과를 검증한다.
 - 자세한 범위와 안전 정책: [CRAI Intelligence Knowledge Collection](docs/engineering/CRAI_INTELLIGENCE_COLLECTION.md)
