@@ -160,16 +160,23 @@ impl FunctionCfg {
                     self.edge(selector, *first_pattern, "dispatch");
                 }
 
+                let mut prior_pattern_failures = Vec::<String>::new();
                 for (index, arm) in expression.arms.iter().enumerate() {
+                    let outer_path_depth = self.path_conditions.len();
+                    for failure in &prior_pattern_failures {
+                        self.path_conditions.push(failure.clone());
+                    }
+
                     let pattern = arm.pat.to_token_stream().to_string();
                     let pattern_node = pattern_nodes[index];
                     let next_pattern = pattern_nodes.get(index + 1).copied();
                     let pattern_condition =
                         format!("match({selector_expression}) matches {pattern}");
+                    let pattern_failure =
+                        format!("match({selector_expression}) does_not_match {pattern}");
 
                     if let Some(next_pattern) = next_pattern {
-                        self.path_conditions
-                            .push(format!("match({selector_expression}) does_not_match {pattern}"));
+                        self.path_conditions.push(pattern_failure.clone());
                         self.edge(pattern_node, next_pattern, "pattern_failure");
                         self.path_conditions.pop();
                     }
@@ -207,7 +214,8 @@ impl FunctionCfg {
                             }
                         }
                     }
-                    self.path_conditions.pop();
+                    self.path_conditions.truncate(outer_path_depth);
+                    prior_pattern_failures.push(pattern_failure);
                 }
                 if expression.arms.is_empty() {
                     self.edge(selector, join, "empty_match");
