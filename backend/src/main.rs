@@ -7777,54 +7777,21 @@ async fn chat(
                     "recovered" => "runtime.failover.recovered",
                     _ => "runtime.failover.transition",
                 };
-                let transition_payload = json!({
-                    "primary_url": state.runtime_url,
-                    "active_url": chat_runtime_url,
-                    "model_id": lease.model_id(),
-                    "profile": "general",
-                    "transition": transition
-                });
                 agent_control::record_event_as(
                     &state,
                     project_id,
                     event_type,
                     lease.model_id(),
                     "system:runtime-manager",
-                    transition_payload.clone(),
+                    json!({
+                        "primary_url": state.runtime_url,
+                        "active_url": chat_runtime_url,
+                        "model_id": lease.model_id(),
+                        "profile": "general",
+                        "transition": transition
+                    }),
                 )
                 .await?;
-                let event_timestamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                let mut ledger_tx = state.agent_db.begin().await.map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Runtime failover ledger transaction failed","details":error.to_string()}))
-                ))?;
-                cross_system_ledger::append_trusted_event_in_transaction(
-                    &mut *ledger_tx,
-                    project_id,
-                    cross_system_ledger::EventIngestRequest {
-                        source: "runtime".into(),
-                        event_type: event_type.to_string(),
-                        external_event_id: Uuid::new_v4().to_string(),
-                        correlation_id: Some(project_id.to_string()),
-                        actor: Some("system:runtime-manager".into()),
-                        occurred_at_unix: Some(event_timestamp),
-                        payload: transition_payload,
-                        evidence_refs: Vec::new(),
-                    },
-                    event_timestamp,
-                )
-                .await
-                .map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Runtime failover ledger append failed","details":error}))
-                ))?;
-                ledger_tx.commit().await.map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Runtime failover ledger commit failed","details":error.to_string()}))
-                ))?;
             }
         }
     }

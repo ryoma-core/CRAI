@@ -628,6 +628,18 @@ pub async fn record_event(
     .await
 }
 
+fn cross_system_source_for_audit_event(event_type: &str) -> Option<&'static str> {
+    if event_type.starts_with("runtime.") {
+        Some("runtime")
+    } else if event_type.starts_with("knowledge.") {
+        Some("knowledge")
+    } else if event_type.starts_with("agent.") {
+        Some("agent")
+    } else {
+        None
+    }
+}
+
 pub async fn record_event_as(
     state: &AppState,
     project_id: &str,
@@ -648,9 +660,46 @@ pub async fn record_event_as(
         .begin()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    append_audit_as(&mut tx, project_id, event_type, resource_id, actor, details)
+    append_audit_as(
+        &mut tx,
+        project_id,
+        event_type,
+        resource_id,
+        actor,
+        details.clone(),
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if let Some(source) = cross_system_source_for_audit_event(event_type) {
+        let payload = if details.is_object() {
+            details
+        } else {
+            json!({"details": details})
+        };
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: source.into(),
+                event_type: event_type.to_string(),
+                external_event_id: Uuid::new_v4().to_string(),
+                correlation_id: Some(
+                    resource_id
+                        .map(str::to_string)
+                        .unwrap_or_else(|| project_id.to_string()),
+                ),
+                actor: Some(actor.to_string()),
+                occurred_at_unix: None,
+                payload,
+                evidence_refs: resource_id
+                    .map(|id| vec![format!("resource:{id}")])
+                    .unwrap_or_default(),
+            },
+            now(),
+        )
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -774,6 +823,31 @@ mod control_auth_tests {
         ));
         assert!(!control_token_matches(token, "short"));
         assert!(!control_token_matches("short", "short"));
+    }
+}
+
+#[cfg(test)]
+mod cross_system_audit_mapping_tests {
+    use super::cross_system_source_for_audit_event;
+
+    #[test]
+    fn maps_runtime_knowledge_and_agent_audit_events_to_ledger_sources() {
+        assert_eq!(
+            cross_system_source_for_audit_event("runtime.failover.activated"),
+            Some("runtime")
+        );
+        assert_eq!(
+            cross_system_source_for_audit_event("knowledge.retrieval.completed"),
+            Some("knowledge")
+        );
+        assert_eq!(
+            cross_system_source_for_audit_event("agent.execution.completed"),
+            Some("agent")
+        );
+        assert_eq!(
+            cross_system_source_for_audit_event("asset.job.created"),
+            None
+        );
     }
 }
 
