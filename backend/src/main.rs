@@ -8421,8 +8421,14 @@ async fn run_knowledge_pipeline(
             let secondary_path = generation_dir.join("embeddings.secondary.jsonl");
             let artifact_root = knowledge_root.join("ANNArtifacts");
             let generation_id = stats.generation_id.clone();
+            let build_model_id = model_id.clone();
             match tokio::task::spawn_blocking(move || {
-                ann_hnsw::build_artifact(&secondary_path, &artifact_root, &generation_id, &model_id)
+                ann_hnsw::build_artifact(
+                    &secondary_path,
+                    &artifact_root,
+                    &generation_id,
+                    &build_model_id,
+                )
             })
             .await
             {
