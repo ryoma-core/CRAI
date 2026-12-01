@@ -10,6 +10,8 @@ type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 #[derive(Debug, Deserialize)]
 pub struct LockTraceRequest {
+    /// Optional project scope for inclusion in the persistent execution ledger.
+    pub project_id: Option<String>,
     /// Ordered lock events from one or more instrumented worker threads.
     pub events: Vec<LockTraceEvent>,
 }
@@ -171,13 +173,29 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
 }
 
 pub async fn analyze_lock_trace(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(request): Json<LockTraceRequest>,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     let result = analyze(&request.events)
         .map_err(|message| (StatusCode::BAD_REQUEST, Json(json!({"error": message}))))?;
+    if let Some(project_id) = request.project_id.as_deref() {
+        if project_id.trim().is_empty() || project_id.len() > 128 {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"project_id must contain 1 to 128 bytes"})),
+            ));
+        }
+        agent_control::record_event(
+            &state,
+            project_id,
+            "runtime.lock_order.analyzed",
+            None,
+            result.clone(),
+        )
+        .await?;
+    }
     Ok(Json(result))
 }
 
