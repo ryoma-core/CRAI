@@ -193,7 +193,8 @@ fn audit_event_hash_v2(
         previous_hash.unwrap_or(""),
         created_at_unix,
         details_json
-    ]).to_string();
+    ])
+    .to_string();
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
@@ -255,27 +256,64 @@ mod audit_hash_tests {
     #[test]
     fn v2_hash_binds_event_identity_actor_and_structured_fields() {
         let baseline = audit_event_hash_v2(
-            "event-1", "project-1", "runtime.failover", Some("model-a"),
-            "local_user", None, 123, r#"{"status":"active"}"#,
+            "event-1",
+            "project-1",
+            "runtime.failover",
+            Some("model-a"),
+            "local_user",
+            None,
+            123,
+            r#"{"status":"active"}"#,
         );
-        assert_ne!(baseline, audit_event_hash_v2(
-            "event-2", "project-1", "runtime.failover", Some("model-a"),
-            "local_user", None, 123, r#"{"status":"active"}"#,
-        ));
-        assert_ne!(baseline, audit_event_hash_v2(
-            "event-1", "project-1", "runtime.failover", Some("model-a"),
-            "agent", None, 123, r#"{"status":"active"}"#,
-        ));
-        assert_ne!(baseline, audit_event_hash_v2(
-            "event-1", "project-1", "runtime.failover", Some("model-b"),
-            "local_user", None, 123, r#"{"status":"active"}"#,
-        ));
+        assert_ne!(
+            baseline,
+            audit_event_hash_v2(
+                "event-2",
+                "project-1",
+                "runtime.failover",
+                Some("model-a"),
+                "local_user",
+                None,
+                123,
+                r#"{"status":"active"}"#,
+            )
+        );
+        assert_ne!(
+            baseline,
+            audit_event_hash_v2(
+                "event-1",
+                "project-1",
+                "runtime.failover",
+                Some("model-a"),
+                "agent",
+                None,
+                123,
+                r#"{"status":"active"}"#,
+            )
+        );
+        assert_ne!(
+            baseline,
+            audit_event_hash_v2(
+                "event-1",
+                "project-1",
+                "runtime.failover",
+                Some("model-b"),
+                "local_user",
+                None,
+                123,
+                r#"{"status":"active"}"#,
+            )
+        );
     }
 
     #[test]
     fn legacy_hash_remains_verifiable_for_existing_audit_rows() {
         let legacy = audit_event_hash_v1(
-            "project-1", "runtime.failover", Some("model-a"), None, 123,
+            "project-1",
+            "runtime.failover",
+            Some("model-a"),
+            None,
+            123,
             r#"{"status":"active"}"#,
         );
         assert_eq!(legacy.len(), 64);

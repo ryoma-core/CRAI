@@ -430,9 +430,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
-        .route("/api/runtime/locks/analyze", post(lock_order::analyze_lock_trace))
-        .route("/api/runtime/locks/status", get(lock_order::tracked_lock_status))
-        .route("/api/projects/{project_id}/trace", get(project_trace::project_trace))
+        .route(
+            "/api/runtime/locks/analyze",
+            post(lock_order::analyze_lock_trace),
+        )
+        .route(
+            "/api/runtime/locks/status",
+            get(lock_order::tracked_lock_status),
+        )
+        .route(
+            "/api/projects/{project_id}/trace",
+            get(project_trace::project_trace),
+        )
         .route(
             "/api/runtime/profile",
             get(runtime_profile_status).post(switch_runtime_profile),
@@ -449,7 +458,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/evaluation/reports", get(list_evaluation_reports))
         .route("/api/evaluation/compare", post(compare_evaluations))
         .route("/api/evaluation/run", post(run_evaluation))
-        .route("/api/evaluation/agent-arbitration", get(agent_execution::evaluate_arbitration_benchmark))
+        .route(
+            "/api/evaluation/agent-arbitration",
+            get(agent_execution::evaluate_arbitration_benchmark),
+        )
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
         .route(
             "/api/evaluation/answers/domain-coverage",
@@ -4516,10 +4528,9 @@ async fn runtime_status(
 
     match state.client.get(&health_url).send().await {
         Ok(response) if response.status().is_success() => {
-            let mut props_request = state.client.get(format!(
-                "{}/props",
-                effective_url.trim_end_matches('/')
-            ));
+            let mut props_request = state
+                .client
+                .get(format!("{}/props", effective_url.trim_end_matches('/')));
             if let Some(model_id) = effective_model_id {
                 props_request = props_request.query(&[("model", model_id)]);
             }
@@ -7190,7 +7201,8 @@ async fn chat(
             fencing_token,
         ));
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
-            agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+            agent_control::require_permission(&state, project_id, "workspace.read", "project")
+                .await?;
             agent_control::record_event(
                 &state,
                 project_id,
@@ -7553,7 +7565,8 @@ async fn chat(
         chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
         if let Some(transition) = lease.failover_transition() {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
-                agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+                agent_control::require_permission(&state, project_id, "workspace.read", "project")
+                    .await?;
                 let event_type = match transition {
                     "activated" => "runtime.failover.activated",
                     "recovered" => "runtime.failover.recovered",

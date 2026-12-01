@@ -147,12 +147,16 @@ impl FunctionCfg {
                 }
                 (Some(selector), vec![join])
             }
-            Expr::While(loop_expression) => {
-                self.loop_expression(&format!("while_condition: {:?}", loop_expression.cond), &loop_expression.body, true)
-            }
-            Expr::ForLoop(loop_expression) => {
-                self.loop_expression(&format!("for_iterator: {:?}", loop_expression.expr), &loop_expression.body, true)
-            }
+            Expr::While(loop_expression) => self.loop_expression(
+                &format!("while_condition: {:?}", loop_expression.cond),
+                &loop_expression.body,
+                true,
+            ),
+            Expr::ForLoop(loop_expression) => self.loop_expression(
+                &format!("for_iterator: {:?}", loop_expression.expr),
+                &loop_expression.body,
+                true,
+            ),
             Expr::Loop(loop_expression) => {
                 self.loop_expression("loop_header", &loop_expression.body, false)
             }
@@ -286,10 +290,9 @@ pub fn analyze(file: &syn::File) -> (Vec<Value>, Vec<Value>) {
 mod tests {
     #[test]
     fn emits_branch_labeled_edges_and_join_nodes() {
-        let syntax = syn::parse_file(
-            "fn decide(input: bool) { if input { run(); } else { stop(); } }",
-        )
-        .unwrap();
+        let syntax =
+            syn::parse_file("fn decide(input: bool) { if input { run(); } else { stop(); } }")
+                .unwrap();
         let (nodes, edges) = super::analyze(&syntax);
         assert!(nodes.iter().any(|node| node["kind"] == "branch"));
         assert!(nodes.iter().any(|node| node["kind"] == "join"));
@@ -304,8 +307,13 @@ mod tests {
         )
         .unwrap();
         let (nodes, edges) = super::analyze(&syntax);
-        assert!(nodes.iter().any(|node| node["label"].as_str().unwrap_or_default().contains("is_some")));
-        assert!(edges.iter().any(|edge| edge["branch"].as_str().unwrap_or_default().contains("Some")));
+        assert!(nodes.iter().any(|node| node["label"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is_some")));
+        assert!(edges
+            .iter()
+            .any(|edge| edge["branch"].as_str().unwrap_or_default().contains("Some")));
     }
 
     #[test]
@@ -322,10 +330,7 @@ mod tests {
 
     #[test]
     fn emits_loop_backedges_and_terminal_return_nodes() {
-        let syntax = syn::parse_file(
-            "fn repeat() { while ready() { work(); } return; }",
-        )
-        .unwrap();
+        let syntax = syn::parse_file("fn repeat() { while ready() { work(); } return; }").unwrap();
         let (_, edges) = super::analyze(&syntax);
         assert!(edges.iter().any(|edge| edge["branch"] == "backedge"));
         assert!(edges.iter().any(|edge| edge["branch"] == "loop_exit"));

@@ -1,11 +1,6 @@
 #[cfg(windows)]
 mod platform {
-    use std::{
-        ffi::c_void,
-        io,
-        os::windows::process::CommandExt,
-        process::Command as StdCommand,
-    };
+    use std::{ffi::c_void, io, os::windows::process::CommandExt, process::Command as StdCommand};
     use tokio::process::Command;
 
     type Handle = *mut c_void;
@@ -72,7 +67,12 @@ mod platform {
     unsafe extern "system" {
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
         fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
-        fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, length: u32) -> i32;
+        fn SetInformationJobObject(
+            job: Handle,
+            class: u32,
+            info: *const c_void,
+            length: u32,
+        ) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
@@ -85,17 +85,21 @@ mod platform {
 
     fn memory_limit_bytes() -> io::Result<Option<usize>> {
         if let Ok(raw) = std::env::var("CRAI_ASSET_MEMORY_LIMIT_MIB") {
-            let mib = raw.parse::<usize>().map_err(|_| io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CRAI_ASSET_MEMORY_LIMIT_MIB must be zero or a positive integer",
-            ))?;
+            let mib = raw.parse::<usize>().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_ASSET_MEMORY_LIMIT_MIB must be zero or a positive integer",
+                )
+            })?;
             if mib == 0 {
                 return Ok(None);
             }
-            return mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CRAI_ASSET_MEMORY_LIMIT_MIB overflows addressable memory",
-            ));
+            return mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_ASSET_MEMORY_LIMIT_MIB overflows addressable memory",
+                )
+            });
         }
 
         let mut status = MemoryStatusEx {
@@ -113,18 +117,22 @@ mod platform {
             return Err(io::Error::last_os_error());
         }
         let default_limit = status.total_physical.saturating_mul(3) / 4;
-        usize::try_from(default_limit).map(Some).map_err(|_| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Detected physical memory limit does not fit this process architecture",
-        ))
+        usize::try_from(default_limit).map(Some).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Detected physical memory limit does not fit this process architecture",
+            )
+        })
     }
 
     fn cpu_rate() -> io::Result<Option<u32>> {
         if let Ok(raw) = std::env::var("CRAI_ASSET_CPU_LIMIT_PERCENT") {
-            let percent = raw.parse::<u32>().map_err(|_| io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CRAI_ASSET_CPU_LIMIT_PERCENT must be zero or an integer from 1 to 100",
-            ))?;
+            let percent = raw.parse::<u32>().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_ASSET_CPU_LIMIT_PERCENT must be zero or an integer from 1 to 100",
+                )
+            })?;
             if percent == 0 {
                 return Ok(None);
             }
@@ -168,24 +176,29 @@ mod platform {
         pub fn attach(process_id: u32) -> io::Result<Self> {
             let process = unsafe {
                 OpenProcess(
-                    PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION | PROCESS_SUSPEND_RESUME,
+                    PROCESS_TERMINATE
+                        | PROCESS_SET_QUOTA
+                        | PROCESS_QUERY_INFORMATION
+                        | PROCESS_SUSPEND_RESUME,
                     0,
                     process_id,
                 )
             };
             if process.is_null() {
                 let error = io::Error::last_os_error();
-                let resume_handle = unsafe {
-                    OpenProcess(PROCESS_SUSPEND_RESUME, 0, process_id)
-                };
+                let resume_handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, process_id) };
                 if !resume_handle.is_null() {
                     let _ = unsafe { NtResumeProcess(resume_handle) };
-                    unsafe { CloseHandle(resume_handle); }
+                    unsafe {
+                        CloseHandle(resume_handle);
+                    }
                 }
                 return Err(error);
             }
             let result = Self::attach_handle(process);
-            unsafe { CloseHandle(process); }
+            unsafe {
+                CloseHandle(process);
+            }
             result
         }
 
@@ -249,7 +262,8 @@ mod platform {
                 }
                 if let Some(cpu_rate) = cpu_rate {
                     let mut cpu = CpuRateControlInformation {
-                        control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                        control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                            | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
                         cpu_rate,
                     };
                     let configured = unsafe {
@@ -271,7 +285,10 @@ mod platform {
                 guard.assigned = true;
                 let resumed = unsafe { NtResumeProcess(process) };
                 if resumed != 0 {
-                    return Err(io::Error::other(format!("NtResumeProcess failed: 0x{:08x}", resumed as u32)));
+                    return Err(io::Error::other(format!(
+                        "NtResumeProcess failed: 0x{:08x}",
+                        resumed as u32
+                    )));
                 }
                 Ok(())
             })();
@@ -286,7 +303,9 @@ mod platform {
 
         pub fn terminate(&self) {
             if self.assigned {
-                unsafe { let _ = TerminateJobObject(self.handle, 1); }
+                unsafe {
+                    let _ = TerminateJobObject(self.handle, 1);
+                }
             }
         }
 
@@ -342,7 +361,9 @@ mod platform {
     impl Drop for JobGuard {
         fn drop(&mut self) {
             if !self.handle.is_null() {
-                unsafe { let _ = CloseHandle(self.handle); }
+                unsafe {
+                    let _ = CloseHandle(self.handle);
+                }
             }
         }
     }
@@ -364,11 +385,7 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::{
-        io,
-        os::unix::process::CommandExt,
-        process::Command as StdCommand,
-    };
+    use std::{io, os::unix::process::CommandExt, process::Command as StdCommand};
     use tokio::process::Command;
 
     type Rlim = u64;
@@ -393,32 +410,46 @@ mod platform {
 
     fn memory_limit_bytes() -> io::Result<u64> {
         if let Ok(raw) = std::env::var("CRAI_ASSET_MEMORY_LIMIT_MIB") {
-            let mib = raw.parse::<u64>().map_err(|_| io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CRAI_ASSET_MEMORY_LIMIT_MIB must be a positive integer",
-            ))?;
+            let mib = raw.parse::<u64>().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_ASSET_MEMORY_LIMIT_MIB must be a positive integer",
+                )
+            })?;
             if mib == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Linux Asset Agent requires a finite memory limit; zero is not allowed",
                 ));
             }
-            return mib.checked_mul(1024 * 1024).ok_or_else(|| io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CRAI_ASSET_MEMORY_LIMIT_MIB overflows",
-            ));
+            return mib.checked_mul(1024 * 1024).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_ASSET_MEMORY_LIMIT_MIB overflows",
+                )
+            });
         }
 
         let meminfo = std::fs::read_to_string("/proc/meminfo")?;
-        let total_kib = meminfo.lines()
+        let total_kib = meminfo
+            .lines()
             .find_map(|line| line.strip_prefix("MemTotal:"))
             .and_then(|value| value.split_whitespace().next())
             .and_then(|value| value.parse::<u64>().ok())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Could not read MemTotal from /proc/meminfo"))?;
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Could not read MemTotal from /proc/meminfo",
+                )
+            })?;
         let host_limit = total_kib.saturating_mul(1024).saturating_mul(3) / 4;
         let cgroup_path = std::fs::read_to_string("/proc/self/cgroup")
             .ok()
-            .and_then(|content| content.lines().find_map(|line| line.strip_prefix("0::").map(str::to_string)));
+            .and_then(|content| {
+                content
+                    .lines()
+                    .find_map(|line| line.strip_prefix("0::").map(str::to_string))
+            });
         let cgroup_limit = cgroup_path
             .map(|relative| {
                 let relative = relative.trim_start_matches('/');
@@ -435,10 +466,12 @@ mod platform {
 
     fn cpu_limit_seconds() -> io::Result<u64> {
         let raw = std::env::var("CRAI_ASSET_CPU_LIMIT_SECONDS").unwrap_or_else(|_| "900".into());
-        let seconds = raw.parse::<u64>().map_err(|_| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CRAI_ASSET_CPU_LIMIT_SECONDS must be a positive integer",
-        ))?;
+        let seconds = raw.parse::<u64>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_CPU_LIMIT_SECONDS must be a positive integer",
+            )
+        })?;
         if seconds == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -454,10 +487,22 @@ mod platform {
         command.process_group(0);
         unsafe {
             command.pre_exec(move || {
-                let memory_limit = RLimit { current: memory, maximum: memory };
-                let cpu_limit = RLimit { current: cpu, maximum: cpu };
-                let no_core = RLimit { current: 0, maximum: 0 };
-                let nofile = RLimit { current: 512, maximum: 512 };
+                let memory_limit = RLimit {
+                    current: memory,
+                    maximum: memory,
+                };
+                let cpu_limit = RLimit {
+                    current: cpu,
+                    maximum: cpu,
+                };
+                let no_core = RLimit {
+                    current: 0,
+                    maximum: 0,
+                };
+                let nofile = RLimit {
+                    current: 512,
+                    maximum: 512,
+                };
                 for (resource, limit) in [
                     (RLIMIT_AS, &memory_limit),
                     (RLIMIT_CPU, &cpu_limit),
@@ -477,7 +522,9 @@ mod platform {
         Ok(())
     }
 
-    pub fn quota_requested() -> bool { true }
+    pub fn quota_requested() -> bool {
+        true
+    }
 
     pub fn prepare_async(command: &mut Command) -> Result<(), String> {
         configure(command.as_std_mut()).map_err(|error| error.to_string())
@@ -494,7 +541,9 @@ mod platform {
 
     impl JobGuard {
         pub fn terminate(&self) {
-            unsafe { let _ = kill(-self.process_group, SIGKILL); }
+            unsafe {
+                let _ = kill(-self.process_group, SIGKILL);
+            }
         }
     }
 
@@ -502,17 +551,24 @@ mod platform {
         if process_id == 0 || process_id > i32::MAX as u32 {
             return Err("Invalid Linux Asset Agent process ID".into());
         }
-        Ok(Some(JobGuard { process_group: process_id as i32, preserve_on_drop: false }))
+        Ok(Some(JobGuard {
+            process_group: process_id as i32,
+            preserve_on_drop: false,
+        }))
     }
 
     pub fn terminate(guard: Option<&JobGuard>) {
-        if let Some(guard) = guard { guard.terminate(); }
+        if let Some(guard) = guard {
+            guard.terminate();
+        }
     }
 
     impl Drop for JobGuard {
         fn drop(&mut self) {
             if !self.preserve_on_drop {
-                unsafe { let _ = kill(-self.process_group, SIGKILL); }
+                unsafe {
+                    let _ = kill(-self.process_group, SIGKILL);
+                }
             }
         }
     }
@@ -532,10 +588,18 @@ mod platform {
 
     pub struct JobGuard;
 
-    pub fn quota_requested() -> bool { false }
-    pub fn prepare_async(_: &mut Command) -> Result<(), String> { Ok(()) }
-    pub fn prepare_std(_: &mut StdCommand) -> Result<(), String> { Ok(()) }
-    pub fn attach(_: u32) -> Result<Option<JobGuard>, String> { Ok(None) }
+    pub fn quota_requested() -> bool {
+        false
+    }
+    pub fn prepare_async(_: &mut Command) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn prepare_std(_: &mut StdCommand) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn attach(_: u32) -> Result<Option<JobGuard>, String> {
+        Ok(None)
+    }
     pub fn terminate(_: Option<&JobGuard>) {}
 }
 

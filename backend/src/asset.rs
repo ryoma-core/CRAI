@@ -850,11 +850,20 @@ pub async fn complete_command(
         let game_project_id = payload
             .get("game_project_id")
             .and_then(Value::as_str)
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Promotion result has no Game Project ID"))?;
+            .ok_or_else(|| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "Promotion result has no Game Project ID",
+                )
+            })?;
         crate::agent_control::record_event_in_transaction(
             &mut *tx,
             game_project_id,
-            if p.success { "asset.promotion.completed" } else { "asset.promotion.failed" },
+            if p.success {
+                "asset.promotion.completed"
+            } else {
+                "asset.promotion.failed"
+            },
             Some(promotion_id),
             json!({
                 "asset_project_id": project_id,

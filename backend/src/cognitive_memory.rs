@@ -166,7 +166,8 @@ pub async fn consolidate_memories(
             "category": category,
             "tier": tier,
             "consolidation": "deterministic_category_partition"
-        }).to_string();
+        })
+        .to_string();
         sqlx::query(
             "INSERT INTO cognitive_memory_nodes(
                 id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
@@ -255,9 +256,9 @@ pub async fn consolidate_memories(
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         for sibling in sibling_rows {
             let sibling_id: String = sibling.get("id");
-            let sibling_content = serde_json::from_str::<Value>(
-                &sibling.get::<String, _>("content_json"),
-            ).unwrap_or(json!({}));
+            let sibling_content =
+                serde_json::from_str::<Value>(&sibling.get::<String, _>("content_json"))
+                    .unwrap_or(json!({}));
             let similarity = memory_similarity(&current_content, &sibling_content);
             if similarity < 0.82 {
                 continue;
@@ -415,11 +416,16 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let relation_summary: Vec<Value> = relation_rows.into_iter().map(|row| json!({
-        "relation_kind": row.get::<String,_>("relation_kind"),
-        "relation_count": row.get::<i64,_>("relation_count"),
-        "mean_similarity": row.get::<Option<f64>,_>("mean_similarity")
-    })).collect();
+    let relation_summary: Vec<Value> = relation_rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "relation_kind": row.get::<String,_>("relation_kind"),
+                "relation_count": row.get::<i64,_>("relation_count"),
+                "mean_similarity": row.get::<Option<f64>,_>("mean_similarity")
+            })
+        })
+        .collect();
     let recent_relations = sqlx::query(
         "SELECT r.id,r.source_node_id,r.target_node_id,r.relation_kind,r.similarity,r.algorithm_version,r.created_at_unix,
                 source.category AS source_category,target.category AS target_category
@@ -432,17 +438,22 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let relations: Vec<Value> = recent_relations.into_iter().map(|row| json!({
-        "id": row.get::<String,_>("id"),
-        "source_node_id": row.get::<String,_>("source_node_id"),
-        "target_node_id": row.get::<String,_>("target_node_id"),
-        "source_category": row.get::<String,_>("source_category"),
-        "target_category": row.get::<String,_>("target_category"),
-        "relation_kind": row.get::<String,_>("relation_kind"),
-        "similarity": row.get::<f64,_>("similarity"),
-        "algorithm_version": row.get::<String,_>("algorithm_version"),
-        "created_at_unix": row.get::<i64,_>("created_at_unix")
-    })).collect();
+    let relations: Vec<Value> = recent_relations
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String,_>("id"),
+                "source_node_id": row.get::<String,_>("source_node_id"),
+                "target_node_id": row.get::<String,_>("target_node_id"),
+                "source_category": row.get::<String,_>("source_category"),
+                "target_category": row.get::<String,_>("target_category"),
+                "relation_kind": row.get::<String,_>("relation_kind"),
+                "similarity": row.get::<f64,_>("similarity"),
+                "algorithm_version": row.get::<String,_>("algorithm_version"),
+                "created_at_unix": row.get::<i64,_>("created_at_unix")
+            })
+        })
+        .collect();
     let rows = sqlx::query(
         "SELECT id,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,updated_at_unix
          FROM cognitive_memory_nodes WHERE node_kind='experience'
@@ -965,7 +976,11 @@ fn memory_retention_score(tier: &str, confidence: f64, outcome_class: &str, age_
         "archival_candidate" => 30.0,
         _ => 90.0,
     };
-    let age = if age_days.is_finite() { age_days.max(0.0) } else { 36500.0 };
+    let age = if age_days.is_finite() {
+        age_days.max(0.0)
+    } else {
+        36500.0
+    };
     let confidence_weight = 0.25 + 0.75 * confidence.clamp(0.0, 1.0);
     let evidence_weight = match outcome_class {
         "verified_success" => 1.0,
@@ -980,20 +995,49 @@ fn memory_retention_score(tier: &str, confidence: f64, outcome_class: &str, age_
 fn memory_signature_tokens(content: &Value) -> std::collections::BTreeSet<String> {
     let representation = content.get("representation").unwrap_or(content);
     let fields = [
-        "preconditions", "situation", "steps", "statement", "decision", "context",
-        "rationale", "supporting_rationale", "verification", "outcome",
+        "preconditions",
+        "situation",
+        "steps",
+        "statement",
+        "decision",
+        "context",
+        "rationale",
+        "supporting_rationale",
+        "verification",
+        "outcome",
     ];
-    fields.iter()
+    fields
+        .iter()
         .filter_map(|field| representation.get(*field).and_then(Value::as_str))
         .flat_map(|value| value.split(|character: char| !character.is_alphanumeric()))
         .map(str::to_lowercase)
         .filter(|token| token.chars().count() >= 3)
-        .filter(|token| !matches!(
-            token.as_str(),
-            "the" | "and" | "for" | "with" | "from" | "this" | "that" | "then"
-                | "when" | "where" | "into" | "after" | "before" | "should"
-                | "will" | "are" | "was" | "were" | "has" | "have" | "had"
-        ))
+        .filter(|token| {
+            !matches!(
+                token.as_str(),
+                "the"
+                    | "and"
+                    | "for"
+                    | "with"
+                    | "from"
+                    | "this"
+                    | "that"
+                    | "then"
+                    | "when"
+                    | "where"
+                    | "into"
+                    | "after"
+                    | "before"
+                    | "should"
+                    | "will"
+                    | "are"
+                    | "was"
+                    | "were"
+                    | "has"
+                    | "have"
+                    | "had"
+            )
+        })
         .collect()
 }
 
@@ -1007,7 +1051,11 @@ fn memory_similarity(left: &Value, right: &Value) -> f64 {
     }
     let intersection = left_tokens.intersection(&right_tokens).count();
     let union = left_tokens.union(&right_tokens).count();
-    if union == 0 { 0.0 } else { intersection as f64 / union as f64 }
+    if union == 0 {
+        0.0
+    } else {
+        intersection as f64 / union as f64
+    }
 }
 
 fn memory_category_key(category: &str) -> String {
@@ -1157,7 +1205,8 @@ mod retention_score_tests {
     fn retention_decays_with_age_and_respects_evidence_confidence() {
         let fresh = super::memory_retention_score("episodic", 0.9, "verified_success", 0.0);
         let old = super::memory_retention_score("episodic", 0.9, "verified_success", 180.0);
-        let unverified = super::memory_retention_score("episodic", 0.9, "reported_success_unverified", 0.0);
+        let unverified =
+            super::memory_retention_score("episodic", 0.9, "reported_success_unverified", 0.0);
         assert!(fresh > old);
         assert!(fresh > unverified);
         assert!((0.0..=1.0).contains(&old));

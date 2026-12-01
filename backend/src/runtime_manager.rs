@@ -3,7 +3,13 @@ mod runtime_budget;
 
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,11 +207,18 @@ impl RuntimeManager {
                     self.failover_text_model_id.as_deref(),
                 ) {
                     let failover_write_guard = self.gate.clone().write_owned().await;
-                    let failover_ready = match self.model_is_loaded_at(failover_url, failover_model).await {
-                        Ok(true) => true,
-                        Ok(false) => self.load_model_at(failover_url, failover_model).await.is_ok(),
-                        Err(_) => self.load_model_at(failover_url, failover_model).await.is_ok(),
-                    };
+                    let failover_ready =
+                        match self.model_is_loaded_at(failover_url, failover_model).await {
+                            Ok(true) => true,
+                            Ok(false) => self
+                                .load_model_at(failover_url, failover_model)
+                                .await
+                                .is_ok(),
+                            Err(_) => self
+                                .load_model_at(failover_url, failover_model)
+                                .await
+                                .is_ok(),
+                        };
                     drop(failover_write_guard);
                     if failover_ready {
                         let activated = !self.failover_active.swap(true, Ordering::AcqRel);
@@ -345,7 +358,8 @@ impl RuntimeManager {
     }
 
     async fn wait_for_model_state(&self, model_id: &str, loaded: bool) -> Result<(), String> {
-        self.wait_for_model_state_at(&self.base_url, model_id, loaded).await
+        self.wait_for_model_state_at(&self.base_url, model_id, loaded)
+            .await
     }
 
     async fn wait_for_model_state_at(
@@ -500,7 +514,11 @@ mod tests {
         let data = model_ids
             .into_iter()
             .map(|id| {
-                let status = if loaded.contains(&id) { "loaded" } else { "unloaded" };
+                let status = if loaded.contains(&id) {
+                    "loaded"
+                } else {
+                    "unloaded"
+                };
                 json!({"id": id, "status": {"value": status}})
             })
             .collect::<Vec<_>>();
@@ -534,7 +552,11 @@ mod tests {
 
     async fn start_mock_router(
         fail_load: Option<&str>,
-    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<HashSet<String>>>) {
+    ) -> (
+        String,
+        tokio::task::JoinHandle<()>,
+        Arc<Mutex<HashSet<String>>>,
+    ) {
         let loaded = Arc::new(Mutex::new(HashSet::from(["text-model".to_string()])));
         let state = MockRouterState {
             loaded: loaded.clone(),
@@ -588,18 +610,27 @@ mod tests {
 
         let first = manager.lease(RuntimeProfile::General).await.unwrap();
         assert_eq!(first.failover_transition(), Some("activated"));
-        assert_eq!(manager.status_json(RuntimeProfile::General)["failover_active"], true);
+        assert_eq!(
+            manager.status_json(RuntimeProfile::General)["failover_active"],
+            true
+        );
         drop(first);
 
         let steady = manager.lease(RuntimeProfile::General).await.unwrap();
         assert_eq!(steady.failover_transition(), None);
         drop(steady);
 
-        primary_loaded.lock().unwrap().insert("primary-text-model".into());
+        primary_loaded
+            .lock()
+            .unwrap()
+            .insert("primary-text-model".into());
         let recovered = manager.lease(RuntimeProfile::General).await.unwrap();
         assert_eq!(recovered.base_url(), primary_url);
         assert_eq!(recovered.failover_transition(), Some("recovered"));
-        assert_eq!(manager.status_json(RuntimeProfile::General)["failover_active"], false);
+        assert_eq!(
+            manager.status_json(RuntimeProfile::General)["failover_active"],
+            false
+        );
 
         primary_server.abort();
         fallback_server.abort();

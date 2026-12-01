@@ -46,9 +46,7 @@ fn normalized_similarity(left: &str, right: &str) -> f64 {
         current[0] = i + 1;
         for (j, right_char) in right.iter().enumerate() {
             let substitution = previous[j] + if left_char == right_char { 0 } else { 1 };
-            current[j + 1] = (previous[j + 1] + 1)
-                .min(current[j] + 1)
-                .min(substitution);
+            current[j + 1] = (previous[j + 1] + 1).min(current[j] + 1).min(substitution);
         }
         std::mem::swap(&mut previous, &mut current);
     }
@@ -432,14 +430,17 @@ pub async fn resolve_entity(
                 .map(|candidate| normalized_similarity(&requested, &canonical_key(candidate)))
                 .fold(0.0_f64, f64::max);
             if best_score >= 0.82 {
-                fuzzy_candidates.push((best_score, json!({
-                    "id":id,
-                    "entity_type":entity_type_value,
-                    "name":name,
-                    "identity_key":identity_key,
-                    "similarity":(best_score * 1000.0).round() / 1000.0,
-                    "matched_by":"fuzzy_candidate"
-                })));
+                fuzzy_candidates.push((
+                    best_score,
+                    json!({
+                        "id":id,
+                        "entity_type":entity_type_value,
+                        "name":name,
+                        "identity_key":identity_key,
+                        "similarity":(best_score * 1000.0).round() / 1000.0,
+                        "matched_by":"fuzzy_candidate"
+                    }),
+                ));
             }
         }
     }
@@ -448,7 +449,11 @@ pub async fn resolve_entity(
     let status = if scan_truncated {
         "incomplete"
     } else if !matches.is_empty() {
-        if matches.len() == 1 { "resolved" } else { "ambiguous" }
+        if matches.len() == 1 {
+            "resolved"
+        } else {
+            "ambiguous"
+        }
     } else if query.fuzzy && !fuzzy_candidates.is_empty() {
         "fuzzy_candidates"
     } else {

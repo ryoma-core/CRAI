@@ -32,7 +32,9 @@ fn observed_lock_orders() -> &'static Mutex<BTreeSet<(String, String)>> {
 /// Establishes a logical lock-acquisition scope for each HTTP request. Tokio
 /// task-local state follows the future across worker-thread migration.
 pub async fn track_request(request: Request, next: Next) -> Response {
-    HELD_LOCKS.scope(RefCell::new(Vec::new()), next.run(request)).await
+    HELD_LOCKS
+        .scope(RefCell::new(Vec::new()), next.run(request))
+        .await
 }
 
 fn record_lock_acquire(lock_id: &'static str) {
@@ -110,8 +112,6 @@ impl<T> Drop for TrackedMutexGuard<'_, T> {
     }
 }
 
-
-
 #[derive(Debug, Deserialize)]
 pub struct LockTraceRequest {
     /// Optional project scope for inclusion in the persistent execution ledger.
@@ -187,7 +187,9 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
                             sequence: event.sequence,
                         });
                         if edges.len() > 250_000 {
-                            return Err("Lock-order trace produces too many edges; reduce held-lock depth");
+                            return Err(
+                                "Lock-order trace produces too many edges; reduce held-lock depth",
+                            );
                         }
                     }
                 }
@@ -268,12 +270,14 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
 
     let edge_values = edges
         .iter()
-        .map(|edge| json!({
-            "before": edge.before,
-            "after": edge.after,
-            "thread_id": edge.thread_id,
-            "sequence": edge.sequence
-        }))
+        .map(|edge| {
+            json!({
+                "before": edge.before,
+                "after": edge.after,
+                "thread_id": edge.thread_id,
+                "sequence": edge.sequence
+            })
+        })
         .collect::<Vec<_>>();
 
     Ok(json!({
@@ -291,7 +295,6 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
         ]
     }))
 }
-
 
 pub async fn tracked_lock_status(
     State(_state): State<Arc<AppState>>,
@@ -333,8 +336,8 @@ pub async fn tracked_lock_status(
             sequence: 4,
         });
     }
-    let mut report = analyze(&events)
-        .unwrap_or_else(|message| json!({"status":"unavailable","reason":message}));
+    let mut report =
+        analyze(&events).unwrap_or_else(|message| json!({"status":"unavailable","reason":message}));
     if let Some(object) = report.as_object_mut() {
         object.insert("scope".into(), json!("live_tracked_backend_mutexes"));
         object.insert("tracked_lock_count".into(), json!(locks.len()));
@@ -401,18 +404,22 @@ mod tests {
     async fn tracked_mutexes_record_nested_acquisition_order_across_request_scopes() {
         let first = TrackedMutex::new("test-tracked-lock-first", ());
         let second = TrackedMutex::new("test-tracked-lock-second", ());
-        HELD_LOCKS.scope(RefCell::new(Vec::new()), async {
-            let first_guard = first.lock().await;
-            let second_guard = second.lock().await;
-            drop(second_guard);
-            drop(first_guard);
-        }).await;
-        HELD_LOCKS.scope(RefCell::new(Vec::new()), async {
-            let second_guard = second.lock().await;
-            let first_guard = first.lock().await;
-            drop(first_guard);
-            drop(second_guard);
-        }).await;
+        HELD_LOCKS
+            .scope(RefCell::new(Vec::new()), async {
+                let first_guard = first.lock().await;
+                let second_guard = second.lock().await;
+                drop(second_guard);
+                drop(first_guard);
+            })
+            .await;
+        HELD_LOCKS
+            .scope(RefCell::new(Vec::new()), async {
+                let second_guard = second.lock().await;
+                let first_guard = first.lock().await;
+                drop(first_guard);
+                drop(second_guard);
+            })
+            .await;
 
         let observed = observed_lock_orders().lock().unwrap().clone();
         assert!(observed.contains(&(
@@ -437,7 +444,10 @@ mod tests {
         ];
         let report = analyze(&events).unwrap();
         assert_eq!(report["cycle_count"], 1);
-        assert_eq!(report["potential_deadlock_cycles"][0], json!(["A", "B", "A"]));
+        assert_eq!(
+            report["potential_deadlock_cycles"][0],
+            json!(["A", "B", "A"])
+        );
     }
 
     #[test]
@@ -457,7 +467,8 @@ mod tests {
         assert!(analyze(&[
             event("t1", "A", "acquire", 4),
             event("t1", "B", "acquire", 4),
-        ]).is_err());
+        ])
+        .is_err());
 
         let mut too_deep = Vec::new();
         for index in 0..257 {

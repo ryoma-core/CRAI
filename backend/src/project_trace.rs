@@ -5,7 +5,10 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{agent_control, AppState};
 
@@ -72,7 +75,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let query_rows = sqlx::query(
         "SELECT id,schema_version,query_text,normalized_query,planned_queries_json,decomposed,planner_version,status,project_id,outcome_json,CAST(strftime('%s',created_at) AS INTEGER) AS created_at_unix,completed_at
@@ -104,7 +112,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let role_state_rows = sqlx::query(
         "SELECT run_id,role,stage,cycle,status,output_json,updated_at_unix
@@ -115,7 +128,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let dispatch_rows = sqlx::query(
         "SELECT id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
@@ -127,7 +145,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let asset_rows = sqlx::query(
         "SELECT aj.id,aj.job_type,aj.title,aj.status,aj.result_json,aj.created_at_unix,aj.updated_at_unix

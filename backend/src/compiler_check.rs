@@ -658,7 +658,7 @@ fn sanitized_environment() -> Vec<(OsString, OsString)> {
 
 #[cfg(target_os = "linux")]
 mod linux_limits {
-    use std::{io, process::Command, os::unix::process::CommandExt};
+    use std::{io, os::unix::process::CommandExt, process::Command};
 
     #[repr(C)]
     struct RLimit {
@@ -679,19 +679,26 @@ mod linux_limits {
 
     fn memory_limit_bytes() -> io::Result<Option<u64>> {
         if let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB") {
-            let mib = raw.parse::<u64>().map_err(|_| io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB must be a non-negative integer",
-            ))?;
-            if mib == 0 { return Ok(None); }
-            return mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB overflows",
-            ));
+            let mib = raw.parse::<u64>().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB must be a non-negative integer",
+                )
+            })?;
+            if mib == 0 {
+                return Ok(None);
+            }
+            return mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB overflows",
+                )
+            });
         }
 
         let meminfo = std::fs::read_to_string("/proc/meminfo")?;
-        let total_kib = meminfo.lines()
+        let total_kib = meminfo
+            .lines()
             .find_map(|line| line.strip_prefix("MemTotal:"))
             .and_then(|value| value.split_whitespace().next())
             .and_then(|value| value.parse::<u64>().ok())
@@ -699,24 +706,35 @@ mod linux_limits {
         let host_limit = total_kib.saturating_mul(1024).saturating_mul(3) / 4;
         let cgroup_path = std::fs::read_to_string("/proc/self/cgroup")
             .ok()
-            .and_then(|content| content.lines().find_map(|line| line.strip_prefix("0::").map(str::to_string)));
+            .and_then(|content| {
+                content
+                    .lines()
+                    .find_map(|line| line.strip_prefix("0::").map(str::to_string))
+            });
         let cgroup_limit = cgroup_path
-            .map(|relative| std::path::Path::new("/sys/fs/cgroup")
-                .join(relative.trim_start_matches('/'))
-                .join("memory.max"))
+            .map(|relative| {
+                std::path::Path::new("/sys/fs/cgroup")
+                    .join(relative.trim_start_matches('/'))
+                    .join("memory.max")
+            })
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|value| *value > 0)
             .map(|value| value.saturating_mul(3) / 4);
-        Ok(Some(cgroup_limit.map_or(host_limit, |limit| host_limit.min(limit))))
+        Ok(Some(
+            cgroup_limit.map_or(host_limit, |limit| host_limit.min(limit)),
+        ))
     }
 
     fn cpu_limit_seconds() -> io::Result<Option<u64>> {
-        let raw = std::env::var("CRAI_TOOLCHAIN_CPU_LIMIT_SECONDS").unwrap_or_else(|_| "600".into());
-        let seconds = raw.parse::<u64>().map_err(|_| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CRAI_TOOLCHAIN_CPU_LIMIT_SECONDS must be a non-negative integer",
-        ))?;
+        let raw =
+            std::env::var("CRAI_TOOLCHAIN_CPU_LIMIT_SECONDS").unwrap_or_else(|_| "600".into());
+        let seconds = raw.parse::<u64>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_CPU_LIMIT_SECONDS must be a non-negative integer",
+            )
+        })?;
         Ok((seconds > 0).then_some(seconds))
     }
 
@@ -732,7 +750,10 @@ mod linux_limits {
                     (RLIMIT_NOFILE, Some(512)),
                 ] {
                     if let Some(value) = value {
-                        let limit = RLimit { current: value, maximum: value };
+                        let limit = RLimit {
+                            current: value,
+                            maximum: value,
+                        };
                         if setrlimit(resource, &limit) != 0 {
                             return Err(io::Error::last_os_error());
                         }
@@ -848,27 +869,33 @@ mod windows_job {
         let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB") else {
             return Ok(None);
         };
-        let mib = raw.parse::<usize>().map_err(|_| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB must be a positive integer",
-        ))?;
+        let mib = raw.parse::<usize>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB must be a positive integer",
+            )
+        })?;
         if mib == 0 {
             return Ok(None);
         }
-        mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB overflows addressable memory",
-        ))
+        mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB overflows addressable memory",
+            )
+        })
     }
 
     fn configured_cpu_rate() -> io::Result<Option<u32>> {
         let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT") else {
             return Ok(None);
         };
-        let percent = raw.parse::<u32>().map_err(|_| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
-        ))?;
+        let percent = raw.parse::<u32>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
+            )
+        })?;
         if !(1..=100).contains(&percent) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

@@ -35,7 +35,9 @@ async fn spawn_sandboxed_async(
         Err(error) => {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            Err(format!("{context}: could not enforce Asset Agent process limits: {error}"))
+            Err(format!(
+                "{context}: could not enforce Asset Agent process limits: {error}"
+            ))
         }
     }
 }
@@ -54,7 +56,9 @@ fn spawn_sandboxed_std(
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            Err(format!("{context}: could not enforce Asset Agent process limits: {error}"))
+            Err(format!(
+                "{context}: could not enforce Asset Agent process limits: {error}"
+            ))
         }
     }
 }
@@ -1307,9 +1311,7 @@ fn game_e2e_body_is_meaningful(category: &str, body: &str) -> bool {
         "crai_e2e_disconnect_reconnect" => {
             body.contains("disconnect") && body.contains("reconnect")
         }
-        "crai_e2e_deterministic_replay" => {
-            body.contains("replay") && body.contains("hash")
-        }
+        "crai_e2e_deterministic_replay" => body.contains("replay") && body.contains("hash"),
         _ => false,
     }
 }
@@ -1619,7 +1621,7 @@ async fn run_toolchain_project_job(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, process_id);
+                        terminate_cargo_tree(&mut child, process_id);
                         break child
                             .wait()
                             .await
@@ -1866,7 +1868,7 @@ async fn run_bevy_physics_check(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, cargo_pid);
+                        terminate_cargo_tree(&mut child, cargo_pid);
                         break child.wait().await.map_err(|error| {
                             format!("Wait after physics cancellation: {error}")
                         })?;
@@ -2207,7 +2209,7 @@ async fn run_bevy_reload_check(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, cargo_pid);
+                        terminate_cargo_tree(&mut child, cargo_pid);
                         break child
                             .wait()
                             .await
@@ -2661,12 +2663,14 @@ async fn run_job_internal(
         let root = PathBuf::from(root)
             .canonicalize()
             .map_err(|error| format!("Resolve Asset Project root: {error}"))?;
-        let source_job_id = job.parameters
+        let source_job_id = job
+            .parameters
             .get("source_job_id")
             .and_then(Value::as_str)
             .ok_or("Interactive review requires source_job_id")?;
         let source_work = safe_job_dir(&root, source_job_id)?;
-        let blend_file = source_work.join("asset.blend")
+        let blend_file = source_work
+            .join("asset.blend")
             .canonicalize()
             .map_err(|error| format!("Resolve source Blender file: {error}"))?;
         if !blend_file.starts_with(&source_work) || !blend_file.is_file() {
@@ -2898,8 +2902,7 @@ async fn run_job_internal(
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
-    let (mut child, job_guard) =
-        spawn_sandboxed_async(command, "Launch Blender").await?;
+    let (mut child, job_guard) = spawn_sandboxed_async(command, "Launch Blender").await?;
     let mut cancelled = false;
     let monitored = timeout(Duration::from_secs(900), async {
         loop {
@@ -2968,7 +2971,11 @@ async fn run_job_internal(
     if blender_success {
         let mut artifacts: Vec<(PathBuf, &str, &str)> = vec![
             (output_glb.clone(), "asset.glb", "model/gltf-binary"),
-            (output_blend.clone(), "asset.blend", "application/octet-stream"),
+            (
+                output_blend.clone(),
+                "asset.blend",
+                "application/octet-stream",
+            ),
             (output_preview.clone(), "preview.png", "image/png"),
             (output_qa.clone(), "quality-report.json", "application/json"),
         ];

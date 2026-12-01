@@ -35,18 +35,21 @@ impl RuntimeBudget {
             _ => None,
         };
 
-        let available_vram_mib = total_vram_mib.map(|total| {
-            total.saturating_sub(reserve_vram_mib)
-        });
+        let available_vram_mib = total_vram_mib.map(|total| total.saturating_sub(reserve_vram_mib));
 
         let (status, recommendation) = match (available_vram_mib, kv_cache_mib) {
             (Some(available), Some(required)) if required > available => {
                 ("over_budget", "reduce_context_or_offload")
             }
-            (Some(available), Some(required)) if required.saturating_mul(5) > available.saturating_mul(4) => {
+            (Some(available), Some(required))
+                if required.saturating_mul(5) > available.saturating_mul(4) =>
+            {
                 ("constrained", "prefer_single_runtime_and_monitor_vram")
             }
-            (Some(_), Some(_)) => ("within_configured_budget", "continue_with_runtime_telemetry"),
+            (Some(_), Some(_)) => (
+                "within_configured_budget",
+                "continue_with_runtime_telemetry",
+            ),
             _ => ("unknown", "configure_vram_and_kv_model_metadata"),
         };
 
@@ -85,9 +88,7 @@ fn estimate_kv_cache_mib(
     head_dim: u64,
     element_bytes: u64,
 ) -> Option<u64> {
-    if [context_tokens, layers, kv_heads, head_dim, element_bytes]
-        .contains(&0)
-    {
+    if [context_tokens, layers, kv_heads, head_dim, element_bytes].contains(&0) {
         return None;
     }
     let bytes = 2u128
@@ -96,8 +97,7 @@ fn estimate_kv_cache_mib(
         .saturating_mul(kv_heads as u128)
         .saturating_mul(head_dim as u128)
         .saturating_mul(element_bytes as u128);
-    Some((bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024))
-        .min(u64::MAX as u128) as u64)
+    Some((bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024)).min(u64::MAX as u128) as u64)
 }
 
 fn env_u64(key: &str) -> Option<u64> {

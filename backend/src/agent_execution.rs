@@ -493,16 +493,26 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
         summary.insert("invalid_verdicts".into(), json!(invalid_verdicts));
         summary.insert(
             "evidence_grounding_rate".into(),
-            json!(if evaluated == 0 { 1.0 } else { grounded as f64 / evaluated as f64 }),
+            json!(if evaluated == 0 {
+                1.0
+            } else {
+                grounded as f64 / evaluated as f64
+            }),
         );
         summary.insert(
             "deferral_rate".into(),
-            json!(if total == 0 { 0.0 } else { deferred as f64 / total as f64 }),
+            json!(if total == 0 {
+                0.0
+            } else {
+                deferred as f64 / total as f64
+            }),
         );
     }
     if invalid_verdicts > 0 {
         result["status"] = json!("invalid");
-        result["reason"] = json!("One or more arbitration verdicts reference absent findings or unsupported evidence");
+        result["reason"] = json!(
+            "One or more arbitration verdicts reference absent findings or unsupported evidence"
+        );
         result["finding_id"] = json!(first_invalid_finding);
     }
     result
@@ -2642,7 +2652,9 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                     .unwrap_or("");
                 if source_job_id.is_empty()
                     || source_job_id.len() > 64
-                    || !source_job_id.chars().all(|character| character.is_ascii_hexdigit() || character == '-')
+                    || !source_job_id
+                        .chars()
+                        .all(|character| character.is_ascii_hexdigit() || character == '-')
                 {
                     return Err("blender_interactive_review requires a valid source_job_id".into());
                 }
@@ -14478,10 +14490,7 @@ fn arbitration_benchmark_finding(
         r#"<crai_findings>{{"version":1,"findings":[{{"id":"{id}","topic":"{topic}","severity":"high","claim":"{claim}","evidence_refs":[{{"kind":"file","locator":"{locator}","sha256":"{digest}"}}]}}]}}</crai_findings>"#
     );
     let parsed = parse_specialist_findings(&content, role);
-    validate_specialist_finding_evidence(
-        parsed,
-        &format!("{locator} sha256 {digest}"),
-    )
+    validate_specialist_finding_evidence(parsed, &format!("{locator} sha256 {digest}"))
 }
 
 fn arbitration_benchmark_payload(verdicts: &str) -> Value {
@@ -14490,12 +14499,7 @@ fn arbitration_benchmark_payload(verdicts: &str) -> Value {
     ))
 }
 
-fn arbitration_benchmark_result(
-    name: &str,
-    expected: bool,
-    actual: bool,
-    detail: Value,
-) -> Value {
+fn arbitration_benchmark_result(name: &str, expected: bool, actual: bool, detail: Value) -> Value {
     json!({
         "case": name,
         "expected_pass": expected,
@@ -14585,8 +14589,11 @@ fn run_arbitration_benchmark() -> Value {
         ),
         evidence,
     );
-    let conflict_blocked =
-        !arbitration_covers_specialist_findings(&unresolved_conflict, &conflict_reviewer, &conflict_tester);
+    let conflict_blocked = !arbitration_covers_specialist_findings(
+        &unresolved_conflict,
+        &conflict_reviewer,
+        &conflict_tester,
+    );
 
     let resolved_conflict = validate_arbitration_evidence(
         arbitration_benchmark_payload(
@@ -14594,19 +14601,55 @@ fn run_arbitration_benchmark() -> Value {
         ),
         evidence,
     );
-    let conflict_resolved =
-        arbitration_covers_specialist_findings(&resolved_conflict, &conflict_reviewer, &conflict_tester);
+    let conflict_resolved = arbitration_covers_specialist_findings(
+        &resolved_conflict,
+        &conflict_reviewer,
+        &conflict_tester,
+    );
 
     let results = vec![
         arbitration_benchmark_result("complete_grounded_arbitration", true, complete_ok, complete),
-        arbitration_benchmark_result("fabricated_evidence_rejected", true, fabricated_rejected, fabricated),
-        arbitration_benchmark_result("missing_verdict_blocks_actions", true, missing_blocked, missing),
-        arbitration_benchmark_result("deferred_verdict_blocks_actions", true, deferred_blocked, deferred),
-        arbitration_benchmark_result("duplicate_finding_id_rejected", true, duplicate_rejected, duplicate),
-        arbitration_benchmark_result("unresolved_conflict_blocks_actions", true, conflict_blocked, unresolved_conflict),
-        arbitration_benchmark_result("evidence_grounded_conflict_resolution", true, conflict_resolved, resolved_conflict),
+        arbitration_benchmark_result(
+            "fabricated_evidence_rejected",
+            true,
+            fabricated_rejected,
+            fabricated,
+        ),
+        arbitration_benchmark_result(
+            "missing_verdict_blocks_actions",
+            true,
+            missing_blocked,
+            missing,
+        ),
+        arbitration_benchmark_result(
+            "deferred_verdict_blocks_actions",
+            true,
+            deferred_blocked,
+            deferred,
+        ),
+        arbitration_benchmark_result(
+            "duplicate_finding_id_rejected",
+            true,
+            duplicate_rejected,
+            duplicate,
+        ),
+        arbitration_benchmark_result(
+            "unresolved_conflict_blocks_actions",
+            true,
+            conflict_blocked,
+            unresolved_conflict,
+        ),
+        arbitration_benchmark_result(
+            "evidence_grounded_conflict_resolution",
+            true,
+            conflict_resolved,
+            resolved_conflict,
+        ),
     ];
-    let passed = results.iter().filter(|result| result["passed"] == true).count();
+    let passed = results
+        .iter()
+        .filter(|result| result["passed"] == true)
+        .count();
     let total = results.len();
     json!({
         "benchmark": "crai_multi_agent_arbitration_v1",
@@ -14637,4 +14680,3 @@ mod arbitration_benchmark_tests {
         assert_eq!(report["passed"], 7);
     }
 }
-

@@ -6,7 +6,10 @@ use axum::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use syn::visit::{self, Visit};
 use syn::{Expr, FnArg, ItemFn, Pat};
 
@@ -270,10 +273,8 @@ impl<'ast> Visit<'ast> for FlowVisitor {
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        let previous_function = std::mem::replace(
-            &mut self.function,
-            format!("method:{}", node.sig.ident),
-        );
+        let previous_function =
+            std::mem::replace(&mut self.function, format!("method:{}", node.sig.ident));
         let previous_tainted = std::mem::take(&mut self.tainted);
         let previous_paths = std::mem::take(&mut self.path_conditions);
         self.control.functions += 1;
@@ -341,14 +342,16 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.visit_expr(&node.cond);
 
         let baseline = self.tainted.clone();
-        self.path_conditions.push(format!("if.then({:?})", node.cond));
+        self.path_conditions
+            .push(format!("if.then({:?})", node.cond));
         self.tainted = baseline.clone();
         self.visit_block(&node.then_branch);
         let then_tainted = self.tainted.clone();
         self.path_conditions.pop();
 
         let else_tainted = if let Some((_, expression)) = &node.else_branch {
-            self.path_conditions.push(format!("if.else(!{:?})", node.cond));
+            self.path_conditions
+                .push(format!("if.else(!{:?})", node.cond));
             self.tainted = baseline.clone();
             self.visit_expr(expression);
             let result = self.tainted.clone();
@@ -370,10 +373,12 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         for (index, arm) in node.arms.iter().enumerate() {
             self.tainted = baseline.clone();
             if let Some((_, guard)) = &arm.guard {
-                self.path_conditions.push(format!("match.arm.{index}({:?}) if {:?}", arm.pat, guard));
+                self.path_conditions
+                    .push(format!("match.arm.{index}({:?}) if {:?}", arm.pat, guard));
                 self.visit_expr(guard);
             } else {
-                self.path_conditions.push(format!("match.arm.{index}({:?})", arm.pat));
+                self.path_conditions
+                    .push(format!("match.arm.{index}({:?})", arm.pat));
             }
             self.visit_expr(&arm.body);
             merged.extend(self.tainted.iter().cloned());
@@ -386,7 +391,8 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.control.loops += 1;
         self.visit_expr(&node.expr);
         let baseline = self.tainted.clone();
-        self.path_conditions.push(format!("for.body({:?} in {:?})", node.pat, node.expr));
+        self.path_conditions
+            .push(format!("for.body({:?} in {:?})", node.pat, node.expr));
         self.tainted = baseline.clone();
         self.visit_block(&node.body);
         let body_tainted = self.tainted.clone();
@@ -398,7 +404,8 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.control.loops += 1;
         self.visit_expr(&node.cond);
         let baseline = self.tainted.clone();
-        self.path_conditions.push(format!("while.body({:?})", node.cond));
+        self.path_conditions
+            .push(format!("while.body({:?})", node.cond));
         self.tainted = baseline.clone();
         self.visit_block(&node.body);
         let body_tainted = self.tainted.clone();
@@ -446,18 +453,20 @@ impl FunctionCallIndex {
 
 impl<'ast> Visit<'ast> for FunctionCallIndex {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        let previous = std::mem::replace(
-            &mut self.current_function,
-            node.sig.ident.to_string(),
-        );
-        let parameters = node.sig.inputs.iter().filter_map(|input| {
-            if let FnArg::Typed(argument) = input {
-                if let Pat::Ident(pattern) = argument.pat.as_ref() {
-                    return Some(pattern.ident.to_string());
+        let previous = std::mem::replace(&mut self.current_function, node.sig.ident.to_string());
+        let parameters = node
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|input| {
+                if let FnArg::Typed(argument) = input {
+                    if let Pat::Ident(pattern) = argument.pat.as_ref() {
+                        return Some(pattern.ident.to_string());
+                    }
                 }
-            }
-            None
-        }).collect::<Vec<_>>();
+                None
+            })
+            .collect::<Vec<_>>();
         self.register_signature(self.current_function.clone(), parameters);
         visit::visit_item_fn(self, node);
         self.current_function = previous;
@@ -468,15 +477,21 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
             &mut self.current_function,
             format!("method:{}", node.sig.ident),
         );
-        let parameters = node.sig.inputs.iter().filter_map(|input| {
-            if let FnArg::Typed(argument) = input {
-                if let Pat::Ident(pattern) = argument.pat.as_ref() {
-                    return Some(pattern.ident.to_string());
+        let parameters = node
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|input| {
+                if let FnArg::Typed(argument) = input {
+                    if let Pat::Ident(pattern) = argument.pat.as_ref() {
+                        return Some(pattern.ident.to_string());
+                    }
                 }
-            }
-            None
-        }).collect::<Vec<_>>();
-        self.parameters.insert(self.current_function.clone(), parameters);
+                None
+            })
+            .collect::<Vec<_>>();
+        self.parameters
+            .insert(self.current_function.clone(), parameters);
         visit::visit_impl_item_fn(self, node);
         self.current_function = previous;
     }
@@ -499,11 +514,8 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
                 let callee = segment.ident.to_string();
                 let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
                 if !self.current_function.is_empty() {
-                    self.calls.push((
-                        self.current_function.clone(),
-                        callee,
-                        arguments,
-                    ));
+                    self.calls
+                        .push((self.current_function.clone(), callee, arguments));
                 }
             }
         }
@@ -538,8 +550,12 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         }
     }
     interprocedural_edges.sort_by(|left, right| {
-        (&left.caller, &left.callee, &left.argument, &left.parameter)
-            .cmp(&(&right.caller, &right.callee, &right.argument, &right.parameter))
+        (&left.caller, &left.callee, &left.argument, &left.parameter).cmp(&(
+            &right.caller,
+            &right.callee,
+            &right.argument,
+            &right.parameter,
+        ))
     });
     interprocedural_edges.dedup_by(|left, right| {
         left.caller == right.caller
@@ -563,8 +579,12 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
             }
         }
         for edge in &interprocedural_edges {
-            if visitor.slice.contains(&(edge.callee.clone(), edge.parameter.clone()))
-                && visitor.slice.insert((edge.caller.clone(), edge.argument.clone()))
+            if visitor
+                .slice
+                .contains(&(edge.callee.clone(), edge.parameter.clone()))
+                && visitor
+                    .slice
+                    .insert((edge.caller.clone(), edge.argument.clone()))
             {
                 changed = true;
             }
@@ -898,22 +918,52 @@ pub async fn analyze_project(
 
     let mut definitions = BTreeMap::<String, Vec<(String, Vec<String>)>>::new();
     for signature in &function_signatures {
-        let function = signature.get("function").and_then(Value::as_str).unwrap_or_default();
-        let path = signature.get("path").and_then(Value::as_str).unwrap_or_default();
-        let parameters = signature.get("parameters").and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+        let function = signature
+            .get("function")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let path = signature
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let parameters = signature
+            .get("parameters")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         if !function.is_empty() && !path.is_empty() {
-            definitions.entry(function.to_string()).or_default().push((path.to_string(), parameters));
+            definitions
+                .entry(function.to_string())
+                .or_default()
+                .push((path.to_string(), parameters));
         }
     }
 
     let mut cross_file_interprocedural_edges = Vec::<Value>::new();
     for call_site in &direct_call_sites {
-        let caller = call_site.get("caller").and_then(Value::as_str).unwrap_or_default();
-        let caller_path = call_site.get("path").and_then(Value::as_str).unwrap_or_default();
-        let callee = call_site.get("callee").and_then(Value::as_str).unwrap_or_default();
-        let arguments = call_site.get("arguments").and_then(Value::as_array).cloned().unwrap_or_default();
+        let caller = call_site
+            .get("caller")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let caller_path = call_site
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let callee = call_site
+            .get("callee")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let arguments = call_site
+            .get("arguments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let Some(candidates) = definitions.get(callee).filter(|items| items.len() == 1) else {
             continue;
         };
@@ -1045,9 +1095,10 @@ mod tests {
                 && edge.argument == "request"
                 && edge.parameter == "command"
         }));
-        assert!(report.interprocedural_backward_slice.iter().any(|item| {
-            item == "dispatch::request"
-        }));
+        assert!(report
+            .interprocedural_backward_slice
+            .iter()
+            .any(|item| { item == "dispatch::request" }));
     }
 
     #[test]
@@ -1066,11 +1117,15 @@ mod tests {
         assert_eq!(report.taint_findings.len(), 1);
         assert_eq!(
             report.taint_findings[0].path_conditions,
-            vec![format!("if.then({:?})", syn::parse_str::<syn::Expr>("condition").unwrap())]
+            vec![format!(
+                "if.then({:?})",
+                syn::parse_str::<syn::Expr>("condition").unwrap()
+            )]
         );
         assert!(report.data_flow_edges.iter().any(|edge| {
             edge.target_variable == "request"
-                && edge.path_conditions.len() == 1 && edge.path_conditions[0].contains("condition")
+                && edge.path_conditions.len() == 1
+                && edge.path_conditions[0].contains("condition")
         }));
     }
 
@@ -1086,8 +1141,14 @@ mod tests {
         "#;
         let report = analyze_rust_source(source).unwrap();
         assert_eq!(report.taint_findings.len(), 1);
-        assert!(report.taint_findings[0].path_conditions.iter().any(|condition| condition.contains("while.body")));
-        assert!(report.taint_findings[0].path_conditions.iter().any(|condition| condition.contains("ready")));
+        assert!(report.taint_findings[0]
+            .path_conditions
+            .iter()
+            .any(|condition| condition.contains("while.body")));
+        assert!(report.taint_findings[0]
+            .path_conditions
+            .iter()
+            .any(|condition| condition.contains("ready")));
     }
 
     #[test]
@@ -1131,9 +1192,10 @@ mod tests {
                 && edge.argument == "request"
                 && edge.parameter == "command"
         }));
-        assert!(report.interprocedural_backward_slice.iter().any(|item| {
-            item == "dispatch::request"
-        }));
+        assert!(report
+            .interprocedural_backward_slice
+            .iter()
+            .any(|item| { item == "dispatch::request" }));
     }
 
     #[test]
