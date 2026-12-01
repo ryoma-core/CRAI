@@ -8,6 +8,7 @@ The Knowledge pipeline is intentionally bounded per request and per retry. It do
 |---|---:|---:|---|
 | `CRAI_KNOWLEDGE_WORKERS` | logical CPU count | 1..logical CPU count | Parallel source hashing workers |
 | `CRAI_EMBEDDING_BATCH_SIZE` | 512 | 1..512 | Maximum embedding request item count |
+| `CRAI_EMBEDDING_BATCH_MEMORY_MIB` | 64 MiB | 8..512 | Maximum in-flight chunk-text payload per embedding batch |
 | `CRAI_EMBEDDING_REQUEST_TIMEOUT_SECS` | 300 seconds | 30..3600 | Deadline for one embedding HTTP request |
 | `CRAI_EMBEDDING_MAX_ATTEMPTS` | 8 | 1..20 | Total attempts for retryable embedding failures |
 | `CRAI_EMBEDDING_JOB_TIMEOUT_SECS` | 86400 seconds | 3600..604800 | Cooperative per-model embedding job deadline |
@@ -38,7 +39,7 @@ If only one secondary setting is present, Sync fails closed and does not activat
 ## CPU, RAM and GPU/VRAM
 
 - CPU hashing workers default to the OS-reported logical parallelism and can be lowered with `CRAI_KNOWLEDGE_WORKERS`.
-- Chunk input is streamed and embedding requests are bounded by item count. The embedding cache/vector store is still memory-resident; there is not yet a hard process-wide RAM quota.
+- Chunk input is streamed and embedding requests are bounded by both item count and an in-flight text-payload budget. The embedding cache/vector store is still memory-resident; there is not yet a hard process-wide RAM quota or automatic free-RAM-based eviction.
 - The embedding backend sends requests to an OpenAI-compatible server. Actual CUDA offload, GPU layer count, VRAM reservation, and model residency are controlled by that server/runtime, not by the Knowledge HTTP client.
 - `CRAI_VRAM_TOTAL_MIB` and `CRAI_VRAM_RESERVE_MIB` feed the existing conservative runtime budget estimate. They are configuration inputs, not live VRAM telemetry or enforcement.
 - Use the existing Windows resource telemetry collector for measured CPU/RAM/GPU memory observations. Missing `nvidia-smi` data is reported as unknown, not zero.
