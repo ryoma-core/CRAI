@@ -49,7 +49,7 @@ function Get-Source([string]$Category,[string]$Name,[string]$Url,[string[]]$Path
             $head = (git -C $dest symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>$null)
             if ($LASTEXITCODE -eq 0 -and $head) { $branch = $head -replace '^origin/','' } else { $branch = (git -C $dest branch --show-current).Trim() }
             if (-not $branch) { throw "Cannot determine upstream branch: $Name" }
-            git -C $dest fetch --depth 1 origin $branch
+            git -C $dest fetch --deepen=1000 origin $branch
             if ($LASTEXITCODE -ne 0) { throw "Fetch failed: $Name" }
             git -C $dest merge --ff-only FETCH_HEAD
             if ($LASTEXITCODE -ne 0) { throw "Fast-forward failed; no reset attempted: $Name" }
