@@ -658,16 +658,24 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     }
 
     visitor.edges.sort_by(|a, b| {
-        (&a.function, &a.source_variable, &a.target_variable).cmp(&(
-            &b.function,
-            &b.source_variable,
-            &b.target_variable,
-        ))
+        (
+            &a.function,
+            &a.source_variable,
+            &a.target_variable,
+            &a.path_conditions,
+        )
+            .cmp(&(
+                &b.function,
+                &b.source_variable,
+                &b.target_variable,
+                &b.path_conditions,
+            ))
     });
     visitor.edges.dedup_by(|a, b| {
         a.function == b.function
             && a.source_variable == b.source_variable
             && a.target_variable == b.target_variable
+            && a.path_conditions == b.path_conditions
     });
     visitor
         .findings
@@ -1235,6 +1243,38 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| condition.contains("ready")));
+    }
+
+    #[test]
+    fn retains_same_data_dependency_under_distinct_control_paths() {
+        let source = r#"
+            fn inspect(input: bool, request: String) {
+                if input {
+                    let payload = request.clone();
+                    consume(payload);
+                } else {
+                    let payload = request.clone();
+                    consume(payload);
+                }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        let dependencies = report
+            .data_flow_edges
+            .iter()
+            .filter(|edge| {
+                edge.function == "inspect"
+                    && edge.source_variable == "request"
+                    && edge.target_variable == "payload"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(dependencies.len(), 2);
+        assert!(dependencies
+            .iter()
+            .any(|edge| edge.path_conditions.iter().any(|value| value.contains("if.then"))));
+        assert!(dependencies
+            .iter()
+            .any(|edge| edge.path_conditions.iter().any(|value| value.contains("if.else"))));
     }
 
     #[test]
