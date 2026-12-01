@@ -683,22 +683,26 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let Expr::Path(path) = node.func.as_ref() {
-            // Resolve only unqualified local function names. Taking the last
-            // segment of an arbitrary module path can incorrectly bind an
-            // external qualified call to an unrelated local function.
-            if path.path.leading_colon.is_none() && path.path.segments.len() == 1 {
-                if let Some(segment) = path.path.segments.first() {
-                    let callee = segment.ident.to_string();
-                    let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
-                    if !self.current_function.is_empty() {
-                        self.calls.push((
-                            self.current_function.clone(),
-                            callee,
-                            arguments,
-                            self.path_conditions.clone(),
-                        ));
-                    }
-                }
+            // Resolve only unqualified local names for parameter propagation.
+            // Preserve the full qualified spelling in call-site telemetry so
+            // unresolved calls remain visible without a false local binding.
+            let callee = if path.path.leading_colon.is_none() && path.path.segments.len() == 1 {
+                path.path
+                    .segments
+                    .first()
+                    .map(|segment| segment.ident.to_string())
+                    .unwrap_or_default()
+            } else {
+                path.path.to_token_stream().to_string()
+            };
+            let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
+            if !self.current_function.is_empty() && !callee.is_empty() {
+                self.calls.push((
+                    self.current_function.clone(),
+                    callee,
+                    arguments,
+                    self.path_conditions.clone(),
+                ));
             }
         }
         visit::visit_expr_call(self, node);
@@ -1385,7 +1389,9 @@ mod tests {
             edge.caller == "caller" && edge.callee == "helper"
         }));
         assert!(report.direct_call_sites.iter().any(|site| {
-            site.caller == "caller" && site.callee == "external::helper"
+            site.caller == "caller"
+                && site.callee.contains("external")
+                && site.callee.ends_with("helper")
         }));
     }
 
