@@ -282,7 +282,7 @@ mod tests {
         assert!(plan.recommended_channels.contains(&"ann"));
         assert!(plan.recommended_channels.contains(&"graph"));
         assert!(plan.recommended_channels.contains(&"temporal"));
-        assert_eq!(plan.planned_only_channels, vec!["graph", "temporal"]);
+        assert_eq!(plan.planned_only_channels, vec!["temporal"]);
     }
 
     #[test]
@@ -303,7 +303,7 @@ mod tests {
         let json = plan.as_json();
         assert_eq!(
             json["execution_contract"]["graph"],
-            "recommendation_only_until_dedicated_execution_is_traced"
+            "conditionally_executed_by_acquisition_context_when_selected"
         );
         assert!(json["planned_only_channels"]
             .as_array()
