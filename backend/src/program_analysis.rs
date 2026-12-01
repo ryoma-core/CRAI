@@ -1398,6 +1398,26 @@ mod tests {
     }
 
     #[test]
+    fn excludes_explicit_typed_self_from_method_argument_mapping() {
+        let source = r#"
+            struct Worker;
+            impl Worker {
+                fn execute(self: Box<Self>, command: String) {}
+            }
+            fn dispatch(worker: Box<Worker>, request: String) {
+                worker.execute(request);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "dispatch"
+                && edge.callee == "method:execute"
+                && edge.argument == "request"
+                && edge.parameter == "command"
+        }));
+    }
+
+    #[test]
     fn refuses_ambiguous_same_named_impl_method_parameter_resolution() {
         let source = r#"
             struct Worker;
