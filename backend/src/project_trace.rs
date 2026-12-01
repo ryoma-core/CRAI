@@ -27,6 +27,12 @@ pub async fn project_trace(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let Json(audit_integrity) = agent_control::verify_audit(
+        State(state.clone()),
+        Path(project_id.clone()),
+        headers.clone(),
+    )
+    .await?;
 
     let limit = 500_i64;
     let audit_rows = sqlx::query(
@@ -202,6 +208,7 @@ pub async fn project_trace(
         "project_id": project_id,
         "generated_at_unix": now_unix(),
         "event_count": events.len(),
+        "audit_integrity": audit_integrity,
         "sources": ["project_execution_audit", "agent_runs", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
         "events": events,
         "replay_contract": {
