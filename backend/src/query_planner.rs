@@ -353,12 +353,20 @@ mod tests {
 
     #[test]
     fn route_plan_only_recommends_symbol_for_project_code_questions() {
-        let without_project =
-            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", false, true, false);
+        let without_project = RetrievalRoutePlan::for_question(
+            "Rust 함수 호출 그래프를 분석해 줘",
+            false,
+            true,
+            false,
+        );
         assert!(!without_project.recommended_channels.contains(&"symbol"));
 
-        let with_project =
-            RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", true, true, false);
+        let with_project = RetrievalRoutePlan::for_question(
+            "Rust 함수 호출 그래프를 분석해 줘",
+            true,
+            true,
+            false,
+        );
         assert!(with_project.recommended_channels.contains(&"symbol"));
         assert!(!with_project.planned_only_channels.contains(&"symbol"));
         assert_eq!(

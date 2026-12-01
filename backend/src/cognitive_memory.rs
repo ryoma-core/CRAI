@@ -108,9 +108,11 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
         sqlx::query("DROP TABLE cognitive_memory_relations")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("ALTER TABLE cognitive_memory_relations_v2 RENAME TO cognitive_memory_relations")
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "ALTER TABLE cognitive_memory_relations_v2 RENAME TO cognitive_memory_relations",
+        )
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_cognitive_memory_relations_source
              ON cognitive_memory_relations(source_node_id,similarity DESC)",
