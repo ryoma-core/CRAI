@@ -7552,6 +7552,7 @@ async fn chat(
         chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
         if let Some(transition) = lease.failover_transition() {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+                agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
                 let event_type = match transition {
                     "activated" => "runtime.failover.activated",
                     "recovered" => "runtime.failover.recovered",
