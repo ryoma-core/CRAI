@@ -22,7 +22,7 @@ fn bounded_preview(value: &str, max_bytes: usize) -> String {
     format!(
         "{}…[{} bytes omitted]…{}",
         &value[..head_end],
-        value.len().saturating_sub(head_end + value.len() - tail_start),
+        tail_start.saturating_sub(head_end),
         &value[tail_start..]
     )
 }
