@@ -11,6 +11,7 @@ struct FunctionCfg {
     next_id: usize,
     loop_targets: Vec<(usize, usize)>,
     function_exit: Option<usize>,
+    path_conditions: Vec<String>,
 }
 
 impl FunctionCfg {
@@ -21,7 +22,8 @@ impl FunctionCfg {
             "id": id,
             "function": self.function,
             "kind": kind,
-            "label": label
+            "label": label,
+            "path_conditions": self.path_conditions
         }));
         id
     }
@@ -31,7 +33,8 @@ impl FunctionCfg {
             "from": from,
             "to": to,
             "function": self.function,
-            "branch": branch
+            "branch": branch,
+            "path_conditions": self.path_conditions
         }));
     }
 
@@ -103,9 +106,13 @@ impl FunctionCfg {
     fn expression(&mut self, expression: &Expr) -> (Option<usize>, Vec<usize>) {
         match expression {
             Expr::If(branch) => {
-                let condition_label = format!("if_condition: {}", branch.cond.to_token_stream());
+                let predicate = branch.cond.to_token_stream().to_string();
+                let condition_label = format!("if_condition: {predicate}");
                 let condition = self.node("branch", &condition_label);
                 let join = self.node("join", "if_join");
+
+                self.path_conditions
+                    .push(format!("if({predicate}) == true"));
                 let (then_entry, then_exits) = self.sequence(&branch.then_branch);
                 if let Some(entry) = then_entry {
                     self.edge(condition, entry, "true");
@@ -115,6 +122,10 @@ impl FunctionCfg {
                 } else {
                     self.edge(condition, join, "true_empty");
                 }
+                self.path_conditions.pop();
+
+                self.path_conditions
+                    .push(format!("if({predicate}) == false"));
                 if let Some((_, else_expression)) = &branch.else_branch {
                     let (else_entry, else_exits) = self.expression(else_expression);
                     if let Some(entry) = else_entry {
@@ -128,25 +139,27 @@ impl FunctionCfg {
                 } else {
                     self.edge(condition, join, "false");
                 }
+                self.path_conditions.pop();
                 (Some(condition), vec![join])
             }
             Expr::Match(expression) => {
-                let selector_label =
-                    format!("match_selector: {}", expression.expr.to_token_stream());
+                let selector_expression = expression.expr.to_token_stream().to_string();
+                let selector_label = format!("match_selector: {selector_expression}");
                 let selector = self.node("branch", &selector_label);
                 let join = self.node("join", "match_join");
                 for (index, arm) in expression.arms.iter().enumerate() {
+                    let pattern = arm.pat.to_token_stream().to_string();
+                    self.path_conditions.push(format!(
+                        "match({selector_expression}) matches {pattern}"
+                    ));
                     let (arm_entry, arm_exits) = self.expression(&arm.body);
                     if let Some(entry) = arm_entry {
-                        self.edge(
-                            selector,
-                            entry,
-                            &format!("arm_{index}: {}", arm.pat.to_token_stream()),
-                        );
+                        self.edge(selector, entry, &format!("arm_{index}: {pattern}"));
                         for exit in arm_exits {
                             self.edge(exit, join, "join");
                         }
                     }
+                    self.path_conditions.pop();
                 }
                 if expression.arms.is_empty() {
                     self.edge(selector, join, "empty_match");
@@ -228,17 +241,21 @@ impl FunctionCfg {
         let header = self.node("loop_header", label);
         let exit = self.node("join", "loop_exit");
         self.loop_targets.push((header, exit));
+        self.path_conditions.push(format!("{label}:body"));
         let (body_entry, body_exits) = self.sequence(body);
-        self.loop_targets.pop();
         if let Some(entry) = body_entry {
             self.edge(header, entry, "loop_body");
             for body_exit in body_exits {
                 self.edge(body_exit, header, "backedge");
             }
         }
+        self.path_conditions.pop();
         if condition_can_exit {
+            self.path_conditions.push(format!("{label}:exit"));
             self.edge(header, exit, "loop_exit");
+            self.path_conditions.pop();
         }
+        self.loop_targets.pop();
         (Some(header), vec![exit])
     }
 
@@ -323,6 +340,28 @@ mod tests {
         assert!(edges
             .iter()
             .any(|edge| edge["branch"].as_str().unwrap_or_default().contains("Some")));
+    }
+
+    #[test]
+    fn records_nested_path_conditions_on_cfg_nodes_and_edges() {
+        let syntax = syn::parse_file(
+            "fn guarded(input: bool, allowed: bool) { if input { if allowed { run(); } else { stop(); } } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        assert!(nodes.iter().any(|node| {
+            node["label"] == "function_call"
+                && node["path_conditions"].as_array().is_some_and(|conditions| {
+                    conditions.iter().any(|value| value == "if(input) == true")
+                        && conditions.iter().any(|value| value == "if(allowed) == false")
+                })
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge["branch"] == "false"
+                && edge["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| conditions.iter().any(|value| value == "if(allowed) == false"))
+        }));
     }
 
     #[test]
