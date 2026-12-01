@@ -305,11 +305,7 @@ mod tests {
             json["execution_contract"]["graph"],
             "conditionally_executed_by_acquisition_context_when_selected"
         );
-        assert!(json["planned_only_channels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|channel| channel == "graph"));
+        assert!(!plan.planned_only_channels.contains(&"graph"));
     }
 
     #[test]
