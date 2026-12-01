@@ -166,7 +166,9 @@ impl EmbeddingProvider for EmbeddingProviderIdentity {
     fn embed<'a>(
         &'a self,
         texts: &'a [String],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>,
+    > {
         let inner = self.inner.clone();
         Box::pin(async move { inner.embed(texts).await })
     }
@@ -8398,20 +8400,32 @@ async fn run_knowledge_pipeline(
 
     let secondary_ann_artifact_build = if std::env::var("CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE")
         .ok()
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
         && std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
             .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
     {
-        if let Some(model_id) = secondary_embedding_stats.as_ref().and_then(|stats| stats.model_id.clone()) {
+        if let Some(model_id) = secondary_embedding_stats
+            .as_ref()
+            .and_then(|stats| stats.model_id.clone())
+        {
             let secondary_path = generation_dir.join("embeddings.secondary.jsonl");
             let artifact_root = knowledge_root.join("ANNArtifacts");
             let generation_id = stats.generation_id.clone();
             match tokio::task::spawn_blocking(move || {
                 ann_hnsw::build_artifact(&secondary_path, &artifact_root, &generation_id, &model_id)
-            }).await {
+            })
+            .await
+            {
                 Ok(Ok(report)) => json!({"success":true,"model_id":model_id,"report":report}),
                 Ok(Err(error)) => json!({"success":false,"model_id":model_id,"error":error}),
-                Err(error) => json!({"success":false,"model_id":model_id,"error":error.to_string()}),
+                Err(error) => {
+                    json!({"success":false,"model_id":model_id,"error":error.to_string()})
+                }
             }
         } else {
             json!({"skipped":true,"reason":"secondary embedding provider is not configured"})
