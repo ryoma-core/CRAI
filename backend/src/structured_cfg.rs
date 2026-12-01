@@ -149,9 +149,8 @@ impl FunctionCfg {
                 let join = self.node("join", "match_join");
                 for (index, arm) in expression.arms.iter().enumerate() {
                     let pattern = arm.pat.to_token_stream().to_string();
-                    self.path_conditions.push(format!(
-                        "match({selector_expression}) matches {pattern}"
-                    ));
+                    self.path_conditions
+                        .push(format!("match({selector_expression}) matches {pattern}"));
                     let (arm_entry, arm_exits) = self.expression(&arm.body);
                     if let Some(entry) = arm_entry {
                         self.edge(selector, entry, &format!("arm_{index}: {pattern}"));
@@ -351,16 +350,24 @@ mod tests {
         let (nodes, edges) = super::analyze(&syntax);
         assert!(nodes.iter().any(|node| {
             node["label"] == "function_call"
-                && node["path_conditions"].as_array().is_some_and(|conditions| {
-                    conditions.iter().any(|value| value == "if(input) == true")
-                        && conditions.iter().any(|value| value == "if(allowed) == false")
-                })
+                && node["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|value| value == "if(input) == true")
+                            && conditions
+                                .iter()
+                                .any(|value| value == "if(allowed) == false")
+                    })
         }));
         assert!(edges.iter().any(|edge| {
             edge["branch"] == "false"
                 && edge["path_conditions"]
                     .as_array()
-                    .is_some_and(|conditions| conditions.iter().any(|value| value == "if(allowed) == false"))
+                    .is_some_and(|conditions| {
+                        conditions
+                            .iter()
+                            .any(|value| value == "if(allowed) == false")
+                    })
         }));
     }
 
