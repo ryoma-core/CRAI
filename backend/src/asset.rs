@@ -2150,6 +2150,7 @@ pub async fn get_artifact(
     if !matches!(
         filename.as_str(),
         "asset.glb"
+            | "asset.blend"
             | "preview.png"
             | "quality-report.json"
             | "vision-report.json"
@@ -2174,6 +2175,7 @@ pub async fn get_artifact(
     let mut response = Response::new(Body::from(bytes));
     let content_type = match content_type.as_str() {
         "model/gltf-binary" => HeaderValue::from_static("model/gltf-binary"),
+        "application/octet-stream" => HeaderValue::from_static("application/octet-stream"),
         "application/json" => HeaderValue::from_static("application/json; charset=utf-8"),
         _ => HeaderValue::from_static("image/png"),
     };
@@ -2193,6 +2195,11 @@ pub async fn get_artifact(
         response.headers_mut().insert(
             header::CONTENT_DISPOSITION,
             HeaderValue::from_static("attachment; filename=\"asset.glb\""),
+        );
+    } else if filename == "asset.blend" {
+        response.headers_mut().insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename=\"asset.blend\""),
         );
     } else if filename == "preview.png" {
         response.headers_mut().insert(
