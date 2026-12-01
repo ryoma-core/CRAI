@@ -252,17 +252,6 @@ pub async fn build_generation_embeddings(
             batch_memory_bytes = 0;
         }
         batch_memory_bytes = batch_memory_bytes.saturating_add(chunk_bytes);
-        let chunk_bytes = chunk.content.len();
-        if !batch.is_empty()
-            && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
-        {
-            batch_number += 1;
-            generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
-                .await.map_err(|error| format!("Secondary memory-bounded batch {batch_number} failed: {error}"))?;
-            batch.clear();
-            batch_memory_bytes = 0;
-        }
-        batch_memory_bytes = batch_memory_bytes.saturating_add(chunk_bytes);
         batch.push(chunk);
         if batch.len() >= batch_limit {
             batch_number += 1;
@@ -457,6 +446,17 @@ pub async fn build_generation_secondary_embeddings(
         }
         total += 1;
         if store.get(&chunk.chunk_id).is_some() { reused += 1; continue; }
+        let chunk_bytes = chunk.content.len();
+        if !batch.is_empty()
+            && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
+        {
+            batch_number += 1;
+            generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+                .await.map_err(|error| format!("Secondary memory-bounded batch {batch_number} failed: {error}"))?;
+            batch.clear();
+            batch_memory_bytes = 0;
+        }
+        batch_memory_bytes = batch_memory_bytes.saturating_add(chunk_bytes);
         batch.push(chunk);
         if batch.len() >= batch_limit {
             batch_number += 1;
