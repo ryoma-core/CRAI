@@ -113,6 +113,8 @@ The endpoint validates monotonically increasing per-thread sequence numbers, bou
 
 ## Validation
 
-All changes in this increment were committed directly to master with [skip ci], in accordance with the repository workflow. The latest successful uploaded OCI Full Test log was generated from source commit f0a9e18b and reported Backend Cargo Check PASS, 711 backend tests passed, 1 ignored, Asset Agent QA 18 passed, Compose validation PASS, and Frontend Docker Build PASS. The later commits beginning at 725abb3d introduced retrieval routing, and commits 064bb594 and 752491cb further changed Project Engineering and temporal retrieval. Those later changes have not yet been run on OCI. No compile, unit-test, integration-test, or runtime success is claimed for the current HEAD.
+The previously successful OCI Full Test log is historical and does not validate the current HEAD. The latest changes in path-sensitive CFG labels/loop conditions, tracked runtime locks, Linux Asset Agent and Toolchain process limits, failover transition handling, memory similarity/retention retrieval, and the versioned audit ledger have not yet been compiled or executed in this environment. GitLab file/commit operations do not constitute Cargo, TypeScript, Blender, or gameplay verification.
+
+Run the repository's Full Test workflow once after the implementation batch is complete. The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
 After pulling the latest master on the OCI host, run ./test.sh and select Full Test (menu option 8). Validate the new endpoints with a disposable project/database before enabling them in a production workspace.
