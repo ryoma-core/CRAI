@@ -176,11 +176,14 @@ run_step() {
     local metric_file="$LOG_DIR/step-${TOTAL}.time"
     local status=0
     if declare -F "$1" >/dev/null 2>&1; then
-        # Shell functions (for example backend_cargo_check_with_lock_recovery)
-        # cannot be invoked as child executables by the Python metrics wrapper.
-        "$@" 2>&1 | tee -a "$PIPELINE_LOG"
-        status=${PIPESTATUS[0]}
-        log "[METRIC] Python resource wrapper skipped for shell function: $1"
+        # Run shell functions in the current shell so their PIPESTATUS and
+        # lockfile mutations remain observable. Bash's SECONDS provides a
+        # low-overhead elapsed-time metric without a subshell/duplicate tee.
+        local function_started=$SECONDS
+        "$@"
+        status=$?
+        local function_elapsed=$((SECONDS - function_started))
+        log "[METRIC] elapsed_seconds=${function_elapsed} user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=${status} (shell function)"
     elif [ -x /usr/bin/time ]; then
         /usr/bin/time -f '[METRIC] elapsed_seconds=%e user_seconds=%U system_seconds=%S peak_rss_kb=%M exit_code=%x' \
             -o "$metric_file" "$@" 2>&1 | tee -a "$PIPELINE_LOG"

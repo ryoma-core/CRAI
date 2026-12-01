@@ -36,7 +36,9 @@ backend_verify:
     - rustup component add rustfmt
 
   script:
-    - if [ "$CI_PIPELINE_SOURCE" = "api" ] && [ "${CRAI_REFRESH_CARGO_LOCK:-1}" = "1" ]; then cargo generate-lockfile; fi
+    # The committed lockfile is the reproducible source of truth.
+    # Set CRAI_REFRESH_CARGO_LOCK=1 only for an intentional dependency refresh.
+    - if [ "$CI_PIPELINE_SOURCE" = "api" ] && [ "${CRAI_REFRESH_CARGO_LOCK:-0}" = "1" ]; then cargo generate-lockfile; fi
     - echo "========== RUST FORMAT CHECK =========="
     - cargo fmt -- --check
 
