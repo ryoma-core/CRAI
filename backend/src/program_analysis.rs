@@ -520,9 +520,8 @@ mod tests {
                 std::process::Command::new(payload);
             }
             fn second() {
-                let request = "constant";
-                let payload = request;
-                let unrelated = payload;
+                let unrelated = "constant";
+                let payload = unrelated;
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
