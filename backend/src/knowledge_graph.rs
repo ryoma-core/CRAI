@@ -607,7 +607,6 @@ pub struct GraphTraverseQuery {
 }
 
 struct TraversalEdge {
-    id: String,
     subject_id: String,
     subject_name: String,
     object_id: String,
@@ -809,7 +808,6 @@ pub async fn traverse_graph(
                 "observed_at_unix":row.get::<i64,_>("observed_at_unix")
             });
             TraversalEdge {
-                id,
                 subject_id,
                 subject_name,
                 object_id,
@@ -947,7 +945,6 @@ mod tests {
     fn graph_traversal_returns_bounded_shortest_paths_with_entity_names() {
         let edges = vec![
             super::TraversalEdge {
-                id: "r1".into(),
                 subject_id: "a".into(),
                 subject_name: "Alpha".into(),
                 object_id: "b".into(),
@@ -955,7 +952,6 @@ mod tests {
                 relation: json!({"id":"r1","predicate":"owns","source_claim_status":"verified"}),
             },
             super::TraversalEdge {
-                id: "r2".into(),
                 subject_id: "b".into(),
                 subject_name: "Beta".into(),
                 object_id: "c".into(),
@@ -963,7 +959,6 @@ mod tests {
                 relation: json!({"id":"r2","predicate":"hosts","source_claim_status":"verified"}),
             },
             super::TraversalEdge {
-                id: "r3".into(),
                 subject_id: "c".into(),
                 subject_name: "Gamma".into(),
                 object_id: "d".into(),
