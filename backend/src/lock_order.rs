@@ -68,7 +68,6 @@ fn record_lock_order_edge(lock_id: &'static str) {
                 // reports this self-deadlock candidate instead of dropping it.
                 if !insert_observed_edge(&mut observed, previous, lock_id) {
                     DROPPED_LOCK_ORDER_EDGES.fetch_add(1, Ordering::Relaxed);
-                    break;
                 }
             }
         }
