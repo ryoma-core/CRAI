@@ -462,13 +462,13 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let grounded = !refs.is_empty()
+        let evidence_is_grounded = !refs.is_empty()
             && refs.iter().all(|item| {
                 item.as_str().is_some_and(|reference| {
                     evidence_contains_exact_token(evidence_context, reference)
                 })
             });
-        if !grounded {
+        if !evidence_is_grounded {
             return json!({
                 "status":"invalid",
                 "reason":"Accept/reject verdict cites no evidence reference present in the supplied Reviewer/Tester findings or tool results",
