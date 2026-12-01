@@ -158,6 +158,41 @@ fn is_sink_name(name: &str) -> bool {
     .any(|part| name.contains(part))
 }
 
+fn is_sanitizer_name(name: &str) -> bool {
+    let normalized = name.to_ascii_lowercase();
+    [
+        "shell_escape",
+        "escape_shell_arg",
+        "sanitize_shell_argument",
+        "html_escape",
+        "escape_html",
+        "urlencoding::encode",
+        "percent_encode",
+    ]
+    .iter()
+    .any(|candidate| normalized == *candidate || normalized.ends_with(&format!("::{candidate}")))
+}
+
+fn expression_is_sanitized(expression: &Expr) -> bool {
+    match expression {
+        Expr::Call(call) => match call.func.as_ref() {
+            Expr::Path(path) => {
+                let name = path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.ident.to_string())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                is_sanitizer_name(&name)
+            }
+            _ => false,
+        },
+        Expr::MethodCall(call) => is_sanitizer_name(&call.method.to_string()),
+        _ => false,
+    }
+}
+
 fn simple_ident(expr: &Expr) -> Option<String> {
     if let Expr::Path(path) = expr {
         if path.qself.is_none() && path.path.segments.len() == 1 {
@@ -186,6 +221,19 @@ impl FlowVisitor {
     fn record_assignment(&mut self, target: &str, expr: &Expr) {
         let mut facts = ExprFacts::default();
         facts.visit_expr(expr);
+        if expression_is_sanitized(expr) {
+            for source in facts.identifiers.iter().filter(|name| self.tainted.contains(*name)) {
+                self.edges.push(DataFlowEdge {
+                    function: self.function.clone(),
+                    source_variable: source.clone(),
+                    target_variable: target.to_string(),
+                    relation: "sanitization_dependency",
+                    path_conditions: self.path_conditions.clone(),
+                });
+            }
+            self.tainted.remove(target);
+            return;
+        }
         for source in &facts.identifiers {
             if source != target {
                 self.edges.push(DataFlowEdge {
@@ -216,6 +264,9 @@ impl FlowVisitor {
     ) {
         let mut tainted = BTreeSet::new();
         for arg in args {
+            if expression_is_sanitized(arg) {
+                continue;
+            }
             let mut facts = ExprFacts::default();
             facts.visit_expr(arg);
             for identifier in facts.identifiers {
@@ -1099,6 +1150,23 @@ mod tests {
             .data_flow_edges
             .iter()
             .any(|edge| edge.source_variable == "new" || edge.source_variable == "var"));
+    }
+
+    #[test]
+    fn explicit_shell_sanitizer_breaks_taint_but_preserves_dependency_evidence() {
+        let source = r#"
+            fn launch(request: String) {
+                let safe_command = shell_escape(request);
+                std::process::Command::new(safe_command);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.taint_findings.is_empty());
+        assert!(report.data_flow_edges.iter().any(|edge| {
+            edge.relation == "sanitization_dependency"
+                && edge.source_variable == "request"
+                && edge.target_variable == "safe_command"
+        }));
     }
 
     #[test]
