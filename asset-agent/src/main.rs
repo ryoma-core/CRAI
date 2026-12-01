@@ -1534,6 +1534,7 @@ async fn run_toolchain_project_job(
     let status = loop {
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
+            windows_job::terminate(job_guard.as_ref());
             terminate_cargo_tree(&mut child, process_id);
             break child
                 .wait()
@@ -1546,6 +1547,7 @@ async fn run_toolchain_project_job(
         };
         if let Some(result) = completed {
             let status = result.map_err(|e| format!("Wait for toolchain process: {e}"))?;
+            windows_job::terminate(job_guard.as_ref());
             terminate_cargo_tree(&mut child, process_id);
             break status;
         }
@@ -1561,7 +1563,8 @@ async fn run_toolchain_project_job(
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
-                        terminate_cargo_tree(&mut child, process_id);
+                        windows_job::terminate(job_guard.as_ref());
+            terminate_cargo_tree(&mut child, process_id);
                         break child
                             .wait()
                             .await
@@ -1778,6 +1781,7 @@ async fn run_bevy_physics_check(
     let status = loop {
         if started.elapsed() >= Duration::from_secs(300) {
             timed_out = true;
+            windows_job::terminate(job_guard.as_ref());
             terminate_cargo_tree(&mut child, cargo_pid);
             break child
                 .wait()
@@ -1790,6 +1794,7 @@ async fn run_bevy_physics_check(
         };
         if let Some(result) = completed {
             let status = result.map_err(|error| format!("Wait for Bevy physics check: {error}"))?;
+            windows_job::terminate(job_guard.as_ref());
             terminate_cargo_tree(&mut child, cargo_pid);
             break status;
         }
@@ -1805,7 +1810,8 @@ async fn run_bevy_physics_check(
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
-                        terminate_cargo_tree(&mut child, cargo_pid);
+                        windows_job::terminate(job_guard.as_ref());
+            terminate_cargo_tree(&mut child, cargo_pid);
                         break child.wait().await.map_err(|error| {
                             format!("Wait after physics cancellation: {error}")
                         })?;
@@ -2116,6 +2122,7 @@ async fn run_bevy_reload_check(
     let status = loop {
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
+            windows_job::terminate(job_guard.as_ref());
             terminate_cargo_tree(&mut child, cargo_pid);
             break child
                 .wait()
@@ -2128,6 +2135,7 @@ async fn run_bevy_reload_check(
         };
         if let Some(result) = completed {
             let status = result.map_err(|e| format!("Wait for Cargo: {e}"))?;
+            windows_job::terminate(job_guard.as_ref());
             terminate_cargo_tree(&mut child, cargo_pid);
             break status;
         }
@@ -2143,7 +2151,8 @@ async fn run_bevy_reload_check(
                 if let Ok(state) = response.json::<Value>().await {
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
-                        terminate_cargo_tree(&mut child, cargo_pid);
+                        windows_job::terminate(job_guard.as_ref());
+            terminate_cargo_tree(&mut child, cargo_pid);
                         break child
                             .wait()
                             .await
@@ -2858,6 +2867,7 @@ async fn run_job_internal(
                     if let Ok(state) = response.json::<Value>().await {
                         if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                             cancelled = true;
+                            windows_job::terminate(job_guard.as_ref());
                             let _ = child.kill().await;
                             break child
                                 .wait()
@@ -2873,6 +2883,7 @@ async fn run_job_internal(
     let status = match monitored {
         Ok(result) => result?,
         Err(_) => {
+            windows_job::terminate(job_guard.as_ref());
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Err("Blender job exceeded the 15-minute execution timeout".into());
