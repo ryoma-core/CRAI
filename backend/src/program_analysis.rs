@@ -369,9 +369,11 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         let mut merged = BTreeSet::new();
         for (index, arm) in node.arms.iter().enumerate() {
             self.tainted = baseline.clone();
-            self.path_conditions.push(format!("match.arm.{index}({:?})", arm.pat));
             if let Some((_, guard)) = &arm.guard {
+                self.path_conditions.push(format!("match.arm.{index}({:?}) if {:?}", arm.pat, guard));
                 self.visit_expr(guard);
+            } else {
+                self.path_conditions.push(format!("match.arm.{index}({:?})", arm.pat));
             }
             self.visit_expr(&arm.body);
             merged.extend(self.tainted.iter().cloned());
@@ -382,17 +384,37 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 
     fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
         self.control.loops += 1;
-        visit::visit_expr_for_loop(self, node);
+        self.visit_expr(&node.expr);
+        let baseline = self.tainted.clone();
+        self.path_conditions.push(format!("for.body({:?} in {:?})", node.pat, node.expr));
+        self.tainted = baseline.clone();
+        self.visit_block(&node.body);
+        let body_tainted = self.tainted.clone();
+        self.path_conditions.pop();
+        self.tainted = baseline.union(&body_tainted).cloned().collect();
     }
 
     fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
         self.control.loops += 1;
-        visit::visit_expr_while(self, node);
+        self.visit_expr(&node.cond);
+        let baseline = self.tainted.clone();
+        self.path_conditions.push(format!("while.body({:?})", node.cond));
+        self.tainted = baseline.clone();
+        self.visit_block(&node.body);
+        let body_tainted = self.tainted.clone();
+        self.path_conditions.pop();
+        self.tainted = baseline.union(&body_tainted).cloned().collect();
     }
 
     fn visit_expr_loop(&mut self, node: &'ast syn::ExprLoop) {
         self.control.loops += 1;
-        visit::visit_expr_loop(self, node);
+        let baseline = self.tainted.clone();
+        self.path_conditions.push("loop.body".to_string());
+        self.tainted = baseline.clone();
+        self.visit_block(&node.body);
+        let body_tainted = self.tainted.clone();
+        self.path_conditions.pop();
+        self.tainted = baseline.union(&body_tainted).cloned().collect();
     }
 
     fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
@@ -1050,6 +1072,22 @@ mod tests {
             edge.target_variable == "request"
                 && edge.path_conditions.len() == 1 && edge.path_conditions[0].contains("condition")
         }));
+    }
+
+    #[test]
+    fn records_loop_predicates_for_taint_findings() {
+        let source = r#"
+            fn inspect(request: String, ready: bool) {
+                while ready {
+                    std::process::Command::new(request.clone());
+                    break;
+                }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert_eq!(report.taint_findings.len(), 1);
+        assert!(report.taint_findings[0].path_conditions.iter().any(|condition| condition.contains("while.body")));
+        assert!(report.taint_findings[0].path_conditions.iter().any(|condition| condition.contains("ready")));
     }
 
     #[test]
