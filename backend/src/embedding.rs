@@ -34,7 +34,7 @@ impl OpenAiCompatibleEmbeddingProvider {
         api_key: Option<String>,
         timeout: Duration,
     ) -> Result<Self, String> {
-        Self::build(base_url, model, api_key, Some(timeout))
+        Self::build(base_url, model, api_key, timeout)
     }
 
     fn build(
