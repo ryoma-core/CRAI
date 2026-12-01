@@ -173,6 +173,50 @@ pub async fn record_event_in_transaction(
     append_audit(conn, project_id, event_type, resource_id, details).await
 }
 
+fn audit_event_hash_v2(
+    id: &str,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    actor: &str,
+    previous_hash: Option<&str>,
+    created_at_unix: i64,
+    details_json: &str,
+) -> String {
+    let canonical = json!([
+        2,
+        id,
+        project_id,
+        event_type,
+        resource_id.unwrap_or(""),
+        actor,
+        previous_hash.unwrap_or(""),
+        created_at_unix,
+        details_json
+    ]).to_string();
+    hex::encode(Sha256::digest(canonical.as_bytes()))
+}
+
+fn audit_event_hash_v1(
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    previous_hash: Option<&str>,
+    created_at_unix: i64,
+    details_json: &str,
+) -> String {
+    let canonical = format!(
+        "{}|{}|{}|{}|{}|{}",
+        project_id,
+        event_type,
+        resource_id.unwrap_or(""),
+        previous_hash.unwrap_or(""),
+        created_at_unix,
+        details_json
+    );
+    hex::encode(Sha256::digest(canonical.as_bytes()))
+}
+
 async fn append_audit(
     conn: &mut SqliteConnection,
     project_id: &str,
@@ -186,21 +230,56 @@ async fn append_audit(
     let created_at = now();
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
-    let canonical = format!(
-        "{}|{}|{}|{}|{}|{}",
+    let actor = "local_user";
+    let event_hash = audit_event_hash_v2(
+        &id,
         project_id,
         event_type,
-        resource_id.unwrap_or(""),
-        previous.as_deref().unwrap_or(""),
+        resource_id,
+        actor,
+        previous.as_deref(),
         created_at,
-        details_json
+        &details_json,
     );
-    let event_hash = hex::encode(Sha256::digest(canonical.as_bytes()));
     sqlx::query("INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
         .bind(id).bind(project_id).bind(event_type).bind(resource_id)
-        .bind("local_user").bind(details_json).bind(previous).bind(event_hash)
+        .bind(actor).bind(details_json).bind(previous).bind(event_hash)
         .bind(created_at).execute(&mut *conn).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod audit_hash_tests {
+    use super::{audit_event_hash_v1, audit_event_hash_v2};
+
+    #[test]
+    fn v2_hash_binds_event_identity_actor_and_structured_fields() {
+        let baseline = audit_event_hash_v2(
+            "event-1", "project-1", "runtime.failover", Some("model-a"),
+            "local_user", None, 123, r#"{"status":"active"}"#,
+        );
+        assert_ne!(baseline, audit_event_hash_v2(
+            "event-2", "project-1", "runtime.failover", Some("model-a"),
+            "local_user", None, 123, r#"{"status":"active"}"#,
+        ));
+        assert_ne!(baseline, audit_event_hash_v2(
+            "event-1", "project-1", "runtime.failover", Some("model-a"),
+            "agent", None, 123, r#"{"status":"active"}"#,
+        ));
+        assert_ne!(baseline, audit_event_hash_v2(
+            "event-1", "project-1", "runtime.failover", Some("model-b"),
+            "local_user", None, 123, r#"{"status":"active"}"#,
+        ));
+    }
+
+    #[test]
+    fn legacy_hash_remains_verifiable_for_existing_audit_rows() {
+        let legacy = audit_event_hash_v1(
+            "project-1", "runtime.failover", Some("model-a"), None, 123,
+            r#"{"status":"active"}"#,
+        );
+        assert_eq!(legacy.len(), 64);
+    }
 }
 
 #[derive(Deserialize)]
@@ -344,7 +423,7 @@ pub async fn verify_audit(
     require_control_auth(&headers)?;
     require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
-        "SELECT id,event_type,resource_id,details_json,previous_hash,event_hash,created_at_unix
+        "SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix
          FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC",
     )
     .bind(&project_id)
@@ -353,34 +432,57 @@ pub async fn verify_audit(
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut expected_previous: Option<String> = None;
     let mut invalid_event: Option<String> = None;
+    let mut legacy_unbound_events = 0usize;
+    let mut v2_events = 0usize;
     for row in &rows {
         let id: String = row.get("id");
         let event_type: String = row.get("event_type");
         let resource_id: Option<String> = row.get("resource_id");
+        let actor: String = row.get("actor");
         let details_json: String = row.get("details_json");
         let previous_hash: Option<String> = row.get("previous_hash");
         let event_hash: String = row.get("event_hash");
         let created_at: i64 = row.get("created_at_unix");
-        let canonical = format!(
-            "{}|{}|{}|{}|{}|{}",
-            project_id,
-            event_type,
-            resource_id.as_deref().unwrap_or(""),
-            expected_previous.as_deref().unwrap_or(""),
+        let v2 = audit_event_hash_v2(
+            &id,
+            &project_id,
+            &event_type,
+            resource_id.as_deref(),
+            &actor,
+            expected_previous.as_deref(),
             created_at,
-            details_json
+            &details_json,
         );
-        let computed = hex::encode(Sha256::digest(canonical.as_bytes()));
-        if previous_hash != expected_previous || event_hash != computed {
+        if previous_hash != expected_previous {
             invalid_event = Some(id);
             break;
+        }
+        if event_hash == v2 {
+            v2_events += 1;
+        } else {
+            let legacy = audit_event_hash_v1(
+                &project_id,
+                &event_type,
+                resource_id.as_deref(),
+                expected_previous.as_deref(),
+                created_at,
+                &details_json,
+            );
+            if event_hash == legacy {
+                legacy_unbound_events += 1;
+            } else {
+                invalid_event = Some(id);
+                break;
+            }
         }
         expected_previous = Some(event_hash);
     }
     Ok(Json(
         json!({"project_id":project_id,"valid":invalid_event.is_none(),
         "checked_events":rows.len(),"first_invalid_event_id":invalid_event,
-        "algorithm":"SHA-256 chained event digest"}),
+        "hash_versions":{"v2_identity_and_actor_bound":v2_events,"v1_legacy_unbound":legacy_unbound_events},
+        "legacy_identity_actor_tamper_protection":"unavailable_for_pre_v2_events",
+        "algorithm":"SHA-256 chained event digest; v2 hashes canonical JSON fields including event ID and actor"}),
     ))
 }
 
