@@ -478,22 +478,22 @@ mod tests {
         let first = validate_event(request(), 100).unwrap();
         let first_hash = event_hash("event-1", "project-1", &first, None, 101);
         sqlx::query("INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind("event-1")
-        .bind("project-1")
-        .bind(&first.source)
-        .bind(&first.event_type)
-        .bind(&first.external_event_id)
-        .bind(&first.correlation_id)
-        .bind(&first.actor)
-        .bind(first.occurred_at_unix)
-        .bind(&first.payload_json)
-        .bind(&first.evidence_refs_json)
-        .bind(Option::<String>::None)
-        .bind(&first_hash)
-        .bind(101i64)
-        .execute(&pool)
-        .await
-        .unwrap();
+            .bind("event-1")
+            .bind("project-1")
+            .bind(&first.source)
+            .bind(&first.event_type)
+            .bind(&first.external_event_id)
+            .bind(&first.correlation_id)
+            .bind(&first.actor)
+            .bind(first.occurred_at_unix)
+            .bind(&first.payload_json)
+            .bind(&first.evidence_refs_json)
+            .bind(Option::<String>::None)
+            .bind(&first_hash)
+            .bind(101i64)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let mut second_request = request();
         second_request.external_event_id = "export-43".into();
@@ -507,22 +507,22 @@ mod tests {
             103,
         );
         sqlx::query("INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind("event-2")
-        .bind("project-1")
-        .bind(&second.source)
-        .bind(&second.event_type)
-        .bind(&second.external_event_id)
-        .bind(&second.correlation_id)
-        .bind(&second.actor)
-        .bind(second.occurred_at_unix)
-        .bind(&second.payload_json)
-        .bind(&second.evidence_refs_json)
-        .bind(&first_hash)
-        .bind(&second_hash)
-        .bind(103i64)
-        .execute(&pool)
-        .await
-        .unwrap();
+            .bind("event-2")
+            .bind("project-1")
+            .bind(&second.source)
+            .bind(&second.event_type)
+            .bind(&second.external_event_id)
+            .bind(&second.correlation_id)
+            .bind(&second.actor)
+            .bind(second.occurred_at_unix)
+            .bind(&second.payload_json)
+            .bind(&second.evidence_refs_json)
+            .bind(&first_hash)
+            .bind(&second_hash)
+            .bind(103i64)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let valid = super::verify_project_ledger(&pool, "project-1")
             .await
