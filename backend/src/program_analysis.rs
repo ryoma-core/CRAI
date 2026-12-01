@@ -731,7 +731,7 @@ pub async fn analyze_project(
                 .and_then(Value::as_array)
             {
                 for item in slice.iter().filter_map(Value::as_str) {
-                    interprocedural_backward_slice.insert(item.to_string());
+                    interprocedural_backward_slice.insert(format!("{path}::{item}"));
                 }
             }
             if let Some(summary) = program.get("control_flow") {
