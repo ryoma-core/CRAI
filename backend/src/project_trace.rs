@@ -14,14 +14,14 @@ use crate::{agent_control, AppState};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
-fn bounded_preview(value: &str, max_bytes: usize) -> String {
+fn floor_char_boundary(value: &str, index: usize) -> usize {\n    let mut boundary = index.min(value.len());\n    while !value.is_char_boundary(boundary) {\n        boundary -= 1;\n    }\n    boundary\n}\n\nfn bounded_preview(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value.to_string();
     }
     let head = max_bytes / 2;
     let tail = max_bytes - head;
-    let head_end = value.floor_char_boundary(head);
-    let tail_start = value.floor_char_boundary(value.len().saturating_sub(tail));
+    let head_end = floor_char_boundary(value, head);
+    let tail_start = floor_char_boundary(value, value.len().saturating_sub(tail));
     format!(
         "{}…[{} bytes omitted]…{}",
         &value[..head_end],

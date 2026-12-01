@@ -10,6 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, FnArg, ItemFn, Pat};
 
@@ -343,7 +344,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 
         let baseline = self.tainted.clone();
         self.path_conditions
-            .push(format!("if.then({:?})", node.cond));
+            .push(format!("if.then({})", node.cond.to_token_stream()));
         self.tainted = baseline.clone();
         self.visit_block(&node.then_branch);
         let then_tainted = self.tainted.clone();
@@ -351,7 +352,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 
         let else_tainted = if let Some((_, expression)) = &node.else_branch {
             self.path_conditions
-                .push(format!("if.else(!{:?})", node.cond));
+                .push(format!("if.else(!{})", node.cond.to_token_stream()));
             self.tainted = baseline.clone();
             self.visit_expr(expression);
             let result = self.tainted.clone();
@@ -374,11 +375,11 @@ impl<'ast> Visit<'ast> for FlowVisitor {
             self.tainted = baseline.clone();
             if let Some((_, guard)) = &arm.guard {
                 self.path_conditions
-                    .push(format!("match.arm.{index}({:?}) if {:?}", arm.pat, guard));
+                    .push(format!("match.arm.{index}({}) if {}", arm.pat.to_token_stream(), guard.to_token_stream()));
                 self.visit_expr(guard);
             } else {
                 self.path_conditions
-                    .push(format!("match.arm.{index}({:?})", arm.pat));
+                    .push(format!("match.arm.{index}({})", arm.pat.to_token_stream()));
             }
             self.visit_expr(&arm.body);
             merged.extend(self.tainted.iter().cloned());
@@ -392,7 +393,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.visit_expr(&node.expr);
         let baseline = self.tainted.clone();
         self.path_conditions
-            .push(format!("for.body({:?} in {:?})", node.pat, node.expr));
+            .push(format!("for.body({} in {})", node.pat.to_token_stream(), node.expr.to_token_stream()));
         self.tainted = baseline.clone();
         self.visit_block(&node.body);
         let body_tainted = self.tainted.clone();
@@ -405,7 +406,7 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.visit_expr(&node.cond);
         let baseline = self.tainted.clone();
         self.path_conditions
-            .push(format!("while.body({:?})", node.cond));
+            .push(format!("while.body({})", node.cond.to_token_stream()));
         self.tainted = baseline.clone();
         self.visit_block(&node.body);
         let body_tainted = self.tainted.clone();
@@ -1118,8 +1119,8 @@ mod tests {
         assert_eq!(
             report.taint_findings[0].path_conditions,
             vec![format!(
-                "if.then({:?})",
-                syn::parse_str::<syn::Expr>("condition").unwrap()
+                "if.then({})",
+                syn::parse_str::<syn::Expr>("condition").unwrap().to_token_stream()
             )]
         );
         assert!(report.data_flow_edges.iter().any(|edge| {

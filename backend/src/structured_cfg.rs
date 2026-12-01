@@ -1,3 +1,4 @@
+use quote::ToTokens;
 use serde_json::{json, Value};
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ItemFn, Stmt};
@@ -52,7 +53,7 @@ impl FunctionCfg {
                             for exit in initializer_exits {
                                 self.edge(exit, binding, "bind");
                             }
-                            let (diverge_entry, diverge_exits) = self.sequence(diverge_block);
+                            let (diverge_entry, diverge_exits) = self.expression(diverge_block);
                             if let Some(entry) = diverge_entry {
                                 self.edge(branch, entry, "pattern_failure");
                             }
@@ -102,7 +103,7 @@ impl FunctionCfg {
     fn expression(&mut self, expression: &Expr) -> (Option<usize>, Vec<usize>) {
         match expression {
             Expr::If(branch) => {
-                let condition_label = format!("if_condition: {:?}", branch.cond);
+                let condition_label = format!("if_condition: {}", branch.cond.to_token_stream());
                 let condition = self.node("branch", &condition_label);
                 let join = self.node("join", "if_join");
                 let (then_entry, then_exits) = self.sequence(&branch.then_branch);
@@ -130,13 +131,13 @@ impl FunctionCfg {
                 (Some(condition), vec![join])
             }
             Expr::Match(expression) => {
-                let selector_label = format!("match_selector: {:?}", expression.expr);
+                let selector_label = format!("match_selector: {}", expression.expr.to_token_stream());
                 let selector = self.node("branch", &selector_label);
                 let join = self.node("join", "match_join");
                 for (index, arm) in expression.arms.iter().enumerate() {
                     let (arm_entry, arm_exits) = self.expression(&arm.body);
                     if let Some(entry) = arm_entry {
-                        self.edge(selector, entry, &format!("arm_{index}: {:?}", arm.pat));
+                        self.edge(selector, entry, &format!("arm_{index}: {}", arm.pat.to_token_stream()));
                         for exit in arm_exits {
                             self.edge(exit, join, "join");
                         }
@@ -148,12 +149,12 @@ impl FunctionCfg {
                 (Some(selector), vec![join])
             }
             Expr::While(loop_expression) => self.loop_expression(
-                &format!("while_condition: {:?}", loop_expression.cond),
+                &format!("while_condition: {}", loop_expression.cond.to_token_stream()),
                 &loop_expression.body,
                 true,
             ),
             Expr::ForLoop(loop_expression) => self.loop_expression(
-                &format!("for_iterator: {:?}", loop_expression.expr),
+                &format!("for_iterator: {}", loop_expression.expr.to_token_stream()),
                 &loop_expression.body,
                 true,
             ),
