@@ -195,7 +195,6 @@ impl RetrievalRoutePlan {
         }
         if temporal {
             recommended_channels.push("temporal");
-            planned_only_channels.push("temporal");
             reasons.push("temporal_scope_intent");
         }
         if symbol {
@@ -222,7 +221,7 @@ impl RetrievalRoutePlan {
                 "bm25": "executed_by_hybrid_retriever",
                 "ann": "executed_only_when_index_usable",
                 "graph": "conditionally_executed_by_acquisition_context_when_selected",
-                "temporal": "recommendation_only_until_dedicated_execution_is_traced",
+                "temporal": "executed_by_temporal_graph_validity_filter_when_selected",
                 "symbol": "recommendation_only_until_dedicated_execution_is_traced"
             }
         })

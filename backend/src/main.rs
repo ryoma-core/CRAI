@@ -4561,6 +4561,7 @@ async fn retrieve_acquisition_context(
     agent_db: &sqlx::SqlitePool,
     query: &str,
     include_graph_evidence: bool,
+    include_temporal_evidence: bool,
 ) -> (String, Vec<Value>) {
     let terms = tokenize_acquisition_query(query);
     if terms.is_empty() {
@@ -4679,7 +4680,7 @@ async fn retrieve_acquisition_context(
     }
     // Verified temporal Knowledge Graph facts share the acquisition citation
     // namespace so the existing response validator can reject invented [A#] refs.
-    if include_graph_evidence && !terms.is_empty() && total_chars < 4200 {
+    if (include_graph_evidence || include_temporal_evidence) && !terms.is_empty() && total_chars < 4200 {
         let mut graph_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT e.id AS entity_id,e.canonical_name AS matched_entity,
                     r.id AS relation_id,subject.canonical_name AS subject_name,
@@ -4699,10 +4700,11 @@ async fn retrieve_acquisition_context(
              LEFT JOIN knowledge_artifacts artifact ON artifact.id=c.artifact_id
              LEFT JOIN knowledge_source_versions version ON version.id=artifact.source_version_id
              LEFT JOIN knowledge_sources src ON src.id=version.source_id
-             WHERE r.valid_from_unix<=CAST(strftime('%s','now') AS INTEGER)
-               AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=CAST(strftime('%s','now') AS INTEGER))
+             WHERE (? = 1 OR (r.valid_from_unix<=CAST(strftime('%s','now') AS INTEGER)
+               AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=CAST(strftime('%s','now') AS INTEGER))))
                AND (",
         );
+        graph_builder.push_bind(include_temporal_evidence);
         for (index, term) in terms.iter().take(12).enumerate() {
             if index > 0 {
                 graph_builder.push(" OR ");
@@ -4716,7 +4718,7 @@ async fn retrieve_acquisition_context(
                 .push(")");
         }
         graph_builder
-            .push(") ORDER BY r.extraction_confidence DESC,r.observed_at_unix DESC LIMIT 8");
+            .push(") ORDER BY r.valid_from_unix DESC,r.extraction_confidence DESC,r.observed_at_unix DESC LIMIT 8");
         let graph_rows = match graph_builder.build().fetch_all(agent_db).await {
             Ok(rows) => rows,
             Err(error) => {
@@ -7355,8 +7357,15 @@ async fn chat(
         let graph_route_selected = retrieval_route_plan
             .recommended_channels
             .contains(&"graph");
-        let (acquisition_context, citations) =
-            retrieve_acquisition_context(&state.agent_db, query, graph_route_selected).await;
+        let temporal_route_selected = retrieval_route_plan
+            .recommended_channels
+            .contains(&"temporal");
+        let (acquisition_context, citations) = retrieve_acquisition_context(
+            &state.agent_db,
+            query,
+            graph_route_selected,
+            temporal_route_selected,
+        ).await;
         acquisition_citations = citations;
         if !acquisition_context.is_empty() {
             if let Some(system_message) = payload
