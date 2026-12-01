@@ -17,6 +17,10 @@ The target is project-owned. Add `tests/crai_e2e.rs` to a workspace member packa
 - Exercise one representative interaction or gameplay rule.
 - Verify scene transition and teardown do not leave invalid state.
 - Load a representative production GLB and assert its expected scene entities are instantiated.
+- Establish a multiplayer session with at least two peers and assert both reach the expected connected state.
+- Replicate a state change and assert the authoritative and remote views converge.
+- Disconnect and reconnect a peer and verify session recovery without duplicate entities or stale ownership.
+- Replay a captured deterministic input sequence and compare a stable world/state hash.
 
 The Asset Agent performs a bounded workspace scan for one or more `tests/crai_e2e.rs` integration targets before execution. The combined harness must declare test functions with these exact prefixes and test attributes:
 
@@ -24,8 +28,12 @@ The Asset Agent performs a bounded workspace scan for one or more `tests/crai_e2
 - `crai_e2e_scene_spawn`
 - `crai_e2e_player_input`
 - `crai_e2e_gameplay_interaction`
+- `crai_e2e_multiplayer_session`
+- `crai_e2e_network_replication`
+- `crai_e2e_disconnect_reconnect`
+- `crai_e2e_deterministic_replay`
 
-This is a structural coverage gate, not proof that each test contains meaningful assertions. The terminal Cargo result remains the evidence for the code that the project actually executes.
+The Asset Agent now requires all eight categories, including multiplayer lifecycle, replication, reconnect, and deterministic replay. This is a structural coverage gate, not proof that each test contains meaningful assertions. The terminal Cargo result remains the evidence for the code that the project actually executes.
 
 ## Test design constraints
 
