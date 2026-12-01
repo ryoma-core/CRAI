@@ -139,8 +139,9 @@ impl AdaptiveRetrievalProfile {
 /// Capability-aware retrieval routing recommendation.
 ///
 /// BM25 remains the guaranteed lexical baseline. ANN is selected only when its
-/// index is usable. Graph, temporal, and symbol channels are recommendations
-/// until their dedicated execution paths are wired into the retrieval trace.
+/// index is usable. Graph selection gates the bounded acquisition-context
+/// enrichment pass; temporal and symbol remain recommendation-only until their
+/// dedicated execution paths are represented in the authoritative retrieval trace.
 /// This distinction is serialized so callers never mistake a plan for work
 /// that actually ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
