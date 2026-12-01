@@ -287,7 +287,21 @@ pub async fn consolidate_memories(
             .execute(&mut *tx)
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            similarity_links_created += 1;
+            sqlx::query(
+                "INSERT OR IGNORE INTO cognitive_memory_relations(
+                    id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
+                 ) VALUES(?,?,?,?,?,'lexical_jaccard_v1',?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&sibling_id)
+            .bind(&current_node_id)
+            .bind(relation_kind)
+            .bind(similarity)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            similarity_links_created += 2;
         }
 
         let category_stats = sqlx::query(
