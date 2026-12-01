@@ -19,7 +19,10 @@ type GraphTraversal = {
   paths: {
     seed_entity: string
     target_entity_id: string
+    depth: number
     nodes: string[]
+    confidence_bottleneck: number
+    mean_relation_confidence: number
     relations: { predicate: string; subject: string; object: string; source_claim_status: string; source_url?: string | null }[]
   }[]
   policy: string
@@ -346,6 +349,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           {graphTraversal && <div className="intelligence-record-list">
             {graphTraversal.paths.map((path, index) => <article key={path.target_entity_id + '-' + index}>
               <strong>{path.nodes.join(' → ')}</strong>
+              <span>Confidence bottleneck {(path.confidence_bottleneck * 100).toFixed(1)}% · mean {(path.mean_relation_confidence * 100).toFixed(1)}%</span>
               {path.relations.map((relation, relationIndex) => <span key={relationIndex}>
                 {relation.subject} · {relation.predicate} · {relation.object} · {relation.source_claim_status}
                 {relation.source_url && /^https?:\/\//i.test(relation.source_url) && <a href={relation.source_url} target="_blank" rel="noreferrer"> source</a>}
