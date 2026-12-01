@@ -1,0 +1,216 @@
+use crate::agent_control;
+use axum::{extract::State, http::{HeaderMap, StatusCode}, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+
+use crate::AppState;
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+#[derive(Debug, Deserialize)]
+pub struct LockTraceRequest {
+    /// Ordered lock events from one or more instrumented worker threads.
+    pub events: Vec<LockTraceEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LockTraceEvent {
+    pub thread_id: String,
+    pub lock_id: String,
+    /// "acquire" or "release".
+    pub operation: String,
+    pub sequence: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct LockEdge {
+    before: String,
+    after: String,
+    thread_id: String,
+    sequence: u64,
+}
+
+fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
+    if events.len() > 100_000 {
+        return Err("At most 100000 lock events are accepted");
+    }
+
+    let mut ordered = events.iter().collect::<Vec<_>>();
+    ordered.sort_by(|a, b| {
+        a.thread_id
+            .cmp(&b.thread_id)
+            .then(a.sequence.cmp(&b.sequence))
+    });
+
+    let mut held = BTreeMap::<String, Vec<String>>::new();
+    let mut edges = BTreeSet::<LockEdge>::new();
+    let mut locks = BTreeSet::<String>::new();
+
+    for event in ordered {
+        if event.thread_id.trim().is_empty()
+            || event.thread_id.len() > 256
+            || event.lock_id.trim().is_empty()
+            || event.lock_id.len() > 256
+        {
+            return Err("thread_id and lock_id must contain 1 to 256 bytes");
+        }
+        locks.insert(event.lock_id.clone());
+        let stack = held.entry(event.thread_id.clone()).or_default();
+        match event.operation.as_str() {
+            "acquire" => {
+                for previous in stack.iter() {
+                    if previous != &event.lock_id {
+                        edges.insert(LockEdge {
+                            before: previous.clone(),
+                            after: event.lock_id.clone(),
+                            thread_id: event.thread_id.clone(),
+                            sequence: event.sequence,
+                        });
+                    }
+                }
+                stack.push(event.lock_id.clone());
+            }
+            "release" => {
+                let Some(position) = stack.iter().rposition(|lock| lock == &event.lock_id) else {
+                    return Err("release event has no matching held lock");
+                };
+                stack.remove(position);
+            }
+            _ => return Err("operation must be acquire or release"),
+        }
+    }
+
+    let mut adjacency = BTreeMap::<String, BTreeSet<String>>::new();
+    for lock in &locks {
+        adjacency.entry(lock.clone()).or_default();
+    }
+    for edge in &edges {
+        adjacency
+            .entry(edge.before.clone())
+            .or_default()
+            .insert(edge.after.clone());
+    }
+
+    let mut color = BTreeMap::<String, u8>::new();
+    let mut stack = Vec::<String>::new();
+    let mut cycles = Vec::<Vec<String>>::new();
+    fn visit(
+        node: &str,
+        adjacency: &BTreeMap<String, BTreeSet<String>>,
+        color: &mut BTreeMap<String, u8>,
+        stack: &mut Vec<String>,
+        cycles: &mut Vec<Vec<String>>,
+    ) {
+        color.insert(node.to_string(), 1);
+        stack.push(node.to_string());
+        if let Some(next_nodes) = adjacency.get(node) {
+            for next in next_nodes {
+                match color.get(next).copied().unwrap_or(0) {
+                    0 => visit(next, adjacency, color, stack, cycles),
+                    1 => {
+                        if let Some(start) = stack.iter().position(|item| item == next) {
+                            let mut cycle = stack[start..].to_vec();
+                            cycle.push(next.clone());
+                            if !cycles.contains(&cycle) && cycles.len() < 128 {
+                                cycles.push(cycle);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        color.insert(node.to_string(), 2);
+    }
+
+    for lock in &locks {
+        if color.get(lock).copied().unwrap_or(0) == 0 {
+            visit(lock, &adjacency, &mut color, &mut stack, &mut cycles);
+        }
+    }
+
+    let edge_values = edges
+        .iter()
+        .map(|edge| json!({
+            "before": edge.before,
+            "after": edge.after,
+            "thread_id": edge.thread_id,
+            "sequence": edge.sequence
+        }))
+        .collect::<Vec<_>>();
+
+    Ok(json!({
+        "status": "analyzed",
+        "lock_count": locks.len(),
+        "observed_order_count": edges.len(),
+        "cycle_count": cycles.len(),
+        "potential_deadlock_cycles": cycles,
+        "observed_orders": edge_values,
+        "scope": "trace_derived_lock_order_graph",
+        "limitations": [
+            "This endpoint analyzes supplied instrumentation traces; it does not intercept OS or Tokio mutex operations automatically.",
+            "A cycle is a potential lock-order deadlock, not proof that two threads deadlocked in the same execution.",
+            "Trace completeness, lock identity stability, and correct acquire/release instrumentation are caller responsibilities."
+        ]
+    }))
+}
+
+pub async fn analyze_lock_trace(
+    State(_state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<LockTraceRequest>,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    let result = analyze(&request.events)
+        .map_err(|message| (StatusCode::BAD_REQUEST, Json(json!({"error": message}))))?;
+    Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(thread: &str, lock: &str, operation: &str, sequence: u64) -> LockTraceEvent {
+        LockTraceEvent {
+            thread_id: thread.into(),
+            lock_id: lock.into(),
+            operation: operation.into(),
+            sequence,
+        }
+    }
+
+    #[test]
+    fn detects_opposite_lock_acquisition_orders() {
+        let events = vec![
+            event("t1", "A", "acquire", 1),
+            event("t1", "B", "acquire", 2),
+            event("t1", "B", "release", 3),
+            event("t1", "A", "release", 4),
+            event("t2", "B", "acquire", 1),
+            event("t2", "A", "acquire", 2),
+        ];
+        let report = analyze(&events).unwrap();
+        assert_eq!(report["cycle_count"], 1);
+        assert_eq!(report["potential_deadlock_cycles"][0], json!(["A", "B", "A"]));
+    }
+
+    #[test]
+    fn does_not_report_a_cycle_for_consistent_lock_order() {
+        let events = vec![
+            event("t1", "A", "acquire", 1),
+            event("t1", "B", "acquire", 2),
+            event("t2", "A", "acquire", 1),
+            event("t2", "B", "acquire", 2),
+        ];
+        let report = analyze(&events).unwrap();
+        assert_eq!(report["cycle_count"], 0);
+    }
+
+    #[test]
+    fn rejects_unmatched_release_and_unknown_operations() {
+        assert!(analyze(&[event("t1", "A", "release", 1)]).is_err());
+        assert!(analyze(&[event("t1", "A", "lock", 1)]).is_err());
+    }
+}

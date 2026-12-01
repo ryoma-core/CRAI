@@ -41,6 +41,7 @@ mod knowledge_diff;
 mod knowledge_extraction;
 mod knowledge_graph;
 mod knowledge_search;
+mod lock_order;
 mod patch_engine;
 mod pipeline;
 mod program_analysis;
@@ -427,6 +428,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
+        .route("/api/runtime/locks/analyze", post(lock_order::analyze_lock_trace))
         .route(
             "/api/runtime/profile",
             get(runtime_profile_status).post(switch_runtime_profile),
