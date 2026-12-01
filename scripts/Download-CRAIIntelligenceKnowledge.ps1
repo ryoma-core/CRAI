@@ -66,7 +66,7 @@ $items = @(
     @{C='Assembly';N='Capstone';U='https://github.com/capstone-engine/capstone.git';P=@('docs','include','bindings/python')},
     @{C='ReverseEngineering';N='angr-doc';U='https://github.com/angr/angr-doc.git';P=@('.')},
     @{C='ReverseEngineering';N='Ghidra';U='https://github.com/NationalSecurityAgency/ghidra.git';P=@('Ghidra/Features/Decompiler/src/main/doc','Ghidra/Processors/x86/data/languages')},
-    @{C='Compiler';N='rustc-dev-guide';U='https://github.com/rust-lang/rustc-dev-guide.git';P=@('src','book.toml')},
+    @{C='Compiler';N='rustc-dev-guide';U='https://github.com/rust-lang/rustc-dev-guide.git';P=@('src')},
     @{C='OSInternals';N='Linux-Kernel-Documentation';U='https://github.com/torvalds/linux.git';P=@('Documentation')},
     @{C='Concurrency';N='Rust-Atomics-and-Locks';U='https://github.com/m-ou-se/rust-atomics-and-locks.git';P=@('.')},
     @{C='Concurrency';N='Tokio';U='https://github.com/tokio-rs/tokio.git';P=@('docs','tokio/src/runtime','tokio/src/sync')}
