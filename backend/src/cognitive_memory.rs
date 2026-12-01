@@ -1311,12 +1311,14 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                     &tags, confidence, age_days
                 );
                 let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+                let retention_score = memory_retention_score(tier, confidence, outcome_class, age_days);
                 let score = apply_experience_verification_weight(base_score,outcome_class)
-                    * memory_tier_weight(tier);
+                    * memory_tier_weight(tier)
+                    * (0.5 + 0.5 * retention_score);
                 if score > 0.0 && confidence >= 0.2 {
                     let example = json!({
                         "category":category, "situation":situation, "decision":decision,
-                        "memory_tier":tier,"consolidation_action":consolidation_action(tier),
+                        "memory_tier":tier,"retention_score":retention_score,"consolidation_action":consolidation_action(tier),
                         "rationale":rationale, "outcome":outcome, "outcome_class":outcome_class,
                         "reuse_policy":experience_reuse_policy(outcome_class),
                         "confidence":confidence,
