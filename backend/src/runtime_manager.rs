@@ -495,13 +495,13 @@ mod tests {
 
     async fn mock_models(State(state): State<MockRouterState>) -> Json<Value> {
         let loaded = state.loaded.lock().unwrap();
-        let data = ["text-model", "vision-model"]
+        let mut model_ids = HashSet::from(["text-model".to_string(), "vision-model".to_string()]);
+        model_ids.extend(loaded.iter().cloned());
+        let data = model_ids
             .into_iter()
             .map(|id| {
-                json!({
-                    "id": id,
-                    "status": {"value": if loaded.contains(id) {"loaded"} else {"unloaded"}}
-                })
+                let status = if loaded.contains(&id) { "loaded" } else { "unloaded" };
+                json!({"id": id, "status": {"value": status}})
             })
             .collect::<Vec<_>>();
         Json(json!({"data": data}))
