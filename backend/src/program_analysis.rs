@@ -23,6 +23,8 @@ pub struct ProgramAnalysis {
     pub interprocedural_backward_slice: Vec<String>,
     pub cfg_nodes: Vec<Value>,
     pub cfg_edges: Vec<Value>,
+    pub function_signatures: Vec<FunctionSignature>,
+    pub direct_call_sites: Vec<DirectCallSite>,
     pub limitations: Vec<&'static str>,
 }
 
@@ -43,6 +45,19 @@ pub struct ControlFlowSummary {
     pub loops: usize,
     pub early_returns: usize,
     pub representation: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FunctionSignature {
+    pub function: String,
+    pub parameters: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DirectCallSite {
+    pub caller: String,
+    pub callee: String,
+    pub arguments: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -411,8 +426,8 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     let mut call_index = FunctionCallIndex::default();
     call_index.visit_file(&syntax);
     let mut interprocedural_edges = Vec::new();
-    for (caller, callee, arguments) in call_index.calls {
-        if let Some(parameters) = call_index.parameters.get(&callee) {
+    for (caller, callee, arguments) in &call_index.calls {
+        if let Some(parameters) = call_index.parameters.get(callee) {
             for (argument, parameter) in arguments.iter().zip(parameters.iter()) {
                 if let Some(argument) = argument {
                     interprocedural_edges.push(InterproceduralEdge {
@@ -486,6 +501,19 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         interprocedural_backward_slice: visitor.slice.into_iter().map(|(function, variable)| format!("{function}::{variable}")).collect(),
         cfg_nodes,
         cfg_edges,
+        function_signatures: call_index.parameters.iter().map(|(function, parameters)| {
+            FunctionSignature {
+                function: function.clone(),
+                parameters: parameters.clone(),
+            }
+        }).collect(),
+        direct_call_sites: call_index.calls.iter().map(|(caller, callee, arguments)| {
+            DirectCallSite {
+                caller: caller.clone(),
+                callee: callee.clone(),
+                arguments: arguments.clone(),
+            }
+        }).collect(),
         limitations: vec![
             "Rust only; other languages are not analyzed by this pass.",
             "CFG nodes and true/false, match-arm, loop, break, continue, and backedge links are derived from Rust syntax; compiler lowering, implicit drop edges, panic/unwind edges, and macro expansion are not modeled.",
