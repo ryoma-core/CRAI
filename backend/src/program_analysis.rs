@@ -62,6 +62,7 @@ pub struct DirectCallSite {
     pub caller: String,
     pub callee: String,
     pub arguments: Vec<Option<String>>,
+    pub path_conditions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -818,11 +819,12 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
                 parameters: parameters.clone(),
             }
         }).collect(),
-        direct_call_sites: call_index.calls.iter().map(|(caller, callee, arguments, _)| {
+        direct_call_sites: call_index.calls.iter().map(|(caller, callee, arguments, path_conditions)| {
             DirectCallSite {
                 caller: caller.clone(),
                 callee: callee.clone(),
                 arguments: arguments.clone(),
+                path_conditions: path_conditions.clone(),
             }
         }).collect(),
         limitations: vec![
