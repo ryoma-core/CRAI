@@ -34,7 +34,7 @@ pub async fn project_trace(
     )
     .await?;
 
-    let limit = 500_i64;
+    let limit = 100_i64;
     let audit_rows = sqlx::query(
         "SELECT id,event_type,resource_id,actor,details_json,event_hash,created_at_unix
          FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT ?",
