@@ -164,6 +164,7 @@ mod platform {
     pub struct JobGuard {
         handle: Handle,
         memory_limit: Option<usize>,
+        cpu_rate: Option<u32>,
         assigned: bool,
     }
 
@@ -212,6 +213,7 @@ mod platform {
             let mut guard = Self {
                 handle,
                 memory_limit: None,
+                cpu_rate: None,
                 assigned: false,
             };
             let configured = (|| {
@@ -224,6 +226,7 @@ mod platform {
                     job_memory_limit = bytes;
                 }
                 guard.memory_limit = memory_limit;
+                guard.cpu_rate = cpu_rate;
                 let mut limits = ExtendedLimitInformation {
                     basic_limit_information: BasicLimitInformation {
                         per_process_user_time_limit: 0,
@@ -353,6 +356,24 @@ mod platform {
             };
             if updated == 0 {
                 return Err(io::Error::last_os_error());
+            }
+            if let Some(cpu_rate) = self.cpu_rate {
+                let mut cpu = CpuRateControlInformation {
+                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                        | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    cpu_rate,
+                };
+                let updated = unsafe {
+                    SetInformationJobObject(
+                        self.handle,
+                        JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                        &mut cpu as *mut _ as *const c_void,
+                        std::mem::size_of::<CpuRateControlInformation>() as u32,
+                    )
+                };
+                if updated == 0 {
+                    return Err(io::Error::last_os_error());
+                }
             }
             Ok(())
         }
