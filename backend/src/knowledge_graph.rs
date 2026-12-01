@@ -1002,6 +1002,13 @@ mod tests {
                 object_name: "Delta".into(),
                 relation: json!({"id":"r3","predicate":"uses","confidence":0.5,"source_claim_status":"verified"}),
             },
+            super::TraversalEdge {
+                subject_id: "d".into(),
+                subject_name: "Delta".into(),
+                object_id: "a".into(),
+                object_name: "Alpha".into(),
+                relation: json!({"id":"r4","predicate":"loops_to","confidence":0.4,"source_claim_status":"verified"}),
+            },
         ];
         let seeds = vec![("a".to_string(), "Alpha".to_string())];
         let paths = super::build_traversal_paths(&seeds, &edges, 2, 10);
@@ -1012,6 +1019,12 @@ mod tests {
         assert_eq!(paths[1]["confidence_bottleneck"], 0.6);
         assert_eq!(paths[1]["mean_relation_confidence"], 0.75);
 
+        let depth_three = super::build_traversal_paths(&seeds, &edges, 3, 10);
+        assert_eq!(depth_three.len(), 3);
+        assert_eq!(
+            depth_three[2]["nodes"],
+            json!(["Alpha", "Beta", "Gamma", "Delta"])
+        );
         let bounded = super::build_traversal_paths(&seeds, &edges, 3, 1);
         assert_eq!(bounded.len(), 1);
     }
