@@ -6,7 +6,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -167,6 +167,92 @@ fn event_hash(
     ])
     .to_string();
     hex::encode(Sha256::digest(canonical.as_bytes()))
+}
+
+/// Appends an event inside a caller-owned transaction after the caller has
+/// authenticated and authorized the producer. This is used by trusted internal
+/// producers such as the Asset Agent result handler.
+pub async fn append_trusted_event_in_transaction(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+    request: EventIngestRequest,
+    received_at_unix: i64,
+) -> Result<Value, String> {
+    let event = validate_event(request, received_at_unix)?;
+    let existing = sqlx::query(
+        "SELECT id,event_hash,event_type,correlation_id,actor,occurred_at_unix,payload_json,evidence_refs_json
+         FROM cross_system_events
+         WHERE project_id=? AND source=? AND external_event_id=?",
+    )
+    .bind(project_id)
+    .bind(&event.source)
+    .bind(&event.external_event_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Existing event lookup failed: {error}"))?;
+
+    if let Some(row) = existing {
+        let same_event = row.get::<String, _>("event_type") == event.event_type
+            && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
+            && row.get::<String, _>("actor") == event.actor
+            && (!event.occurred_at_explicit
+                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix)
+            && row.get::<String, _>("payload_json") == event.payload_json
+            && row.get::<String, _>("evidence_refs_json") == event.evidence_refs_json;
+        if !same_event {
+            return Err("external_event_id was already used for a different event payload".into());
+        }
+        return Ok(json!({
+            "id":row.get::<String,_>("id"),
+            "event_hash":row.get::<String,_>("event_hash"),
+            "idempotent_replay":true
+        }));
+    }
+
+    let previous_hash: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Previous event hash lookup failed: {error}"))?;
+    let id = Uuid::new_v4().to_string();
+    let hash = event_hash(
+        &id,
+        project_id,
+        &event,
+        previous_hash.as_deref(),
+        received_at_unix,
+    );
+    sqlx::query(
+        "INSERT INTO cross_system_events(
+            id,project_id,source,event_type,external_event_id,correlation_id,actor,
+            occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(project_id)
+    .bind(&event.source)
+    .bind(&event.event_type)
+    .bind(&event.external_event_id)
+    .bind(&event.correlation_id)
+    .bind(&event.actor)
+    .bind(event.occurred_at_unix)
+    .bind(&event.payload_json)
+    .bind(&event.evidence_refs_json)
+    .bind(&previous_hash)
+    .bind(&hash)
+    .bind(received_at_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Cross-system event insert failed: {error}"))?;
+
+    Ok(json!({
+        "id":id,
+        "event_hash":hash,
+        "previous_hash":previous_hash,
+        "idempotent_replay":false
+    }))
 }
 
 /// Verifies the append-only per-project hash chain in insertion order.
