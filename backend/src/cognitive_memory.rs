@@ -143,6 +143,23 @@ pub async fn consolidate_memories(
              ) VALUES(?,'tier_root',NULL,NULL,?,'',0.5,'unknown','{}',?,?)",
         ).bind(&root_id).bind(tier).bind(now).bind(now)
          .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let category_key = memory_category_key(&category);
+        let category_node_id = format!("category:{tier}:{category_key}");
+        let category_content = json!({
+            "kind": "category_cluster",
+            "category": category,
+            "tier": tier,
+            "consolidation": "deterministic_category_partition"
+        }).to_string();
+        sqlx::query(
+            "INSERT INTO cognitive_memory_nodes(
+                id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
+             ) VALUES(?,'category',?,NULL,?,?,0.5,'aggregate',?,?,?)
+             ON CONFLICT(id) DO UPDATE SET
+                content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
+        ).bind(&category_node_id).bind(&root_id).bind(tier).bind(&category)
+         .bind(category_content).bind(now).bind(now)
+         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let tags_value = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
         let representation = match tier {
             "procedural" => json!({
@@ -182,7 +199,7 @@ pub async fn consolidate_memories(
                 parent_id=excluded.parent_id,tier=excluded.tier,category=excluded.category,
                 confidence=excluded.confidence,outcome_class=excluded.outcome_class,
                 content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
-        ).bind(Uuid::new_v4().to_string()).bind(&root_id).bind(&id).bind(tier)
+        ).bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier)
          .bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class)
          .bind(content).bind(now).bind(now)
          .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -743,6 +760,28 @@ fn memory_tier(
     "episodic"
 }
 
+fn memory_category_key(category: &str) -> String {
+    let normalized = category
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-");
+    let mut key = normalized
+        .chars()
+        .filter(|character| character.is_alphanumeric() || *character == '-')
+        .take(48)
+        .collect::<String>();
+    while key.ends_with('-') {
+        key.pop();
+    }
+    if key.is_empty() {
+        "uncategorized".to_string()
+    } else {
+        key
+    }
+}
+
 fn memory_tier_weight(tier: &str) -> f64 {
     match tier {
         "procedural" => 1.15,
@@ -830,6 +869,16 @@ fn apply_experience_verification_weight(score: f64, outcome_class: &str) -> f64 
         score * (1.15 / 0.85)
     } else {
         score
+    }
+}
+
+#[cfg(test)]
+mod memory_category_tests {
+    #[test]
+    fn category_keys_are_stable_bounded_and_non_empty() {
+        assert_eq!(super::memory_category_key("Rust Systems"), "rust-systems");
+        assert_eq!(super::memory_category_key("  "), "uncategorized");
+        assert!(super::memory_category_key(&"A".repeat(100)).len() <= 48);
     }
 }
 
