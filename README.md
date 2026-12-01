@@ -469,3 +469,201 @@ CRAI의 Knowledge Base와 Answer Engine을 단순한 RAG + LLM 조합에서 **Ev
 **개발 원칙:** Provenance와 Evidence를 먼저 확보하고, 기존 Generation Publish/Rollback 및 Incremental Sync를 보존한다. 파생 지식은 원본과 처리기 버전에 연결하고 변경 영향 범위만 재생성한다. Query/Answer 기능은 Evaluation Harness의 정량 결과로 개선 여부를 판정한다.
 
 <!-- knowledge-published-generation-recovery-policy -->
+
+
+## 추가 Knowledge 수집 계획: Assembly, Reverse Engineering 및 CRAI Intelligence
+
+> 목적: 현재 Knowledge Base를 단순 문서 검색용으로 끝내지 않고, CRAI가 **소스 코드 → 컴파일러 IR → 기계어 → 실행 상태 → OS/하드웨어 동작**을 연결해 분석하고, 근거를 추적하며 문제를 해결할 수 있도록 확장한다.
+>
+> 이 절은 **수집 후보 및 우선순위 계획**이다. 아래 자료가 이미 다운로드·인덱싱되었다는 뜻은 아니다. Source를 실제로 수집한 뒤 Inventory, Extraction, Chunking, Embedding, Retrieval Evaluation까지 완료해야 수집 완료로 표시한다.
+
+### A. Assembly Language 및 Computer Architecture: 최우선
+
+Assembly는 x86-64만 모으는 것으로 끝내지 않는다. CRAI의 Windows/Linux 시스템 분석과 향후 ARM64/RISC-V 코드 분석을 위해 ISA, ABI, calling convention, object format, compiler output, debugging information을 함께 수집한다.
+
+| 우선순위 | 주제 | 수집 대상 및 공식 자료 | 권장 Source 경로 |
+|---|---|---|---|
+| P0 | x86 / x86-64 ISA | [Intel 64 and IA-32 Software Developer Manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html): instruction reference, register, flags, privilege, paging, exceptions, interrupts, VMX, PMU, optimization manuals | `Sources/Assembly/x86/Intel-SDM` |
+| P0 | AMD64 ISA | [AMD64 Architecture Programmer's Manuals](https://www.amd.com/en/search/documentation/hub.html): instruction semantics, system programming, memory model, virtualization, optimization, AMD-specific extensions | `Sources/Assembly/x86/AMD64-APM` |
+| P0 | x86-64 ABI | [System V AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI): register usage, parameter passing, stack alignment, red zone, ELF relocation, unwind conventions | `Sources/Assembly/ABI/x86_64-SystemV-ABI` |
+| P0 | Windows x64 ABI | [Microsoft x64 Calling Convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention) 및 [x64 exception handling](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64): shadow space, volatile/nonvolatile registers, prologue/epilogue, unwind metadata | `Sources/Assembly/ABI/Windows-x64-ABI` |
+| P0 | ARM / AArch64 | [Arm Architecture Reference Manual](https://support.arm.com/documentation/): AArch64/AArch32, A64 instruction set, exception levels, system registers, memory model, NEON/SVE 관련 문서 | `Sources/Assembly/ARM/Arm-Architecture-Reference` |
+| P1 | RISC-V | [RISC-V Ratified Specifications](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html) 및 [ISA Manual source](https://github.com/riscv/riscv-isa-manual): RV32/RV64, extensions, privileged architecture, calling convention 연계 | `Sources/Assembly/RISCV/RISC-V-ISA` |
+| P2 | 기타 ISA | MIPS, Power ISA, SPARC, Motorola 68000 계열의 공식 Architecture/Programmer's Manual. 실제 분석 대상이 생기면 해당 버전을 선택 | `Sources/Assembly/Other-ISA` |
+| P1 | Assembly 도구 | [NASM Documentation](https://www.nasm.us/docs.php), [GNU Assembler (GAS)](https://sourceware.org/binutils/docs/as/), [LLVM Integrated Assembler](https://llvm.org/docs/CommandGuide/llvm-mc.html) | `Sources/Assembly/Assemblers` |
+| P1 | CPU Microarchitecture | Intel/AMD optimization manuals, Agner Fog의 공개 최적화 자료, cache hierarchy, branch prediction, OoO execution, SIMD/vectorization, memory ordering | `Sources/Assembly/Microarchitecture` |
+
+**반드시 연결해서 학습할 개념**
+
+- Instruction encoding/decoding, opcode, prefix, ModR/M, SIB, displacement, immediate, instruction length.
+- General-purpose registers, SIMD/FPU registers, flags, control/debug registers, privilege rings 및 exception levels.
+- Stack frame, calling convention, function prologue/epilogue, tail call, register spilling, stack unwinding.
+- Endianness, alignment, atomic operations, cache coherence, memory ordering, fences 및 memory barriers.
+- Virtual address translation, page tables, TLB, segmentation(legacy), protection, interrupt/exception handling.
+- SIMD: SSE, AVX/AVX2, AVX-512, ARM NEON/SVE 등 실제 CPU 지원 여부에 따른 ISA 확장.
+- Compiler optimization이 source construct를 assembly로 바꾸는 방식: inlining, devirtualization, loop transformation, vectorization, LTO, PGO.
+- Debug/Release 차이, optimization으로 인한 variable elimination, instruction reordering, frame pointer omission, stripped binary의 한계.
+
+### B. Reverse Engineering 및 Binary Analysis: 최우선
+
+목표는 악성코드 실행이나 무단 접근이 아니라, **정당한 권한이 있는 바이너리·고객 환경·자체 빌드 산출물의 구조와 동작을 분석**하는 것이다. 분석은 격리된 VM/Sandbox에서 수행하고, 원본 파일과 분석 산출물의 Hash 및 출처를 보존한다.
+
+| 우선순위 | 주제 | 수집 대상 및 공식 자료 | 권장 Source 경로 |
+|---|---|---|---|
+| P0 | Ghidra | [NSA Ghidra](https://github.com/NationalSecurityAgency/ghidra): disassembly, decompiler, processor language specification, P-code, Function/CFG, data type, scripting, extension API | `Sources/Assembly/Reverse-Engineering/Ghidra` |
+| P0 | Executable formats | [Microsoft PE/COFF Format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format), [System V ABI / ELF](https://refspecs.linuxfoundation.org/elf/elf.pdf), Mach-O format references | `Sources/Assembly/Binary-Formats` |
+| P0 | Debug symbols | [DWARF Standard](https://dwarfstd.org/), [Microsoft PDB / DIA SDK](https://learn.microsoft.com/en-us/visualstudio/debugger/debug-interface-access/debug-interface-access-sdk), CodeView 및 unwind metadata | `Sources/Assembly/Debug-Information` |
+| P0 | Binary analysis framework | [angr Documentation](https://docs.angr.io/en/latest/): loader, CFG recovery, symbolic execution, backward slicing, decompiler, data dependency | `Sources/Assembly/Reverse-Engineering/angr` |
+| P1 | Disassembly library | [Capstone](https://www.capstone-engine.org/): multi-architecture disassembly API, instruction detail, operand/register access | `Sources/Assembly/Reverse-Engineering/Capstone` |
+| P1 | Binary lifting / IR | [Ghidra P-code](https://github.com/NationalSecurityAgency/ghidra), [LLVM IR](https://llvm.org/docs/LangRef.html), [QEMU TCG](https://www.qemu.org/docs/master/devel/index-tcg.html), VEX IR documentation | `Sources/Assembly/Binary-IR` |
+| P1 | Dynamic instrumentation | [Frida](https://frida.re/docs/), [DynamoRIO](https://dynamorio.org/), [Intel Pin](https://www.intel.com/content/www/us/en/developer/articles/tool/pin-a-dynamic-binary-instrumentation-tool.html): runtime tracing, API interception, instruction instrumentation | `Sources/Assembly/Dynamic-Analysis` |
+| P1 | Debugging | [GDB Documentation](https://sourceware.org/gdb/documentation/), [WinDbg documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/), LLDB documentation | `Sources/Assembly/Debuggers` |
+| P1 | Emulation | [QEMU Documentation](https://www.qemu.org/docs/master/): user/system emulation, TCG, CPU translation, execution record/replay | `Sources/Assembly/Emulation/QEMU` |
+| P2 | Symbolic execution | [angr](https://docs.angr.io/), [Triton](https://triton-library.github.io/), [Z3](https://microsoft.github.io/z3guide/): path constraints, SMT solving, symbolic memory and taint | `Sources/Assembly/Symbolic-Execution` |
+| P2 | Binary comparison | BinDiff documentation, Diaphora documentation, function/basic-block matching, semantic diff, patch diff | `Sources/Assembly/Binary-Diff` |
+
+**Reverse Engineering 문서에서 반드시 확보할 지식**
+
+- PE/COFF: DOS Header, NT Headers, Sections, RVA/VA/File Offset, Imports/Exports, Relocations, TLS, Resources, Load Config, Exception Directory, Authenticode, ASLR/DEP/CFG.
+- ELF: ELF Header, Program/Section Headers, PT_LOAD, Dynamic Linking, GOT/PLT, Relocations, Symbol Tables, TLS, PIE, RELRO, GNU properties.
+- Mach-O: Header, Load Commands, Segments/Sections, dyld, Code Signature, Universal/Fat Binary.
+- Debug metadata: PDB, CodeView, DWARF, source-line mapping, inline call site, stack unwind, symbol server.
+- Static analysis: disassembly, function boundary recovery, CFG, call graph, cross-reference, type recovery, decompilation, data-flow, alias analysis, program slicing.
+- Dynamic analysis: debugger, breakpoints, watchpoints, API/system-call tracing, memory/register snapshots, instruction trace, deterministic replay.
+- Compiler fingerprints: optimization level, compiler/runtime signatures, RTTI, vtables, exception handling, C++ name mangling, Rust symbol mangling, generic/monomorphized code.
+- Security analysis: stack/heap corruption, integer overflow, use-after-free, race condition, unsafe deserialization, cryptographic misuse, mitigation detection.
+- Firmware/driver analysis: PE/ELF variants, kernel modules, symbols, IOCTL interfaces, calling context, privilege boundary. 실제 대상 형식에 한해 추가한다.
+
+### C. Compiler, Linker, Runtime 및 Intermediate Representation
+
+CRAI가 C++/Rust 소스와 바이너리 사이를 오가며 분석하려면 Assembly 지식만으로는 부족하다. Compiler IR, optimization pass, linker, loader, runtime 및 ABI를 하나의 연결된 지식 영역으로 구성한다.
+
+| 우선순위 | Source | 수집 범위 | 권장 경로 |
+|---|---|---|---|
+| P0 | [LLVM Project Documentation](https://llvm.org/docs/) | LLVM IR, LangRef, pass pipeline, alias analysis, MemorySSA, code generator, MC layer, ORC JIT | `Sources/Engineering/Compilers/LLVM` |
+| P0 | [Rust Compiler Development Guide](https://rustc-dev-guide.rust-lang.org/) | rustc query system, HIR/MIR, borrow checking, trait solving, monomorphization, codegen, incremental compilation | `Sources/Rust/Rust-Compiler-Dev-Guide` |
+| P0 | [GCC Internals](https://gcc.gnu.org/onlinedocs/gccint/) | GIMPLE, RTL, optimization passes, register allocation, target backend | `Sources/Engineering/Compilers/GCC` |
+| P1 | [Linkers and Loaders](https://www.iecc.com/linker/) 및 LLVM lld documentation | Static/Dynamic Linking, relocation, symbol resolution, loader, LTO, linker scripts | `Sources/Engineering/Linkers-Loaders` |
+| P1 | [Compiler Explorer](https://godbolt.org/) | Source/Compiler/Optimization/Target별 assembly 비교를 위한 재현 예제 및 사용 문서 | `Sources/Assembly/Compiler-Explorer` |
+| P1 | ABI 및 C++ ABI | Itanium C++ ABI, Microsoft C++ ABI 관련 공개 문서, name mangling, RTTI, vtable, exception ABI | `Sources/Cpp/ABI` |
+
+### D. OS Internals, Kernel, Driver 및 Hardware Interface
+
+CRAI가 실제 운영체제 장애와 시스템 코드를 분석할 수 있도록 Windows와 Linux를 동일한 개념 축으로 비교한다.
+
+| 우선순위 | Source | 수집 범위 | 권장 경로 |
+|---|---|---|---|
+| P0 | [Windows Driver Documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/) | WDM, KMDF, UMDF, IRP, I/O Manager, Object Manager, Memory Manager, synchronization, IRQL, Driver Verifier | `Sources/Windows/Driver-Internals` |
+| P0 | [Windows Internals / Sysinternals](https://learn.microsoft.com/en-us/sysinternals/) | Process/Thread, Handle, Token, Virtual Memory, Object, Registry, ETW, Debugging. 공개 공식 문서와 도구 사용 문서 중심 | `Sources/Windows/Internals-Advanced` |
+| P0 | [Linux Kernel Documentation](https://docs.kernel.org/) | Scheduler, Memory Management, VFS, Networking, Locking, RCU, DMA, Driver Model, tracing, BPF | `Sources/Linux/Kernel-Advanced` |
+| P1 | [Linux man-pages](https://man7.org/linux/man-pages/) | syscall, libc interface, process, signals, memory mapping, IPC, sockets, namespaces | `Sources/Linux/Man-Pages` |
+| P1 | [eBPF Documentation](https://docs.ebpf.io/) | verifier, maps, helpers, tracing, observability, security constraints | `Sources/Linux/eBPF` |
+| P1 | CPU architecture manuals | MMU, cache, TLB, interrupt controller, IOMMU, PCIe, DMA, memory ordering | `Sources/SystemSoftware/Hardware-Interfaces` |
+
+### E. Program Analysis, Static Analysis 및 Formal Methods
+
+이 영역은 CRAI의 Project Engineering, Data Flow, Control Flow, Taint, Program Slicing, Deadlock Detection, Verification 품질을 직접 끌어올리는 핵심 지식이다.
+
+| 우선순위 | Source | 수집 범위 | 권장 경로 |
+|---|---|---|---|
+| P0 | [Clang Static Analyzer](https://clang.llvm.org/docs/ClangStaticAnalyzer.html) | path-sensitive symbolic execution, checker, bug report, interprocedural analysis | `Sources/Engineering/Program-Analysis/Clang-SA` |
+| P0 | [LLVM Alias Analysis](https://llvm.org/docs/AliasAnalysis.html), [MemorySSA](https://llvm.org/docs/MemorySSA.html) | points-to, alias, memory def/use, clobber, Mod/Ref | `Sources/Engineering/Program-Analysis/LLVM-Analysis` |
+| P0 | [CodeQL Documentation](https://codeql.github.com/docs/) | data-flow, taint tracking, path query, source/sink/sanitizer, query libraries | `Sources/Security/CodeQL` |
+| P1 | [SVF](https://github.com/SVF-tools/SVF) | value-flow graph, pointer analysis, interprocedural analysis, memory SSA | `Sources/Engineering/Program-Analysis/SVF` |
+| P1 | [Z3 Guide](https://microsoft.github.io/z3guide/) | SMT, bit-vector, array, arithmetic, constraints, solver integration | `Sources/Engineering/Formal-Methods/Z3` |
+| P1 | [CBMC](https://www.cprover.org/cbmc/) | bounded model checking, assertions, pointer safety, concurrency checks | `Sources/Engineering/Formal-Methods/CBMC` |
+| P1 | [TLA+](https://lamport.azurewebsites.net/tla/tla.html) | state machine, invariants, liveness, distributed protocol verification | `Sources/Engineering/Formal-Methods/TLAplus` |
+| P1 | [Alloy Documentation](https://alloytools.org/documentation.html) | relational modeling, constraints, architecture/protocol model checking | `Sources/Engineering/Formal-Methods/Alloy` |
+| P2 | [Rust MIR documentation](https://rustc-dev-guide.rust-lang.org/mir/index.html) 및 Miri | borrow/lifetime 관련 MIR, undefined behavior 탐지, interpreter 기반 검증 | `Sources/Rust/Compiler-Analysis` |
+
+### F. Concurrency, Distributed Systems 및 Database Internals
+
+DAG Scheduler, Worker Lease, Retry/Recovery, Idempotency, Multi-Agent arbitration 및 persistent memory의 정확성을 높이기 위한 수집 영역이다.
+
+- [Tokio Documentation](https://tokio.rs/tokio/tutorial), [Tokio API](https://docs.rs/tokio/latest/tokio/): async scheduler, task cancellation, synchronization, channels, runtime.
+- [Rust Atomics and Locks](https://marabos.nl/atomics/): atomic ordering, lock-free primitives, memory model.
+- [The Linux Kernel Memory Barriers](https://docs.kernel.org/core-api/wrappers/memory-barriers.html): acquire/release, ordering, architecture constraints.
+- [PostgreSQL Documentation](https://www.postgresql.org/docs/): MVCC, transaction isolation, WAL, indexes, query planner, recovery.
+- [SQLite Documentation](https://www.sqlite.org/docs.html): WAL, locking, transactions, B-tree, query planner, crash recovery.
+- [etcd Documentation](https://etcd.io/docs/): Raft, lease, watch, consistency, distributed coordination.
+- [Temporal Documentation](https://docs.temporal.io/): durable execution, workflow replay, retries, activity semantics.
+- [FoundationDB Documentation](https://apple.github.io/foundationdb/): transaction model, distributed storage concepts.
+- [Jepsen Analyses](https://jepsen.io/analyses): distributed system consistency and failure case studies. 각 사례의 시스템 버전과 테스트 조건을 함께 저장한다.
+
+권장 경로: `Sources/Engineering/Concurrency`, `Sources/Engineering/Distributed-Systems`, `Sources/Engineering/Databases`.
+
+### G. Networking, Identity 및 Security Engineering
+
+현재 CRAI의 Windows/AD/Entra 및 시스템 운영 분석 역량을 높이는 자료다. Protocol specification과 vendor 운영 문서를 구분해서 저장한다.
+
+- [RFC Editor](https://www.rfc-editor.org/): TCP, UDP, DNS, TLS, HTTP, Kerberos, LDAP, OAuth 2.0, OpenID Connect 및 관련 RFC.
+- [Microsoft Learn: Active Directory Domain Services](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/): AD DS architecture, replication, Kerberos, LDAP, DNS, Group Policy.
+- [Microsoft Learn: Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/): identity, app registration, service principal, managed identity, workload identity.
+- [MITRE ATT&CK](https://attack.mitre.org/): technique/tactic taxonomy, detection strategy, data source. 공격 절차는 방어 분석과 탐지 맥락으로만 인덱싱한다.
+- [MITRE CWE](https://cwe.mitre.org/), [NIST NVD](https://nvd.nist.gov/): weakness taxonomy, vulnerability metadata, CVE/CVSS.
+- [OWASP Cheat Sheet Series](https://cheatsheetseries.owasp.org/): secure implementation patterns.
+- [OpenTelemetry Documentation](https://opentelemetry.io/docs/): trace, metric, log, context propagation.
+
+권장 경로: `Sources/Network/Protocols-RFC`, `Sources/Windows/Active-Directory-Advanced`, `Sources/Security/Identity`, `Sources/Security/Vulnerability-Research`, `Sources/Engineering/Observability`.
+
+### H. AI/LLM Runtime, Retrieval 및 Knowledge Engineering
+
+CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평가, memory 및 agent 시스템의 원리와 실전 운영 자료를 확보한다.
+
+- [llama.cpp Documentation](https://github.com/ggml-org/llama.cpp/tree/master): GGUF, quantization, KV cache, context, batching, speculative decoding, server API, GPU backend.
+- [Hugging Face Transformers Documentation](https://huggingface.co/docs/transformers/): model architecture, tokenizer, generation, cache, quantization.
+- [vLLM Documentation](https://docs.vllm.ai/): continuous batching, PagedAttention, KV cache management, scheduling, serving.
+- [NVIDIA CUDA Programming Guide](https://docs.nvidia.com/cuda/cuda-c-programming-guide/): memory hierarchy, streams, events, occupancy, kernel execution.
+- [NVIDIA Nsight Systems](https://docs.nvidia.com/nsight-systems/), [Nsight Compute](https://docs.nvidia.com/nsight-compute/): GPU/CPU timeline, kernel profiling, bottleneck analysis.
+- [FAISS Documentation](https://faiss.ai/): vector index, ANN, recall/latency/memory trade-offs.
+- [Qdrant Documentation](https://qdrant.tech/documentation/): vector search, filtering, hybrid retrieval, payload index.
+- [BEIR Benchmark](https://github.com/beir-cellar/beir), [MTEB](https://github.com/embeddings-benchmark/mteb): retrieval/embedding benchmark dataset and evaluation methodology.
+- [RAGAS Documentation](https://docs.ragas.io/): RAG evaluation dimensions and metrics.
+- [DSPy Documentation](https://dspy.ai/): declarative LM pipelines and optimization.
+- [OpenTelemetry](https://opentelemetry.io/docs/): model/runtime/retrieval tracing and latency attribution.
+
+권장 경로: `Sources/AI/Inference-Runtime`, `Sources/AI/RAG-Retrieval`, `Sources/AI/Evaluation`, `Sources/AI/Agent-Systems`, `Sources/AI/GPU-Optimization`.
+
+### I. 추가 수집 우선순위 및 실행 순서
+
+| 단계 | 수집 묶음 | 이유 | 완료 조건 |
+|---|---|---|---|
+| 1 | x86/x64 Assembly + Windows x64 ABI + PE/COFF + PDB + Ghidra | Windows 바이너리/장애 분석과 C++/Rust 시스템 분석에 즉시 활용 | 공식 문서와 Ghidra source 확보, format/ABI/ISA 핵심 문서 Extraction 성공 |
+| 2 | ELF + System V ABI + DWARF + GDB/LLDB + Linux kernel internals | Linux binary, symbol, syscall, kernel 분석 연결 | ELF/Debug info/ABI를 하나의 분석 주제로 cross-retrieval 가능 |
+| 3 | LLVM IR + rustc MIR + GCC + linker/loader | Source → IR → Assembly → Binary 설명 연결 | C++/Rust 예제의 단계별 compiler output을 평가 데이터로 확보 |
+| 4 | Clang Static Analyzer + CodeQL + SVF + Z3/CBMC | CRAI Program Analysis와 Taint/Slicing/Verification 강화 | 동일한 취약 예제에서 CFG/Data Flow/Taint 결과 비교 |
+| 5 | ARM64 + RISC-V + QEMU + Capstone + angr | Multi-architecture reverse engineering 확장 | 동일한 분석 질문을 x86-64와 ARM64/RISC-V 자료에서 평가 |
+| 6 | Concurrency + Database + Distributed Systems + TLA+ | DAG recovery, lease, deadlock, replay, idempotency 강화 | failure scenario와 invariant 기반 테스트 데이터 확보 |
+| 7 | LLM Runtime + GPU + Retrieval Evaluation + Agent Systems | CRAI의 실제 모델/검색/에이전트 성능 개선 | latency, recall, answer faithfulness, memory provenance 평가 데이터 확보 |
+
+**먼저 수집할 최소 P0 묶음:** Intel SDM, AMD64 APM, System V AMD64 ABI, Windows x64 ABI, Arm ARM, PE/COFF, ELF, DWARF 5, Ghidra, LLVM LangRef, rustc-dev-guide, Clang Static Analyzer, CodeQL, Linux Kernel Documentation, Windows Driver Documentation.
+
+### J. 수집·인덱싱 품질 규칙
+
+1. **공식 문서 우선:** ISA/ABI/Executable Format/OS API는 vendor 또는 표준화 기구 원문을 기준으로 한다. 블로그와 튜토리얼은 해설 자료로 별도 분류한다.
+2. **버전 고정:** 문서마다 upstream URL, Git commit/tag 또는 release/version, retrieval date, license, SHA-256을 기록한다. `latest` 문서는 수집 시점의 commit/version을 별도로 보존한다.
+3. **중복 제거:** 같은 문서의 HTML/PDF/Markdown mirror를 무조건 중복 인덱싱하지 않는다. 원본/정식 버전을 canonical source로 지정하고 다른 형식은 대체 포맷으로 연결한다.
+4. **Binary 분리:** PDF/HTML/Markdown/Source code는 Extractor 지원 여부를 확인한다. EXE, DLL, ELF, object, firmware, disk image, model, archive는 일반 텍스트 Extractor에 넣지 않는다. Binary 분석 결과는 별도 Artifact 및 Provenance를 가진 파생 문서로 관리한다.
+5. **실행 금지:** 수집된 바이너리나 샘플을 Sync/Extraction 과정에서 실행하지 않는다. Dynamic Analysis는 승인된 실습 샘플과 격리 환경에서 별도 수행한다.
+6. **라이선스 준수:** 공식 공개 문서, 오픈소스 Repository, 명시적으로 재배포 가능한 자료를 우선한다. 유료 도서/강의, NDA 자료, 무단 미러, 라이선스 불명확한 데이터는 수집/재배포하지 않는다.
+7. **Evidence 보존:** 문서 Chunk에는 Source URI, Version/Commit, Heading/Page, Offset, Content Hash를 연결한다. Reverse Engineering 파생 결과에는 Binary SHA-256, Tool/Version, Analysis Configuration, Address Range, Confidence를 추가한다.
+8. **Confidence 구분:** 표준 명세의 사실, 도구의 heuristic 추정, 분석자가 작성한 해석을 서로 다른 Evidence Type으로 저장한다. Decompiler의 C 유사 코드를 원본 Source로 간주하지 않는다.
+9. **Cross-domain Retrieval:** "C++ virtual call → vtable → ABI → machine instructions → PE/ELF relocation → runtime loader"처럼 개념 간 관계를 검증하는 질문을 Evaluation Dataset에 추가한다.
+10. **Incremental Sync:** 기존 Active Generation을 유지한 채 신규/변경 문서만 처리한다. Sync 후 검색 평가와 Provenance 검증을 통과해야 Knowledge 추가 완료로 기록한다.
+
+### K. CRAI Intelligence를 위한 핵심 평가 질문
+
+수집한 문서가 실제 지능 향상에 기여하는지 아래와 같은 질문으로 확인한다.
+
+- C++/Rust 함수 하나가 x86-64에서 어떤 calling convention과 register allocation으로 변환되었는가? 근거가 되는 ABI/ISA/Compiler 문서는 무엇인가?
+- Windows PE와 Linux ELF에서 동일한 동적 심볼 해석 문제가 어떻게 다르게 동작하는가?
+- Stripped binary에서 function boundary와 call graph를 어떤 근거로 추정했으며 confidence는 얼마인가?
+- Decompiler 결과와 원본 assembly가 불일치할 때 어떤 정보를 우선해야 하는가?
+- 특정 memory write의 source부터 sink까지 interprocedural path와 alias를 추적할 수 있는가?
+- Lock acquisition order의 cycle이 실제 deadlock 가능성을 의미하는지, 어떤 runtime evidence가 필요한가?
+- Worker가 중간에 종료된 경우 lease, idempotency key, checkpoint 및 event ledger를 이용해 안전하게 복구할 수 있는가?
+- Retrieval 결과의 답변 근거가 원본 문서의 정확한 section/page/version까지 추적되는가?
+- 같은 질문을 x86-64, ARM64, RISC-V 대상으로 했을 때 ISA별 차이를 구분하면서 공통 개념을 유지하는가?
+- LLM이 확실하지 않은 분석을 사실처럼 단정하지 않고, Evidence 부족/도구 추정/검증 완료를 구분하는가?
+
+**최종 목표:** CRAI가 단순히 Assembly 문법이나 API 문서를 찾아주는 수준을 넘어서, 소스 코드·컴파일러·ABI·기계어·OS·Runtime의 연결 관계를 설명하고, 분석 결과를 재현 가능한 Evidence와 함께 제시하도록 만드는 것이다.
