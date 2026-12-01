@@ -464,25 +464,44 @@ mod platform {
                 )
             })?;
         let host_limit = total_kib.saturating_mul(1024).saturating_mul(3) / 4;
-        let cgroup_path = std::fs::read_to_string("/proc/self/cgroup")
-            .ok()
-            .and_then(|content| {
-                content
-                    .lines()
-                    .find_map(|line| line.strip_prefix("0::").map(str::to_string))
-            });
-        let cgroup_limit = cgroup_path
-            .map(|relative| {
-                let relative = relative.trim_start_matches('/');
-                std::path::Path::new("/sys/fs/cgroup")
-                    .join(relative)
-                    .join("memory.max")
-            })
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .filter(|value| *value > 0)
+        let cgroup_limit = cgroup_memory_limit_bytes()
             .map(|value| value.saturating_mul(3) / 4);
         Ok(cgroup_limit.map_or(host_limit, |limit| host_limit.min(limit)))
+    }
+
+    fn cgroup_memory_limit_bytes() -> Option<u64> {
+        let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let mut v2_path = None;
+        let mut v1_memory_path = None;
+        for line in membership.lines() {
+            let mut fields = line.splitn(3, ':');
+            let _hierarchy = fields.next();
+            let controllers = fields.next().unwrap_or_default();
+            let relative = fields.next().unwrap_or_default().trim_start_matches('/');
+            if controllers.is_empty() {
+                v2_path = Some(
+                    std::path::Path::new("/sys/fs/cgroup")
+                        .join(relative)
+                        .join("memory.max"),
+                );
+            } else if controllers.split(',').any(|controller| controller == "memory") {
+                v1_memory_path = Some(
+                    std::path::Path::new("/sys/fs/cgroup/memory")
+                        .join(relative)
+                        .join("memory.limit_in_bytes"),
+                );
+            }
+        }
+
+        let read_limit = |path: std::path::PathBuf| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .filter(|limit| *limit > 0)
+        };
+        v2_path
+            .and_then(read_limit)
+            .or_else(|| v1_memory_path.and_then(read_limit))
     }
 
     fn cpu_limit_seconds() -> io::Result<u64> {
