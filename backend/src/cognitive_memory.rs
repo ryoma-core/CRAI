@@ -924,10 +924,10 @@ fn is_safe_portable_path_component(component: &str) -> bool {
         .unwrap_or_default()
         .to_ascii_uppercase();
     let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(prefix)
+        stem.strip_prefix(*prefix)
             .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
     });
-    !numbered_device && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+    !numbered_device && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
 }
 
 pub(crate) fn experience_outcome_class_with_provenance(
