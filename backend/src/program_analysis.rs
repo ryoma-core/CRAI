@@ -683,16 +683,21 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let Expr::Path(path) = node.func.as_ref() {
-            if let Some(segment) = path.path.segments.last() {
-                let callee = segment.ident.to_string();
-                let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
-                if !self.current_function.is_empty() {
-                    self.calls.push((
-                        self.current_function.clone(),
-                        callee,
-                        arguments,
-                        self.path_conditions.clone(),
-                    ));
+            // Resolve only unqualified local function names. Taking the last
+            // segment of an arbitrary module path can incorrectly bind an
+            // external qualified call to an unrelated local function.
+            if path.path.leading_colon.is_none() && path.path.segments.len() == 1 {
+                if let Some(segment) = path.path.segments.first() {
+                    let callee = segment.ident.to_string();
+                    let arguments = node.args.iter().map(simple_ident).collect::<Vec<_>>();
+                    if !self.current_function.is_empty() {
+                        self.calls.push((
+                            self.current_function.clone(),
+                            callee,
+                            arguments,
+                            self.path_conditions.clone(),
+                        ));
+                    }
                 }
             }
         }
@@ -1365,6 +1370,23 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| condition.contains("ready")));
+    }
+
+    #[test]
+    fn does_not_resolve_qualified_calls_to_unrelated_local_functions() {
+        let source = r#"
+            fn helper(input: String) {}
+            fn caller(request: String) {
+                external::helper(request);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(!report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "caller" && edge.callee == "helper"
+        }));
+        assert!(report.direct_call_sites.iter().any(|site| {
+            site.caller == "caller" && site.callee == "external::helper"
+        }));
     }
 
     #[test]
