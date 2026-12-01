@@ -50,7 +50,7 @@ Category cluster identifiers are normalized and bounded. Promotion into semantic
 | `CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB` | Windows Job Object job memory ceiling in MiB. Unset or `0` leaves the memory ceiling disabled. |
 | `CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT` | Windows Job Object hard CPU cap from 1 to 100 percent. Unset leaves the CPU cap disabled. |
 
-These settings apply to backend Toolchain process trees. The Windows Asset Agent also places Cargo, Bevy, and background Blender workers in Job Objects, using `CRAI_ASSET_MEMORY_LIMIT_MIB` and `CRAI_ASSET_CPU_LIMIT_PERCENT` for equivalent per-worker limits. Interactive Blender Review preserves its Job Object CPU/memory limits while allowing the desktop process to outlive the Agent's local handle.
+These settings apply to backend Toolchain process trees. The Windows Asset Agent places Cargo, Bevy, and Blender worker processes in Job Objects. By default, each worker is capped at 75% of detected physical RAM and 85% of total CPU capacity. `CRAI_ASSET_MEMORY_LIMIT_MIB` and `CRAI_ASSET_CPU_LIMIT_PERCENT` override those defaults; set either to `0` to disable that individual ceiling. Interactive Blender Review preserves its Job Object CPU/memory limits while allowing the desktop process to outlive the Agent's local handle.
 
 These controls provide process-tree containment and resource ceilings, not a restricted token/AppContainer or filesystem/network namespace isolation. Equivalent Linux cgroup v2 limits are not implemented.
 
