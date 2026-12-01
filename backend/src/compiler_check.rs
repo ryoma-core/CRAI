@@ -719,7 +719,51 @@ mod windows_job {
 
     type Handle = *mut c_void;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION: u32 = 15;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x00000200;
+    const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x00000001;
+    const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x00000004;
+
+    #[repr(C)]
+    struct CpuRateControlInformation {
+        control_flags: u32,
+        cpu_rate: u32,
+    }
+
+    fn configured_memory_limit_bytes() -> io::Result<Option<usize>> {
+        let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB") else {
+            return Ok(None);
+        };
+        let mib = raw.parse::<usize>().map_err(|_| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB must be a positive integer",
+        ))?;
+        if mib == 0 {
+            return Ok(None);
+        }
+        mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB overflows addressable memory",
+        ))
+    }
+
+    fn configured_cpu_rate() -> io::Result<Option<u32>> {
+        let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT") else {
+            return Ok(None);
+        };
+        let percent = raw.parse::<u32>().map_err(|_| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
+        ))?;
+        if !(1..=100).contains(&percent) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT must be an integer from 1 to 100",
+            ));
+        }
+        Ok(Some(percent * 100))
+    }
 
     #[repr(C)]
     struct BasicLimitInformation {
@@ -781,11 +825,19 @@ mod windows_job {
                 handle,
                 assigned: false,
             };
+            let memory_limit = configured_memory_limit_bytes()?;
+            let cpu_rate = configured_cpu_rate()?;
+            let mut limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let mut job_memory_limit = 0usize;
+            if let Some(bytes) = memory_limit {
+                limit_flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+                job_memory_limit = bytes;
+            }
             let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
                     per_process_user_time_limit: 0,
                     per_job_user_time_limit: 0,
-                    limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    limit_flags,
                     minimum_working_set_size: 0,
                     maximum_working_set_size: 0,
                     active_process_limit: 0,
@@ -802,7 +854,7 @@ mod windows_job {
                     other_transfer_count: 0,
                 },
                 process_memory_limit: 0,
-                job_memory_limit: 0,
+                job_memory_limit,
                 peak_process_memory_used: 0,
                 peak_job_memory_used: 0,
             };
@@ -816,6 +868,24 @@ mod windows_job {
             };
             if configured == 0 {
                 return Err(io::Error::last_os_error());
+            }
+            if let Some(cpu_rate) = cpu_rate {
+                let mut cpu_limits = CpuRateControlInformation {
+                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                        | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    cpu_rate,
+                };
+                let cpu_configured = unsafe {
+                    SetInformationJobObject(
+                        handle,
+                        JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                        &mut cpu_limits as *mut _ as *const c_void,
+                        std::mem::size_of::<CpuRateControlInformation>() as u32,
+                    )
+                };
+                if cpu_configured == 0 {
+                    return Err(io::Error::last_os_error());
+                }
             }
             let assigned =
                 unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as Handle) };
