@@ -85,6 +85,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   const [filter, setFilter] = useState('all')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [replayIndex, setReplayIndex] = useState<number | null>(null)
+  const [replayPlaying, setReplayPlaying] = useState(false)
 
   const refresh = useCallback(async () => {
     if (!projectId) return
@@ -140,6 +141,26 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
     if (filter === 'agent') return event.kind === 'agent_run' || event.kind === 'agent_role' || event.kind === 'agent_dispatch'
     return false
   })
+  // The API returns newest-first for the event list. Evidence playback moves
+  // oldest-first so the user can follow the recorded sequence chronologically.
+  const replayEvents = [...events].reverse()
+
+  useEffect(() => {
+    if (!replayPlaying || replayIndex === null || replayEvents.length === 0) return
+    const timer = window.setInterval(() => {
+      setReplayIndex((index) => index === null
+        ? 0
+        : Math.min(index + 1, replayEvents.length - 1))
+    }, 900)
+    return () => window.clearInterval(timer)
+  }, [replayPlaying, replayEvents.length])
+
+  useEffect(() => {
+    if (replayPlaying && replayIndex !== null && replayIndex >= replayEvents.length - 1) {
+      setReplayPlaying(false)
+    }
+  }, [replayPlaying, replayIndex, replayEvents.length])
+
   return (
     <section className="project-trace-panel" aria-label="Unified execution trace">
       <div className="project-trace-heading">
@@ -163,23 +184,36 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
           </div>
           <div className="project-trace-filters">
             {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run'].map((kind) => (
-              <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { setFilter(kind); setReplayIndex(null) }}>
+              <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { setFilter(kind); setReplayIndex(null); setReplayPlaying(false) }}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>
             ))}
           </div>
-          {replayIndex !== null && events[replayIndex] && (
+          {replayIndex !== null && replayEvents[replayIndex] && (
             <div className="project-trace-replay">
               <div>
-                <strong>TRACE TIMELINE · {replayIndex + 1} / {events.length}</strong>
-                <span>{events[replayIndex].kind.replace('_', ' ')} · {new Date(events[replayIndex].timestamp_unix * 1000).toLocaleString()}</span>
+                <strong>READ-ONLY EVIDENCE PLAYBACK · {replayIndex + 1} / {replayEvents.length}</strong>
+                <span>{replayEvents[replayIndex].kind.replace('_', ' ')} · {new Date(replayEvents[replayIndex].timestamp_unix * 1000).toLocaleString()}</span>
               </div>
-              <pre>{JSON.stringify(events[replayIndex], null, 2)}</pre>
+              <input
+                aria-label="Evidence playback position"
+                type="range"
+                min={0}
+                max={Math.max(0, replayEvents.length - 1)}
+                value={replayIndex}
+                onChange={(event) => { setReplayPlaying(false); setReplayIndex(Number(event.target.value)) }}
+              />
+              <pre>{JSON.stringify(replayEvents[replayIndex], null, 2)}</pre>
               <div>
-                <button type="button" onClick={() => setReplayIndex(Math.max(0, replayIndex - 1))} disabled={replayIndex === 0}>이전 이벤트</button>
-                <button type="button" onClick={() => setReplayIndex(Math.min(events.length - 1, replayIndex + 1))} disabled={replayIndex >= events.length - 1}>다음 이벤트</button>
-                <button type="button" onClick={() => setReplayIndex(null)}>타임라인 닫기</button>
+                <button type="button" onClick={() => setReplayIndex(0)}>처음부터</button>
+                <button type="button" onClick={() => setReplayPlaying(!replayPlaying)} disabled={replayEvents.length < 2}>
+                  {replayPlaying ? '일시정지' : '재생'}
+                </button>
+                <button type="button" onClick={() => { setReplayPlaying(false); setReplayIndex(Math.max(0, replayIndex - 1)) }} disabled={replayIndex === 0}>이전 이벤트</button>
+                <button type="button" onClick={() => { setReplayPlaying(false); setReplayIndex(Math.min(replayEvents.length - 1, replayIndex + 1)) }} disabled={replayIndex >= replayEvents.length - 1}>다음 이벤트</button>
+                <button type="button" onClick={() => { setReplayPlaying(false); setReplayIndex(null) }}>타임라인 닫기</button>
               </div>
+              <span>이 재생은 저장된 증거 이벤트만 시간순으로 보여주며 명령 실행이나 프로젝트 변경은 수행하지 않습니다.</span>
             </div>
           )}
           {!!lockStatus?.potential_deadlock_cycles?.length && <div className="project-trace-replay">
@@ -204,7 +238,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                     <button type="button" onClick={() => setExpanded(expanded === event.id ? null : event.id)}>
                       {expanded === event.id ? '상세 닫기' : '상세 보기'}
                     </button>
-                    <button type="button" onClick={() => setReplayIndex(events.findIndex((item) => item.id === event.id && item.kind === event.kind))}>
+                    <button type="button" onClick={() => { setReplayPlaying(false); setReplayIndex(replayEvents.findIndex((item) => item.id === event.id && item.kind === event.kind)) }}>
                       이 이벤트부터 보기
                     </button>
                   </div>
