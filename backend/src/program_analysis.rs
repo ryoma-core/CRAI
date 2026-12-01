@@ -145,7 +145,7 @@ struct FlowVisitor {
     edges: Vec<DataFlowEdge>,
     findings: Vec<TaintFinding>,
     control: ControlFlowSummary,
-    slice: BTreeSet<String>,
+    slice: BTreeSet<(String, String)>,
 }
 
 impl FlowVisitor {
@@ -193,7 +193,7 @@ impl FlowVisitor {
             }
         }
         if !tainted.is_empty() {
-            self.slice.extend(tainted.iter().cloned());
+            self.slice.extend(tainted.iter().cloned().map(|name| (self.function.clone(), name)));
             self.findings.push(TaintFinding {
                 function: self.function.clone(),
                 sink: sink.to_string(),
@@ -312,8 +312,8 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     while changed {
         changed = false;
         for edge in visitor.edges.iter().rev() {
-            if visitor.slice.contains(&edge.target_variable)
-                && visitor.slice.insert(edge.source_variable.clone())
+            if visitor.slice.contains(&(edge.function.clone(), edge.target_variable.clone()))
+                && visitor.slice.insert((edge.function.clone(), edge.source_variable.clone()))
             {
                 changed = true;
             }
@@ -342,7 +342,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         data_flow_edges: visitor.edges,
         control_flow: visitor.control,
         taint_findings: visitor.findings,
-        backward_slice_variables: visitor.slice.into_iter().collect(),
+        backward_slice_variables: visitor.slice.into_iter().map(|(_, variable)| variable).collect::<BTreeSet<_>>().into_iter().collect(),
         limitations: vec![
             "Rust only; other languages are not analyzed by this pass.",
             "Control-flow output counts AST constructs and is not a path-sensitive CFG.",
@@ -510,6 +510,25 @@ mod tests {
             .data_flow_edges
             .iter()
             .any(|edge| edge.source_variable == "new" || edge.source_variable == "var"));
+    }
+
+    #[test]
+    fn backward_slice_does_not_cross_function_boundaries_for_same_variable_names() {
+        let source = r#"
+            fn first(request: String) {
+                let payload = request;
+                std::process::Command::new(payload);
+            }
+            fn second() {
+                let request = "constant";
+                let payload = request;
+                let unrelated = payload;
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.backward_slice_variables.contains(&"request".to_string()));
+        assert!(report.backward_slice_variables.contains(&"payload".to_string()));
+        assert!(!report.backward_slice_variables.contains(&"unrelated".to_string()));
     }
 
     #[test]
