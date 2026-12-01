@@ -1184,8 +1184,8 @@ mod tests {
              INSERT INTO knowledge_graph_entities VALUES
                 ('a','Alpha','alpha','[]'),('b','Beta','beta','[]'),('c','Gamma','gamma','[]');
              INSERT INTO knowledge_claims VALUES
-                ('claim-1','Alpha owns Beta','{""kind"":""document""}','verified','artifact-1'),
-                ('claim-2','Beta hosts Gamma','{""kind"":""document""}','verified','artifact-2');
+                ('claim-1','Alpha owns Beta','{"kind":"document"}','verified','artifact-1'),
+                ('claim-2','Beta hosts Gamma','{"kind":"document"}','verified','artifact-2');
              INSERT INTO knowledge_artifacts VALUES
                 ('artifact-1','version-1'),('artifact-2','version-2');
              INSERT INTO knowledge_source_versions VALUES
@@ -1214,6 +1214,10 @@ mod tests {
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[1]["nodes"], json!(["Alpha", "Beta", "Gamma"]));
         assert_eq!(paths[1]["relations"][1]["source_claim_id"], "claim-2");
+        assert_eq!(
+            paths[1]["relations"][1]["evidence_reference"]["kind"],
+            "document"
+        );
         assert_eq!(
             paths[1]["relations"][1]["source_sha256"],
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
