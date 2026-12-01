@@ -14854,6 +14854,15 @@ mod arbitration_benchmark_tests {
     }
 
     #[test]
+    fn empty_longitudinal_arbitration_history_reports_zero_rates() {
+        let report = super::ArbitrationHistoryAggregate::default().as_json(0);
+        assert_eq!(report["arbitration_samples"], 0);
+        assert_eq!(report["evidence"]["grounding_rate"], 0.0);
+        assert_eq!(report["rates"]["deferral_rate"], 0.0);
+        assert_eq!(report["rates"]["invalid_verdict_rate"], 0.0);
+    }
+
+    #[test]
     fn deterministic_arbitration_fixture_suite_passes_all_safety_cases() {
         let report = super::run_arbitration_benchmark();
         assert_eq!(report["total"], 7);
