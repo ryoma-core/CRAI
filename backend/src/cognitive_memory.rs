@@ -842,6 +842,21 @@ pub async fn create_verified_experience(
     if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
         return Err(err(StatusCode::BAD_REQUEST, "confidence must be between 0 and 1"));
     }
+    if payload.source_run_id.trim().is_empty()
+        || payload.source_run_id.len() > 128
+        || payload.verification_run_id.trim().is_empty()
+        || payload.verification_run_id.len() > 128
+        || payload.source_run_id == payload.verification_run_id
+        || !is_safe_relative_artifact_path(&payload.artifact_path)
+        || payload.artifact_sha256.len() != 64
+        || !payload.artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !matches!(payload.verifier_identity.as_str(), "Reviewer" | "Tester")
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Verified provenance identifiers, artifact path, digest, or verifier identity are invalid",
+        ));
+    }
     let tags = payload.tags.unwrap_or_default();
     if tags.len() > 32
         || tags.iter().any(|tag| tag.trim().is_empty() || tag.len() > 64)
