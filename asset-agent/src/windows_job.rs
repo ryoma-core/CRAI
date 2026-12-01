@@ -133,7 +133,15 @@ mod platform {
                 )
             };
             if process.is_null() {
-                return Err(io::Error::last_os_error());
+                let error = io::Error::last_os_error();
+                let resume_handle = unsafe {
+                    OpenProcess(PROCESS_SUSPEND_RESUME, 0, process_id)
+                };
+                if !resume_handle.is_null() {
+                    let _ = unsafe { NtResumeProcess(resume_handle) };
+                    unsafe { CloseHandle(resume_handle); }
+                }
+                return Err(error);
             }
             let result = Self::attach_handle(process);
             unsafe { CloseHandle(process); }
