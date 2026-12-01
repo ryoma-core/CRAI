@@ -297,6 +297,20 @@ mod platform {
             }
         }
     }
+
+    pub fn attach(process_id: u32) -> Result<Option<JobGuard>, String> {
+        match JobGuard::attach(process_id) {
+            Ok(guard) => Ok(Some(guard)),
+            Err(error) if quota_requested() => Err(error.to_string()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    pub fn terminate(guard: Option<&JobGuard>) {
+        if let Some(guard) = guard {
+            guard.terminate();
+        }
+    }
 }
 
 #[cfg(not(windows))]
