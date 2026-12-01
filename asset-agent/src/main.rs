@@ -3059,12 +3059,16 @@ mod toolchain_policy_tests {
             #[test] fn crai_e2e_scene_spawn_loads_initial_scene() {}
             #[tokio::test] async fn crai_e2e_player_input_changes_state() {}
             #[test] fn crai_e2e_gameplay_interaction_updates_world() {}
+            #[tokio::test] async fn crai_e2e_multiplayer_session_connects_peers() {}
+            #[test] fn crai_e2e_network_replication_converges_state() {}
+            #[tokio::test] async fn crai_e2e_disconnect_reconnect_restores_session() {}
+            #[test] fn crai_e2e_deterministic_replay_matches_state_hash() {}
         "#,
         )
         .unwrap();
         let (paths, coverage) = super::validate_game_e2e_harness(&root).unwrap();
         assert_eq!(paths, vec!["crates/game/tests/crai_e2e.rs"]);
-        assert_eq!(coverage.len(), 4);
+        assert_eq!(coverage.len(), 8);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
