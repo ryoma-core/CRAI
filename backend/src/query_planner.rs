@@ -140,10 +140,11 @@ impl AdaptiveRetrievalProfile {
 ///
 /// BM25 remains the guaranteed lexical baseline. ANN is selected only when its
 /// index is usable. Graph selection gates the bounded acquisition-context
-/// enrichment pass; temporal and symbol remain recommendation-only until their
-/// dedicated execution paths are represented in the authoritative retrieval trace.
-/// This distinction is serialized so callers never mistake a plan for work
-/// that actually ran.
+/// enrichment pass. Temporal intent executes that pass with historical valid-time
+/// intervals included; symbol remains recommendation-only until a dedicated
+/// execution path is available. Acquisition evidence is a separate context pass,
+/// not a BM25/ANN candidate hit, and the contract is serialized to distinguish
+/// execution from recommendation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrievalRoutePlan {
     pub recommended_channels: Vec<&'static str>,
