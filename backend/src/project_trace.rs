@@ -14,7 +14,15 @@ use crate::{agent_control, AppState};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
-fn floor_char_boundary(value: &str, index: usize) -> usize {\n    let mut boundary = index.min(value.len());\n    while !value.is_char_boundary(boundary) {\n        boundary -= 1;\n    }\n    boundary\n}\n\nfn bounded_preview(value: &str, max_bytes: usize) -> String {
+fn floor_char_boundary(value: &str, index: usize) -> usize {
+    let mut boundary = index.min(value.len());
+    while !value.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    boundary
+}
+
+fn bounded_preview(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value.to_string();
     }
