@@ -46,6 +46,7 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
     });
 
     let mut held = BTreeMap::<String, Vec<String>>::new();
+    let mut last_sequence = BTreeMap::<String, u64>::new();
     let mut edges = BTreeSet::<LockEdge>::new();
     let mut locks = BTreeSet::<String>::new();
 
@@ -57,10 +58,22 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
         {
             return Err("thread_id and lock_id must contain 1 to 256 bytes");
         }
+        if last_sequence
+            .insert(event.thread_id.clone(), event.sequence)
+            .is_some_and(|previous| event.sequence <= previous)
+        {
+            return Err("sequence must increase strictly within each thread");
+        }
         locks.insert(event.lock_id.clone());
+        if locks.len() > 4096 {
+            return Err("At most 4096 distinct lock identities are accepted");
+        }
         let stack = held.entry(event.thread_id.clone()).or_default();
         match event.operation.as_str() {
             "acquire" => {
+                if stack.len() >= 256 {
+                    return Err("A thread may hold at most 256 locks in one trace");
+                }
                 for previous in stack.iter() {
                     if previous != &event.lock_id {
                         edges.insert(LockEdge {
@@ -69,6 +82,9 @@ fn analyze(events: &[LockTraceEvent]) -> Result<Value, &'static str> {
                             thread_id: event.thread_id.clone(),
                             sequence: event.sequence,
                         });
+                        if edges.len() > 250_000 {
+                            return Err("Lock-order trace produces too many edges; reduce held-lock depth");
+                        }
                     }
                 }
                 stack.push(event.lock_id.clone());
