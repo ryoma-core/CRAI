@@ -11,6 +11,35 @@ use crate::{agent_control, AppState};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
+fn bounded_preview(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let head = max_bytes / 2;
+    let tail = max_bytes - head;
+    let head_end = value.floor_char_boundary(head);
+    let tail_start = value.floor_char_boundary(value.len().saturating_sub(tail));
+    format!(
+        "{}…[{} bytes omitted]…{}",
+        &value[..head_end],
+        value.len().saturating_sub(head_end + value.len() - tail_start),
+        &value[tail_start..]
+    )
+}
+
+fn parse_bounded_json(raw: &str, max_bytes: usize) -> Value {
+    if raw.len() > max_bytes {
+        json!({
+            "truncated": true,
+            "bytes": raw.len(),
+            "preview": bounded_preview(raw, max_bytes)
+        })
+    } else {
+        serde_json::from_str::<Value>(raw)
+            .unwrap_or_else(|_| json!({"raw": bounded_preview(raw, max_bytes)}))
+    }
+}
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -140,7 +169,7 @@ pub async fn project_trace(
             "event_type": row.get::<String,_>("event_type"),
             "resource_id": row.get::<Option<String>,_>("resource_id"),
             "actor": row.get::<String,_>("actor"),
-            "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+            "details": parse_bounded_json(&details, 16 * 1024),
             "event_hash": row.get::<String,_>("event_hash"),
             "replay": {"available": false, "reason": "Audit records are evidence, not executable commands"}
         }));
@@ -154,7 +183,7 @@ pub async fn project_trace(
             "finished_at_unix": row.get::<Option<i64>,_>("finished_at_unix"),
             "kind": "agent_run",
             "status": row.get::<String,_>("status"),
-            "request": row.get::<String,_>("request_text"),
+            "request": bounded_preview(&row.get::<String,_>("request_text"), 4000),
             "error": row.get::<Option<String>,_>("error_text"),
             "replay": {"available": false, "reason": "Agent replay requires captured role outputs, tool responses, model fingerprints, and explicit authorization"}
         }));
@@ -163,17 +192,7 @@ pub async fn project_trace(
     for row in role_state_rows {
         let output_json: String = row.get("output_json");
         let output_bytes = output_json.len();
-        let output_preview = if output_json.len() > 8000 {
-            let head_end = output_json.floor_char_boundary(4000);
-            let tail_start = output_json.floor_char_boundary(output_json.len() - 4000);
-            format!(
-                "{}…[middle truncated]…{}",
-                &output_json[..head_end],
-                &output_json[tail_start..]
-            )
-        } else {
-            output_json
-        };
+        let output_preview = bounded_preview(&output_json, 8000);
         events.push(json!({
             "id": format!("{}:{}:{}:{}", row.get::<String,_>("run_id"), row.get::<String,_>("role"), row.get::<String,_>("stage"), row.get::<i64,_>("cycle")),
             "timestamp_unix": row.get::<i64,_>("updated_at_unix"),
@@ -218,7 +237,7 @@ pub async fn project_trace(
             "job_type": row.get::<String,_>("job_type"),
             "title": row.get::<String,_>("title"),
             "status": row.get::<String,_>("status"),
-            "result": result.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+            "result": result.map(|raw| parse_bounded_json(&raw, 16 * 1024)),
             "replay": {"available": false, "reason": "Asset jobs can mutate files and require a new approval-gated revision"}
         }));
     }
@@ -250,12 +269,12 @@ pub async fn project_trace(
             "kind": "query_execution",
             "status": row.get::<String,_>("status"),
             "schema_version": row.get::<String,_>("schema_version"),
-            "query": row.get::<String,_>("query_text"),
-            "normalized_query": row.get::<String,_>("normalized_query"),
-            "planned_queries": serde_json::from_str::<Value>(&row.get::<String,_>("planned_queries_json")).unwrap_or(json!([])),
+            "query": bounded_preview(&row.get::<String,_>("query_text"), 4000),
+            "normalized_query": bounded_preview(&row.get::<String,_>("normalized_query"), 4000),
+            "planned_queries": parse_bounded_json(&row.get::<String,_>("planned_queries_json"), 16 * 1024),
             "decomposed": row.get::<i64,_>("decomposed") != 0,
             "planner_version": row.get::<String,_>("planner_version"),
-            "outcome": outcome.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+            "outcome": outcome.map(|raw| parse_bounded_json(&raw, 16 * 1024)),
             "replay": {"available": false, "reason": "Query replay requires an explicit user-initiated rerun against current data"}
         }));
     }
@@ -271,7 +290,7 @@ pub async fn project_trace(
             "strategy": row.get::<String,_>("strategy"),
             "top_k": row.get::<i64,_>("top_k"),
             "status": row.get::<String,_>("status"),
-            "metadata": serde_json::from_str::<Value>(&metadata).unwrap_or(json!({})),
+            "metadata": parse_bounded_json(&metadata, 16 * 1024),
             "replay": {"available": false, "reason": "Retrieval replay is not enabled by this read-only trace endpoint"}
         }));
     }
