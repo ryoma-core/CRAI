@@ -30,14 +30,7 @@ impl RuntimeBudget {
             (Some(context), Some(layers), Some(heads), Some(dim))
                 if context > 0 && layers > 0 && heads > 0 && dim > 0 && element_bytes > 0 =>
             {
-                let bytes = 2u128
-                    .saturating_mul(context as u128)
-                    .saturating_mul(layers as u128)
-                    .saturating_mul(heads as u128)
-                    .saturating_mul(dim as u128)
-                    .saturating_mul(element_bytes as u128);
-                Some(((bytes + 1024 * 1024 - 1) / (1024 * 1024))
-                    .min(u64::MAX as u128) as u64)
+                estimate_kv_cache_mib(context, layers, heads, dim, element_bytes)
             }
             _ => None,
         };
@@ -85,6 +78,28 @@ impl RuntimeBudget {
     }
 }
 
+fn estimate_kv_cache_mib(
+    context_tokens: u64,
+    layers: u64,
+    kv_heads: u64,
+    head_dim: u64,
+    element_bytes: u64,
+) -> Option<u64> {
+    if [context_tokens, layers, kv_heads, head_dim, element_bytes]
+        .contains(&0)
+    {
+        return None;
+    }
+    let bytes = 2u128
+        .saturating_mul(context_tokens as u128)
+        .saturating_mul(layers as u128)
+        .saturating_mul(kv_heads as u128)
+        .saturating_mul(head_dim as u128)
+        .saturating_mul(element_bytes as u128);
+    Some(((bytes + 1024 * 1024 - 1) / (1024 * 1024))
+        .min(u64::MAX as u128) as u64)
+}
+
 fn env_u64(key: &str) -> Option<u64> {
     std::env::var(key).ok()?.trim().parse::<u64>().ok()
 }
@@ -95,10 +110,15 @@ mod tests {
 
     #[test]
     fn kv_cache_estimate_accounts_for_key_and_value_tensors() {
-        let bytes = 2u128 * 4096 * 32 * 8 * 128 * 2;
-        let expected = ((bytes + 1024 * 1024 - 1) / (1024 * 1024)) as u64;
-        let actual = ((bytes + 1024 * 1024 - 1) / (1024 * 1024)) as u64;
-        assert_eq!(actual, expected);
+        let actual = estimate_kv_cache_mib(4096, 32, 8, 128, 2).unwrap();
+        let expected_bytes = 2u128 * 4096 * 32 * 8 * 128 * 2;
+        let expected_mib = ((expected_bytes + 1024 * 1024 - 1) / (1024 * 1024)) as u64;
+        assert_eq!(actual, expected_mib);
+    }
+
+    #[test]
+    fn kv_cache_estimate_rejects_zero_dimensions() {
+        assert_eq!(estimate_kv_cache_mib(4096, 0, 8, 128, 2), None);
     }
 
     #[test]
