@@ -80,10 +80,16 @@ pub async fn project_trace(
     let asset_rows = sqlx::query(
         "SELECT aj.id,aj.job_type,aj.title,aj.status,aj.result_json,aj.created_at_unix,aj.updated_at_unix
          FROM asset_jobs aj
-         INNER JOIN asset_projects ap ON ap.id=aj.asset_project_id
-         WHERE ap.target_project_id=?
+         WHERE EXISTS(
+             SELECT 1 FROM asset_projects ap
+             WHERE ap.id=aj.asset_project_id AND ap.target_project_id=?
+         ) OR EXISTS(
+             SELECT 1 FROM asset_game_project_directories linked
+             WHERE linked.asset_project_id=aj.asset_project_id AND linked.game_project_id=?
+         )
          ORDER BY aj.created_at_unix DESC LIMIT ?",
     )
+    .bind(&project_id)
     .bind(&project_id)
     .bind(limit)
     .fetch_all(&state.agent_db)
