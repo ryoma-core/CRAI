@@ -23,6 +23,11 @@ type TraceEvent = {
   event_type?: string
   status?: string
   actor?: string
+  source?: string
+  correlation_id?: string | null
+  event_hash?: string
+  received_at_unix?: number
+  evidence_refs?: unknown
   resource_id?: string | null
   strategy?: string
   top_k?: number
@@ -60,6 +65,14 @@ type TraceResponse = {
     first_invalid_event_id?: string | null
     hash_versions?: { v2_identity_and_actor_bound?: number; v1_legacy_unbound?: number }
     legacy_identity_actor_tamper_protection?: string
+  }
+  cross_system_integrity?: {
+    status: string
+    verified: boolean
+    checked_events: number
+    failed_event_id?: string
+    reason?: string
+    head_hash?: string | null
   }
   limitations: string[]
 }
@@ -118,7 +131,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   }, [refresh])
 
   const events = (trace?.events ?? []).filter((event) => {
-    if (filter === 'all' || event.kind === filter) return true
+    if (filter === 'all' || event.kind === filter || event.source === filter) return true
     const type = event.event_type ?? ''
     if (filter === 'runtime') return type.startsWith('runtime.')
     if (filter === 'memory') return type.startsWith('cognitive.memory.') || type.startsWith('memory.')
@@ -133,7 +146,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
         <div>
           <span>UNIFIED EXECUTION TRACE</span>
           <h3>실행 이벤트 타임라인</h3>
-          <p>Audit, Agent Role, DAG Dispatch, Asset, Query Planner, Retrieval 기록을 하나의 시간순으로 확인합니다.</p>
+          <p>Audit, Agent, Asset, Blender, Game, UI, Runtime, Query Planner, Retrieval 증거를 하나의 시간순으로 확인합니다.</p>
         </div>
         <button type="button" onClick={() => void refresh()} disabled={busy}>{busy ? '불러오는 중…' : '새로고침'}</button>
       </div>
@@ -145,10 +158,11 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <span>{trace.sources.join(' · ')}</span>
             <span>Replay · {trace.replay_contract.mode}</span>
             <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0}) · V2 {trace.audit_integrity?.hash_versions?.v2_identity_and_actor_bound ?? 0} · Legacy {trace.audit_integrity?.hash_versions?.v1_legacy_unbound ?? 0}</span>
+            <span>External Ledger · {trace.cross_system_integrity ? (trace.cross_system_integrity.verified ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.cross_system_integrity?.checked_events ?? 0})</span>
             <span>Live Locks · {lockStatus?.tracked_lock_count ?? lockStatus?.lock_count ?? 0} · Orders {lockStatus?.observed_order_count ?? 0} · Potential Cycles {lockStatus?.cycle_count ?? 0}</span>
           </div>
           <div className="project-trace-filters">
-            {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
+            {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run'].map((kind) => (
               <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { setFilter(kind); setReplayIndex(null) }}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>
@@ -182,7 +196,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                     <time>{new Date(event.timestamp_unix * 1000).toLocaleString()}</time>
                   </div>
                   <strong>{event.event_type ?? event.status ?? event.strategy ?? event.id}</strong>
-                  <small>{event.actor ?? event.role ?? event.stage ?? event.task_id ?? event.resource_id ?? event.query_execution_id ?? event.id}</small>
+                  <small>{event.source ? `Source · ${event.source}` : ''}{event.actor ? ` · Actor · ${event.actor}` : ''}{event.role ? ` · Role · ${event.role}` : ''}{event.stage ? ` · Stage · ${event.stage}` : ''}{event.correlation_id ? ` · Correlation · ${event.correlation_id}` : ''}{!event.source && !event.actor && !event.role && !event.stage && !event.correlation_id ? (event.task_id ?? event.resource_id ?? event.query_execution_id ?? event.id) : ''}</small>
                   {event.output?.arbitration && <small>
                     Arbitration · {event.output.arbitration.status ?? 'unknown'} · grounded {((event.output.arbitration.summary?.evidence_grounding_rate ?? 0) * 100).toFixed(0)}% · deferred {((event.output.arbitration.summary?.deferral_rate ?? 0) * 100).toFixed(0)}% · blocked {event.output.arbitration.automatic_actions_blocked ? 'yes' : 'no'}
                   </small>}
