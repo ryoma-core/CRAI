@@ -228,6 +228,17 @@ impl<'ast> Visit<'ast> for CfgCollector {
         self.edges.append(&mut edges);
         visit::visit_item_fn(self, node);
     }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        let builder = FunctionCfg {
+            function: format!("method:{}", node.sig.ident),
+            ..FunctionCfg::default()
+        };
+        let (mut nodes, mut edges) = builder.finish(&node.block);
+        self.nodes.append(&mut nodes);
+        self.edges.append(&mut edges);
+        visit::visit_impl_item_fn(self, node);
+    }
 }
 
 pub fn analyze(file: &syn::File) -> (Vec<Value>, Vec<Value>) {
