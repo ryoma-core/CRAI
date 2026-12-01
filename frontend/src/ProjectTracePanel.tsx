@@ -40,6 +40,13 @@ type TraceEvent = {
   metadata?: unknown
   replay?: { available: boolean; reason?: string }
 }
+type LockOrderStatus = {
+  lock_count?: number
+  tracked_lock_count?: number
+  observed_order_count?: number
+  cycle_count?: number
+  potential_deadlock_cycles?: string[][]
+}
 type TraceResponse = {
   project_id: string
   generated_at_unix: number
@@ -59,6 +66,7 @@ type TraceResponse = {
 
 export default function ProjectTracePanel({ projectId }: { projectId: string }) {
   const [trace, setTrace] = useState<TraceResponse | null>(null)
+  const [lockStatus, setLockStatus] = useState<LockOrderStatus | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState('all')
@@ -87,6 +95,16 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
         throw new Error(message)
       }
       setTrace(body as TraceResponse)
+      try {
+        const lockResponse = await fetch('/api/runtime/locks/status', {
+          headers,
+          cache: 'no-store',
+        })
+        if (lockResponse.ok) setLockStatus(await lockResponse.json() as LockOrderStatus)
+        else setLockStatus(null)
+      } catch {
+        setLockStatus(null)
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Trace load failed')
     } finally {
@@ -124,6 +142,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <span>{trace.sources.join(' · ')}</span>
             <span>Replay · {trace.replay_contract.mode}</span>
             <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0}) · V2 {trace.audit_integrity?.hash_versions?.v2_identity_and_actor_bound ?? 0} · Legacy {trace.audit_integrity?.hash_versions?.v1_legacy_unbound ?? 0}</span>
+            <span>Live Locks · {lockStatus?.tracked_lock_count ?? lockStatus?.lock_count ?? 0} · Orders {lockStatus?.observed_order_count ?? 0} · Potential Cycles {lockStatus?.cycle_count ?? 0}</span>
           </div>
           <div className="project-trace-filters">
             {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'query_execution', 'retrieval_run'].map((kind) => (
@@ -146,6 +165,10 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
               </div>
             </div>
           )}
+          {!!lockStatus?.potential_deadlock_cycles?.length && <div className="project-trace-replay">
+            <strong>Potential Lock-order Cycles</strong>
+            {lockStatus.potential_deadlock_cycles.map((cycle, index) => <div key={index}>{cycle.join(' → ')}</div>)}
+          </div>}
           <div className="project-trace-events">
             {events.map((event) => (
               <article className="project-trace-event" key={event.kind + ':' + event.id}>
