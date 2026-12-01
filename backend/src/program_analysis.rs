@@ -1389,6 +1389,43 @@ mod tests {
     }
 
     #[test]
+    fn carries_match_guard_and_let_else_conditions_into_call_sites() {
+        let source = r#"
+            fn consume(input: String) {}
+            fn dispatch(value: Option<String>) {
+                let Some(request) = value else { return; };
+                match Some(request) {
+                    Some(item) if validate(&item) => consume(item),
+                    _ => fallback(),
+                }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        let consume_edge = report
+            .interprocedural_edges
+            .iter()
+            .find(|edge| edge.caller == "dispatch" && edge.callee == "consume")
+            .unwrap();
+        assert!(consume_edge.path_conditions.iter().any(|condition| {
+            condition.contains("let(") && condition.contains("matches")
+        }));
+        assert!(consume_edge.path_conditions.iter().any(|condition| {
+            condition.contains("match(") && condition.contains("Some(item)")
+        }));
+        assert!(consume_edge.path_conditions.iter().any(|condition| {
+            condition.contains("guard(") && condition.contains("true")
+        }));
+        let fallback_edge = report
+            .interprocedural_edges
+            .iter()
+            .find(|edge| edge.caller == "dispatch" && edge.callee == "fallback")
+            .unwrap();
+        assert!(fallback_edge.path_conditions.iter().any(|condition| {
+            condition.contains("guard(") && condition.contains("false")
+        }));
+    }
+
+    #[test]
     fn preserves_path_conditions_on_interprocedural_call_edges() {
         let source = r#"
             fn consume(input: String) {}
