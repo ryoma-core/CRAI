@@ -158,7 +158,7 @@ fn is_sink_name(name: &str) -> bool {
     .any(|part| name.contains(part))
 }
 
-fn is_sanitizer_name(name: &str) -> bool {
+fn is_sanitizer_candidate_name(name: &str) -> bool {
     let normalized = name.to_ascii_lowercase();
     [
         "shell_escape",
@@ -173,7 +173,7 @@ fn is_sanitizer_name(name: &str) -> bool {
     .any(|candidate| normalized == *candidate || normalized.ends_with(&format!("::{candidate}")))
 }
 
-fn expression_is_sanitized(expression: &Expr) -> bool {
+fn expression_has_sanitizer_candidate(expression: &Expr) -> bool {
     match expression {
         Expr::Call(call) => match call.func.as_ref() {
             Expr::Path(path) => {
@@ -184,11 +184,11 @@ fn expression_is_sanitized(expression: &Expr) -> bool {
                     .map(|segment| segment.ident.to_string())
                     .collect::<Vec<_>>()
                     .join("::");
-                is_sanitizer_name(&name)
+                is_sanitizer_candidate_name(&name)
             }
             _ => false,
         },
-        Expr::MethodCall(call) => is_sanitizer_name(&call.method.to_string()),
+        Expr::MethodCall(call) => is_sanitizer_candidate_name(&call.method.to_string()),
         _ => false,
     }
 }
@@ -221,26 +221,18 @@ impl FlowVisitor {
     fn record_assignment(&mut self, target: &str, expr: &Expr) {
         let mut facts = ExprFacts::default();
         facts.visit_expr(expr);
-        if expression_is_sanitized(expr) {
-            for source in facts.identifiers.iter().filter(|name| self.tainted.contains(*name)) {
-                self.edges.push(DataFlowEdge {
-                    function: self.function.clone(),
-                    source_variable: source.clone(),
-                    target_variable: target.to_string(),
-                    relation: "sanitization_dependency",
-                    path_conditions: self.path_conditions.clone(),
-                });
-            }
-            self.tainted.remove(target);
-            return;
-        }
+        let sanitizer_candidate = expression_has_sanitizer_candidate(expr);
         for source in &facts.identifiers {
             if source != target {
                 self.edges.push(DataFlowEdge {
                     function: self.function.clone(),
                     source_variable: source.clone(),
                     target_variable: target.to_string(),
-                    relation: "value_dependency",
+                    relation: if sanitizer_candidate && self.tainted.contains(source) {
+                        "sanitization_candidate_dependency"
+                    } else {
+                        "value_dependency"
+                    },
                     path_conditions: self.path_conditions.clone(),
                 });
             }
@@ -264,9 +256,6 @@ impl FlowVisitor {
     ) {
         let mut tainted = BTreeSet::new();
         for arg in args {
-            if expression_is_sanitized(arg) {
-                continue;
-            }
             let mut facts = ExprFacts::default();
             facts.visit_expr(arg);
             for identifier in facts.identifiers {
@@ -1120,6 +1109,7 @@ pub async fn analyze_project(
             "Analysis currently covers Rust files only.",
             "CFG is syntax-derived and path-labeled; compiler lowering, implicit drop/unwind edges, macro expansion, and cross-crate call resolution are not modeled.",
             "Taint findings are heuristic review candidates, not confirmed vulnerabilities.",
+            "Recognized sanitizer names are advisory data-flow annotations only; they never suppress a finding without sink-specific verified semantics.",
             "Interprocedural slicing resolves direct named calls in the same file and unique direct named calls across indexed workspace files; cross-crate dependency boundaries, trait dispatch, macro-generated calls, and alias-mediated calls remain outside the model."
         ]
     })))
@@ -1161,9 +1151,9 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        assert!(report.taint_findings.is_empty());
+        assert_eq!(report.taint_findings.len(), 1);
         assert!(report.data_flow_edges.iter().any(|edge| {
-            edge.relation == "sanitization_dependency"
+            edge.relation == "sanitization_candidate_dependency"
                 && edge.source_variable == "request"
                 && edge.target_variable == "safe_command"
         }));
