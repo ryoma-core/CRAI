@@ -122,17 +122,6 @@ export default function EvaluationWorkspace() {
     setNotice(`Human-reviewed Query Set 새 버전 생성 · ${String(data.dataset_id)}`)
   })
 
-  const runArbitrationBenchmark = () => run(async () => {
-    const headers = new Headers({ Accept: 'application/json' })
-    const token = window.sessionStorage.getItem('crai-control-token') || ''
-    if (token) headers.set('x-crai-control-token', token)
-    const response = await fetch(`${API}/evaluation/agent-arbitration`, { headers, cache: 'no-store' })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error || 'Multi-Agent arbitration benchmark failed')
-    setArbitrationReport(data)
-    setNotice(`Arbitration fixture benchmark · ${Number(data.passed)}/${Number(data.total)} passed`)
-  })
-
   const runAnn = () => runAnnAction(async () => {
     if (!annDatasetId.trim()) throw new Error('Query Set ID를 입력해 주세요.')
     const response = await fetch(`${API}/evaluation/ann/run`, {
@@ -158,6 +147,17 @@ export default function EvaluationWorkspace() {
     catch (error) { setNotice(error instanceof Error ? error.message : 'Evaluation 작업 실패') }
     finally { setBusy(false) }
   }
+
+  const runArbitrationBenchmark = () => run(async () => {
+    const headers = new Headers({ Accept: 'application/json' })
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    if (token) headers.set('x-crai-control-token', token)
+    const response = await fetch(`${API}/evaluation/agent-arbitration`, { headers, cache: 'no-store' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Multi-Agent arbitration benchmark failed')
+    setArbitrationReport(data)
+    setNotice(`Arbitration fixture benchmark · ${Number(data.passed)}/${Number(data.total)} passed`)
+  })
 
   const createDataset = () => run(async () => {
     let cases: DatasetCase[]
