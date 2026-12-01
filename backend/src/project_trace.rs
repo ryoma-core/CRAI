@@ -77,6 +77,29 @@ pub async fn project_trace(
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
 
+    let role_state_rows = sqlx::query(
+        "SELECT run_id,role,stage,cycle,status,output_json,updated_at_unix
+         FROM agent_run_role_states WHERE project_id=?
+         ORDER BY updated_at_unix DESC,run_id,role,stage,cycle LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let dispatch_rows = sqlx::query(
+        "SELECT id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
+                lease_expires_at_unix,retry_after_unix,agent_run_id,created_at_unix,updated_at_unix
+         FROM agent_task_dispatches WHERE project_id=?
+         ORDER BY created_at_unix DESC,id LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
     let asset_rows = sqlx::query(
         "SELECT aj.id,aj.job_type,aj.title,aj.status,aj.result_json,aj.created_at_unix,aj.updated_at_unix
          FROM asset_jobs aj
@@ -134,6 +157,48 @@ pub async fn project_trace(
             "request": row.get::<String,_>("request_text"),
             "error": row.get::<Option<String>,_>("error_text"),
             "replay": {"available": false, "reason": "Agent replay requires captured role outputs, tool responses, model fingerprints, and explicit authorization"}
+        }));
+    }
+
+    for row in role_state_rows {
+        let output_json: String = row.get("output_json");
+        let output_value = serde_json::from_str::<Value>(&output_json).ok();
+        let output_preview = if output_json.len() > 8000 {
+            format!("{}…[truncated]", &output_json[..output_json.floor_char_boundary(8000)])
+        } else {
+            output_json
+        };
+        events.push(json!({
+            "id": format!("{}:{}:{}:{}", row.get::<String,_>("run_id"), row.get::<String,_>("role"), row.get::<String,_>("stage"), row.get::<i64,_>("cycle")),
+            "timestamp_unix": row.get::<i64,_>("updated_at_unix"),
+            "kind": "agent_role",
+            "run_id": row.get::<String,_>("run_id"),
+            "role": row.get::<String,_>("role"),
+            "stage": row.get::<String,_>("stage"),
+            "cycle": row.get::<i64,_>("cycle"),
+            "status": row.get::<String,_>("status"),
+            "output": output_value,
+            "output_preview": output_preview,
+            "replay": {"available": false, "reason": "Role replay requires the exact model/runtime fingerprint and tool-response ledger"}
+        }));
+    }
+
+    for row in dispatch_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+            "kind": "agent_dispatch",
+            "task_id": row.get::<String,_>("task_id"),
+            "agent_role": row.get::<String,_>("agent_role"),
+            "status": row.get::<String,_>("status"),
+            "attempt": row.get::<i64,_>("attempt"),
+            "lease_epoch": row.get::<i64,_>("lease_epoch"),
+            "lease_owner": row.get::<String,_>("lease_owner"),
+            "lease_expires_at_unix": row.get::<i64,_>("lease_expires_at_unix"),
+            "retry_after_unix": row.get::<i64,_>("retry_after_unix"),
+            "agent_run_id": row.get::<Option<String>,_>("agent_run_id"),
+            "replay": {"available": false, "reason": "Dispatch replay would re-execute work and requires explicit approval"}
         }));
     }
 
@@ -219,7 +284,7 @@ pub async fn project_trace(
         "generated_at_unix": now_unix(),
         "event_count": events.len(),
         "audit_integrity": audit_integrity,
-        "sources": ["project_execution_audit", "agent_runs", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
+        "sources": ["project_execution_audit", "agent_runs", "agent_run_role_states", "agent_task_dispatches", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
         "events": events,
         "replay_contract": {
             "mode": "evidence_only",
