@@ -158,7 +158,7 @@ impl RetrievalRoutePlan {
         vector_available: bool,
     ) -> Self {
         let q = question.to_lowercase();
-        let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(term));
+        let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
         let graph = has_any(&[
             "entity", "entities", "knowledge graph", "relationship", "relation",
@@ -221,7 +221,9 @@ impl RetrievalRoutePlan {
             "execution_contract": {
                 "bm25": "executed_by_hybrid_retriever",
                 "ann": "executed_only_when_index_usable",
-                "graph_temporal_symbol": "recommendation_only_until_dedicated_execution_is_traced"
+                "graph": "recommendation_only_until_dedicated_execution_is_traced",
+                "temporal": "recommendation_only_until_dedicated_execution_is_traced",
+                "symbol": "recommendation_only_until_dedicated_execution_is_traced"
             }
         })
     }
