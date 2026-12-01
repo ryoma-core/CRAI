@@ -788,6 +788,30 @@ mod tests {
     }
 
     #[test]
+    fn records_path_conditions_for_branch_local_taint_findings() {
+        let source = r#"
+            fn inspect(request: String, condition: bool) {
+                if condition {
+                    std::process::Command::new(request);
+                } else {
+                    let safe = "constant";
+                    std::process::Command::new(safe);
+                }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert_eq!(report.taint_findings.len(), 1);
+        assert_eq!(
+            report.taint_findings[0].path_conditions,
+            vec!["if.then".to_string()]
+        );
+        assert!(report.data_flow_edges.iter().any(|edge| {
+            edge.target_variable == "request"
+                && edge.path_conditions == vec!["if.then".to_string()]
+        }));
+    }
+
+    #[test]
     fn backward_slice_does_not_cross_function_boundaries_for_same_variable_names() {
         let source = r#"
             fn first(request: String) {
