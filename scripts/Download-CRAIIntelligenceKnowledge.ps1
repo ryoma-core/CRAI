@@ -190,7 +190,7 @@ if ($Sync) {
     $result.stats | ConvertTo-Json -Depth 20 | Write-Host
     Write-Host '[EMBEDDING-STATS]'
     $result.embeddings | ConvertTo-Json -Depth 20 | Write-Host
-    if ($result.embeddings.total_chunks -gt 0 -and [string]::IsNullOrWhiteSpace([string]$result.embeddings.model_id)) {
+    if ($result.embeddings.skipped -ne $true -and $result.embeddings.total_chunks -gt 0 -and [string]::IsNullOrWhiteSpace([string]$result.embeddings.model_id)) {
         throw 'Embedding vectors exist but the model_id is missing from the Sync response.'
     }
     $body = @{query='x86 instruction encoding calling convention decompiler';top_k=10} | ConvertTo-Json -Depth 5
