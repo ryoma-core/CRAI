@@ -21,6 +21,8 @@ pub struct ProgramAnalysis {
     pub backward_slice_variables: Vec<String>,
     pub interprocedural_edges: Vec<InterproceduralEdge>,
     pub interprocedural_backward_slice: Vec<String>,
+    pub cfg_nodes: Vec<Value>,
+    pub cfg_edges: Vec<Value>,
     pub limitations: Vec<&'static str>,
 }
 
@@ -401,8 +403,9 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
 /// proof of taint reachability, or substitute for borrow/type checking.
 pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     let syntax = syn::parse_file(source).map_err(|e| e.to_string())?;
+    let (cfg_nodes, cfg_edges) = crate::structured_cfg::analyze(&syntax);
     let mut visitor = FlowVisitor::default();
-    visitor.control.representation = "path_annotated_structured_ast_not_executable_cfg";
+    visitor.control.representation = "structured_rust_cfg_with_path_labeled_edges";
     visitor.visit_file(&syntax);
 
     let mut call_index = FunctionCallIndex::default();
@@ -481,9 +484,11 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         backward_slice_variables: visitor.slice.iter().map(|(_, variable)| variable.clone()).collect::<BTreeSet<_>>().into_iter().collect(),
         interprocedural_edges,
         interprocedural_backward_slice: visitor.slice.into_iter().map(|(function, variable)| format!("{function}::{variable}")).collect(),
+        cfg_nodes,
+        cfg_edges,
         limitations: vec![
             "Rust only; other languages are not analyzed by this pass.",
-            "Branch-local taint state is tracked with path annotations, but the output is a structured AST path model, not a compiler-grade basic-block CFG.",
+            "CFG nodes and true/false, match-arm, loop, break, continue, and backedge links are derived from Rust syntax; compiler lowering, implicit drop edges, panic/unwind edges, and macro expansion are not modeled.",
             "Taint sources and sinks are conservative name-based heuristics and require human review.",
             "Interprocedural argument-to-parameter slicing is syntax-based and resolves only direct named functions in the same parsed file.",
             "Alias analysis, sanitizers, macros, dynamic dispatch, generic monomorphization, and cross-crate call resolution are not modeled.",

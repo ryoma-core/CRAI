@@ -58,6 +58,7 @@ mod semantic_analysis;
 mod semantic_repair_lineage;
 mod snapshot;
 mod source_filter;
+mod structured_cfg;
 mod studio_workflow;
 mod vector_search;
 mod workspace;
