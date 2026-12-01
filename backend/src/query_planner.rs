@@ -331,7 +331,11 @@ mod tests {
         let with_project =
             RetrievalRoutePlan::for_question("Rust 함수 호출 그래프를 분석해 줘", true, true);
         assert!(with_project.recommended_channels.contains(&"symbol"));
-        assert!(with_project.planned_only_channels.contains(&"symbol"));
+        assert!(!with_project.planned_only_channels.contains(&"symbol"));
+        assert_eq!(
+            with_project.as_json()["execution_contract"]["symbol"],
+            "executed_by_bounded_workspace_semantic_symbol_search_when_selected"
+        );
     }
 
     #[test]
