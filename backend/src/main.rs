@@ -8193,7 +8193,7 @@ async fn chat(
             .get("status")
             .cloned()
             .unwrap_or_else(|| json!("not_evaluated"));
-        body["crai_evidence_flow"] = json!({
+        let mut evidence_envelope = json!({
             "schema": "cr-evidence-envelope/1.0.0",
             "query_execution_id": query_execution_id,
             "retrieval_run_id": retrieval_run_id,
@@ -8208,13 +8208,27 @@ async fn chat(
             "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
             "semantic_entailment": semantic_entailment
         });
+        let evidence_contract_validation =
+            match evidence_envelope::validate_envelope(&evidence_envelope) {
+                Ok(()) => json!({ "status": "valid", "schema": "cr-evidence-envelope/1.0.0" }),
+                Err(error) => {
+                    eprintln!(
+                        "Evidence Envelope contract validation failed for {}: {}",
+                        query_execution_id, error
+                    );
+                    json!({ "status": "invalid", "schema": "cr-evidence-envelope/1.0.0", "error": error })
+                }
+            };
+        evidence_envelope["contract_validation"] = evidence_contract_validation.clone();
+        body["crai_evidence_flow"] = evidence_envelope;
         database::complete_query_execution(
             &state.user_db,
             &query_execution_id,
             &json!({
                 "answer_gate": body.get("crai_answer_gate"),
                 "semantic_verification": body.pointer("/crai_grounding/semantic_verification"),
-                "evidence_status": body.pointer("/crai_evidence_flow/status")
+                "evidence_status": body.pointer("/crai_evidence_flow/status"),
+                "evidence_contract_validation": evidence_contract_validation
             }),
             &state.backend_instance_id,
             query_execution_guard
