@@ -8268,7 +8268,8 @@ async fn chat(
                 "answer_gate": body.get("crai_answer_gate"),
                 "semantic_verification": body.pointer("/crai_grounding/semantic_verification"),
                 "evidence_status": body.pointer("/crai_evidence_flow/status"),
-                "evidence_contract_validation": evidence_contract_validation
+                "evidence_contract_validation": evidence_contract_validation,
+                "evidence_envelope": body.get("crai_evidence_flow")
             }),
             &state.backend_instance_id,
             query_execution_guard
