@@ -644,6 +644,7 @@ fn arbitration_covers_specialist_findings(
         return false;
     };
     let mut expected = BTreeMap::<String, String>::new();
+    let mut expected_evidence = BTreeMap::<String, BTreeSet<String>>::new();
     for source in [reviewer, tester] {
         for finding in source
             .get("findings")
@@ -660,6 +661,24 @@ fn arbitration_covers_specialist_findings(
             if expected.insert(id.to_string(), topic.to_string()).is_some() {
                 return false;
             }
+            let Some(references) = finding.get("evidence_refs").and_then(Value::as_array) else {
+                return false;
+            };
+            let mut finding_evidence = BTreeSet::new();
+            for reference in references {
+                let locator = reference.get("locator").and_then(Value::as_str).unwrap_or_default();
+                let digest = reference.get("sha256").and_then(Value::as_str).unwrap_or_default();
+                if locator.is_empty() || digest.is_empty() {
+                    return false;
+                }
+                finding_evidence.insert(locator.to_string());
+                finding_evidence.insert(digest.to_ascii_lowercase());
+                finding_evidence.insert(format!("sha256:{}", digest.to_ascii_lowercase()));
+            }
+            if finding_evidence.is_empty() {
+                return false;
+            }
+            expected_evidence.insert(id.to_string(), finding_evidence);
         }
     }
     if expected.is_empty() || verdicts.len() != expected.len() {
@@ -679,6 +698,18 @@ fn arbitration_covers_specialist_findings(
                 .insert(id.to_string(), decision.to_string())
                 .is_some()
         {
+            return false;
+        }
+        let Some(references) = verdict.get("evidence_refs").and_then(Value::as_array) else {
+            return false;
+        };
+        let Some(finding_evidence) = expected_evidence.get(id) else {
+            return false;
+        };
+        if !references.iter().filter_map(Value::as_str).any(|reference| {
+            finding_evidence.contains(reference)
+                || finding_evidence.contains(&reference.to_ascii_lowercase())
+        }) {
             return false;
         }
     }
@@ -13402,36 +13433,62 @@ mod tests {
     #[test]
     fn arbitration_must_cover_all_findings_and_resolve_each_conflict() {
         let reviewer = json!({"status":"validated","role":"Reviewer","findings":[
-            {"id":"R-1","topic":"lease fencing","severity":"high","claim":"Old workers are fenced."}
+            {"id":"R-1","topic":"lease fencing","severity":"high","claim":"Old workers are fenced.",
+             "evidence_refs":[{"kind":"file","locator":"src/reviewer.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
         ]});
         let tester = json!({"status":"validated","role":"Tester","findings":[
-            {"id":"T-1","topic":"lease fencing","severity":"high","claim":"Old workers can still finalize."}
+            {"id":"T-1","topic":"lease fencing","severity":"high","claim":"Old workers can still finalize.",
+             "evidence_refs":[{"kind":"file","locator":"tests/tester.rs","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}
         ]});
         let resolved = json!({"status":"validated","verdicts":[
-            {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"reject"}
+            {"finding_id":"R-1","decision":"accept","evidence_refs":["src/reviewer.rs"]},
+            {"finding_id":"T-1","decision":"reject","evidence_refs":["tests/tester.rs"]}
         ]});
         assert!(arbitration_covers_specialist_findings(
             &resolved, &reviewer, &tester
         ));
         let unresolved = json!({"status":"validated","verdicts":[
-            {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"accept"}
+            {"finding_id":"R-1","decision":"accept","evidence_refs":["src/reviewer.rs"]},
+            {"finding_id":"T-1","decision":"accept","evidence_refs":["tests/tester.rs"]}
         ]});
         assert!(!arbitration_covers_specialist_findings(
             &unresolved,
             &reviewer,
             &tester
         ));
-        let omitted =
-            json!({"status":"validated","verdicts":[{"finding_id":"R-1","decision":"accept"}]});
+        let omitted = json!({"status":"validated","verdicts":[
+            {"finding_id":"R-1","decision":"accept","evidence_refs":["src/reviewer.rs"]}
+        ]});
         assert!(!arbitration_covers_specialist_findings(
             &omitted, &reviewer, &tester
         ));
         let deferred = json!({"status":"validated","verdicts":[
-            {"finding_id":"R-1","decision":"accept"},{"finding_id":"T-1","decision":"defer"}
+            {"finding_id":"R-1","decision":"accept","evidence_refs":["src/reviewer.rs"]},
+            {"finding_id":"T-1","decision":"defer","evidence_refs":[]}
         ]});
         assert!(!arbitration_covers_specialist_findings(
             &deferred, &reviewer, &tester
         ));
+    }
+
+    #[test]
+    fn arbitration_verdict_cannot_borrow_another_specialists_evidence() {
+        let reviewer = json!({"status":"validated","role":"Reviewer","findings":[
+            {"id":"R-1","topic":"lease fencing","severity":"high","claim":"Reviewer claim.",
+             "evidence_refs":[{"kind":"file","locator":"src/reviewer.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+        ]});
+        let tester = json!({"status":"validated","role":"Tester","findings":[
+            {"id":"T-1","topic":"lease fencing","severity":"high","claim":"Tester claim.",
+             "evidence_refs":[{"kind":"file","locator":"tests/tester.rs","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}
+        ]});
+        let cross_wired = json!({"status":"validated","verdicts":[
+            {"finding_id":"R-1","decision":"accept","evidence_refs":["tests/tester.rs"]},
+            {"finding_id":"T-1","decision":"reject","evidence_refs":["tests/tester.rs"]}
+        ]});
+        assert!(
+            !arbitration_covers_specialist_findings(&cross_wired, &reviewer, &tester),
+            "a verdict must cite evidence attached to the exact finding it resolves"
+        );
     }
 
     #[test]
