@@ -498,6 +498,69 @@ fn read_tail(path: &Path, max_bytes: u64) -> String {
     let _ = file.take(max_bytes).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
+fn data_uri_payload_length(uri: &str) -> Result<usize, String> {
+    let remainder = uri
+        .strip_prefix("data:")
+        .ok_or("Embedded asset URI must use the data scheme")?;
+    let (metadata, payload) = remainder
+        .split_once(',')
+        .ok_or("Data URI is missing its payload separator")?;
+    if metadata
+        .split(';')
+        .last()
+        .is_some_and(|parameter| parameter.eq_ignore_ascii_case("base64"))
+    {
+        let bytes = payload.as_bytes();
+        if bytes.len() % 4 != 0 {
+            return Err("Base64 data URI payload has an invalid encoded length".into());
+        }
+        let padding = if payload.ends_with("==") {
+            2
+        } else if payload.ends_with('=') {
+            1
+        } else {
+            0
+        };
+        let data_len = bytes.len().saturating_sub(padding);
+        if bytes[..data_len].iter().any(|byte| {
+            !byte.is_ascii_alphanumeric() && !matches!(*byte, b'+' | b'/')
+        }) || bytes[data_len..].iter().any(|byte| *byte != b'=')
+        {
+            return Err("Base64 data URI payload contains invalid characters or padding".into());
+        }
+        if (padding == 1 && data_len % 4 != 3) || (padding == 2 && data_len % 4 != 2) {
+            return Err("Base64 data URI payload has invalid padding".into());
+        }
+        return (bytes.len() / 4)
+            .checked_mul(3)
+            .and_then(|length| length.checked_sub(padding))
+            .ok_or_else(|| "Base64 data URI decoded length overflow".into());
+    }
+
+    let bytes = payload.as_bytes();
+    let mut decoded_length = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len()
+                    || !bytes[index + 1].is_ascii_hexdigit()
+                    || !bytes[index + 2].is_ascii_hexdigit()
+                {
+                    return Err("Percent-encoded data URI contains an invalid escape".into());
+                }
+                index += 3;
+            }
+            byte if byte.is_ascii_graphic() => index += 1,
+            _ => return Err("Data URI payload contains an invalid character".into()),
+        }
+        decoded_length = decoded_length
+            .checked_add(1)
+            .ok_or_else(|| "Data URI decoded length overflow".to_string())?;
+    }
+    Ok(decoded_length)
+}
+
 fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
     if bytes.len() < 20 || bytes.len() > 128 * 1024 * 1024 {
         return Err("GLB must be between 20 bytes and 128 MiB".into());
@@ -556,6 +619,9 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
                     .map_err(|error| format!("GLB JSON chunk is invalid: {error}"))?,
             );
         } else if chunk_type == BIN_CHUNK {
+            if chunk_count != 1 {
+                return Err("GLB BIN chunk must immediately follow the JSON chunk".into());
+            }
             if json_document.is_none() || seen_binary_chunk {
                 return Err("GLB BIN chunk is duplicated or precedes JSON".into());
             }
@@ -586,9 +652,19 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
             .get("byteLength")
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("GLB buffer {index} has no valid byteLength"))?;
-        if let Some(uri) = buffer.get("uri").and_then(Value::as_str) {
+        if let Some(uri_value) = buffer.get("uri") {
+            let uri = uri_value
+                .as_str()
+                .ok_or_else(|| format!("GLB buffer {index} has an invalid URI"))?;
             if !uri.starts_with("data:") {
                 return Err(format!("GLB buffer {index} references an external URI that is not packaged with the asset"));
+            }
+            let actual_length = data_uri_payload_length(uri)
+                .map_err(|error| format!("GLB buffer {index} data URI is invalid: {error}"))?;
+            if actual_length as u64 != required {
+                return Err(format!(
+                    "GLB buffer {index} data URI decodes to {actual_length} bytes but byteLength declares {required}"
+                ));
             }
         } else if index == 0 {
             if !seen_binary_chunk || required > binary_chunk_bytes as u64 {
@@ -681,6 +757,8 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
                     "GLB image {index} references external texture URI '{uri}'"
                 ));
             }
+            data_uri_payload_length(uri)
+                .map_err(|error| format!("GLB image {index} data URI is invalid: {error}"))?;
         } else {
             let view = image
                 .get("bufferView")
@@ -3427,11 +3505,44 @@ mod toolchain_policy_tests {
             .contains("no valid buffer index"));
 
         let misaligned_offset = make_glb(
-            r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAA=","byteLength":8}],"bufferViews":[{"buffer":0,"byteOffset":2,"byteLength":4}]}"#,
+            r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAAAAAA=","byteLength":8}],"bufferViews":[{"buffer":0,"byteOffset":2,"byteLength":4}]}"#,
         );
         assert!(validate_glb_bytes(&misaligned_offset)
             .unwrap_err()
             .contains("aligned to four bytes"));
+    }
+
+    #[test]
+    fn glb_validator_rejects_malformed_or_length_mismatched_data_uris() {
+        fn make_glb(document: &str) -> Vec<u8> {
+            let json = document.as_bytes();
+            let padding = (4 - (json.len() % 4)) % 4;
+            let mut chunk = json.to_vec();
+            chunk.extend(std::iter::repeat(b' ').take(padding));
+            let total = 12 + 8 + chunk.len();
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"glTF");
+            bytes.extend_from_slice(&2u32.to_le_bytes());
+            bytes.extend_from_slice(&(total as u32).to_le_bytes());
+            bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+            bytes.extend_from_slice(&chunk);
+            bytes
+        }
+
+        let malformed = make_glb(
+            r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,@@@=","byteLength":2}]}"#,
+        );
+        assert!(validate_glb_bytes(&malformed)
+            .unwrap_err()
+            .contains("invalid characters or padding"));
+
+        let mismatch = make_glb(
+            r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":8}]}"#,
+        );
+        assert!(validate_glb_bytes(&mismatch)
+            .unwrap_err()
+            .contains("byteLength declares 8"));
     }
 
     #[test]
