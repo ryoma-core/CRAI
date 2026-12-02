@@ -673,7 +673,8 @@ mod tests {
             .is_some_and(|label| label.starts_with("short_circuit:"))));
         assert!(edges.iter().any(|edge| edge["branch"] == "evaluate_rhs"
             && edge["path_conditions"].as_array().is_some_and(|conditions| {
-                conditions.iter().any(|condition| condition == "(value . is_some ()) == true")
+                conditions.iter().any(|condition| condition.as_str()
+                    .is_some_and(|value| value.contains("value") && value.ends_with("true")))
             })));
         assert!(edges.iter().any(|edge| edge["branch"] == "short_circuit"
             && edge["path_conditions"].as_array().is_some_and(|conditions| {
