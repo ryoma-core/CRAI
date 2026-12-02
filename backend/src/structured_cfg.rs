@@ -327,20 +327,61 @@ impl FunctionCfg {
                     (Some(id), vec![id])
                 }
             }
-            Expr::Return(_) => {
+            Expr::Return(return_expression) => {
+                let value = return_expression
+                    .expr
+                    .as_deref()
+                    .map(|expression| self.expression(expression));
                 let id = self.node("terminal", "return");
-                if let Some(exit) = self.function_exit {
-                    self.edge(id, exit, "return_exit");
+                if let Some((entry, exits)) = value {
+                    if let Some(entry) = entry {
+                        for exit in exits {
+                            self.edge(exit, id, "return_value");
+                        }
+                        if let Some(function_exit) = self.function_exit {
+                            self.edge(id, function_exit, "return_exit");
+                        }
+                        (Some(entry), Vec::new())
+                    } else {
+                        if let Some(function_exit) = self.function_exit {
+                            self.edge(id, function_exit, "return_exit");
+                        }
+                        (Some(id), Vec::new())
+                    }
+                } else {
+                    if let Some(function_exit) = self.function_exit {
+                        self.edge(id, function_exit, "return_exit");
+                    }
+                    (Some(id), Vec::new())
                 }
-                (Some(id), Vec::new())
             }
-            Expr::Break(_) => {
+            Expr::Break(break_expression) => {
+                let value = break_expression
+                    .expr
+                    .as_deref()
+                    .map(|expression| self.expression(expression));
                 let id = self.node("terminal", "break");
-                let loop_exit = self.loop_targets.last().map(|(_, exit)| *exit);
-                if let Some(loop_exit) = loop_exit {
-                    self.edge(id, loop_exit, "break");
+                if let Some((entry, exits)) = value {
+                    if let Some(entry) = entry {
+                        for exit in exits {
+                            self.edge(exit, id, "break_value");
+                        }
+                        if let Some(loop_exit) = self.loop_targets.last().map(|(_, exit)| *exit) {
+                            self.edge(id, loop_exit, "break");
+                        }
+                        (Some(entry), Vec::new())
+                    } else {
+                        if let Some(loop_exit) = self.loop_targets.last().map(|(_, exit)| *exit) {
+                            self.edge(id, loop_exit, "break");
+                        }
+                        (Some(id), Vec::new())
+                    }
+                } else {
+                    if let Some(loop_exit) = self.loop_targets.last().map(|(_, exit)| *exit) {
+                        self.edge(id, loop_exit, "break");
+                    }
+                    (Some(id), Vec::new())
                 }
-                (Some(id), Vec::new())
             }
             Expr::Continue(_) => {
                 let id = self.node("terminal", "continue");
@@ -681,6 +722,28 @@ mod tests {
                 conditions.iter().any(|condition| condition.as_str()
                     .is_some_and(|value| value.contains("ready") && value.ends_with("true")))
             })));
+    }
+
+    #[test]
+    fn evaluates_return_and_break_values_before_their_terminal_edges() {
+        let syntax = syn::parse_file(
+            "fn finish() { return persist(); } fn loop_value() { loop { break compute(); } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        let call_nodes = nodes.iter().filter(|node| node["label"] == "function_call")
+            .filter_map(|node| node["id"].as_u64()).collect::<Vec<_>>();
+        let terminal_nodes = nodes.iter().filter(|node| {
+            node["kind"] == "terminal" && (node["label"] == "return" || node["label"] == "break")
+        }).filter_map(|node| node["id"].as_u64()).collect::<Vec<_>>();
+        assert_eq!(call_nodes.len(), 2);
+        assert_eq!(terminal_nodes.len(), 2);
+        assert!(edges.iter().any(|edge| edge["branch"] == "return_value"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "break_value"));
+        for terminal in terminal_nodes {
+            assert!(edges.iter().any(|edge| edge["to"] == terminal
+                && (edge["branch"] == "return_value" || edge["branch"] == "break_value")));
+        }
     }
 
     #[test]
