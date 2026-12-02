@@ -199,6 +199,85 @@ pub async fn project_trace(
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
 
+    let patch_rows = sqlx::query(
+        "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_key,
+                CAST(strftime('%s',created_at) AS INTEGER) AS created_at_unix,
+                CAST(strftime('%s',updated_at) AS INTEGER) AS updated_at_unix
+         FROM project_patch_batches WHERE project_id=?
+         ORDER BY created_at DESC,id DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let scan_rows = sqlx::query(
+        "SELECT id,root_path,scanned_at_unix,total_files,total_bytes,hashed_files,
+                skipped_hash_files,scan_errors,truncated
+         FROM workspace_scan_runs WHERE project_id=?
+         ORDER BY scanned_at_unix DESC,id DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let snapshot_rows = sqlx::query(
+        "SELECT id,name,description,root_path,created_at_unix,file_count,total_bytes,
+                manifest_sha256,status
+         FROM snapshots WHERE project_id=?
+         ORDER BY created_at_unix DESC,id DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let repair_attempt_rows = sqlx::query(
+        "SELECT id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
+         FROM agent_run_repair_attempts WHERE project_id=?
+         ORDER BY created_at_unix DESC,id DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let repair_run_rows = sqlx::query(
+        "SELECT id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix,
+                interrupted_at_unix,recovery_count,last_error
+         FROM agent_repair_runs WHERE project_id=?
+         ORDER BY started_at_unix DESC,id DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
+    let experience_rows = sqlx::query(
+        "SELECT experience.id,experience.category,experience.situation,experience.decision,
+                experience.outcome,experience.confidence,experience.verification_status,
+                experience.artifact_path,experience.artifact_sha256,experience.verifier_identity,
+                experience.verified_at_unix,experience.created_at,experience.source_run_id,
+                experience.verification_run_id
+         FROM cognitive_experiences experience
+         INNER JOIN agent_runs source_run ON source_run.id=experience.source_run_id
+         WHERE source_run.project_id=?
+         ORDER BY COALESCE(experience.verified_at_unix,
+                           CAST(strftime('%s',experience.created_at) AS INTEGER)) DESC,
+                  experience.id DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(limit)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+
     let ledger_rows = sqlx::query(
         "SELECT id,source,event_type,external_event_id,correlation_id,actor,
                 occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
@@ -371,6 +450,104 @@ pub async fn project_trace(
         }));
     }
 
+    for row in patch_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+            "kind": "patch_batch",
+            "task_id": row.get::<Option<String>,_>("task_id"),
+            "title": row.get::<String,_>("title"),
+            "status": row.get::<String,_>("status"),
+            "file_count": row.get::<i64,_>("file_count"),
+            "total_bytes": row.get::<i64,_>("total_bytes"),
+            "agent_action_key": row.get::<Option<String>,_>("agent_action_key"),
+            "replay": {"available": false, "reason": "Patch replay mutates workspace files and requires a new approval-gated patch"}
+        }));
+    }
+
+    for row in scan_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("scanned_at_unix"),
+            "kind": "workspace_scan",
+            "root_path": bounded_preview(&row.get::<String,_>("root_path"), 1024),
+            "total_files": row.get::<i64,_>("total_files"),
+            "total_bytes": row.get::<i64,_>("total_bytes"),
+            "hashed_files": row.get::<i64,_>("hashed_files"),
+            "skipped_hash_files": row.get::<i64,_>("skipped_hash_files"),
+            "scan_errors": row.get::<i64,_>("scan_errors"),
+            "truncated": row.get::<i64,_>("truncated") != 0,
+            "replay": {"available": false, "reason": "A workspace scan is an observation; rerunning it requires a new scan request"}
+        }));
+    }
+
+    for row in snapshot_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("created_at_unix"),
+            "kind": "project_snapshot",
+            "name": row.get::<String,_>("name"),
+            "description": row.get::<Option<String>,_>("description"),
+            "root_path": bounded_preview(&row.get::<String,_>("root_path"), 1024),
+            "file_count": row.get::<i64,_>("file_count"),
+            "total_bytes": row.get::<i64,_>("total_bytes"),
+            "manifest_sha256": row.get::<String,_>("manifest_sha256"),
+            "status": row.get::<String,_>("status"),
+            "replay": {"available": false, "reason": "Snapshots are immutable recovery points and are never restored by timeline playback"}
+        }));
+    }
+
+    for row in repair_attempt_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("created_at_unix"),
+            "kind": "repair_attempt",
+            "run_id": row.get::<String,_>("run_id"),
+            "attempt_number": row.get::<i64,_>("attempt_number"),
+            "error_fingerprint": row.get::<String,_>("error_fingerprint"),
+            "error_summary": bounded_preview(&row.get::<String,_>("error_summary"), 2000),
+            "replay": {"available": false, "reason": "Self-repair attempts are evidence; applying a repair requires a new policy decision"}
+        }));
+    }
+
+    for row in repair_run_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<i64,_>("started_at_unix"),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+            "kind": "repair_run",
+            "run_id": row.get::<String,_>("run_id"),
+            "status": row.get::<String,_>("status"),
+            "current_attempt_id": row.get::<Option<String>,_>("current_attempt_id"),
+            "interrupted_at_unix": row.get::<Option<i64>,_>("interrupted_at_unix"),
+            "recovery_count": row.get::<i64,_>("recovery_count"),
+            "last_error": bounded_preview(&row.get::<String,_>("last_error"), 2000),
+            "replay": {"available": false, "reason": "Repair recovery must pass the current policy and approval gates"}
+        }));
+    }
+
+    for row in experience_rows {
+        events.push(json!({
+            "id": row.get::<String,_>("id"),
+            "timestamp_unix": row.get::<Option<i64>,_>("verified_at_unix")
+                .unwrap_or_else(|| row.get::<i64,_>("created_at_unix")),
+            "kind": "cognitive_experience",
+            "category": row.get::<String,_>("category"),
+            "situation": bounded_preview(&row.get::<String,_>("situation"), 2000),
+            "decision": bounded_preview(&row.get::<String,_>("decision"), 2000),
+            "outcome": bounded_preview(&row.get::<String,_>("outcome"), 2000),
+            "confidence": row.get::<f64,_>("confidence"),
+            "verification_status": row.get::<String,_>("verification_status"),
+            "source_run_id": row.get::<Option<String>,_>("source_run_id"),
+            "verification_run_id": row.get::<Option<String>,_>("verification_run_id"),
+            "artifact_path": row.get::<Option<String>,_>("artifact_path"),
+            "artifact_sha256": row.get::<Option<String>,_>("artifact_sha256"),
+            "verifier_identity": row.get::<Option<String>,_>("verifier_identity"),
+            "replay": {"available": false, "reason": "Memory records are derived knowledge and are never replayed as actions"}
+        }));
+    }
+
     events.sort_by(|left, right| {
         right["timestamp_unix"]
             .as_i64()
@@ -386,7 +563,7 @@ pub async fn project_trace(
         "event_count": events.len(),
         "audit_integrity": audit_integrity,
         "cross_system_integrity": cross_system_integrity,
-        "sources": ["project_execution_audit", "cross_system_events", "agent_runs", "agent_run_role_states", "agent_task_dispatches", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs"],
+        "sources": ["project_execution_audit", "cross_system_events", "agent_runs", "agent_run_role_states", "agent_task_dispatches", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs", "project_patch_batches", "workspace_scan_runs", "snapshots", "agent_run_repair_attempts", "agent_repair_runs", "cognitive_experiences"],
         "events": events,
         "replay_contract": {
             "mode": "evidence_only",
@@ -394,7 +571,7 @@ pub async fn project_trace(
             "reason": "A trace can be inspected without granting permission to rerun commands, mutate projects, or call external providers"
         },
         "limitations": [
-            "This timeline merges append-only external system events with durable audit, agent, asset, query-planning, and retrieval records.",
+            "This timeline merges append-only external system events with audit, agent, asset, query, retrieval, workspace scan, snapshot, patch, repair, and cognitive-memory records.",
             "Blender, game, UI, and runtime producers must submit events through the authenticated cross-system event ingestion endpoint; producers are not implicitly trusted.",
             "Replay is deliberately non-executing; deterministic replay requires captured inputs, model/runtime identity, tool outputs, and explicit authorization."
         ]
