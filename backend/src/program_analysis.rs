@@ -580,8 +580,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
                     .is_some_and(|initializer| initializer.diverge.is_some())
                 {
                     let pattern = local.pat.to_token_stream().to_string();
-                    self.path_conditions
-                        .push(format!("let({pattern}) matches"));
+                    self.path_conditions.push(format!("let({pattern}) matches"));
                 }
             }
         }
@@ -604,13 +603,11 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
         let predicate = node.cond.to_token_stream().to_string();
         self.visit_expr(&node.cond);
-        self.path_conditions
-            .push(format!("if.then({predicate})"));
+        self.path_conditions.push(format!("if.then({predicate})"));
         self.visit_block(&node.then_branch);
         self.path_conditions.pop();
         if let Some((_, else_expression)) = &node.else_branch {
-            self.path_conditions
-                .push(format!("if.else({predicate})"));
+            self.path_conditions.push(format!("if.else({predicate})"));
             self.visit_expr(else_expression);
             self.path_conditions.pop();
         }
@@ -651,7 +648,8 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
             .push(format!("while.condition({predicate})"));
         self.visit_expr(&node.cond);
         self.path_conditions.pop();
-        self.path_conditions.push(format!("while.body({predicate})"));
+        self.path_conditions
+            .push(format!("while.body({predicate})"));
         self.visit_block(&node.body);
         self.path_conditions.pop();
     }
@@ -1387,9 +1385,10 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        assert!(!report.interprocedural_edges.iter().any(|edge| {
-            edge.caller == "caller" && edge.callee == "helper"
-        }));
+        assert!(!report
+            .interprocedural_edges
+            .iter()
+            .any(|edge| { edge.caller == "caller" && edge.callee == "helper" }));
         assert!(report.direct_call_sites.iter().any(|site| {
             site.caller == "caller"
                 && site.callee.contains("external")
@@ -1435,9 +1434,10 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        assert!(!report.interprocedural_edges.iter().any(|edge| {
-            edge.caller == "dispatch" && edge.callee == "method:execute"
-        }));
+        assert!(!report
+            .interprocedural_edges
+            .iter()
+            .any(|edge| { edge.caller == "dispatch" && edge.callee == "method:execute" }));
     }
 
     #[test]
@@ -1459,23 +1459,27 @@ mod tests {
             .iter()
             .find(|edge| edge.caller == "dispatch" && edge.callee == "consume")
             .unwrap();
-        assert!(consume_edge.path_conditions.iter().any(|condition| {
-            condition.contains("let(") && condition.contains("matches")
-        }));
-        assert!(consume_edge.path_conditions.iter().any(|condition| {
-            condition.contains("match(") && condition.contains("Some(item)")
-        }));
-        assert!(consume_edge.path_conditions.iter().any(|condition| {
-            condition.contains("guard(") && condition.contains("true")
-        }));
+        assert!(consume_edge
+            .path_conditions
+            .iter()
+            .any(|condition| { condition.contains("let(") && condition.contains("matches") }));
+        assert!(consume_edge
+            .path_conditions
+            .iter()
+            .any(|condition| { condition.contains("match(") && condition.contains("Some(item)") }));
+        assert!(consume_edge
+            .path_conditions
+            .iter()
+            .any(|condition| { condition.contains("guard(") && condition.contains("true") }));
         let fallback_edge = report
             .interprocedural_edges
             .iter()
             .find(|edge| edge.caller == "dispatch" && edge.callee == "fallback")
             .unwrap();
-        assert!(fallback_edge.path_conditions.iter().any(|condition| {
-            condition.contains("guard(") && condition.contains("false")
-        }));
+        assert!(fallback_edge
+            .path_conditions
+            .iter()
+            .any(|condition| { condition.contains("guard(") && condition.contains("false") }));
     }
 
     #[test]
@@ -1498,10 +1502,14 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(edges.len(), 2);
         assert!(edges.iter().any(|edge| {
-            edge.path_conditions.iter().any(|condition| condition.contains("if.then"))
+            edge.path_conditions
+                .iter()
+                .any(|condition| condition.contains("if.then"))
         }));
         assert!(edges.iter().any(|edge| {
-            edge.path_conditions.iter().any(|condition| condition.contains("if.else"))
+            edge.path_conditions
+                .iter()
+                .any(|condition| condition.contains("if.else"))
         }));
         assert_eq!(
             report
@@ -1514,7 +1522,10 @@ mod tests {
         assert!(report.direct_call_sites.iter().any(|site| {
             site.caller == "caller"
                 && site.callee == "consume"
-                && site.path_conditions.iter().any(|condition| condition.contains("if.then"))
+                && site
+                    .path_conditions
+                    .iter()
+                    .any(|condition| condition.contains("if.then"))
         }));
     }
 
@@ -1542,12 +1553,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(dependencies.len(), 2);
-        assert!(dependencies
+        assert!(dependencies.iter().any(|edge| edge
+            .path_conditions
             .iter()
-            .any(|edge| edge.path_conditions.iter().any(|value| value.contains("if.then"))));
-        assert!(dependencies
+            .any(|value| value.contains("if.then"))));
+        assert!(dependencies.iter().any(|edge| edge
+            .path_conditions
             .iter()
-            .any(|edge| edge.path_conditions.iter().any(|value| value.contains("if.else"))));
+            .any(|value| value.contains("if.else"))));
     }
 
     #[test]

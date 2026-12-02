@@ -626,8 +626,14 @@ fn build_traversal_paths(
         entity_names.insert(id.clone(), name.clone());
     }
     for (index, edge) in edges.iter().enumerate() {
-        adjacency.entry(edge.subject_id.clone()).or_default().push(index);
-        adjacency.entry(edge.object_id.clone()).or_default().push(index);
+        adjacency
+            .entry(edge.subject_id.clone())
+            .or_default()
+            .push(index);
+        adjacency
+            .entry(edge.object_id.clone())
+            .or_default()
+            .push(index);
         entity_names
             .entry(edge.subject_id.clone())
             .or_insert_with(|| edge.subject_name.clone());
@@ -639,11 +645,8 @@ fn build_traversal_paths(
     let mut paths = Vec::<Value>::new();
     for (seed_id, seed_name) in seeds {
         let mut visited = BTreeSet::from([seed_id.clone()]);
-        let mut queue = VecDeque::from([(
-            seed_id.clone(),
-            vec![seed_id.clone()],
-            Vec::<usize>::new(),
-        )]);
+        let mut queue =
+            VecDeque::from([(seed_id.clone(), vec![seed_id.clone()], Vec::<usize>::new())]);
         while let Some((current_id, node_ids, relation_indices)) = queue.pop_front() {
             if relation_indices.len() >= depth || paths.len() >= limit {
                 continue;
@@ -671,11 +674,7 @@ fn build_traversal_paths(
                     .collect::<Vec<_>>();
                 let path_confidences = next_relations
                     .iter()
-                    .map(|index| {
-                        edges[*index].relation["confidence"]
-                            .as_f64()
-                            .unwrap_or(0.0)
-                    })
+                    .map(|index| edges[*index].relation["confidence"].as_f64().unwrap_or(0.0))
                     .collect::<Vec<_>>();
                 let confidence_bottleneck = path_confidences
                     .iter()
@@ -762,7 +761,12 @@ pub async fn traverse_graph(
     let seeds = seed_rows
         .into_iter()
         .take(MAX_SEEDS as usize)
-        .map(|row| (row.get::<String, _>("id"), row.get::<String, _>("canonical_name")))
+        .map(|row| {
+            (
+                row.get::<String, _>("id"),
+                row.get::<String, _>("canonical_name"),
+            )
+        })
         .collect::<Vec<_>>();
     if seeds.is_empty() {
         return Ok(Json(json!({
@@ -914,7 +918,9 @@ pub(crate) async fn retrieve_graph_paths(
             .push_bind(pattern)
             .push(")");
     }
-    seed_builder.push(" ORDER BY canonical_key,id LIMIT ").push_bind(MAX_SEEDS);
+    seed_builder
+        .push(" ORDER BY canonical_key,id LIMIT ")
+        .push_bind(MAX_SEEDS);
     let seed_rows = seed_builder.build().fetch_all(pool).await?;
     let seeds = seed_rows
         .into_iter()
@@ -1202,13 +1208,7 @@ mod tests {
         .await
         .unwrap();
 
-        let paths = super::retrieve_graph_paths(
-            &pool,
-            &["alpha".to_string()],
-            false,
-            2,
-            10,
-        )
+        let paths = super::retrieve_graph_paths(&pool, &["alpha".to_string()], false, 2, 10)
         .await
         .unwrap();
         assert_eq!(paths.len(), 2);

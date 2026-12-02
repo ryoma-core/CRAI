@@ -753,8 +753,7 @@ async fn validate_verified_experience_provenance(
     if !is_safe_relative_artifact_path(artifact_path) {
         return Err("Artifact path is not a portable safe relative path".into());
     }
-    if artifact_sha256.len() != 64
-        || !artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+    if artifact_sha256.len() != 64 || !artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err("Artifact SHA-256 must contain exactly 64 hexadecimal characters".into());
     }
@@ -887,11 +886,17 @@ pub async fn create_verified_experience(
         || outcome.is_empty()
         || outcome.len() > 4096
     {
-        return Err(err(StatusCode::BAD_REQUEST, "Verified experience fields exceed their bounds"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Verified experience fields exceed their bounds",
+        ));
     }
     let confidence = payload.confidence.unwrap_or(0.8);
     if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-        return Err(err(StatusCode::BAD_REQUEST, "confidence must be between 0 and 1"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "confidence must be between 0 and 1",
+        ));
     }
     if payload.source_run_id.trim().is_empty()
         || payload.source_run_id.len() > 128
@@ -900,7 +905,10 @@ pub async fn create_verified_experience(
         || payload.source_run_id == payload.verification_run_id
         || !is_safe_relative_artifact_path(&payload.artifact_path)
         || payload.artifact_sha256.len() != 64
-        || !payload.artifact_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !payload
+            .artifact_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
         || !matches!(payload.verifier_identity.as_str(), "Reviewer" | "Tester")
     {
         return Err(err(
@@ -910,9 +918,14 @@ pub async fn create_verified_experience(
     }
     let tags = payload.tags.unwrap_or_default();
     if tags.len() > 32
-        || tags.iter().any(|tag| tag.trim().is_empty() || tag.len() > 64)
+        || tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.len() > 64)
     {
-        return Err(err(StatusCode::BAD_REQUEST, "tags must contain at most 32 bounded non-empty values"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "tags must contain at most 32 bounded non-empty values",
+        ));
     }
 
     let project_id = validate_verified_experience_provenance(
@@ -1228,10 +1241,15 @@ fn is_safe_portable_path_component(component: &str) -> bool {
         .unwrap_or_default()
         .to_ascii_uppercase();
     let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(*prefix)
-            .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+        stem.strip_prefix(*prefix).is_some_and(|suffix| {
+            matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+        })
     });
-    !numbered_device && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+    !numbered_device
+        && !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
 }
 
 pub(crate) fn experience_outcome_class_with_provenance(
@@ -1654,15 +1672,14 @@ mod verified_experience_schema_migration_tests {
         .unwrap();
         use sqlx::Row;
         assert!(row.get::<Option<String>, _>("source_run_id").is_none());
-        assert!(row.get::<Option<String>, _>("verification_run_id").is_none());
+        assert!(row
+            .get::<Option<String>, _>("verification_run_id")
+            .is_none());
         assert!(row.get::<Option<String>, _>("artifact_path").is_none());
         assert!(row.get::<Option<String>, _>("artifact_sha256").is_none());
         assert!(row.get::<Option<String>, _>("verifier_identity").is_none());
         assert!(row.get::<Option<i64>, _>("verified_at_unix").is_none());
-        assert_eq!(
-            row.get::<String, _>("verification_status"),
-            "unverified"
-        );
+        assert_eq!(row.get::<String, _>("verification_status"), "unverified");
 
         sqlx::query(
             "INSERT INTO cognitive_experiences(
@@ -1750,10 +1767,8 @@ mod verified_experience_provenance_tests {
         .unwrap_err();
         assert!(wrong_hash.contains("SHA-256"));
 
-        sqlx::query(
-            "UPDATE agent_run_role_states SET output_json='{}' WHERE run_id='verify'",
-        )
-        .execute(&pool)
+        sqlx::query("UPDATE agent_run_role_states SET output_json='{}' WHERE run_id='verify'")
+            .execute(&pool)
         .await
         .unwrap();
         let unverified_runtime = validate_verified_experience_provenance(

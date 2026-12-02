@@ -107,7 +107,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.user_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let retrieval_rows = sqlx::query(
         "SELECT rr.id,rr.query_execution_id,rr.strategy,rr.top_k,rr.status,rr.metadata_json,CAST(strftime('%s',rr.created_at) AS INTEGER) AS created_at_unix
@@ -119,7 +124,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.user_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let agent_rows = sqlx::query(
         "SELECT id,status,request_text,started_at_unix,updated_at_unix,finished_at_unix,error_text
@@ -186,7 +196,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let promotion_rows = sqlx::query(
         "SELECT id,job_id,game_project_id,status,sha256,destination_relative_path,error_text,created_at_unix,updated_at_unix
@@ -197,7 +212,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let patch_rows = sqlx::query(
         "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_key,
@@ -210,7 +230,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let scan_rows = sqlx::query(
         "SELECT id,root_path,scanned_at_unix,total_files,total_bytes,hashed_files,
@@ -222,7 +247,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let snapshot_rows = sqlx::query(
         "SELECT id,name,description,root_path,created_at_unix,file_count,total_bytes,
@@ -234,7 +264,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let repair_attempt_rows = sqlx::query(
         "SELECT id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
@@ -245,7 +280,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let repair_run_rows = sqlx::query(
         "SELECT id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix,
@@ -257,7 +297,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let experience_rows = sqlx::query(
         "SELECT experience.id,experience.category,experience.situation,experience.decision,
@@ -277,7 +322,12 @@ pub async fn project_trace(
     .bind(limit)
     .fetch_all(&state.agent_db)
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
 
     let ledger_rows = sqlx::query(
         "SELECT id,source,event_type,external_event_id,correlation_id,actor,

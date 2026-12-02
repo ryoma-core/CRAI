@@ -376,7 +376,10 @@ pub async fn tracked_lock_status(
         object.insert("scope".into(), json!("live_tracked_backend_mutexes"));
         object.insert("tracked_lock_count".into(), json!(locks.len()));
         object.insert("observed_order_count".into(), json!(edges.len()));
-        object.insert("telemetry_edge_limit".into(), json!(MAX_OBSERVED_LOCK_ORDERS));
+        object.insert(
+            "telemetry_edge_limit".into(),
+            json!(MAX_OBSERVED_LOCK_ORDERS),
+        );
         object.insert(
             "dropped_order_edge_count".into(),
             json!(DROPPED_LOCK_ORDER_EDGES.load(Ordering::Relaxed)),
@@ -520,10 +523,7 @@ mod tests {
         ];
         let report = analyze(&events).unwrap();
         assert_eq!(report["cycle_count"], 1);
-        assert_eq!(
-            report["potential_deadlock_cycles"][0],
-            json!(["A", "A"])
-        );
+        assert_eq!(report["potential_deadlock_cycles"][0], json!(["A", "A"]));
     }
 
     #[test]

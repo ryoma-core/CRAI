@@ -14729,8 +14729,8 @@ impl ArbitrationHistoryAggregate {
         let accepted = count("accepted");
         let rejected = count("rejected");
         let deferred = count("deferred");
-        let total = count("total_verdicts")
-            .max(accepted.saturating_add(rejected).saturating_add(deferred));
+        let total =
+            count("total_verdicts").max(accepted.saturating_add(rejected).saturating_add(deferred));
         self.total_verdicts = self.total_verdicts.saturating_add(total);
         self.accepted = self.accepted.saturating_add(accepted);
         self.rejected = self.rejected.saturating_add(rejected);
@@ -14852,11 +14852,20 @@ pub async fn submit_arbitration_label(
         || labeler_id.len() > 128
         || rationale.is_empty()
         || rationale.len() > 4096
-        || !matches!(payload.expected_decision.as_str(), "accept" | "reject" | "defer")
+        || !matches!(
+            payload.expected_decision.as_str(),
+            "accept" | "reject" | "defer"
+        )
         || payload.evidence_refs.len() > 32
-        || payload.evidence_refs.iter().any(|value| value.trim().is_empty() || value.len() > 256)
+        || payload
+            .evidence_refs
+            .iter()
+            .any(|value| value.trim().is_empty() || value.len() > 256)
     {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Arbitration label fields are invalid or exceed their bounds"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Arbitration label fields are invalid or exceed their bounds",
+        ));
     }
     agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
 
@@ -14872,20 +14881,40 @@ pub async fn submit_arbitration_label(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let output = output
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Completed Developer arbitration output was not found"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "Completed Developer arbitration output was not found",
+            )
+        })?;
     let verdicts = output
         .pointer("/arbitration/verdicts")
         .and_then(Value::as_array)
-        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Developer output contains no arbitration verdict list"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                "Developer output contains no arbitration verdict list",
+            )
+        })?;
     let verdict = verdicts
         .iter()
         .find(|verdict| verdict.get("finding_id").and_then(Value::as_str) == Some(finding_id))
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Finding ID does not exist in the persisted arbitration output"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "Finding ID does not exist in the persisted arbitration output",
+            )
+        })?;
     let actual_decision = verdict
         .get("decision")
         .and_then(Value::as_str)
         .filter(|decision| matches!(*decision, "accept" | "reject" | "defer"))
-        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Persisted arbitration verdict has no valid decision"))?
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                "Persisted arbitration verdict has no valid decision",
+            )
+        })?
         .to_string();
 
     let id = Uuid::new_v4().to_string();
@@ -14894,7 +14923,10 @@ pub async fn submit_arbitration_label(
         .unwrap_or_default()
         .as_secs() as i64;
     let evidence_refs = json!(payload.evidence_refs);
-    let mut tx = state.agent_db.begin().await
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query(
         "INSERT INTO agent_arbitration_labels(
@@ -14941,7 +14973,8 @@ pub async fn submit_arbitration_label(
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
@@ -14970,7 +15003,10 @@ pub async fn get_arbitration_quality(
     agent_control::require_control_auth(&headers)?;
     let project_id = query.project_id.trim();
     if project_id.is_empty() || project_id.len() > 128 {
-        return Err(api_error(StatusCode::BAD_REQUEST, "A bounded project_id is required"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "A bounded project_id is required",
+        ));
     }
     agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
 
@@ -14990,18 +15026,23 @@ pub async fn get_arbitration_quality(
     let mut confusion = BTreeMap::<(String, String), u64>::new();
     for row in rows {
         let key = (
-            row.get::<String,_>("run_id"),
-            row.get::<String,_>("finding_id"),
-            row.get::<String,_>("labeler_id"),
+            row.get::<String, _>("run_id"),
+            row.get::<String, _>("finding_id"),
+            row.get::<String, _>("labeler_id"),
         );
-        if !latest.insert(key) { continue; }
+        if !latest.insert(key) {
+            continue;
+        }
         let expected: String = row.get("expected_decision");
         let actual: String = row.get("actual_decision");
         total = total.saturating_add(1);
-        if expected == actual { agreement = agreement.saturating_add(1); }
+        if expected == actual {
+            agreement = agreement.saturating_add(1);
+        }
         *confusion.entry((expected, actual)).or_default() += 1;
     }
-    let matrix = confusion.into_iter()
+    let matrix = confusion
+        .into_iter()
         .map(|((expected, actual), count)| (format!("{expected}_vs_{actual}"), count))
         .collect::<BTreeMap<_, _>>();
     Ok(Json(json!({

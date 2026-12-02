@@ -429,8 +429,14 @@ mod platform {
             let mut child = command.spawn().expect("spawn suspended Windows worker");
             let guard = JobGuard::attach(child.id().expect("worker PID"))
                 .expect("assign worker to a configured Job Object");
-            assert!(guard.memory_limit.is_some(), "Windows worker must have a finite memory cap");
-            assert!(guard.cpu_rate.is_some(), "Windows worker must have a CPU hard cap");
+            assert!(
+                guard.memory_limit.is_some(),
+                "Windows worker must have a finite memory cap"
+            );
+            assert!(
+                guard.cpu_rate.is_some(),
+                "Windows worker must have a CPU hard cap"
+            );
 
             let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
@@ -571,8 +577,7 @@ mod platform {
                 )
             })?;
         let host_limit = total_kib.saturating_mul(1024).saturating_mul(3) / 4;
-        let cgroup_limit = cgroup_memory_limit_bytes()
-            .map(|value| value.saturating_mul(3) / 4);
+        let cgroup_limit = cgroup_memory_limit_bytes().map(|value| value.saturating_mul(3) / 4);
         Ok(cgroup_limit.map_or(host_limit, |limit| host_limit.min(limit)))
     }
 
@@ -591,7 +596,10 @@ mod platform {
                         .join(relative)
                         .join("memory.max"),
                 );
-            } else if controllers.split(',').any(|controller| controller == "memory") {
+            } else if controllers
+                .split(',')
+                .any(|controller| controller == "memory")
+            {
                 v1_memory_path = Some(
                     std::path::Path::new("/sys/fs/cgroup/memory")
                         .join(relative)
@@ -804,7 +812,11 @@ mod linux_quota_execution_tests {
         };
         assert!(value("AS_LIMIT_KIB=") > 0, "RLIMIT_AS must be finite");
         assert!(value("CPU_LIMIT_SECONDS=") > 0, "RLIMIT_CPU must be finite");
-        assert_eq!(value("NO_NEW_PRIVS="), 1, "PR_SET_NO_NEW_PRIVS must be active");
+        assert_eq!(
+            value("NO_NEW_PRIVS="),
+            1,
+            "PR_SET_NO_NEW_PRIVS must be active"
+        );
         assert_eq!(
             value("PID="),
             value("PGID="),
