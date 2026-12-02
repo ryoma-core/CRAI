@@ -103,7 +103,7 @@ Endpoints:
 - GET \`/api/cognitive/experiences/{experience_id}/lifecycle\` returns the latest lifecycle state.
 - PUT on the same route allows an explicit audited lifecycle transition.
 
-No automatic deletion is performed. Both experience listing and memory-context construction exclude the latest \`quarantined\` or \`archived\` state. Explicit per-record deletion requires `CRAI_CONTROL_TOKEN`; its category and prior lifecycle-event count are written to an append-only global deletion audit before the transaction commits.
+No automatic deletion is performed. Memory consolidation uses stable keyset pagination ordered by created_at DESC,id DESC. Requests may supply both after_created_at and after_id from the previous response's next_cursor; the pair is validated together and bounded. The response includes has_more and a cursor only when another page exists. This prevents repeated calls from continually rebuilding only the newest page and allows large experience stores to be consolidated in bounded batches. A composite index supports the cursor order. Both experience listing and memory-context construction exclude the latest \`quarantined\` or \`archived\` state. Explicit per-record deletion requires `CRAI_CONTROL_TOKEN`; its category and prior lifecycle-event count are written to an append-only global deletion audit before the transaction commits.
 
 ## 10. Engineering Observability and Fault-Injection Harness
 
