@@ -106,6 +106,8 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             ON cognitive_memory_nodes(tier,node_kind,updated_at_unix DESC);
         CREATE INDEX IF NOT EXISTS idx_cognitive_memory_nodes_parent
             ON cognitive_memory_nodes(parent_id,tier);
+        CREATE INDEX IF NOT EXISTS idx_cognitive_memory_nodes_parent_kind_recent
+            ON cognitive_memory_nodes(parent_id,node_kind,updated_at_unix DESC,id);
         CREATE TABLE IF NOT EXISTS cognitive_memory_relations (
             id TEXT PRIMARY KEY,
             source_node_id TEXT NOT NULL,
@@ -181,6 +183,27 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+    }
+    // The consolidation hot path probes lifecycle state by experience and removes
+    // relations from either endpoint. Keep both lookups index-backed after migrations.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cognitive_memory_relations_target
+         ON cognitive_memory_relations(target_node_id,similarity DESC)",
+    )
+    .execute(pool)
+    .await?;
+    let lifecycle_table_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cognitive_experience_lifecycle_events')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if lifecycle_table_exists {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_cognitive_experience_lifecycle_latest
+             ON cognitive_experience_lifecycle_events(experience_id,created_at_unix DESC)",
+        )
+        .execute(pool)
+        .await?;
     }
     Ok(())
 }
@@ -442,26 +465,19 @@ pub async fn consolidate_memories(
             }
         })
         .to_string();
-        sqlx::query(
+        let current_node_id: String = sqlx::query_scalar(
             "INSERT INTO cognitive_memory_nodes(
                 id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
              ) VALUES(?,'experience',?,?,?,?,?,?,?,?,?)
              ON CONFLICT(source_experience_id) DO UPDATE SET
                 parent_id=excluded.parent_id,tier=excluded.tier,category=excluded.category,
                 confidence=excluded.confidence,outcome_class=excluded.outcome_class,
-                content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
+                content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix
+             RETURNING id",
         ).bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier)
          .bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class)
          .bind(content.clone()).bind(now).bind(now)
-         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-
-        let current_node_id: String = sqlx::query_scalar(
-            "SELECT id FROM cognitive_memory_nodes WHERE source_experience_id=?",
-        )
-        .bind(&id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+         .fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         sqlx::query(
             "DELETE FROM cognitive_memory_relations WHERE source_node_id=? OR target_node_id=?",
         )
@@ -524,7 +540,8 @@ pub async fn consolidate_memories(
             sqlx::query(
                 "INSERT OR IGNORE INTO cognitive_memory_relations(
                     id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
-                 ) VALUES(?,?,?,?,?,'context_action_outcome_v2',?)",
+                 ) VALUES(?,?,?,?,?,'context_action_outcome_v2',?),
+                         (?,?,?,?,?,'context_action_outcome_v2',?)",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(&current_node_id)
@@ -532,14 +549,6 @@ pub async fn consolidate_memories(
             .bind(relation_kind)
             .bind(relation_similarity)
             .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            sqlx::query(
-                "INSERT OR IGNORE INTO cognitive_memory_relations(
-                    id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
-                 ) VALUES(?,?,?,?,?,'context_action_outcome_v2',?)",
-            )
             .bind(Uuid::new_v4().to_string())
             .bind(&sibling_id)
             .bind(&current_node_id)

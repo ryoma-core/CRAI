@@ -129,6 +129,7 @@ pub async fn search_searxng(
     let payload: SearxngResponse = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Search provider returned invalid JSON: {error}"))?;
 
+    let query_terms = tokenize_query_terms(query);
     let mut candidates = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for result in payload.results {
@@ -150,7 +151,7 @@ pub async fn search_searxng(
             continue;
         }
         let snippet = result.content.unwrap_or_default();
-        let score = candidate_score(query, &domain, &title, &snippet);
+        let score = candidate_score_with_terms(&query_terms, &domain, &title, &snippet);
         candidates.push(SearchCandidate {
             candidate_id: Uuid::new_v4().to_string(),
             title,
@@ -167,32 +168,51 @@ pub async fn search_searxng(
     Ok(candidates)
 }
 
+const OFFICIAL_DOCUMENTATION_DOMAINS: &[&str] = &[
+    "learn.microsoft.com",
+    "docs.microsoft.com",
+    "doc.rust-lang.org",
+    "docs.rs",
+    "kernel.org",
+    "man7.org",
+    "docs.python.org",
+    "developer.mozilla.org",
+    "docs.oracle.com",
+    "docs.aws.amazon.com",
+    "cloud.google.com",
+    "kubernetes.io",
+    "go.dev",
+    "pkg.go.dev",
+    "docs.github.com",
+    "git-scm.com",
+    "support.apple.com",
+];
+
+fn tokenize_query_terms(query: &str) -> std::collections::HashSet<String> {
+    query
+        .split(|character: char| !character.is_alphanumeric() && character != '_')
+        .filter(|term| term.chars().count() >= 2)
+        .map(str::to_lowercase)
+        .collect()
+}
+
 fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
-    let official_domains = [
-        "learn.microsoft.com",
-        "docs.microsoft.com",
-        "learn.microsoft.com",
-        "doc.rust-lang.org",
-        "docs.rs",
-        "kernel.org",
-        "man7.org",
-        "docs.python.org",
-        "developer.mozilla.org",
-        "docs.oracle.com",
-        "docs.aws.amazon.com",
-        "cloud.google.com",
-        "kubernetes.io",
-        "go.dev",
-        "pkg.go.dev",
-        "docs.github.com",
-        "git-scm.com",
-        "learn.microsoft.com",
-        "support.apple.com",
-    ];
-    let official_score = if official_domains
-        .iter()
-        .any(|official| domain == *official || domain.ends_with(&format!(".{official}")))
-    {
+    candidate_score_with_terms(&tokenize_query_terms(query), domain, title, snippet)
+}
+
+fn candidate_score_with_terms(
+    query_terms: &std::collections::HashSet<String>,
+    domain: &str,
+    title: &str,
+    snippet: &str,
+) -> i64 {
+    let is_official = OFFICIAL_DOCUMENTATION_DOMAINS.iter().any(|official| {
+        domain == *official
+            || domain
+                .strip_suffix(official)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    });
+    let domain_score = if is_official {
         100
     } else if domain.starts_with("docs.")
         || domain.starts_with("learn.")
@@ -203,12 +223,6 @@ fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64
     } else {
         0
     };
-    let domain_score = official_score;
-    let query_terms = query
-        .split(|character: char| !character.is_alphanumeric() && character != '_')
-        .filter(|term| term.chars().count() >= 2)
-        .map(str::to_lowercase)
-        .collect::<std::collections::HashSet<_>>();
     let title_lower = title.to_lowercase();
     let snippet_lower = snippet.to_lowercase();
     let term_score: i64 = query_terms
