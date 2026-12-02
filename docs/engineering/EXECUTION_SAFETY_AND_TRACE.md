@@ -64,7 +64,7 @@ General chat leases can use a configured fallback llama.cpp router when the prim
 | `CRAI_RUNTIME_FAILOVER_URL` | Secondary llama.cpp router base URL. |
 | `CRAI_RUNTIME_FAILOVER_TEXT_MODEL_ID` | Model ID already available or loadable on the secondary router. |
 
-The selected lease carries its router URL and model ID, and the chat request, tokenizer budget measurement, and context budgeting use that URL. Failover activation and primary recovery are emitted once per transition to the project audit ledger; runtime status exposes whether failover is currently active. The fallback is opt-in and does not automatically fail over separately configured Architect/Reviewer/Tester runtimes or the Asset/Vision profile.
+The selected lease carries its router URL and model ID, and the chat request, tokenizer budget measurement, and context budgeting use that URL. While failover is active, primary recovery probes are throttled to one attempt per 15 seconds so an unreachable primary does not add its network timeout to every chat request. Healthy fallback leases use a shared read path; the exclusive runtime-management gate is reserved for fallback activation/recovery, avoiding serialization of concurrent chat requests. Failover activation and primary recovery are emitted once per transition to the project audit ledger; runtime status exposes whether failover is currently active. The fallback is opt-in and does not automatically fail over separately configured Architect/Reviewer/Tester runtimes or the Asset/Vision profile.
 
 ## Persistent cross-system audit ledger
 
