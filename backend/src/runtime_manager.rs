@@ -532,6 +532,9 @@ impl RuntimeManager {
     }
 
     async fn load_model_at(&self, base_url: &str, model_id: &str) -> Result<(), String> {
+        // A failed/partial load request can still change router state; invalidate
+        // before the side effect so no cached status can mask that transition.
+        self.invalidate_model_status_at(base_url, model_id);
         let response = self
             .client
             .post(format!("{base_url}/models/load"))
@@ -549,11 +552,11 @@ impl RuntimeManager {
                 body.chars().take(500).collect::<String>()
             ));
         }
-        self.invalidate_model_status_at(base_url, model_id);
         self.wait_for_model_state_at(base_url, model_id, true).await
     }
 
     async fn unload_model(&self, model_id: &str) -> Result<(), String> {
+        self.invalidate_model_status_at(&self.base_url, model_id);
         let response = self
             .client
             .post(format!("{}/models/unload", self.base_url))
@@ -571,7 +574,6 @@ impl RuntimeManager {
                 body.chars().take(500).collect::<String>()
             ));
         }
-        self.invalidate_model_status_at(&self.base_url, model_id);
         self.wait_for_model_state(model_id, false).await
     }
 }
