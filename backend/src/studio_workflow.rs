@@ -1676,6 +1676,25 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             };
 
             for (project_id, max_parallelism) in projects {
+                // Advance the scan cursor before doing project work. Without this,
+                // the LIMIT 256 query below repeatedly selects the same oldest
+                // projects and enabled projects beyond that window can starve.
+                let scan_cursor = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64;
+                if let Err(error) = sqlx::query(
+                    "UPDATE agent_project_dag_schedulers
+                     SET updated_at_unix=MAX(updated_at_unix+1, ?)
+                     WHERE project_id=? AND enabled=1",
+                )
+                .bind(scan_cursor.saturating_add(1))
+                .bind(&project_id)
+                .execute(&state.agent_db)
+                .await
+                {
+                    eprintln!("Persistent DAG worker could not advance scan cursor for {project_id}: {error}");
+                }
                 if let Err(error) =
                     crate::agent_execution::recover_stale_agent_runs(&state.agent_db, &project_id)
                         .await
@@ -2985,6 +3004,62 @@ mod tests {
         ]);
         assert_eq!(analysis["summary"]["ready_count"], 2);
         assert_eq!(analysis["summary"]["dependency_blocked_count"], 2);
+    }
+
+    #[tokio::test]
+    async fn persistent_worker_scan_cursor_prevents_projects_beyond_limit_from_starving() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_project_dag_schedulers(
+                project_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for index in 0..300 {
+            sqlx::query("INSERT INTO agent_project_dag_schedulers VALUES(?,1,0)")
+                .bind(format!("project-{index:03}"))
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        let first_batch: Vec<String> = sqlx::query_scalar(
+            "SELECT project_id FROM agent_project_dag_schedulers
+             WHERE enabled=1 ORDER BY updated_at_unix,project_id LIMIT 256",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(first_batch.len(), 256);
+        for project_id in &first_batch {
+            sqlx::query(
+                "UPDATE agent_project_dag_schedulers
+                 SET updated_at_unix=MAX(updated_at_unix+1,101)
+                 WHERE project_id=? AND enabled=1",
+            )
+            .bind(project_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        let second_batch: Vec<String> = sqlx::query_scalar(
+            "SELECT project_id FROM agent_project_dag_schedulers
+             WHERE enabled=1 ORDER BY updated_at_unix,project_id LIMIT 256",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(second_batch.len(), 44);
+        assert!(second_batch.iter().all(|id| !first_batch.contains(id)));
+        db.close().await;
     }
 
     #[tokio::test]
