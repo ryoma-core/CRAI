@@ -384,9 +384,10 @@ On backend startup, records left in `planned` or `retrieved` are marked
    Channel ranks/scores and fallback reasons are normalized into child tables;
    the full versioned retrieval metadata is retained as JSON for forward
    compatibility.
-4. The chat completion path validates the envelope before QueryExecution
-   completion, but the Conversation save endpoint must independently revalidate
-   caller-supplied envelope metadata at the persistence boundary.
+4. Both chat completion and Conversation save validate the envelope.
+   The save path validates all message metadata before opening the replacement
+   transaction, preventing malformed metadata from replacing a previously saved
+   conversation.
 5. Reviewer identity/policy metadata, evidence quote offsets, and a durable
    audit history across answer regeneration still need stronger normalization.
 6. End-to-end tests for chat -> Reviewer -> Envelope -> Conversation save/read,
