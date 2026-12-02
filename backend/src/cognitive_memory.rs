@@ -6,7 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -212,6 +212,57 @@ fn validate_consolidation_cursor(
     }
 }
 
+/// Removes projection rows whose source experience is no longer active.
+/// Source experiences and lifecycle events remain untouched; foreign-key cascades
+/// remove only derived relations that reference the stale projection nodes.
+async fn prune_inactive_memory_projection(
+    connection: &mut SqliteConnection,
+) -> Result<(u64, u64, u64), sqlx::Error> {
+    let memories = sqlx::query(
+        "DELETE FROM cognitive_memory_nodes
+         WHERE node_kind='experience'
+           AND (
+             source_experience_id IS NULL
+             OR NOT EXISTS (
+               SELECT 1 FROM cognitive_experiences e
+               WHERE e.id=cognitive_memory_nodes.source_experience_id
+                 AND COALESCE((
+                   SELECT lifecycle.state
+                   FROM cognitive_experience_lifecycle_events lifecycle
+                   WHERE lifecycle.experience_id=e.id
+                   ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+                 ),'quarantined')='active'
+             )
+           )",
+    )
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    let categories = sqlx::query(
+        "DELETE FROM cognitive_memory_nodes
+         WHERE node_kind='tier_root' AND parent_id IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM cognitive_memory_nodes child
+             WHERE child.parent_id=cognitive_memory_nodes.id AND child.node_kind='experience'
+           )",
+    )
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    let tiers = sqlx::query(
+        "DELETE FROM cognitive_memory_nodes
+         WHERE node_kind='tier_root' AND parent_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM cognitive_memory_nodes category
+             WHERE category.parent_id=cognitive_memory_nodes.id AND category.node_kind='tier_root'
+           )",
+    )
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    Ok((memories, categories, tiers))
+}
+
 /// Materializes the current experience hierarchy without promoting unverified
 /// success claims into semantic or procedural memory.
 pub async fn consolidate_memories(
@@ -231,7 +282,7 @@ pub async fn consolidate_memories(
     // changes and concurrent consolidation must not race between the active-row
     // snapshot and the projection writes derived from that snapshot.
     let mut tx = state
-        . agent_db
+        .agent_db
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -257,6 +308,10 @@ pub async fn consolidate_memories(
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let (pruned_memories, pruned_categories, pruned_tiers) =
+        prune_inactive_memory_projection(&mut *tx)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let has_more = rows.len() > limit;
     let next_cursor = rows.get(limit.saturating_sub(1)).map(|row| {
         json!({
@@ -523,6 +578,7 @@ pub async fn consolidate_memories(
     Ok(Json(json!({
         "consolidated":counts.values().sum::<usize>(),
         "similarity_pairs_created":similarity_pairs_created,
+        "pruned_projection":{"memories":pruned_memories,"categories":pruned_categories,"tiers":pruned_tiers},
         "similarity_policy":"same-category lexical Jaccard >= 0.82; source experiences and verification provenance remain independent",
         "tiers":counts,
         "limit":limit,
@@ -2839,5 +2895,84 @@ mod context_tests {
             .take(12)
             .collect();
         assert_eq!(terms, vec!["kerberos", "인증", "정책"]);
+    }
+}
+#[cfg(test)]
+mod projection_pruning_tests {
+    use super::prune_inactive_memory_projection;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn pruning_removes_inactive_projection_and_only_its_derived_relations() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE cognitive_experiences(id TEXT PRIMARY KEY);
+            CREATE TABLE cognitive_experience_lifecycle_events(
+                id TEXT PRIMARY KEY, experience_id TEXT NOT NULL, state TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE cognitive_memory_nodes(
+                id TEXT PRIMARY KEY, node_kind TEXT NOT NULL, parent_id TEXT,
+                source_experience_id TEXT UNIQUE, tier TEXT NOT NULL,
+                FOREIGN KEY(parent_id) REFERENCES cognitive_memory_nodes(id) ON DELETE RESTRICT,
+                FOREIGN KEY(source_experience_id) REFERENCES cognitive_experiences(id) ON DELETE CASCADE
+            );
+            CREATE TABLE cognitive_memory_relations(
+                id TEXT PRIMARY KEY, source_node_id TEXT NOT NULL, target_node_id TEXT NOT NULL,
+                FOREIGN KEY(source_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE,
+                FOREIGN KEY(target_node_id) REFERENCES cognitive_memory_nodes(id) ON DELETE CASCADE
+            );
+            INSERT INTO cognitive_experiences VALUES ('active'),('quarantined'),('archived');
+            INSERT INTO cognitive_experience_lifecycle_events VALUES
+                ('life-active','active','active',1),
+                ('life-q','quarantined','quarantined',10),
+                ('life-a','archived','archived',10);
+            INSERT INTO cognitive_memory_nodes VALUES
+                ('root','tier_root',NULL,NULL,'episodic'),
+                ('category','tier_root','root',NULL,'episodic'),
+                ('active-node','experience','category','active','episodic'),
+                ('quarantined-node','experience','category','quarantined','episodic'),
+                ('archived-node','experience','category','archived','episodic'),
+                ('empty-root','tier_root',NULL,NULL,'semantic'),
+                ('empty-category','tier_root','empty-root',NULL,'semantic');
+            INSERT INTO cognitive_memory_relations VALUES
+                ('relation-active-quarantined','active-node','quarantined-node'),
+                ('relation-active-archived','active-node','archived-node');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let counts = prune_inactive_memory_projection(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(counts, (2, 1, 1));
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM cognitive_memory_nodes ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, vec!["active-node", "category", "root"]);
+        let relation_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_memory_relations")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(relation_count, 0);
+        let source_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(source_count, 3, "projection pruning must not delete source memories");
+        pool.close().await;
     }
 }
