@@ -154,6 +154,7 @@ pub async fn send_message(
          JOIN project_tasks t ON t.id=d.task_id AND t.project_id=d.project_id
          JOIN agent_runs r ON r.id=? AND r.project_id=d.project_id
              AND r.status='running' AND r.cancel_requested_at_unix IS NULL
+             AND t.status='in_progress'
          WHERE d.id=? AND d.project_id=? AND d.task_id=?"
     )
     .bind(&run_id).bind(&input.dispatch_id).bind(&project_id).bind(&input.task_id)
@@ -186,7 +187,7 @@ pub async fn send_message(
     if status != "running"
         || lease_epoch != input.lease_epoch
         || lease_owner != input.lease_owner
-        || expires <= now_unix()
+        || expires < now_unix()
     {
         return Err(err(
             StatusCode::CONFLICT,
