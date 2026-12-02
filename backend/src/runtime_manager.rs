@@ -289,7 +289,19 @@ impl RuntimeManager {
                                 .await
                                 .is_ok(),
                         };
-                    drop(failover_write_guard);
+
+                    // The primary may recover while the fallback is being checked
+                    // or loaded. Re-probe it while holding the exclusive gate, then
+                    // publish the failover state before releasing that gate. This
+                    // prevents a waiting lease from recovering the primary between
+                    // the final check and a stale failover_active store.
+                    if self.model_is_loaded(&model_id).await.unwrap_or(false) {
+                        self.failover_active.store(false, Ordering::Release);
+                        self.mark_primary_probe();
+                        drop(failover_write_guard);
+                        continue;
+                    }
+
                     if failover_ready {
                         let activated = !self.failover_active.swap(true, Ordering::AcqRel);
                         if activated {
@@ -298,6 +310,7 @@ impl RuntimeManager {
                             // repeat the same slow failure path.
                             self.mark_primary_probe();
                         }
+                        drop(failover_write_guard);
                         let fallback_guard = self.gate.clone().read_owned().await;
                         return Ok(RuntimeLease {
                             _guard: fallback_guard,
@@ -306,6 +319,7 @@ impl RuntimeManager {
                             failover_transition: if activated { Some("activated") } else { None },
                         });
                     }
+                    drop(failover_write_guard);
                 }
             }
             self.switch_to(requested).await?;
@@ -581,9 +595,13 @@ mod tests {
     struct MockRouterState {
         loaded: Arc<Mutex<HashSet<String>>>,
         fail_load: Option<String>,
+        models_delay: Duration,
     }
 
     async fn mock_models(State(state): State<MockRouterState>) -> Json<Value> {
+        if !state.models_delay.is_zero() {
+            tokio::time::sleep(state.models_delay).await;
+        }
         let loaded = state.loaded.lock().unwrap();
         let mut model_ids = HashSet::from(["text-model".to_string(), "vision-model".to_string()]);
         model_ids.extend(loaded.iter().cloned());
@@ -633,10 +651,22 @@ mod tests {
         tokio::task::JoinHandle<()>,
         Arc<Mutex<HashSet<String>>>,
     ) {
+        start_mock_router_with_delay(fail_load, Duration::ZERO).await
+    }
+
+    async fn start_mock_router_with_delay(
+        fail_load: Option<&str>,
+        models_delay: Duration,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<()>,
+        Arc<Mutex<HashSet<String>>>,
+    ) {
         let loaded = Arc::new(Mutex::new(HashSet::from(["text-model".to_string()])));
         let state = MockRouterState {
             loaded: loaded.clone(),
             fail_load: fail_load.map(str::to_string),
+            models_delay,
         };
         let app = Router::new()
             .route("/models", get(mock_models))
@@ -722,6 +752,53 @@ mod tests {
             false
         );
 
+        primary_server.abort();
+        fallback_server.abort();
+    }
+
+    #[tokio::test]
+    async fn primary_recovery_during_fallback_check_prevents_stale_activation() {
+        let (primary_url, primary_server, primary_loaded) = start_mock_router(None).await;
+        let (fallback_url, fallback_server, _) =
+            start_mock_router_with_delay(None, Duration::from_millis(250)).await;
+        primary_loaded
+            .lock()
+            .unwrap()
+            .remove("text-model");
+
+        let mut manager = Arc::new(RuntimeManager::new(
+            Client::new(),
+            primary_url.clone(),
+            "primary-text-model".into(),
+            "vision-model".into(),
+        ));
+        let config = Arc::get_mut(&mut manager).unwrap();
+        config.failover_url = Some(fallback_url);
+        config.failover_text_model_id = Some("text-model".into());
+
+        let lease_manager = manager.clone();
+        let lease = tokio::spawn(async move {
+            lease_manager.lease(RuntimeProfile::General).await
+        });
+        tokio::time::sleep(Duration::from_millis(75)).await;
+        primary_loaded
+            .lock()
+            .unwrap()
+            .insert("primary-text-model".into());
+
+        let lease = tokio::time::timeout(Duration::from_secs(3), lease)
+            .await
+            .expect("lease should finish")
+            .expect("lease task should not panic")
+            .unwrap();
+        assert_eq!(lease.base_url(), primary_url);
+        assert_eq!(lease.model_id(), Some("primary-text-model"));
+        assert_eq!(
+            manager.status_json(RuntimeProfile::General, None)["failover_active"],
+            false
+        );
+
+        drop(lease);
         primary_server.abort();
         fallback_server.abort();
     }
