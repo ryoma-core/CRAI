@@ -95,6 +95,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState('all')
+  const [correlationFilter, setCorrelationFilter] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [replayIndex, setReplayIndex] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
@@ -169,11 +170,22 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   }, [refresh])
 
   const events = (trace?.events ?? []).filter((event) => {
+    const correlation = correlationFilter.trim().toLowerCase()
+    if (correlation) {
+      const identifiers = [
+        event.correlation_id,
+        event.query_execution_id,
+        event.resource_id,
+        event.run_id,
+        event.task_id,
+      ]
+      if (!identifiers.some((value) => value?.toLowerCase().includes(correlation))) return false
+    }
     if (filter === 'all' || event.kind === filter || event.source === filter) return true
     const type = event.event_type ?? ''
     if (filter === 'runtime') return type.startsWith('runtime.')
     if (filter === 'memory') return type.startsWith('cognitive.memory.') || type.startsWith('memory.')
-    if (filter === 'knowledge') return type.startsWith('knowledge.')
+    if (filter === 'knowledge') return type.startsWith('knowledge.') || type.startsWith('query.')
     if (filter === 'security') return type.startsWith('security.') || type.startsWith('permission.')
     if (filter === 'policy') return type.startsWith('policy.')
     if (filter === 'agent') return event.kind === 'agent_run' || event.kind === 'agent_role' || event.kind === 'agent_dispatch'
@@ -211,7 +223,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
       {trace && (
         <>
           <div className="project-trace-summary">
-            <strong>{trace.event_count.toLocaleString()} events</strong>
+            <strong>{events.length.toLocaleString()} / {trace.event_count.toLocaleString()} events</strong>
             <span>{trace.sources.join(' · ')}</span>
             <span>Replay · {trace.replay_contract.mode}</span>
             <span>Audit Chain · {trace.audit_integrity ? (trace.audit_integrity.valid ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.audit_integrity?.checked_events ?? 0}) · V2 {trace.audit_integrity?.hash_versions?.v2_identity_and_actor_bound ?? 0} · Legacy {trace.audit_integrity?.hash_versions?.v1_legacy_unbound ?? 0}</span>
@@ -219,6 +231,12 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <span>Live Locks · {lockStatus?.tracked_lock_count ?? lockStatus?.lock_count ?? 0} · Orders {lockStatus?.observed_order_count ?? 0} · Potential Cycles {lockStatus?.cycle_count ?? 0}</span>
           </div>
           <div className="project-trace-filters">
+            <input
+              aria-label="Correlation ID filter"
+              placeholder="QueryExecution / correlation ID"
+              value={correlationFilter}
+              onChange={(event) => { setCorrelationFilter(event.target.value); setReplayIndex(null); setReplayPlaying(false) }}
+            />
             {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'policy', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run', 'patch_batch', 'workspace_scan', 'project_snapshot', 'repair_attempt', 'repair_run', 'cognitive_experience'].map((kind) => (
               <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { void recordUiEvent('ui.project_trace.filter_changed', { filter: kind }); setFilter(kind); setReplayIndex(null); setReplayPlaying(false) }}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
