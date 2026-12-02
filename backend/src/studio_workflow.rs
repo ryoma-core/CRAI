@@ -1156,7 +1156,11 @@ async fn claim_ready_tasks_impl(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let expires = now.saturating_add(2 * 60 * 60);
+    // Keep the pre-heartbeat claim window short: if the process exits after
+    // committing a claim but before spawning its worker, another scheduler cycle
+    // can recover it without waiting for the former two-hour lease to expire.
+    const INITIAL_DISPATCH_LEASE_SECONDS: i64 = 20 * 60;
+    let expires = now.saturating_add(INITIAL_DISPATCH_LEASE_SECONDS);
     let (resource_parallelism, resource_decision) =
         crate::engineering_intelligence::effective_parallelism(
             &state.agent_db,
@@ -1603,7 +1607,7 @@ async fn claim_ready_tasks_impl(
         "max_parallelism":PROJECT_MAX_PARALLEL_AGENT_TASKS,
         "active_count_before_claim":active_count,
         "available_capacity":available_capacity,
-        "lease_seconds":7200,
+        "lease_seconds":INITIAL_DISPATCH_LEASE_SECONDS,
         "claimed_count":launched_count,
         "launched_count":launched_count,
         "claims":claimed,
