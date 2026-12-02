@@ -355,8 +355,10 @@ mod platform {
 
         /// Keep the interactive Blender process and its resource limits alive
         /// after the Agent releases its local job handle.
-        pub fn preserve_process(self) -> io::Result<()> {
-            let mut flags = 0u32;
+        pub fn preserve_process(&self) -> io::Result<()> {
+            // Interactive review must outlive this handle, but it must not lose
+            // the process-tree bound when KILL_ON_JOB_CLOSE is removed.
+            let mut flags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
             let mut memory_limit = 0usize;
             if let Some(bytes) = self.memory_limit {
                 flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
@@ -369,7 +371,7 @@ mod platform {
                     limit_flags: flags,
                     minimum_working_set_size: 0,
                     maximum_working_set_size: 0,
-                    active_process_limit: 0,
+                    active_process_limit: self.active_process_limit,
                     affinity: 0,
                     priority_class: 0,
                     scheduling_class: 0,
@@ -554,7 +556,66 @@ mod platform {
                 assert!((1..=10_000).contains(&cpu.cpu_rate));
             }
 
-            guard.terminate();
+            guard
+                .preserve_process()
+                .expect("interactive process must retain its configured limits");
+
+            let mut preserved = ExtendedLimitInformation {
+                basic_limit_information: BasicLimitInformation {
+                    per_process_user_time_limit: 0,
+                    per_job_user_time_limit: 0,
+                    limit_flags: 0,
+                    minimum_working_set_size: 0,
+                    maximum_working_set_size: 0,
+                    active_process_limit: 0,
+                    affinity: 0,
+                    priority_class: 0,
+                    scheduling_class: 0,
+                },
+                io_info: IoCounters {
+                    read_operation_count: 0,
+                    write_operation_count: 0,
+                    other_operation_count: 0,
+                    read_transfer_count: 0,
+                    write_transfer_count: 0,
+                    other_transfer_count: 0,
+                },
+                process_memory_limit: 0,
+                job_memory_limit: 0,
+                peak_process_memory_used: 0,
+                peak_job_memory_used: 0,
+            };
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    guard.handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &mut preserved as *mut _ as *mut c_void,
+                    std::mem::size_of::<ExtendedLimitInformation>() as u32,
+                    &mut returned,
+                )
+            };
+            assert_ne!(queried, 0, "QueryInformationJobObject(preserved) failed");
+            assert_ne!(
+                preserved.basic_limit_information.limit_flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                0,
+                "interactive process preservation must retain the process-tree cap"
+            );
+            assert_eq!(
+                preserved.basic_limit_information.active_process_limit,
+                guard.active_process_limit
+            );
+            assert_eq!(
+                preserved.basic_limit_information.limit_flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                0,
+                "interactive process must survive release of the Agent job handle"
+            );
+
+            drop(guard);
+            assert!(
+                child.try_wait().expect("check preserved Blender child").is_none(),
+                "interactive process was terminated when the Agent released its Job Object handle"
+            );
+            child.kill().expect("clean up preserved Windows worker");
             let _ = child.wait();
         }
     }
