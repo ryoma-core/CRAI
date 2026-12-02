@@ -121,6 +121,70 @@ impl FunctionCfg {
 
     fn expression(&mut self, expression: &Expr) -> (Option<usize>, Vec<usize>) {
         match expression {
+            Expr::Binary(binary)
+                if matches!(&binary.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) =>
+            {
+                let left_label = binary.left.to_token_stream().to_string();
+                let operator = if matches!(&binary.op, syn::BinOp::And(_)) {
+                    "&&"
+                } else {
+                    "||"
+                };
+                let evaluate_rhs_when = if operator == "&&" { "true" } else { "false" };
+                let short_circuit_when = if operator == "&&" { "false" } else { "true" };
+                let (left_entry, left_exits) = self.expression(&binary.left);
+                let branch = self.node(
+                    "branch",
+                    &format!("short_circuit: {left_label} {operator}"),
+                );
+                let join = self.node("join", "short_circuit_join");
+                for exit in left_exits {
+                    self.edge(exit, branch, "short_circuit_test");
+                }
+
+                self.path_conditions
+                    .push(format!("({left_label}) == {evaluate_rhs_when}"));
+                let (right_entry, right_exits) = self.expression(&binary.right);
+                if let Some(entry) = right_entry {
+                    self.edge(branch, entry, "evaluate_rhs");
+                    for exit in right_exits {
+                        self.edge(exit, join, "rhs_complete");
+                    }
+                } else {
+                    self.edge(branch, join, "rhs_empty");
+                }
+                self.path_conditions.pop();
+
+                self.path_conditions
+                    .push(format!("({left_label}) == {short_circuit_when}"));
+                self.edge(branch, join, "short_circuit");
+                self.path_conditions.pop();
+
+                (left_entry.or(Some(branch)), vec![join])
+            }
+            Expr::Try(try_expression) => {
+                let operand = try_expression.expr.to_token_stream().to_string();
+                let (operand_entry, operand_exits) = self.expression(&try_expression.expr);
+                let branch = self.node("branch", &format!("try_operator: {operand}"));
+                let join = self.node("join", "try_success_join");
+                for exit in operand_exits {
+                    self.edge(exit, branch, "try_result_test");
+                }
+
+                self.path_conditions
+                    .push(format!("try({operand}) == success"));
+                self.edge(branch, join, "try_success");
+                self.path_conditions.pop();
+
+                self.path_conditions
+                    .push(format!("try({operand}) == residual_return"));
+                if let Some(function_exit) = self.function_exit {
+                    self.edge(branch, function_exit, "try_residual_return");
+                }
+                self.path_conditions.pop();
+
+                (operand_entry.or(Some(branch)), vec![join])
+            }
             Expr::If(branch) => {
                 let predicate = branch.cond.to_token_stream().to_string();
                 let condition_label = format!("if_condition: {predicate}");
@@ -595,6 +659,45 @@ mod tests {
         assert!(edges.iter().any(|edge| edge["branch"] == "pattern_failure"));
         assert!(edges.iter().any(|edge| edge["branch"] == "guard_true"));
         assert!(edges.iter().any(|edge| edge["branch"] == "guard_false"));
+    }
+
+    #[test]
+    fn models_short_circuit_rhs_execution_as_path_sensitive_branches() {
+        let syntax = syn::parse_file(
+            "fn guarded(value: Option<i32>) { if value.is_some() && consume(value.unwrap()) { run(); } if ready() || fallback() { finish(); } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        assert!(nodes.iter().any(|node| node["label"]
+            .as_str()
+            .is_some_and(|label| label.starts_with("short_circuit:"))));
+        assert!(edges.iter().any(|edge| edge["branch"] == "evaluate_rhs"
+            && edge["path_conditions"].as_array().is_some_and(|conditions| {
+                conditions.iter().any(|condition| condition == "(value . is_some ()) == true")
+            })));
+        assert!(edges.iter().any(|edge| edge["branch"] == "short_circuit"
+            && edge["path_conditions"].as_array().is_some_and(|conditions| {
+                conditions.iter().any(|condition| condition.as_str()
+                    .is_some_and(|value| value.contains("ready") && value.ends_with("true")))
+            })));
+    }
+
+    #[test]
+    fn models_try_operator_success_and_early_residual_return_paths() {
+        let syntax = syn::parse_file(
+            "fn parse() -> Result<(), Error> { let value = load()?; use_value(value); Ok(()) }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        assert!(nodes.iter().any(|node| node["label"]
+            .as_str()
+            .is_some_and(|label| label.starts_with("try_operator:"))));
+        assert!(edges.iter().any(|edge| edge["branch"] == "try_success"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "try_residual_return"
+            && edge["path_conditions"].as_array().is_some_and(|conditions| {
+                conditions.iter().any(|condition| condition.as_str()
+                    .is_some_and(|value| value.contains("residual_return")))
+            })));
     }
 
     #[test]
