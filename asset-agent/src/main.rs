@@ -614,7 +614,12 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
         .cloned()
         .unwrap_or_default();
     for (index, view) in buffer_views.iter().enumerate() {
-        let buffer_index = view.get("buffer").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let buffer_index = view
+            .get("buffer")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("GLB bufferView {index} has no valid buffer index"))?;
+        let buffer_index = usize::try_from(buffer_index)
+            .map_err(|_| format!("GLB bufferView {index} buffer index is out of range"))?;
         let Some(buffer) = buffers.get(buffer_index) else {
             return Err(format!(
                 "GLB bufferView {index} references missing buffer {buffer_index}"
@@ -629,6 +634,21 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
             .get("byteLength")
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("GLB bufferView {index} has no valid byteLength"))?;
+        if offset % 4 != 0 {
+            return Err(format!(
+                "GLB bufferView {index} byteOffset must be aligned to four bytes"
+            ));
+        }
+        if let Some(stride) = view.get("byteStride") {
+            let stride = stride
+                .as_u64()
+                .ok_or_else(|| format!("GLB bufferView {index} has an invalid byteStride"))?;
+            if !(4..=252).contains(&stride) || stride % 4 != 0 {
+                return Err(format!(
+                    "GLB bufferView {index} byteStride must be a multiple of four between 4 and 252"
+                ));
+            }
+        }
         if offset
             .checked_add(length)
             .is_none_or(|end| end > buffer_length)
@@ -644,7 +664,18 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
         .cloned()
         .unwrap_or_default();
     for (index, image) in images.iter().enumerate() {
-        if let Some(uri) = image.get("uri").and_then(Value::as_str) {
+        let has_uri = image.get("uri").is_some();
+        let has_buffer_view = image.get("bufferView").is_some();
+        if has_uri == has_buffer_view {
+            return Err(format!(
+                "GLB image {index} must specify exactly one of uri or bufferView"
+            ));
+        }
+        if has_uri {
+            let uri = image
+                .get("uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("GLB image {index} has an invalid URI"))?;
             if !uri.starts_with("data:") {
                 return Err(format!(
                     "GLB image {index} references external texture URI '{uri}'"
@@ -654,9 +685,14 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
             let view = image
                 .get("bufferView")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    format!("GLB image {index} has neither an embedded bufferView nor a data URI")
-                })? as usize;
+                .ok_or_else(|| format!("GLB image {index} has an invalid bufferView index"))?;
+            let view = usize::try_from(view)
+                .map_err(|_| format!("GLB image {index} bufferView index is out of range"))?;
+            if image.get("mimeType").and_then(Value::as_str).is_none() {
+                return Err(format!(
+                    "GLB image {index} backed by a bufferView must declare mimeType"
+                ));
+            }
             if view >= buffer_views.len() {
                 return Err(format!(
                     "GLB image {index} references missing bufferView {view}"
@@ -3363,6 +3399,59 @@ mod toolchain_policy_tests {
         assert!(validate_glb_bytes(&dangling_texture)
             .unwrap_err()
             .contains("missing texture"));
+    }
+
+    #[test]
+    fn glb_validator_rejects_missing_buffer_view_index_and_bad_alignment() {
+        fn make_glb(document: &str) -> Vec<u8> {
+            let json = document.as_bytes();
+            let padding = (4 - (json.len() % 4)) % 4;
+            let mut chunk = json.to_vec();
+            chunk.extend(std::iter::repeat(b' ').take(padding));
+            let total = 12 + 8 + chunk.len();
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"glTF");
+            bytes.extend_from_slice(&2u32.to_le_bytes());
+            bytes.extend_from_slice(&(total as u32).to_le_bytes());
+            bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+            bytes.extend_from_slice(&chunk);
+            bytes
+        }
+
+        let missing_buffer_index = make_glb(
+            r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":4}],"bufferViews":[{"byteLength":4}]}"#,
+        );
+        assert!(validate_glb_bytes(&missing_buffer_index)
+            .unwrap_err()
+            .contains("no valid buffer index"));
+
+        let misaligned_offset = make_glb(
+            r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAA=","byteLength":8}],"bufferViews":[{"buffer":0,"byteOffset":2,"byteLength":4}]}"#,
+        );
+        assert!(validate_glb_bytes(&misaligned_offset)
+            .unwrap_err()
+            .contains("aligned to four bytes"));
+    }
+
+    #[test]
+    fn glb_validator_rejects_ambiguous_image_sources() {
+        let json = br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":4}],"bufferViews":[{"buffer":0,"byteLength":4}],"images":[{"uri":"data:image/png;base64,AA==","bufferView":0,"mimeType":"image/png"}]}"#;
+        let padding = (4 - (json.len() % 4)) % 4;
+        let mut chunk = json.to_vec();
+        chunk.extend(std::iter::repeat(b' ').take(padding));
+        let total = 12 + 8 + chunk.len();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        bytes.extend_from_slice(&chunk);
+
+        assert!(validate_glb_bytes(&bytes)
+            .unwrap_err()
+            .contains("exactly one of uri or bufferView"));
     }
 
     #[test]
