@@ -13305,18 +13305,6 @@ mod tests {
             "all arbitration citations must resolve to supplied specialist/tool evidence"
         );
 
-        let model_only = parse_agent_arbitration(
-            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"The prior model answer mentioned this path.","evidence_refs":["src/fabricated.rs"]}]}</crai_arbitration>"#,
-        );
-        let context = format!(
-            "Reviewer finding R-1 evidence: src/fabricated.rs\n{}",
-            serde_json::to_string(&json!([{"path":"src/real.rs"}])).unwrap()
-        );
-        assert_eq!(
-            validate_arbitration_evidence(model_only, &context)["status"],
-            "invalid",
-            "model-authored prior text must not ground a citation absent from tool output"
-        );
     }
 
     #[test]
@@ -13579,6 +13567,15 @@ mod tests {
         assert!(
             !arbitration_covers_specialist_findings(&cross_wired, &reviewer, &tester),
             "a verdict must cite evidence attached to the exact finding it resolves"
+        );
+
+        let model_fabricated = json!({"status":"validated","verdicts":[
+            {"finding_id":"R-1","decision":"accept","evidence_refs":["src/reviewer.rs","src/fabricated.rs"]},
+            {"finding_id":"T-1","decision":"reject","evidence_refs":["tests/tester.rs"]}
+        ]});
+        assert!(
+            !arbitration_covers_specialist_findings(&model_fabricated, &reviewer, &tester),
+            "a path appearing only in model-authored context is not a specialist evidence reference"
         );
     }
 
