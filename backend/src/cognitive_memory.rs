@@ -1296,7 +1296,7 @@ pub async fn delete_experience(
     }
     let mut tx = state
         .agent_db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query("SELECT category FROM cognitive_experiences WHERE id=?")

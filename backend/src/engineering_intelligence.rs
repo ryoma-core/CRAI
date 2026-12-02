@@ -133,7 +133,9 @@ pub async fn evaluate_pending_experiences(
     pool: &SqlitePool,
     limit: i64,
 ) -> Result<usize, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    // Lifecycle evaluation reads source state and appends a derived decision.
+    // Reserve the writer slot first to serialize it with operator transitions/deletes.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = now_unix();
     let rows=sqlx::query(
         "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,e.verification_status,
