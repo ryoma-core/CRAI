@@ -8174,13 +8174,25 @@ async fn chat(
             .map(|source| (source.id.clone(), source.provenance.provenance_id.clone()))
             .collect::<std::collections::BTreeMap<_, _>>();
         let claims = body
-            .pointer("/crai_grounding/claims")
+            .pointer("/crai_grounding/semantic_verification/claims")
             .cloned()
             .unwrap_or_else(|| json!([]));
-        let citations = body
-            .pointer("/crai_grounding/citations")
-            .cloned()
-            .unwrap_or_else(|| json!([]));
+        // The exact CitationSource registry is authoritative. Do not depend on
+        // model-authored citation objects to create durable provenance links.
+        let citations = citation_sources
+            .iter()
+            .map(|source| json!({
+                "id": source.id,
+                "evidence_id": source.provenance.provenance_id,
+                "provenance_id": source.provenance.provenance_id,
+                "chunk_id": source.chunk_id,
+                "document_id": source.document_id,
+                "source_path": source.source_path,
+                "chunk_index": source.chunk_index,
+                "context_excerpt_sha256": source.context_excerpt_sha256,
+                "context_excerpt_truncated": source.context_excerpt_truncated
+            }))
+            .collect::<Vec<_>>();
         let claim_extraction = body
             .pointer("/crai_grounding/claim_extraction")
             .cloned()
