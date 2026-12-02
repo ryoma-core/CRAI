@@ -14956,7 +14956,7 @@ pub async fn submit_arbitration_label(
             event_type: "agent.arbitration.human_label_submitted".into(),
             external_event_id: id.clone(),
             correlation_id: Some(run_id.to_string()),
-            actor: labeler_id.to_string(),
+            actor: Some(labeler_id.to_string()),
             occurred_at_unix: Some(created_at_unix),
             payload: json!({
                 "label_id": id,

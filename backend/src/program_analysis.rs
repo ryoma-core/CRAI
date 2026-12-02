@@ -503,6 +503,7 @@ struct FunctionCallIndex {
     current_function: String,
     parameters: BTreeMap<String, Vec<String>>,
     ambiguous_functions: BTreeSet<String>,
+    path_conditions: Vec<String>,
     calls: Vec<(String, String, Vec<Option<String>>, Vec<String>)>,
 }
 
