@@ -81,6 +81,10 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             created_at_unix INTEGER NOT NULL,
             updated_at_unix INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS knowledge_graph_migrations (
+            name TEXT PRIMARY KEY,
+            applied_at_unix INTEGER NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_knowledge_graph_entities_type
             ON knowledge_graph_entities(entity_type, canonical_key);
         CREATE TABLE IF NOT EXISTS knowledge_graph_entity_aliases (
@@ -141,38 +145,68 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_graph_entities_identity ON knowledge_graph_entities(identity_key)",
     ).execute(pool).await?;
 
-    // Backfill the normalized alias index from legacy JSON without changing entity identity.
-    let legacy_entities = sqlx::query(
-        "SELECT id,entity_type,canonical_name,aliases_json FROM knowledge_graph_entities",
+    // The legacy JSON alias backfill is a one-time migration. Avoid scanning every
+    // entity on each backend restart, and keep the marker atomic with the backfill.
+    let backfill_applied: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM knowledge_graph_migrations
+            WHERE name='entity_alias_json_backfill_v1'
+         )",
     )
-    .fetch_all(pool)
+    .fetch_one(pool)
     .await?;
-    for row in legacy_entities {
-        let entity_id: String = row.get("id");
-        let entity_type: String = row.get("entity_type");
-        let canonical_name: String = row.get("canonical_name");
-        let aliases: Vec<String> = serde_json::from_str(
-            &row.get::<String, _>("aliases_json"),
+    if !backfill_applied {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let already_applied: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM knowledge_graph_migrations
+                WHERE name='entity_alias_json_backfill_v1'
+             )",
         )
-        .unwrap_or_default();
-        for alias in aliases {
-            let alias = alias.trim();
-            let alias_key = canonical_key(alias);
-            if alias_key.is_empty() || alias_key == canonical_key(&canonical_name) {
-                continue;
+        .fetch_one(&mut *tx)
+        .await?;
+        if !already_applied {
+            let legacy_entities = sqlx::query(
+                "SELECT id,entity_type,canonical_name,aliases_json FROM knowledge_graph_entities",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for row in legacy_entities {
+                let entity_id: String = row.get("id");
+                let entity_type: String = row.get("entity_type");
+                let canonical_name: String = row.get("canonical_name");
+                let aliases: Vec<String> = serde_json::from_str(
+                    &row.get::<String, _>("aliases_json"),
+                )
+                .unwrap_or_default();
+                for alias in aliases {
+                    let alias = alias.trim();
+                    let alias_key = canonical_key(alias);
+                    if alias_key.is_empty() || alias_key == canonical_key(&canonical_name) {
+                        continue;
+                    }
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO knowledge_graph_entity_aliases
+                         (entity_id,entity_type,alias,alias_key,created_at_unix) VALUES(?,?,?,?,?)",
+                    )
+                    .bind(&entity_id)
+                    .bind(&entity_type)
+                    .bind(alias)
+                    .bind(&alias_key)
+                    .bind(now_unix())
+                    .execute(&mut *tx)
+                    .await?;
+                }
             }
             sqlx::query(
-                "INSERT OR IGNORE INTO knowledge_graph_entity_aliases
-                 (entity_id,entity_type,alias,alias_key,created_at_unix) VALUES(?,?,?,?,?)",
+                "INSERT INTO knowledge_graph_migrations(name,applied_at_unix)
+                 VALUES('entity_alias_json_backfill_v1',?)",
             )
-            .bind(&entity_id)
-            .bind(&entity_type)
-            .bind(alias)
-            .bind(&alias_key)
             .bind(now_unix())
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
         }
+        tx.commit().await?;
     }
     Ok(())
 }
