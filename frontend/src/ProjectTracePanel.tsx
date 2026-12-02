@@ -32,6 +32,18 @@ type TraceEvent = {
   strategy?: string
   top_k?: number
   query_execution_id?: string
+  title?: string
+  category?: string
+  situation?: string
+  decision?: string
+  outcome_text?: string
+  verification_status?: string
+  root_path?: string
+  manifest_sha256?: string
+  file_count?: number
+  total_files?: number
+  attempt_number?: number
+  error_summary?: string
   role?: string
   stage?: string
   task_id?: string
@@ -166,7 +178,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
         <div>
           <span>UNIFIED EXECUTION TRACE</span>
           <h3>실행 이벤트 타임라인</h3>
-          <p>Audit, Agent, Asset, Blender, Game, UI, Runtime, Query Planner, Retrieval 증거를 하나의 시간순으로 확인합니다.</p>
+          <p>Audit, Agent, Asset, Blender, Game, UI, Runtime, Query, Retrieval, Workspace, Patch, Repair, Snapshot, Memory 증거를 하나의 시간순으로 확인합니다.</p>
         </div>
         <button type="button" onClick={() => void refresh()} disabled={busy}>{busy ? '불러오는 중…' : '새로고침'}</button>
       </div>
@@ -182,7 +194,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             <span>Live Locks · {lockStatus?.tracked_lock_count ?? lockStatus?.lock_count ?? 0} · Orders {lockStatus?.observed_order_count ?? 0} · Potential Cycles {lockStatus?.cycle_count ?? 0}</span>
           </div>
           <div className="project-trace-filters">
-            {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'policy', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run'].map((kind) => (
+            {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'policy', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run', 'patch_batch', 'workspace_scan', 'project_snapshot', 'repair_attempt', 'repair_run', 'cognitive_experience'].map((kind) => (
               <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { setFilter(kind); setReplayIndex(null); setReplayPlaying(false) }}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>

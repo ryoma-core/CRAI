@@ -264,7 +264,8 @@ pub async fn project_trace(
                 experience.outcome,experience.confidence,experience.verification_status,
                 experience.artifact_path,experience.artifact_sha256,experience.verifier_identity,
                 experience.verified_at_unix,experience.created_at,experience.source_run_id,
-                experience.verification_run_id
+                experience.verification_run_id,
+                CAST(strftime('%s',experience.created_at) AS INTEGER) AS created_at_unix
          FROM cognitive_experiences experience
          INNER JOIN agent_runs source_run ON source_run.id=experience.source_run_id
          WHERE source_run.project_id=?
