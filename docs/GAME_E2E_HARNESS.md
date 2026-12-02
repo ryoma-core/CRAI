@@ -21,6 +21,7 @@ The target is project-owned. Add `tests/crai_e2e.rs` to a workspace member packa
 - Replicate a state change and assert the authoritative and remote views converge.
 - Disconnect and reconnect a peer and verify session recovery without duplicate entities or stale ownership.
 - Replay a captured deterministic input sequence and compare a stable world/state hash.
+- Capture a representative rendered frame and assert non-zero image dimensions plus at least one project-defined visual invariant (for example, a required HUD region, expected pixel/color range, or image-difference threshold).
 
 The Asset Agent performs a bounded workspace scan for one or more `tests/crai_e2e.rs` integration targets before execution. The combined harness must declare test functions with these exact prefixes and test attributes:
 
@@ -32,8 +33,9 @@ The Asset Agent performs a bounded workspace scan for one or more `tests/crai_e2
 - `crai_e2e_network_replication`
 - `crai_e2e_disconnect_reconnect`
 - `crai_e2e_deterministic_replay`
+- `crai_e2e_visual_qa`
 
-The Asset Agent now requires all eight categories, including multiplayer lifecycle, replication, reconnect, and deterministic replay. This is a structural coverage gate, not proof that each test contains meaningful assertions. The terminal Cargo result remains the evidence for the code that the project actually executes.
+The Asset Agent now requires all nine categories, including multiplayer lifecycle, replication, reconnect, deterministic replay, and screenshot-based visual QA. The visual QA category must capture a frame and inspect image dimensions, pixels, or image data. This is a structural coverage gate, not proof that each test contains meaningful assertions or that the visual threshold is appropriate. The terminal Cargo result remains the evidence for the code that the project actually executes.
 
 ## Test design constraints
 
