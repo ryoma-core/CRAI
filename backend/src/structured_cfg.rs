@@ -702,6 +702,7 @@ mod tests {
         assert!(nodes.iter().any(|node| node["label"].as_str()
             .is_some_and(|label| label.starts_with("short_circuit:"))));
         assert!(edges.iter().any(|edge| edge["branch"] == "condition_test"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "backedge_condition"));
         assert!(edges.iter().any(|edge| edge["branch"] == "iterator_ready"));
     }
 
