@@ -269,6 +269,14 @@ impl RuntimeManager {
                     // Only take the exclusive gate when the fallback needs recovery
                     // or when failover is being activated for the first time.
                     let failover_write_guard = self.gate.clone().write_owned().await;
+                    // A concurrent request may have recovered the primary while this
+                    // request was checking the fallback. Re-evaluate the routing state
+                    // after obtaining the exclusive gate instead of resurrecting stale
+                    // failover state.
+                    if failover_active && !self.failover_active.load(Ordering::Acquire) {
+                        drop(failover_write_guard);
+                        continue;
+                    }
                     let failover_ready =
                         match self.model_is_loaded_at(failover_url, failover_model).await {
                             Ok(true) => true,
