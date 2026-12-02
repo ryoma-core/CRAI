@@ -182,6 +182,28 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
 #[derive(Debug, Deserialize)]
 pub struct MemoryConsolidationRequest {
     pub limit: Option<usize>,
+    /// Keyset cursor returned by the previous consolidation page.
+    pub after_created_at: Option<String>,
+    pub after_id: Option<String>,
+}
+
+fn validate_consolidation_cursor(
+    after_created_at: Option<&str>,
+    after_id: Option<&str>,
+) -> Result<(), &'static str> {
+    match (after_created_at, after_id) {
+        (None, None) => Ok(()),
+        (Some(created_at), Some(id))
+            if !created_at.trim().is_empty()
+                && created_at.len() <= 64
+                && !id.trim().is_empty()
+                && id.len() <= 128 =>
+        {
+            Ok(())
+        }
+        (Some(_), Some(_)) => Err("Consolidation cursor values are invalid"),
+        _ => Err("Consolidation cursor requires both after_created_at and after_id"),
+    }
 }
 
 /// Materializes the current experience hierarchy without promoting unverified
@@ -191,11 +213,16 @@ pub async fn consolidate_memories(
     Json(request): Json<MemoryConsolidationRequest>,
 ) -> ApiResult {
     let limit = request.limit.unwrap_or(256).clamp(1, 500);
+    validate_consolidation_cursor(
+        request.after_created_at.as_deref(),
+        request.after_id.as_deref(),
+    )
+    .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, limit as i64)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let rows = sqlx::query(
-        "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,
+        "SELECT id,created_at,category,situation,decision,rationale,outcome,tags_json,confidence,
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
                 verified_at_unix,verification_status,
                 MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
@@ -205,12 +232,25 @@ pub async fn consolidate_memories(
              WHERE lifecycle.experience_id=cognitive_experiences.id
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
          ),'quarantined')='active'
-         ORDER BY created_at DESC,id LIMIT ?",
+           AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
+         ORDER BY created_at DESC,id DESC LIMIT ?",
     )
-    .bind(limit as i64)
+    .bind(request.after_created_at.as_deref())
+    .bind(request.after_created_at.as_deref())
+    .bind(request.after_created_at.as_deref())
+    .bind(request.after_id.as_deref())
+    .bind((limit + 1) as i64)
     .fetch_all(&state.agent_db)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let has_more = rows.len() > limit;
+    let next_cursor = rows.get(limit.saturating_sub(1)).map(|row| {
+        json!({
+            "after_created_at": row.get::<String, _>("created_at"),
+            "after_id": row.get::<String, _>("id")
+        })
+    });
+    let rows = rows.into_iter().take(limit).collect::<Vec<_>>();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -477,6 +517,9 @@ pub async fn consolidate_memories(
         "similarity_policy":"same-category lexical Jaccard >= 0.82; source experiences and verification provenance remain independent",
         "tiers":counts,
         "limit":limit,
+        "has_more":has_more,
+        "next_cursor":if has_more { next_cursor } else { None },
+        "cursor_order":"created_at DESC,id DESC",
         "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"
     })))
 }
@@ -1820,6 +1863,16 @@ mod verified_experience_provenance_tests {
 
 #[cfg(test)]
 mod memory_category_tests {
+    #[test]
+    fn consolidation_cursor_requires_a_complete_bounded_pair() {
+        assert!(super::validate_consolidation_cursor(None, None).is_ok());
+        assert!(super::validate_consolidation_cursor(Some("2026-12-02 09:00:00"), Some("experience-1")).is_ok());
+        assert!(super::validate_consolidation_cursor(Some("2026-12-02 09:00:00"), None).is_err());
+        assert!(super::validate_consolidation_cursor(None, Some("experience-1")).is_err());
+        assert!(super::validate_consolidation_cursor(Some(" "), Some("experience-1")).is_err());
+        assert!(super::validate_consolidation_cursor(Some("2026-12-02"), Some(&"x".repeat(129))).is_err());
+    }
+
     #[test]
     fn category_keys_are_stable_bounded_and_non_empty() {
         assert_eq!(super::memory_category_key("Rust Systems"), "rust-systems");
