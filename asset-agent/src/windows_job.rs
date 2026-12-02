@@ -6,6 +6,7 @@ mod platform {
     type Handle = *mut c_void;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
     const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION: u32 = 15;
+    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x00000008;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
     const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x00000200;
     const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x00000001;
@@ -135,6 +136,28 @@ mod platform {
         })
     }
 
+    fn active_process_limit() -> io::Result<u32> {
+        const DEFAULT_ACTIVE_PROCESS_LIMIT: u32 = 16;
+        const MAX_ACTIVE_PROCESS_LIMIT: u32 = 1024;
+        let Some(raw) = std::env::var_os("CRAI_ASSET_MAX_PROCESSES") else {
+            return Ok(DEFAULT_ACTIVE_PROCESS_LIMIT);
+        };
+        let raw = raw.to_string_lossy();
+        let limit = raw.parse::<u32>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_MAX_PROCESSES must be an integer from 1 to 1024",
+            )
+        })?;
+        if !(1..=MAX_ACTIVE_PROCESS_LIMIT).contains(&limit) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_MAX_PROCESSES must be an integer from 1 to 1024",
+            ));
+        }
+        Ok(limit)
+    }
+
     fn cpu_rate() -> io::Result<Option<u32>> {
         if let Ok(raw) = std::env::var("CRAI_ASSET_CPU_LIMIT_PERCENT") {
             let percent = raw.parse::<u32>().map_err(|_| {
@@ -178,6 +201,7 @@ mod platform {
         handle: Handle,
         memory_limit: Option<usize>,
         cpu_rate: Option<u32>,
+        active_process_limit: u32,
         assigned: bool,
     }
 
@@ -227,12 +251,15 @@ mod platform {
                 handle,
                 memory_limit: None,
                 cpu_rate: None,
+                active_process_limit: 0,
                 assigned: false,
             };
             let configured = (|| {
                 let memory_limit = memory_limit_bytes()?;
                 let cpu_rate = cpu_rate()?;
-                let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let active_process_limit = active_process_limit()?;
+                let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
                 let mut job_memory_limit = 0usize;
                 if let Some(bytes) = memory_limit {
                     flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
@@ -240,6 +267,7 @@ mod platform {
                 }
                 guard.memory_limit = memory_limit;
                 guard.cpu_rate = cpu_rate;
+                guard.active_process_limit = active_process_limit;
                 let mut limits = ExtendedLimitInformation {
                     basic_limit_information: BasicLimitInformation {
                         per_process_user_time_limit: 0,
@@ -247,7 +275,7 @@ mod platform {
                         limit_flags: flags,
                         minimum_working_set_size: 0,
                         maximum_working_set_size: 0,
-                        active_process_limit: 0,
+                        active_process_limit,
                         affinity: 0,
                         priority_class: 0,
                         scheduling_class: 0,
@@ -437,6 +465,10 @@ mod platform {
                 guard.cpu_rate.is_some(),
                 "Windows worker must have a CPU hard cap"
             );
+            assert!(
+                (1..=1024).contains(&guard.active_process_limit),
+                "Windows worker must have a finite active-process cap"
+            );
 
             let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
@@ -474,6 +506,17 @@ mod platform {
                 )
             };
             assert_ne!(queried, 0, "QueryInformationJobObject(memory) failed");
+            assert_ne!(
+                limits.basic_limit_information.limit_flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                0,
+                "Job Object active-process limit is disabled"
+            );
+            assert_eq!(
+                limits.basic_limit_information.active_process_limit,
+                guard.active_process_limit,
+                "Job Object active-process limit does not match configured cap"
+            );
+
             if guard.memory_limit.is_some() {
                 assert_ne!(
                     limits.basic_limit_information.limit_flags & JOB_OBJECT_LIMIT_JOB_MEMORY,
