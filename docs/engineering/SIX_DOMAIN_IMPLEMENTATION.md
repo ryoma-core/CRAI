@@ -37,6 +37,7 @@ Implemented:
 - Heuristic taint propagation from selected request/input/environment sources to selected process, SQL, file, and network sinks.
 - Syntax-derived CFG nodes and branch edges for if/else, match arms, loops, labeled break/continue, return exits, and backedges.
 - Closure and async-block bodies receive independent CFG scopes and exit boundaries, including their own `return` and `?` residual-return paths; nested scopes receive distinct deterministic identities.
+- Taint propagation and direct-call attribution now isolate Closure/async-block execution scopes, retain captured taint conservatively, and prevent nested local taint from leaking into the enclosing function.
 - CFG labels and taint path conditions preserve source predicates and match patterns, including loop conditions and match guards.
 - Match CFG models ordered pattern fallthrough and routes a failed arm guard to the next pattern test instead of treating every arm as an independent selector branch.
 - Let-else CFG evaluates the initializer before the pattern branch, separates success/failure predicates, and carries the successful pattern condition through the remainder of its lexical block.
@@ -55,7 +56,7 @@ Current limits:
 - Rust only.
 - CFG and path predicates are syntax-derived, not compiler-lowered or path-feasibility-proven; implicit drop/unwind edges and macro expansion are not modeled.
 - Taint findings are review candidates, not confirmed vulnerabilities; branch merges use conservative may-taint semantics.
-- Alias analysis, sanitizer modeling, macro expansion, trait dispatch, generic monomorphization, and cross-crate call resolution remain outside the model.
+- Explicit reference aliases are tracked, but heap/field/index aliasing, ownership-sensitive points-to analysis, trusted sanitizer semantics, macro expansion, trait dispatch, generic monomorphization, and cross-crate call resolution remain outside the model.
 - Interprocedural slicing currently resolves direct named functions and unique direct named workspace calls; it is not a general arbitrary program-slicing engine.
 
 ## 4. DAG Scheduler
@@ -72,6 +73,7 @@ Added:
 - Cycle membership uses iterative depth-first traversal, so a deep project dependency graph does not consume the backend process call stack.
 - Dispatch attempt and plan revision counters reject integer exhaustion rather than saturating or overflowing into ambiguous history.
 - Active-dispatch capacity conversion is saturating across platform pointer widths, including extreme database counts.
+- Claim cycles acquire SQLite's writer reservation before reading lease state, serializing concurrent claim decisions across backend processes.
 
 The scheduler diagnostics identify dependency cycles and stalled/expired-lease conditions. A separate authenticated runtime endpoint, POST /api/runtime/locks/analyze, accepts bounded per-thread acquire/release traces, builds a lock-order graph, and reports potential cycles. It is trace-derived: locks are not yet automatically instrumented across every backend/worker synchronization primitive, and a cycle is a potential deadlock rather than proof of a realized deadlock.
 
@@ -103,6 +105,8 @@ Implemented:
 - Same-category lexical Jaccard links (>= 0.82) connect similar experiences and verified semantic/procedural memories; links preserve independent source experiences and provenance.
 - Cognitive Memory UI exposes hierarchy counts, relation summaries, and an explicit consolidation action.
 - Verified experience promotion now validates source and verification run lineage, Reviewer/Tester identity verdict, and snapshot artifact SHA-256 provenance. An additive, idempotent migration preserves legacy experiences and supplies the verification columns needed by the API.
+- Lifecycle evaluation, operator transitions, deletion, and consolidation serialize their source reads and writes with SQLite `BEGIN IMMEDIATE` transactions.
+- Consolidation prunes only inactive/missing derived experience nodes and empty hierarchy clusters; source experiences and lifecycle audit events remain intact.
 
 Endpoints:
 - POST /api/cognitive/memory/consolidate
