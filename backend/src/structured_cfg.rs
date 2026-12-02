@@ -715,7 +715,7 @@ mod tests {
         let (nodes, edges) = super::analyze(&syntax);
         let async_nodes: Vec<_> = nodes
             .iter()
-            .filter(|node| node["function"] == "async_block")
+            .filter(|node| node["function"].as_str().is_some_and(|name| name.starts_with("async_block:")))
             .collect();
         let async_exit = async_nodes
             .iter()
