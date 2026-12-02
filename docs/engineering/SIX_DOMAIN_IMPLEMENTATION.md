@@ -35,7 +35,8 @@ The AdaptiveRetrievalProfile changes BM25/ANN candidate breadth. RetrievalRouteP
 Implemented:
 - Rust AST-based local variable data-flow edges.
 - Heuristic taint propagation from selected request/input/environment sources to selected process, SQL, file, and network sinks.
-- Syntax-derived CFG nodes and branch edges for if/else, match arms, loops, break/continue, return exits, and backedges.
+- Syntax-derived CFG nodes and branch edges for if/else, match arms, loops, labeled break/continue, return exits, and backedges.
+- Closure and async-block bodies receive independent CFG scopes and exit boundaries, including their own `return` and `?` residual-return paths; nested scopes receive distinct deterministic identities.
 - CFG labels and taint path conditions preserve source predicates and match patterns, including loop conditions and match guards.
 - Match CFG models ordered pattern fallthrough and routes a failed arm guard to the next pattern test instead of treating every arm as an independent selector branch.
 - Let-else CFG evaluates the initializer before the pattern branch, separates success/failure predicates, and carries the successful pattern condition through the remainder of its lexical block.

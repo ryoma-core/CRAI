@@ -539,6 +539,7 @@ impl FunctionCfg {
 struct CfgCollector {
     nodes: Vec<Value>,
     edges: Vec<Value>,
+    next_nested_scope_id: usize,
 }
 
 impl<'ast> Visit<'ast> for CfgCollector {
@@ -565,9 +566,11 @@ impl<'ast> Visit<'ast> for CfgCollector {
     }
 
     fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        let scope_id = self.next_nested_scope_id;
+        self.next_nested_scope_id += 1;
         let signature = node.sig.inputs.to_token_stream().to_string();
         let builder = FunctionCfg {
-            function: format!("closure:|{signature}|"),
+            function: format!("closure:{scope_id}:|{signature}|"),
             ..FunctionCfg::default()
         };
         let (mut nodes, mut edges) = builder.finish_expression(&node.body);
@@ -577,8 +580,10 @@ impl<'ast> Visit<'ast> for CfgCollector {
     }
 
     fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        let scope_id = self.next_nested_scope_id;
+        self.next_nested_scope_id += 1;
         let builder = FunctionCfg {
-            function: "async_block".to_string(),
+            function: format!("async_block:{scope_id}"),
             ..FunctionCfg::default()
         };
         let (mut nodes, mut edges) = builder.finish(&node.block);
@@ -674,6 +679,31 @@ mod tests {
             .find(|node| node["function"] == "outer" && node["kind"] == "exit")
             .unwrap()["id"];
         assert_ne!(closure_exit, outer_exit);
+    }
+
+    #[test]
+    fn nested_execution_scopes_receive_distinct_cfg_identities() {
+        let syntax = syn::parse_file(
+            "fn outer() { let first = |x| x + 1; let second = |x| x + 2; let a = async { one() }; let b = async { two() }; }",
+        )
+        .unwrap();
+        let (nodes, _) = super::analyze(&syntax);
+        let mut closure_scopes = nodes
+            .iter()
+            .filter_map(|node| node["function"].as_str())
+            .filter(|name| name.starts_with("closure:"))
+            .collect::<Vec<_>>();
+        closure_scopes.sort_unstable();
+        closure_scopes.dedup();
+        assert_eq!(closure_scopes.len(), 2);
+        let mut async_scopes = nodes
+            .iter()
+            .filter_map(|node| node["function"].as_str())
+            .filter(|name| name.starts_with("async_block:"))
+            .collect::<Vec<_>>();
+        async_scopes.sort_unstable();
+        async_scopes.dedup();
+        assert_eq!(async_scopes.len(), 2);
     }
 
     #[test]
