@@ -2057,7 +2057,7 @@ mod verified_experience_provenance_tests {
                 ('source','project-1','Developer','completed',
                  '{"runtime_execution":{"runtime_url":"http://127.0.0.1:11434/v1","selected_model":"developer-model","model_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}',150),
                 ('verify','project-1','Reviewer','completed',
-                 '{"runtime_execution":{"identity_verified":true,"runtime_url":"http://127.0.0.1:11435/v1","selected_model":"reviewer-model","model_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"specialist_findings":{"findings":[{"evidence_refs":[{"locator":"src/main.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}}',200);
+                 '{"runtime_execution":{"identity_verified":true,"runtime_url":"http://127.0.0.1:11435/v1","selected_model":"reviewer-model","model_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"specialist_findings":{"status":"validated","findings":[{"evidence_refs":[{"locator":"src/main.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}}',200);
              INSERT INTO snapshots VALUES('snapshot','project-1','complete',140);
              INSERT INTO snapshot_files VALUES(
                 'snapshot','src/main.rs',

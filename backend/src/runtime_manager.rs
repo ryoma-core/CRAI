@@ -228,6 +228,11 @@ impl RuntimeManager {
                 || !failover_active
                 || self.should_probe_primary();
             let model_loaded = if probe_primary {
+                // A recovery probe must bypass the short-lived status cache. The
+                // primary may have recovered since the last failed health check.
+                if requested == RuntimeProfile::General && failover_active {
+                    self.invalidate_model_status_at(&self.base_url, &model_id);
+                }
                 self.model_is_loaded(&model_id).await.unwrap_or(false)
             } else {
                 false

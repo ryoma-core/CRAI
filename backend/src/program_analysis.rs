@@ -1694,8 +1694,8 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| {
-                condition.contains("match.arm")
-                    && condition.contains("Some")
+                condition.contains("match(")
+                    && condition.contains("matches Some")
                     && condition.contains("item")
             }));
         assert!(consume_edge
