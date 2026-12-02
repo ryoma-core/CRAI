@@ -261,7 +261,7 @@ impl FunctionCfg {
                         self.path_conditions.pop();
                     }
 
-                    self.path_conditions.push(pattern_condition);
+                    self.path_conditions.push(pattern_condition.clone());
                     if let Some((_, guard)) = &arm.guard {
                         let guard_expression = guard.to_token_stream().to_string();
                         let guard_node =
@@ -293,9 +293,24 @@ impl FunctionCfg {
                                 self.edge(exit, join, "join");
                             }
                         }
+                        // A guarded arm falls through when its pattern fails,
+                        // or when its pattern matches and its guard evaluates false.
+                        // Preserve that disjunction for all subsequent arms.
+                        prior_pattern_failures.push(format!(
+                            "{pattern_failure} OR ({pattern_condition} AND guard({}) == false)",
+                            guard.to_token_stream()
+                        ));
+                    } else {
+                        let (arm_entry, arm_exits) = self.expression(&arm.body);
+                        if let Some(entry) = arm_entry {
+                            self.edge(pattern_node, entry, "pattern_success");
+                            for exit in arm_exits {
+                                self.edge(exit, join, "join");
+                            }
+                        }
+                        prior_pattern_failures.push(pattern_failure);
                     }
                     self.path_conditions.truncate(outer_path_depth);
-                    prior_pattern_failures.push(pattern_failure);
                 }
                 if expression.arms.is_empty() {
                     self.edge(selector, join, "empty_match");
@@ -700,6 +715,35 @@ mod tests {
         assert!(edges.iter().any(|edge| edge["branch"] == "pattern_failure"));
         assert!(edges.iter().any(|edge| edge["branch"] == "guard_true"));
         assert!(edges.iter().any(|edge| edge["branch"] == "guard_false"));
+    }
+
+    #[test]
+    fn propagates_guard_failure_into_fallback_arm_path_conditions() {
+        let syntax = syn::parse_file(
+            "fn decide(value: Option<i32>) { match value { Some(number) if number > 0 => run(), _ => stop() } }",
+        )
+        .unwrap();
+        let (nodes, _) = super::analyze(&syntax);
+        let fallback_call = nodes
+            .iter()
+            .find(|node| {
+                node["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains("stop"))
+            })
+            .expect("fallback call node must exist");
+        assert!(fallback_call["path_conditions"]
+            .as_array()
+            .is_some_and(|conditions| {
+                conditions.iter().any(|condition| {
+                    condition.as_str().is_some_and(|value| {
+                        value.contains(" OR ")
+                            && value.contains("does_not_match")
+                            && value.contains("guard(")
+                            && value.contains("== false")
+                    })
+                })
+            }));
     }
 
     #[test]
