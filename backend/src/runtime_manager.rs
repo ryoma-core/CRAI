@@ -304,6 +304,10 @@ impl RuntimeManager {
                     // publish the failover state before releasing that gate. This
                     // prevents a waiting lease from recovering the primary between
                     // the final check and a stale failover_active store.
+                    // The primary can recover while the fallback router is being
+                    // checked or loaded. Bypass any earlier negative cache entry before
+                    // making the final routing decision under the exclusive gate.
+                    self.invalidate_model_status_at(&self.base_url, &model_id);
                     if self.model_is_loaded(&model_id).await.unwrap_or(false) {
                         self.failover_active.store(false, Ordering::Release);
                         self.mark_primary_probe();
