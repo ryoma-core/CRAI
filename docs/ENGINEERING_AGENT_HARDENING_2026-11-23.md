@@ -43,6 +43,8 @@ Remaining:
 Implemented:
 - Reviewer and Tester retain separate role-scoped requests and durable role-state records.
 - Their structured findings are parsed independently and combined through the existing cross-role consensus logic.
+- Specialist evidence grounding now requires each locator and SHA-256 digest to appear together in one structured tool-result object; model-authored prior prose alone cannot establish a file/hash pair.
+- Developer arbitration verdicts must cite at least one artifact attached to the exact finding they resolve, and every additional citation must belong to the same consensus topic. This prevents a verdict from borrowing an unrelated specialist's evidence or introducing a model-only citation.
 - After Developer follow-up actions, CRAI now runs a second Reviewer and Tester pass against the post-change state.
 - The post-change pass is read-only: it cannot emit workspace write actions.
 - The review verdict is evidence_consistent only when both roles return validated, non-empty findings and the consensus has no conflicting topics. Missing, empty, invalid, or conflicting findings produce not_verified.
