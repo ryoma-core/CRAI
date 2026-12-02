@@ -41,11 +41,11 @@ impl QueryPlan {
                 continue;
             }
 
-            subqueries.push(item);
             if subqueries.len() == MAX_SUBQUERIES {
                 truncated = true;
                 break;
             }
+            subqueries.push(item);
         }
 
         let decomposed = !subqueries.is_empty();
@@ -450,6 +450,14 @@ mod tests {
 
         assert_eq!(plan.queries.len(), 4);
         assert!(!plan.queries.iter().any(|query| query == "D 항목"));
+    }
+
+    #[test]
+    fn exact_subquery_budget_is_not_reported_as_truncated() {
+        let question = "분석해 줘.\\n1. A 항목\\n2. B 항목\\n3. C 항목";
+        let plan = QueryPlan::from_question(question);
+        assert_eq!(plan.queries.len(), 4);
+        assert!(!plan.truncated);
     }
 
     #[test]
