@@ -681,6 +681,52 @@ mod tests {
             .unwrap();
         assert_eq!(tampered["verified"], false);
         assert_eq!(tampered["failed_event_id"], "event-1");
+        assert_eq!(tampered["reason"], "event_hash_mismatch");
+
+        // Every persisted field that contributes to the canonical event hash
+        // must be covered by integrity verification, not only the payload.
+        sqlx::query("UPDATE cross_system_events SET payload_json=? WHERE id='event-1'")
+            .bind(&first.payload_json)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE cross_system_events SET evidence_refs_json='[]' WHERE id='event-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let evidence_tampered = super::verify_project_ledger(&pool, "project-1")
+            .await
+            .unwrap();
+        assert_eq!(evidence_tampered["verified"], false);
+        assert_eq!(evidence_tampered["failed_event_id"], "event-1");
+        assert_eq!(evidence_tampered["reason"], "event_hash_mismatch");
+
+        sqlx::query("UPDATE cross_system_events SET evidence_refs_json=? WHERE id='event-1'")
+            .bind(&first.evidence_refs_json)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE cross_system_events SET received_at_unix=999 WHERE id='event-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let timestamp_tampered = super::verify_project_ledger(&pool, "project-1")
+            .await
+            .unwrap();
+        assert_eq!(timestamp_tampered["verified"], false);
+        assert_eq!(timestamp_tampered["failed_event_id"], "event-1");
+        assert_eq!(timestamp_tampered["reason"], "event_hash_mismatch");
+
+        sqlx::query("UPDATE cross_system_events SET received_at_unix=101,previous_hash='forged' WHERE id='event-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let link_tampered = super::verify_project_ledger(&pool, "project-1")
+            .await
+            .unwrap();
+        assert_eq!(link_tampered["verified"], false);
+        assert_eq!(link_tampered["failed_event_id"], "event-1");
+        assert_eq!(link_tampered["reason"], "previous_hash_mismatch");
         pool.close().await;
     }
 
