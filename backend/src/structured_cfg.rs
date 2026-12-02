@@ -718,11 +718,18 @@ mod tests {
         let fallback_call = nodes
             .iter()
             .find(|node| {
-                node["label"]
-                    .as_str()
-                    .is_some_and(|label| label.contains("stop"))
+                node["label"] == "function_call"
+                    && node["path_conditions"]
+                        .as_array()
+                        .is_some_and(|conditions| {
+                            conditions.iter().any(|condition| {
+                                condition
+                                    .as_str()
+                                    .is_some_and(|value| value.contains(" OR "))
+                            })
+                        })
             })
-            .expect("fallback call node must exist");
+            .expect("fallback call node with guarded fallthrough path must exist");
         assert!(fallback_call["path_conditions"]
             .as_array()
             .is_some_and(|conditions| {
