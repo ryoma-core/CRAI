@@ -4,15 +4,17 @@ mod runtime_budget;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 const PRIMARY_RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
+const MODEL_STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeProfile {
@@ -88,7 +90,8 @@ pub struct RuntimeManager {
     gate: Arc<RwLock<()>>,
     active_profile: RwLock<RuntimeProfile>,
     failover_active: AtomicBool,
-    last_primary_probe: std::sync::Mutex<Instant>,
+    last_primary_probe: Mutex<Instant>,
+    model_status_cache: Mutex<HashMap<(String, String), (Instant, String)>>,
     operation_timeout: Duration,
 }
 
@@ -115,11 +118,12 @@ impl RuntimeManager {
             gate: Arc::new(RwLock::new(())),
             active_profile: RwLock::new(RuntimeProfile::General),
             failover_active: AtomicBool::new(false),
-            last_primary_probe: std::sync::Mutex::new(
+            last_primary_probe: Mutex::new(
                 Instant::now()
                     .checked_sub(PRIMARY_RECOVERY_PROBE_INTERVAL)
                     .unwrap_or_else(Instant::now),
             ),
+            model_status_cache: Mutex::new(HashMap::new()),
             operation_timeout: Duration::from_secs(180),
         }
     }
@@ -397,6 +401,15 @@ impl RuntimeManager {
     }
 
     async fn model_status_at(&self, base_url: &str, model_id: &str) -> Result<String, String> {
+        let cache_key = (base_url.to_string(), model_id.to_string());
+        if let Ok(cache) = self.model_status_cache.lock() {
+            if let Some((checked_at, status)) = cache.get(&cache_key) {
+                if checked_at.elapsed() < MODEL_STATUS_CACHE_TTL {
+                    return Ok(status.clone());
+                }
+            }
+        }
+
         let response = self
             .client
             .get(format!("{base_url}/models"))
@@ -436,7 +449,21 @@ impl RuntimeManager {
                 model_id
             )
         })?;
-        parse_model_status(status, model_id)
+        let status = parse_model_status(status, model_id)?;
+        if let Ok(mut cache) = self.model_status_cache.lock() {
+            let now = Instant::now();
+            cache.retain(|_, (checked_at, _)| {
+                now.duration_since(*checked_at) < MODEL_STATUS_CACHE_TTL
+            });
+            cache.insert(cache_key, (now, status.clone()));
+        }
+        Ok(status)
+    }
+
+    fn invalidate_model_status_at(&self, base_url: &str, model_id: &str) {
+        if let Ok(mut cache) = self.model_status_cache.lock() {
+            cache.remove(&(base_url.to_string(), model_id.to_string()));
+        }
     }
 
     async fn model_is_loaded(&self, model_id: &str) -> Result<bool, String> {
@@ -513,6 +540,7 @@ impl RuntimeManager {
                 body.chars().take(500).collect::<String>()
             ));
         }
+        self.invalidate_model_status_at(base_url, model_id);
         self.wait_for_model_state_at(base_url, model_id, true).await
     }
 
@@ -534,6 +562,7 @@ impl RuntimeManager {
                 body.chars().take(500).collect::<String>()
             ));
         }
+        self.invalidate_model_status_at(&self.base_url, model_id);
         self.wait_for_model_state(model_id, false).await
     }
 }
