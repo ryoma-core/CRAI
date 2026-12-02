@@ -313,7 +313,7 @@ pub async fn consolidate_memories(
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let (pruned_memories, pruned_categories, pruned_tiers) =
+    let (mut pruned_memories, mut pruned_categories, mut pruned_tiers) =
         prune_inactive_memory_projection(&mut *tx)
             .await
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -586,6 +586,15 @@ pub async fn consolidate_memories(
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         *counts.entry(tier.to_string()).or_default() += 1;
     }
+    // Re-tiering can move the last experience out of an old category cluster.
+    // Prune empty derived containers again after all page updates have landed.
+    let (extra_memories, extra_categories, extra_tiers) =
+        prune_inactive_memory_projection(&mut *tx)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    pruned_memories = pruned_memories.saturating_add(extra_memories);
+    pruned_categories = pruned_categories.saturating_add(extra_categories);
+    pruned_tiers = pruned_tiers.saturating_add(extra_tiers);
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
