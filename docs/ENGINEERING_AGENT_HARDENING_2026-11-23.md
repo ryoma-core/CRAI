@@ -70,6 +70,7 @@ Implemented:
 - Internal `.crai` directories are excluded from project semantic scans, evidence collection, snapshots, and source indexing so the content store does not become project source input.
 - The report exposes geometry/transform/texture counters and explicitly states that visual quality and target-engine import are not established by Blender scene QA alone.
 - Existing Asset Action idempotency keys prevent a resumed Agent Run from creating duplicate jobs for the same action key. This is action-level idempotency, not global content-addressed deduplication.
+- Linux memory-budget discovery now takes the minimum finite `memory.max`/`memory.limit_in_bytes` across the process cgroup and its ancestors, rather than trusting only the leaf cgroup. The resulting limit is applied through `RLIMIT_AS` (virtual address space), not an RSS/physical-memory cgroup cap; `RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_CORE`, `PR_SET_NO_NEW_PRIVS`, and process-group termination remain separate controls.
 
 Remaining:
 - Add perceptual/visual quality scoring and explicit mesh/material/texture budgets.
