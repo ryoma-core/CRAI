@@ -51,10 +51,8 @@ impl FunctionCfg {
                             self.expression(&initializer.expr);
                         if let Some((_, diverge_block)) = &initializer.diverge {
                             let pattern = local.pat.to_token_stream().to_string();
-                            let branch = self.node(
-                                "branch",
-                                &format!("let_else_pattern: {pattern}"),
-                            );
+                            let branch =
+                                self.node("branch", &format!("let_else_pattern: {pattern}"));
                             for exit in initializer_exits {
                                 self.edge(exit, branch, "pattern_test");
                             }
@@ -474,42 +472,62 @@ mod tests {
             })
             .and_then(|node| node["id"].as_u64())
             .unwrap();
+        assert!(edges
+            .iter()
+            .any(|edge| { edge["to"] == branch_id && edge["branch"] == "pattern_test" }));
         assert!(edges.iter().any(|edge| {
-            edge["to"] == branch_id && edge["branch"] == "pattern_test"
+            edge["from"] == branch_id
+                && edge["branch"] == "pattern_success"
+                && edge["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("matches"))
+                        })
+                    })
         }));
         assert!(edges.iter().any(|edge| {
-            edge["from"] == branch_id && edge["branch"] == "pattern_success"
-                && edge["path_conditions"].as_array().is_some_and(|conditions| {
-                    conditions.iter().any(|condition| {
-                        condition.as_str().is_some_and(|value| value.contains("matches"))
+            edge["from"] == branch_id
+                && edge["branch"] == "pattern_failure"
+                && edge["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("does_not_match"))
+                        })
                     })
-                })
-        }));
-        assert!(edges.iter().any(|edge| {
-            edge["from"] == branch_id && edge["branch"] == "pattern_failure"
-                && edge["path_conditions"].as_array().is_some_and(|conditions| {
-                    conditions.iter().any(|condition| {
-                        condition.as_str().is_some_and(|value| value.contains("does_not_match"))
-                    })
-                })
         }));
         assert!(nodes.iter().any(|node| {
             node["label"] == "function_call"
-                && node["path_conditions"].as_array().is_some_and(|conditions| {
-                    conditions.iter().any(|condition| {
-                        condition.as_str().is_some_and(|value| value.contains("matches"))
+                && node["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("matches"))
+                        })
                     })
-                })
         }));
         assert!(nodes.iter().any(|node| {
             node["label"] == "return"
-                && node["path_conditions"].as_array().is_some_and(|conditions| {
-                    conditions.iter().any(|condition| {
-                        condition.as_str().is_some_and(|value| value.contains("does_not_match"))
-                    }) && !conditions.iter().any(|condition| {
-                        condition.as_str().is_some_and(|value| value.contains("matches"))
+                && node["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("does_not_match"))
+                        }) && !conditions.iter().any(|condition| {
+                            condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("matches"))
+                        })
                     })
-                })
         }));
     }
 
@@ -525,8 +543,12 @@ mod tests {
                 .as_array()
                 .is_some_and(|conditions| {
                     conditions.iter().any(|condition| {
-                        condition.as_str().is_some_and(|value| value.contains("guard"))
-                            && condition.as_str().is_some_and(|value| value.contains("number > 0"))
+                        condition
+                            .as_str()
+                            .is_some_and(|value| value.contains("guard"))
+                            && condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("number > 0"))
                     })
                 })
         }));
@@ -535,7 +557,9 @@ mod tests {
                 .as_array()
                 .is_some_and(|conditions| {
                     conditions.iter().any(|condition| {
-                        condition.as_str().is_some_and(|value| value.contains("number > 0"))
+                        condition
+                            .as_str()
+                            .is_some_and(|value| value.contains("number > 0"))
                     })
                 })
         }));

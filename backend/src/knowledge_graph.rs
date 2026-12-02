@@ -922,7 +922,12 @@ pub(crate) async fn retrieve_graph_paths(
     let seed_rows = seed_builder.build().fetch_all(pool).await?;
     let seeds = seed_rows
         .into_iter()
-        .map(|row| (row.get::<String, _>("id"), row.get::<String, _>("canonical_name")))
+        .map(|row| {
+            (
+                row.get::<String, _>("id"),
+                row.get::<String, _>("canonical_name"),
+            )
+        })
         .collect::<Vec<_>>();
     if seeds.is_empty() {
         return Ok(Vec::new());
@@ -1207,8 +1212,8 @@ mod tests {
         .unwrap();
 
         let paths = super::retrieve_graph_paths(&pool, &["alpha".to_string()], false, 2, 10)
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[1]["nodes"], json!(["Alpha", "Beta", "Gamma"]));
         assert_eq!(paths[1]["relations"][1]["source_claim_id"], "claim-2");

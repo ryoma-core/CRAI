@@ -1767,8 +1767,8 @@ mod verified_experience_provenance_tests {
 
         sqlx::query("UPDATE agent_run_role_states SET output_json='{}' WHERE run_id='verify'")
             .execute(&pool)
-        .await
-        .unwrap();
+            .await
+            .unwrap();
         let unverified_runtime = validate_verified_experience_provenance(
             &pool,
             "source",

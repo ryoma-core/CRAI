@@ -430,8 +430,7 @@ fn scheduler_cycle_members(
                 0 => {
                     colors.insert(neighbor.clone(), 1);
                     path.push(neighbor.clone());
-                    let next_neighbors =
-                        adjacency.get(&neighbor).cloned().unwrap_or_default();
+                    let next_neighbors = adjacency.get(&neighbor).cloned().unwrap_or_default();
                     frames.push((neighbor, next_neighbors, 0));
                 }
                 1 => {

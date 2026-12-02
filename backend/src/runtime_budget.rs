@@ -48,9 +48,7 @@ impl RuntimeBudget {
             (Some(available), Some(required)) if required > available => {
                 ("over_budget", "reduce_context_or_offload")
             }
-            (Some(available), Some(required))
-                if is_constrained(required, available) =>
-            {
+            (Some(available), Some(required)) if is_constrained(required, available) => {
                 ("constrained", "prefer_single_runtime_and_monitor_vram")
             }
             (Some(_), Some(_)) => (
