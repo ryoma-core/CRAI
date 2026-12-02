@@ -254,8 +254,8 @@ async fn ensure_entity(
             alias_set.insert(previous_name);
         }
     }
-    if let Some(raw) = existing_aliases {
-        if let Ok(previous) = serde_json::from_str::<Vec<String>>(&raw) {
+    if let Some(raw) = existing_aliases.as_deref() {
+        if let Ok(previous) = serde_json::from_str::<Vec<String>>(raw) {
             alias_set.extend(previous.into_iter().filter(|value| {
                 !value.trim().is_empty() && value.len() <= 256 && canonical_key(value) != key
             }));
