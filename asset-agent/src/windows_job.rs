@@ -837,7 +837,7 @@ mod linux_quota_execution_tests {
 
     #[test]
     fn effective_cgroup_memory_limit_includes_restrictive_ancestors() {
-        use super::super::platform::read_cgroup_hierarchy_limit;
+        use super::platform::read_cgroup_hierarchy_limit;
         use std::{fs, path::PathBuf};
 
         let root = std::env::temp_dir().join(format!("crai-cgroup-test-{}", uuid::Uuid::new_v4()));
@@ -866,7 +866,7 @@ mod linux_quota_execution_tests {
 
     #[test]
     fn cgroup_v1_unlimited_sentinel_is_ignored() {
-        use super::super::platform::read_cgroup_hierarchy_limit;
+        use super::platform::read_cgroup_hierarchy_limit;
         use std::fs;
 
         let root = std::env::temp_dir().join(format!("crai-cgroup-v1-test-{}", uuid::Uuid::new_v4()));
