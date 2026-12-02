@@ -227,6 +227,14 @@ pub async fn consolidate_memories(
     crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, limit as i64)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // Acquire the SQLite writer slot before selecting source experiences. Lifecycle
+    // changes and concurrent consolidation must not race between the active-row
+    // snapshot and the projection writes derived from that snapshot.
+    let mut tx = state
+        . agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let rows = sqlx::query(
         "SELECT id,created_at,category,situation,decision,rationale,outcome,tags_json,confidence,
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
@@ -246,7 +254,7 @@ pub async fn consolidate_memories(
     .bind(request.after_created_at.as_deref())
     .bind(request.after_id.as_deref())
     .bind((limit + 1) as i64)
-    .fetch_all(&state.agent_db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let has_more = rows.len() > limit;
@@ -261,11 +269,6 @@ pub async fn consolidate_memories(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut similarity_pairs_created = 0usize;
     for row in rows {
