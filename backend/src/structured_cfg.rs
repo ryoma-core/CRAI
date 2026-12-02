@@ -404,7 +404,7 @@ mod tests {
             "fn decide(input: Option<bool>) { if input.is_some() { run(); } match input { Some(true) => run(), _ => stop() } }",
         )
         .unwrap();
-        let (nodes, edges) = super::analyze(&syntax);
+        let (nodes, _) = super::analyze(&syntax);
         assert!(nodes.iter().any(|node| node["label"]
             .as_str()
             .unwrap_or_default()
