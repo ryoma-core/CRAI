@@ -1616,7 +1616,14 @@ fn experience_relevance_score(
     if score <= 0.0 {
         return 0.0;
     }
-    let confidence_weight = 0.5 + confidence.clamp(0.0, 1.0);
+    // Treat malformed confidence as the conservative floor so one bad row
+    // cannot poison ranking comparisons with NaN.
+    let confidence = if confidence.is_finite() {
+        confidence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let confidence_weight = 0.5 + confidence;
     let outcome_weight = match experience_outcome_class(outcome) {
         "verified_success" => 1.15,
         "failure_or_unresolved" => 1.05,
@@ -2362,6 +2369,19 @@ mod context_tests {
         );
         assert!(recent > old);
         assert!(recent > weak);
+
+        let conservative = super::experience_relevance_score(
+            &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
+            "passed", "rust ownership", 0.0, 2.0,
+        );
+        for confidence in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let score = super::experience_relevance_score(
+                &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
+                "passed", "rust ownership", confidence, 2.0,
+            );
+            assert!(score.is_finite());
+            assert_eq!(score, conservative);
+        }
         assert_eq!(
             super::experience_relevance_score(
                 &terms,
