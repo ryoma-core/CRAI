@@ -306,7 +306,7 @@ HNSW, or reindexing the existing Knowledge corpus.
   behavior have been evaluated.
 
 
-## 9. Current implementation status (2026-11-27)
+## 9. Current implementation status (2026-12-02)
 
 The current code is an initial end-to-end implementation slice. It does **not**
 satisfy the complete acceptance criteria above and must not be treated as
@@ -331,6 +331,17 @@ Evidence Contract completion.
   rank trace is bounded by the per-query channel candidate limit.
 - The response's Evidence Envelope includes citations, candidate claims,
   Reviewer semantic verification, and RetrievalRun details.
+- Durable citation records are now derived from the exact Context Builder
+  `CitationSource` registry, not model-authored citation objects. Each K# alias
+  is bound to the retrieved source's provenance ID and bounded excerpt digest.
+- The versioned Evidence Envelope validator now runs in the chat completion path.
+  It checks size, schema, evidence IDs, citation membership, claim references,
+  and nested Reviewer references. Invalid envelopes are explicitly marked
+  `contract_invalid` and the validation result is retained in QueryExecution.
+- Evidence contract validation is appended to the project audit chain and
+  Cross-System Ledger. Query events use the QueryExecution ID as their shared
+  correlation ID instead of being grouped only by project.
+- QueryExecution outcome now retains the bounded Evidence Envelope snapshot.
 - Conversation persistence adds nullable `messages.evidence_envelope_json`.
   Existing User DBs are upgraded additively; Conversation save/read round trips
   carry the envelope through the Frontend.
@@ -373,9 +384,9 @@ On backend startup, records left in `planned` or `retrieved` are marked
    Channel ranks/scores and fallback reasons are normalized into child tables;
    the full versioned retrieval metadata is retained as JSON for forward
    compatibility.
-4. Conversation persistence does not yet enforce a dedicated envelope schema
-   validator, maximum serialized envelope size, or strict dangling-reference
-   rejection before commit.
+4. The chat completion path validates the envelope before QueryExecution
+   completion, but the Conversation save endpoint must independently revalidate
+   caller-supplied envelope metadata at the persistence boundary.
 5. Reviewer identity/policy metadata, evidence quote offsets, and a durable
    audit history across answer regeneration still need stronger normalization.
 6. End-to-end tests for chat -> Reviewer -> Envelope -> Conversation save/read,
