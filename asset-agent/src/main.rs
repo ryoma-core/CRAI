@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    io::AsyncReadExt,
     process::Command as AsyncCommand,
     time::{sleep, timeout},
 };
@@ -995,14 +996,33 @@ async fn upload_artifact(
     filename: &str,
     content_type: &str,
 ) -> Result<(), String> {
-    let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
-    if metadata.len() == 0 || metadata.len() > 128 * 1024 * 1024 {
+    const MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|error| format!("Open artifact for upload: {error}"))?;
+    let metadata = file
+        .metadata()
+        .await
+        .map_err(|error| format!("Read artifact metadata: {error}"))?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_ARTIFACT_BYTES {
         return Err(format!(
             "Artifact size outside allowed range: {}",
             path.display()
         ));
     }
-    let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
+    // Bound the actual stream as well as the initial metadata. The file may
+    // grow after metadata is read, so an unbounded read could exceed the limit.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_ARTIFACT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| format!("Read artifact for upload: {error}"))?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+        return Err(format!(
+            "Artifact changed beyond the upload size limit: {}",
+            path.display()
+        ));
+    }
     let response = client
         .post(format!(
             "{}/api/asset-agent/jobs/{job_id}/artifacts/{filename}",
