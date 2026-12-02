@@ -39,7 +39,7 @@ Baseline: `master` at the parent of this change. This document distinguishes imp
 - Remaining: verified patch execution/rollback coverage, policy-learning evaluation, and fault-injection E2E across interrupted repair stages.
 
 ## 9. Asset Agent
-- Existing: Windows Job Object CPU/memory enforcement, suspended-process assignment, fail-closed quota attachment, and Linux resource-limit/cgroup support.
+- Existing: Windows Job Object CPU hard cap, job-memory ceiling, active-process cap (default 16, configurable from 1 to 1024), suspended-process assignment, fail-closed quota attachment, and Linux resource-limit/cgroup support.
 - Remaining: filesystem and network isolation, restricted-token/AppContainer policy, process-tree crash recovery, and hostile-child escape testing. Resource quotas alone are not a complete security sandbox.
 
 ## 10. Game Development
@@ -51,13 +51,13 @@ Baseline: `master` at the parent of this change. This document distinguishes imp
 - Remaining: long-running failover soak tests, resource accounting across concurrent model profiles, and recovery behavior during process/host termination.
 
 ## 12. UI & Observability
-- Existing: bounded cross-system trace aggregation with audit/ledger integrity and explicit evidence-only replay contract.
-- Remaining: unified interactive trace visualization, deterministic read-model reconstruction, and separately authorized user-triggered reruns. Trace inspection must never imply permission to replay side effects.
+- Existing: bounded cross-system trace aggregation, audit/ledger integrity, and a ProjectTracePanel with read-only event playback controls under an explicit evidence-only replay contract.
+- Remaining: richer cross-domain filtering and correlation, deterministic read-model reconstruction, and separately authorized user-triggered reruns. Trace inspection must never imply permission to replay side effects.
 
 ## OCI validation checklist
 Run the repository's existing test harness on the target OCI checkout after pulling this commit. At minimum, capture:
 - Backend formatting, locked dependency check, and complete Rust unit/integration test results.
-- Asset Agent Rust tests on the supported OCI/Linux target; Windows Job Object behavior still requires Windows validation.
+- Asset Agent Rust tests on the supported OCI/Linux target; Windows Job Object CPU, memory, and active-process limits require Windows validation.
 - Frontend production build.
 - Blender/Bevy E2E only on a host with the required Windows/Blender/Bevy runtime installed.
 
