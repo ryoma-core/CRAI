@@ -313,26 +313,11 @@ impl FunctionCfg {
                 }
                 (Some(selector), vec![join])
             }
-            Expr::While(loop_expression) => {
-                // Model condition evaluation before the loop header so nested
-                // &&/|| expressions retain their own path-sensitive CFG nodes.
-                let (condition_entry, condition_exits) = self.expression(&loop_expression.cond);
-                let (loop_entry, loop_exits) = self.loop_expression(
-                    &format!(
-                        "while_condition: {}",
-                        loop_expression.cond.to_token_stream()
-                    ),
-                    loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
-                    &loop_expression.body,
-                    true,
-                );
-                if let Some(header) = loop_entry {
-                    for exit in condition_exits {
-                        self.edge(exit, header, "condition_test");
-                    }
-                }
-                (condition_entry.or(loop_entry), loop_exits)
-            }
+            Expr::While(loop_expression) => self.while_expression(
+                &loop_expression.cond,
+                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+                &loop_expression.body,
+            ),
             Expr::ForLoop(loop_expression) => {
                 // Iterator construction can call user code or fail; include it
                 // before entering the loop rather than representing only a label.
@@ -489,6 +474,45 @@ impl FunctionCfg {
                 .cloned(),
             None => self.loop_targets.last().cloned(),
         }
+    }
+
+    fn while_expression(
+        &mut self,
+        condition: &Expr,
+        rust_label: Option<String>,
+        body: &Block,
+    ) -> (Option<usize>, Vec<usize>) {
+        let condition_text = condition.to_token_stream().to_string();
+        let (condition_entry, condition_exits) = self.expression(condition);
+        let header = self.node("loop_header", &format!("while_condition: {condition_text}"));
+        let exit = self.node("join", &format!("loop_exit [while_condition: {condition_text}]"));
+        let condition_entry = condition_entry.unwrap_or(header);
+        for condition_exit in condition_exits {
+            self.edge(condition_exit, header, "condition_test");
+        }
+
+        // Continue in a while loop re-evaluates the condition, not the body header.
+        self.loop_targets
+            .push((condition_entry, exit, rust_label.clone()));
+        self.break_targets.push((exit, rust_label));
+        self.path_conditions
+            .push(format!("while.body({condition_text})"));
+        let (body_entry, body_exits) = self.sequence(body);
+        if let Some(body_entry) = body_entry {
+            self.edge(header, body_entry, "loop_body");
+            for body_exit in body_exits {
+                self.edge(body_exit, condition_entry, "backedge_condition");
+            }
+        }
+        self.path_conditions.pop();
+
+        self.path_conditions
+            .push(format!("while.exit(!({condition_text}))"));
+        self.edge(header, exit, "loop_exit");
+        self.path_conditions.pop();
+        self.loop_targets.pop();
+        self.break_targets.pop();
+        (Some(condition_entry), vec![exit])
     }
 
     fn loop_expression(
