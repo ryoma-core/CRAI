@@ -597,7 +597,6 @@ pub async fn search_graph(
     })))
 }
 
-
 #[derive(Debug, Deserialize)]
 pub struct GraphTraverseQuery {
     pub q: String,
@@ -876,7 +875,6 @@ pub async fn traverse_graph(
         "policy":"Traversal is bidirectional for discovery but preserves relation direction and claim provenance. It returns one shortest path per reached entity and excludes rejected or temporally invalid claims."
     })))
 }
-
 
 /// Retrieval-facing graph traversal used by chat context construction. Unlike
 /// the interactive endpoint, terms are supplied by the query planner and the

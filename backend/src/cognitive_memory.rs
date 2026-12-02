@@ -24,7 +24,6 @@ pub struct UpdateProfile {
     pub boundaries: Value,
 }
 
-
 /// Adds the provenance columns required by verified experience promotion.
 /// Safe to run on both fresh and existing databases.
 async fn ensure_verified_experience_columns(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
@@ -714,7 +713,6 @@ pub async fn create_experience(
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id,"saved":true,"confidence":confidence})))
 }
-
 
 #[derive(Deserialize)]
 pub struct CreateVerifiedExperience {
