@@ -861,18 +861,19 @@ async fn validate_verified_experience_provenance(
         );
     }
 
-    let source_developer_state: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent_run_role_states
-         WHERE run_id=? AND project_id=? AND role='Developer' AND status='completed'",
+    let source_developer_output: Option<String> = sqlx::query_scalar(
+        "SELECT output_json FROM agent_run_role_states
+         WHERE run_id=? AND project_id=? AND role='Developer' AND status='completed'
+         ORDER BY updated_at_unix DESC LIMIT 1",
     )
     .bind(source_run_id)
     .bind(&project_id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
-    if source_developer_state == 0 {
-        return Err("Source run has no completed Developer checkpoint".into());
-    }
+    let source_developer_output = source_developer_output
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .ok_or_else(|| "Source run has no completed Developer checkpoint".to_string())?;
 
     let verifier_output: Option<String> = sqlx::query_scalar(
         "SELECT output_json FROM agent_run_role_states
@@ -894,6 +895,18 @@ async fn validate_verified_experience_provenance(
         != Some(true)
     {
         return Err("Verifier runtime identity was not independently verified".into());
+    }
+    let source_runtime = source_developer_output
+        .pointer("/runtime_execution")
+        .unwrap_or(&Value::Null);
+    let verifier_runtime = verifier_output
+        .pointer("/runtime_execution")
+        .unwrap_or(&Value::Null);
+    if !independent_verification_runtime_evidence(source_runtime, verifier_runtime) {
+        return Err(
+            "Verifier must use a distinct canonical runtime URL, model ID, and deployment-owned SHA-256 model fingerprint from the source Developer runtime"
+                .into(),
+        );
     }
 
     let artifact_matches: i64 = sqlx::query_scalar(
@@ -1236,6 +1249,27 @@ pub async fn delete_experience(
         "lifecycle_events_deleted":lifecycle_event_count,
         "policy":"Explicit authenticated deletion only; every deletion is retained in the execution audit."
     })))
+}
+
+fn independent_verification_runtime_evidence(source: &Value, verifier: &Value) -> bool {
+    let source_url = source
+        .get("runtime_url")
+        .and_then(Value::as_str)
+        .and_then(crate::agent_execution::canonical_runtime_identity);
+    let verifier_url = verifier
+        .get("runtime_url")
+        .and_then(Value::as_str)
+        .and_then(crate::agent_execution::canonical_runtime_identity);
+    let source_model = source.get("selected_model").and_then(Value::as_str);
+    let verifier_model = verifier.get("selected_model").and_then(Value::as_str);
+    let source_hash = source.get("model_sha256").and_then(Value::as_str);
+    let verifier_hash = verifier.get("model_sha256").and_then(Value::as_str);
+    let valid_hash = |value: &str| {
+        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    matches!((source_url, verifier_url), (Some(left), Some(right)) if left != right)
+        && matches!((source_model, verifier_model), (Some(left), Some(right)) if !left.trim().is_empty() && !right.trim().is_empty() && left != right)
+        && matches!((source_hash, verifier_hash), (Some(left), Some(right)) if valid_hash(left) && valid_hash(right) && !left.eq_ignore_ascii_case(right))
 }
 
 pub(crate) fn experience_provenance_is_valid(
@@ -2008,6 +2042,51 @@ mod provenance_gate_tests {
             Some(1_800_000_000),
             "unverified",
         ));
+    }
+}
+
+#[cfg(test)]
+mod independent_verification_runtime_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn runtime(url: &str, model: &str, hash: &str) -> Value {
+        json!({
+            "runtime_url":url,
+            "selected_model":model,
+            "model_sha256":hash,
+            "identity_verified":true
+        })
+    }
+
+    #[test]
+    fn independent_verifier_requires_distinct_runtime_model_and_weights() {
+        let source = runtime("https://developer.example/v1", "developer-model", &"a".repeat(64));
+        let verifier = runtime("https://reviewer.example/v1", "reviewer-model", &"b".repeat(64));
+        assert!(independent_verification_runtime_evidence(&source, &verifier));
+    }
+
+    #[test]
+    fn same_runtime_is_not_independent_even_when_model_id_and_hash_differ() {
+        let source = runtime("https://shared.example/v1", "developer-model", &"a".repeat(64));
+        let verifier = runtime("https://shared.example/v1/", "reviewer-model", &"b".repeat(64));
+        assert!(!independent_verification_runtime_evidence(&source, &verifier));
+    }
+
+    #[test]
+    fn same_model_or_same_weights_are_not_independent() {
+        let source = runtime("https://developer.example", "same-model", &"a".repeat(64));
+        let same_model = runtime("https://reviewer.example", "same-model", &"b".repeat(64));
+        let same_weights = runtime("https://reviewer.example", "other-model", &"A".repeat(64));
+        assert!(!independent_verification_runtime_evidence(&source, &same_model));
+        assert!(!independent_verification_runtime_evidence(&source, &same_weights));
+    }
+
+    #[test]
+    fn missing_or_malformed_runtime_fingerprint_fails_closed() {
+        let source = runtime("https://developer.example", "developer-model", "missing");
+        let verifier = runtime("https://reviewer.example", "reviewer-model", &"b".repeat(64));
+        assert!(!independent_verification_runtime_evidence(&source, &verifier));
     }
 }
 

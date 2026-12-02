@@ -4960,6 +4960,34 @@ async fn run_tool_followup_inner(
     let requested_model = payload.get("model").and_then(Value::as_str);
     let mut runtime_identity =
         probe_runtime_model_identity(&state.client, &runtime_url, requested_model).await;
+    runtime_identity["runtime_url"] = canonical_runtime_identity(&runtime_url)
+        .map(Value::String)
+        .unwrap_or(Value::Null);
+    let fingerprint_env = match role {
+        AgentRole::Architect => "CRAI_AGENT_ARCHITECT_MODEL_SHA256",
+        AgentRole::Developer => "CRAI_AGENT_DEVELOPER_MODEL_SHA256",
+        AgentRole::Reviewer => "CRAI_AGENT_REVIEWER_MODEL_SHA256",
+        AgentRole::Tester => "CRAI_AGENT_TESTER_MODEL_SHA256",
+        AgentRole::AssetAgent => "",
+    };
+    let model_fingerprint = if fingerprint_env.is_empty() {
+        None
+    } else {
+        std::env::var(fingerprint_env)
+            .ok()
+            .or_else(|| {
+                (role == AgentRole::Developer).then(|| {
+                    std::env::var("CRAI_PRIMARY_MODEL_SHA256")
+                        .or_else(|_| std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256"))
+                        .or_else(|_| std::env::var("CRAI_MODEL_SHA256"))
+                        .ok()
+                }).flatten()
+            })
+            .filter(|value| is_sha256_fingerprint(value))
+    };
+    runtime_identity["model_sha256"] = model_fingerprint
+        .map(Value::String)
+        .unwrap_or(Value::Null);
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced(
         &state.agent_db,
