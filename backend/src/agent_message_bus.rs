@@ -237,7 +237,7 @@ pub async fn send_message(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ListQuery {
     pub task_id: Option<String>,
     /// Per-task sequence cursor. Sequence numbers are scoped to each task.
@@ -376,7 +376,7 @@ mod tests {
 
         let global_page = ListQuery {
             after_rowid: Some(204),
-            ..first_page
+            ..first_page.clone()
         };
         assert!(validate_list_cursor(&global_page).is_ok());
 
