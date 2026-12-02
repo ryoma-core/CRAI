@@ -1631,6 +1631,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
         let worker_id = format!("crai-dag-worker-{}", std::process::id());
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Keep a keyset cursor in memory. Updating second-resolution timestamps
+        // cannot distinguish hundreds of projects scanned in one worker tick.
+        let mut project_scan_cursor = String::new();
 
         loop {
             ticker.tick().await;
@@ -1660,9 +1663,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             let projects = sqlx::query_as::<_, (String, i64)>(
                 "SELECT scheduler.project_id,scheduler.max_parallelism
                  FROM agent_project_dag_schedulers AS scheduler
-                 WHERE scheduler.enabled=1
-                 ORDER BY scheduler.updated_at_unix LIMIT 256",
+                 WHERE scheduler.enabled=1 AND scheduler.project_id>?
+                 ORDER BY scheduler.project_id LIMIT 256",
             )
+            .bind(&project_scan_cursor)
             .fetch_all(&state.agent_db)
             .await;
 
@@ -1673,27 +1677,16 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
             };
+            if projects.is_empty() {
+                // Wrap to the beginning after reaching the end of the keyspace.
+                project_scan_cursor.clear();
+                continue;
+            }
+            if let Some((last_project_id, _)) = projects.last() {
+                project_scan_cursor = last_project_id.clone();
+            }
 
             for (project_id, max_parallelism) in projects {
-                // Advance the scan cursor before doing project work. Without this,
-                // the LIMIT 256 query below repeatedly selects the same oldest
-                // projects and enabled projects beyond that window can starve.
-                let scan_cursor = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                if let Err(error) = sqlx::query(
-                    "UPDATE agent_project_dag_schedulers
-                     SET updated_at_unix=MAX(updated_at_unix+1, ?)
-                     WHERE project_id=? AND enabled=1",
-                )
-                .bind(scan_cursor.saturating_add(1))
-                .bind(&project_id)
-                .execute(&state.agent_db)
-                .await
-                {
-                    eprintln!("Persistent DAG worker could not advance scan cursor for {project_id}: {error}");
-                }
                 if let Err(error) =
                     crate::agent_execution::recover_stale_agent_runs(&state.agent_db, &project_id)
                         .await
@@ -3029,35 +3022,52 @@ mod tests {
                 .unwrap();
         }
 
+        let mut cursor = String::new();
         let first_batch: Vec<String> = sqlx::query_scalar(
             "SELECT project_id FROM agent_project_dag_schedulers
-             WHERE enabled=1 ORDER BY updated_at_unix,project_id LIMIT 256",
+             WHERE enabled=1 AND project_id>? ORDER BY project_id LIMIT 256",
         )
+        .bind(&cursor)
         .fetch_all(&db)
         .await
         .unwrap();
         assert_eq!(first_batch.len(), 256);
-        for project_id in &first_batch {
-            sqlx::query(
-                "UPDATE agent_project_dag_schedulers
-                 SET updated_at_unix=MAX(updated_at_unix+1,101)
-                 WHERE project_id=? AND enabled=1",
-            )
-            .bind(project_id)
-            .execute(&db)
-            .await
-            .unwrap();
-        }
+        cursor = first_batch.last().cloned().unwrap_or_default();
 
         let second_batch: Vec<String> = sqlx::query_scalar(
             "SELECT project_id FROM agent_project_dag_schedulers
-             WHERE enabled=1 ORDER BY updated_at_unix,project_id LIMIT 256",
+             WHERE enabled=1 AND project_id>? ORDER BY project_id LIMIT 256",
         )
+        .bind(&cursor)
         .fetch_all(&db)
         .await
         .unwrap();
         assert_eq!(second_batch.len(), 44);
         assert!(second_batch.iter().all(|id| !first_batch.contains(id)));
+        cursor = second_batch.last().cloned().unwrap_or(cursor);
+
+        let end_of_scan: Vec<String> = sqlx::query_scalar(
+            "SELECT project_id FROM agent_project_dag_schedulers
+             WHERE enabled=1 AND project_id>? ORDER BY project_id LIMIT 256",
+        )
+        .bind(&cursor)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert!(end_of_scan.is_empty());
+
+        // The worker wraps to the beginning on the next tick instead of
+        // repeatedly selecting the same first 256 rows after timestamp ties.
+        cursor.clear();
+        let wrapped_batch: Vec<String> = sqlx::query_scalar(
+            "SELECT project_id FROM agent_project_dag_schedulers
+             WHERE enabled=1 AND project_id>? ORDER BY project_id LIMIT 256",
+        )
+        .bind(&cursor)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(wrapped_batch, first_batch);
         db.close().await;
     }
 
