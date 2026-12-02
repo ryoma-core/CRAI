@@ -240,36 +240,32 @@ pub async fn send_message(
 #[derive(Deserialize)]
 pub struct ListQuery {
     pub task_id: Option<String>,
-    /// Per-task sequence cursor, or the sequence component of a global cursor.
+    /// Per-task sequence cursor. Sequence numbers are scoped to each task.
     pub after_sequence: Option<i64>,
-    /// Global cursor components. Both must be supplied together.
-    pub after_created_at: Option<i64>,
-    pub after_task_id: Option<String>,
+    /// Append-order cursor for listing messages across all tasks in a run.
+    pub after_rowid: Option<i64>,
     pub limit: Option<i64>,
 }
 
 fn validate_list_cursor(query: &ListQuery) -> Result<(), &'static str> {
-    if query.after_sequence.is_some_and(|value| value < 0) {
-        return Err("after_sequence must not be negative");
+    if query.after_sequence.is_some_and(|value| value < 0)
+        || query.after_rowid.is_some_and(|value| value < 0)
+    {
+        return Err("Message cursor values must not be negative");
     }
     if let Some(task_id) = query.task_id.as_deref() {
         if task_id.trim().is_empty() || task_id.len() > 128 {
             return Err("task_id is invalid");
         }
-        if query.after_created_at.is_some() || query.after_task_id.is_some() {
+        if query.after_rowid.is_some() {
             return Err("Task-scoped pagination accepts only after_sequence");
         }
         return Ok(());
     }
-    match (query.after_created_at, query.after_task_id.as_deref(), query.after_sequence) {
-        (None, None, None) => Ok(()),
-        (Some(created_at), Some(task_id), Some(_))
-            if created_at >= 0 && !task_id.trim().is_empty() && task_id.len() <= 128 =>
-        {
-            Ok(())
-        }
-        _ => Err("Global pagination requires after_created_at, after_task_id, and after_sequence"),
+    if query.after_sequence.is_some() {
+        return Err("Global pagination accepts only after_rowid");
     }
+    Ok(())
 }
 
 pub async fn list_messages(
@@ -302,20 +298,12 @@ pub async fn list_messages(
          .fetch_all(&state.agent_db).await
     } else {
         sqlx::query(
-            "SELECT id,task_id,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,dispatch_id,lease_epoch,created_at_unix
+            "SELECT rowid AS global_rowid,id,task_id,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,dispatch_id,lease_epoch,created_at_unix
              FROM agent_inter_messages
-             WHERE project_id=? AND run_id=? AND (
-                 ? IS NULL
-                 OR created_at_unix>?
-                 OR (created_at_unix=? AND task_id>?)
-                 OR (created_at_unix=? AND task_id=? AND sequence>?)
-             )
-             ORDER BY created_at_unix ASC,task_id ASC,sequence ASC LIMIT ?"
+             WHERE project_id=? AND run_id=? AND (? IS NULL OR rowid>?)
+             ORDER BY rowid ASC LIMIT ?"
         ).bind(&project_id).bind(&run_id)
-         .bind(query.after_created_at).bind(query.after_created_at)
-         .bind(query.after_created_at).bind(query.after_task_id.as_deref())
-         .bind(query.after_created_at).bind(query.after_task_id.as_deref())
-         .bind(query.after_sequence.unwrap_or(0)).bind(limit + 1)
+         .bind(query.after_rowid).bind(query.after_rowid).bind(limit + 1)
          .fetch_all(&state.agent_db).await
     }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let has_more = rows.len() > limit as usize;
@@ -323,11 +311,7 @@ pub async fn list_messages(
         if query.task_id.is_some() {
             json!({"after_sequence":row.get::<i64,_>("sequence")})
         } else {
-            json!({
-                "after_created_at":row.get::<i64,_>("created_at_unix"),
-                "after_task_id":row.get::<String,_>("task_id"),
-                "after_sequence":row.get::<i64,_>("sequence")
-            })
+            json!({"after_rowid":row.get::<i64,_>("global_rowid")})
         }
     });
     let rows = rows.into_iter().take(limit as usize).collect::<Vec<_>>();
@@ -384,41 +368,36 @@ mod tests {
         let first_page = ListQuery {
             task_id: None,
             after_sequence: None,
-            after_created_at: None,
-            after_task_id: None,
+            after_rowid: None,
             limit: Some(100),
         };
         assert!(validate_list_cursor(&first_page).is_ok());
 
         let global_page = ListQuery {
-            task_id: None,
-            after_sequence: Some(4),
-            after_created_at: Some(1_800_000_000),
-            after_task_id: Some("task-a".into()),
-            limit: Some(100),
-        };
-        assert!(validate_list_cursor(&global_page).is_ok());
-
-        let partial_global_page = ListQuery {
-            after_task_id: Some("task-a".into()),
+            after_rowid: Some(204),
             ..first_page
         };
-        assert!(validate_list_cursor(&partial_global_page).is_err());
+        assert!(validate_list_cursor(&global_page).is_ok());
 
         let task_page = ListQuery {
             task_id: Some("task-a".into()),
             after_sequence: Some(4),
-            after_created_at: None,
-            after_task_id: None,
+            after_rowid: None,
             limit: Some(100),
         };
         assert!(validate_list_cursor(&task_page).is_ok());
 
         let mixed_scope = ListQuery {
-            after_created_at: Some(1_800_000_000),
+            after_rowid: Some(204),
             ..task_page
         };
         assert!(validate_list_cursor(&mixed_scope).is_err());
+
+        let invalid_global_sequence = ListQuery {
+            after_sequence: Some(4),
+            ..first_page
+        };
+        assert!(validate_list_cursor(&invalid_global_sequence).is_err());
     }
 
     #[test]
