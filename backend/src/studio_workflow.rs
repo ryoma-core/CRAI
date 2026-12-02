@@ -1359,6 +1359,12 @@ async fn claim_ready_tasks_impl(
             }
         })
         .collect();
+    // Resolve ready-task identities in O(1) average time rather than rescanning
+    // the complete project task list for every runnable DAG node.
+    let tasks_by_id: std::collections::HashMap<&str, &TaskRecord> = tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task))
+        .collect();
     let dag = build_agent_task_dag(&tasks);
     let ready = dag["immediately_runnable_parallel_group"]
         .as_array()
@@ -1370,7 +1376,7 @@ async fn claim_ready_tasks_impl(
             break;
         }
         let task_id = candidate["task_id"].as_str().unwrap_or_default();
-        let Some(task) = tasks.iter().find(|task| task.id == task_id) else {
+        let Some(task) = tasks_by_id.get(task_id).copied() else {
             continue;
         };
         let role = task
