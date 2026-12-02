@@ -13212,6 +13212,33 @@ mod tests {
     }
 
     #[test]
+    fn specialist_evidence_requires_locator_and_digest_from_the_same_tool_artifact() {
+        let parsed = parse_specialist_findings(
+            r#"<crai_findings>{"version":1,"findings":[{"id":"R-1","topic":"artifact identity","severity":"high","claim":"The artifact is pinned.","evidence_refs":[{"kind":"file","locator":"src/a.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}</crai_findings>"#,
+            "Reviewer",
+        );
+        let cross_wired = serde_json::to_string(&json!([
+            {"path":"src/a.rs","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            {"path":"src/b.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        ]))
+        .unwrap();
+        assert_eq!(
+            validate_specialist_finding_evidence(parsed.clone(), &cross_wired)["status"],
+            "invalid",
+            "a locator and digest from separate tool results must not be combined"
+        );
+
+        let matching = serde_json::to_string(&json!([
+            {"path":"src/a.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        ]))
+        .unwrap();
+        assert_eq!(
+            validate_specialist_finding_evidence(parsed, &matching)["status"],
+            "validated"
+        );
+    }
+
+    #[test]
     fn evidence_matching_rejects_substring_collisions() {
         assert!(evidence_contains_exact_token(
             "finding R-1 confirmed",
@@ -13261,6 +13288,19 @@ mod tests {
                 ["status"],
             "invalid",
             "all arbitration citations must resolve to supplied specialist/tool evidence"
+        );
+
+        let model_only = parse_agent_arbitration(
+            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"accept","rationale":"The prior model answer mentioned this path.","evidence_refs":["src/fabricated.rs"]}]}</crai_arbitration>"#,
+        );
+        let context = format!(
+            "Reviewer finding R-1 evidence: src/fabricated.rs\n{}",
+            serde_json::to_string(&json!([{"path":"src/real.rs"}])).unwrap()
+        );
+        assert_eq!(
+            validate_arbitration_evidence(model_only, &context)["status"],
+            "invalid",
+            "model-authored prior text must not ground a citation absent from tool output"
         );
     }
 
