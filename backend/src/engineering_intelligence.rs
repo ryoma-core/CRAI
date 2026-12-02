@@ -133,10 +133,35 @@ pub async fn evaluate_pending_experiences(
     pool: &SqlitePool,
     limit: i64,
 ) -> Result<usize, sqlx::Error> {
-    // Lifecycle evaluation reads source state and appends a derived decision.
-    // Reserve the writer slot first to serialize it with operator transitions/deletes.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = now_unix();
+    let evaluation_cutoff = now.saturating_sub(24 * 60 * 60);
+    // Most chat requests have no due lifecycle work. Avoid taking SQLite's
+    // exclusive writer reservation on that hot path; if work appears after this
+    // hint query, the next invocation will pick it up.
+    let has_due_work: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM cognitive_experiences e
+            LEFT JOIN cognitive_experience_evaluation_cursors cursor
+              ON cursor.experience_id=e.id
+            WHERE (cursor.experience_id IS NULL OR cursor.last_evaluated_at_unix<=?)
+              AND COALESCE((
+                SELECT lifecycle.evaluated_by FROM cognitive_experience_lifecycle_events lifecycle
+                WHERE lifecycle.experience_id=e.id
+                ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+              ),'crai-memory-lifecycle-policy/1')='crai-memory-lifecycle-policy/1'
+         )",
+    )
+    .bind(evaluation_cutoff)
+    .fetch_one(pool)
+    .await?;
+    if !has_due_work {
+        return Ok(0);
+    }
+
+    // Re-read the candidate set only after reserving the writer slot. This second
+    // query is authoritative and serializes lifecycle appends with operator edits
+    // and explicit experience deletion.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let rows=sqlx::query(
         "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,e.verification_status,
                 e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,
@@ -154,7 +179,7 @@ pub async fn evaluate_pending_experiences(
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
            ),'crai-memory-lifecycle-policy/1')='crai-memory-lifecycle-policy/1'
          ORDER BY COALESCE(cursor.last_evaluated_at_unix,0),e.created_at ASC,e.id LIMIT ?"
-    ).bind(now.saturating_sub(24*60*60)).bind(limit.clamp(1,1000))
+    ).bind(evaluation_cutoff).bind(limit.clamp(1,1000))
      .fetch_all(&mut *tx).await?;
     let mut evaluated = 0usize;
     for row in rows {
