@@ -503,7 +503,8 @@ pub async fn ingest_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteJournalMode};
+    use std::{path::PathBuf, time::Duration};
 
     fn request() -> EventIngestRequest {
         EventIngestRequest {
@@ -516,6 +517,46 @@ mod tests {
             payload: json!({"path":"Assets/room.glb","sha256":"abc"}),
             evidence_refs: vec!["sha256:abc".into()],
         }
+    }
+
+    async fn concurrent_ledger_pools() -> (SqlitePool, SqlitePool, PathBuf) {
+        let path = std::env::temp_dir().join(format!("crai-ledger-concurrency-{}.db", Uuid::new_v4()));
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5));
+        let first = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE cross_system_events(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,source TEXT NOT NULL,event_type TEXT NOT NULL,
+                external_event_id TEXT NOT NULL,correlation_id TEXT,actor TEXT NOT NULL,occurred_at_unix INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,evidence_refs_json TEXT NOT NULL,previous_hash TEXT,event_hash TEXT NOT NULL,
+                received_at_unix INTEGER NOT NULL,
+                UNIQUE(project_id,source,external_event_id)
+            )",
+        )
+        .execute(&first)
+        .await
+        .unwrap();
+        let second = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        (first, second, path)
+    }
+
+    async fn close_concurrent_ledger_pools(first: SqlitePool, second: SqlitePool, path: PathBuf) {
+        first.close().await;
+        second.close().await;
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
     }
 
     #[test]
@@ -641,6 +682,108 @@ mod tests {
         assert_eq!(tampered["verified"], false);
         assert_eq!(tampered["failed_event_id"], "event-1");
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_distinct_appends_serialize_and_extend_one_hash_chain() {
+        let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
+        let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let first_event = append_trusted_event_in_transaction(
+            &mut *first_tx,
+            "project-1",
+            request(),
+            101,
+        )
+        .await
+        .unwrap();
+
+        let second_writer_pool = second_pool.clone();
+        let (attempting_tx, attempting_rx) = tokio::sync::oneshot::channel();
+        let second = tokio::spawn(async move {
+            attempting_tx.send(()).unwrap();
+            let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let mut next_request = request();
+            next_request.external_event_id = "export-43".into();
+            next_request.event_type = "scene.review.completed".into();
+            let event = append_trusted_event_in_transaction(
+                &mut *tx,
+                "project-1",
+                next_request,
+                102,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            event
+        });
+        attempting_rx.await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(
+            !second.is_finished(),
+            "second writer must wait while the first immediate transaction owns the writer slot"
+        );
+
+        first_tx.commit().await.unwrap();
+        let second_event = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .expect("second writer should proceed after first commit")
+            .unwrap();
+        assert_eq!(second_event["previous_hash"], first_event["event_hash"]);
+        assert_eq!(second_event["idempotent_replay"], false);
+        close_concurrent_ledger_pools(first_pool, second_pool, path).await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_duplicate_event_replay_returns_the_committed_identity() {
+        let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
+        let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let first_event = append_trusted_event_in_transaction(
+            &mut *first_tx,
+            "project-1",
+            request(),
+            101,
+        )
+        .await
+        .unwrap();
+
+        let second_writer_pool = second_pool.clone();
+        let (attempting_tx, attempting_rx) = tokio::sync::oneshot::channel();
+        let second = tokio::spawn(async move {
+            attempting_tx.send(()).unwrap();
+            let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let event = append_trusted_event_in_transaction(
+                &mut *tx,
+                "project-1",
+                request(),
+                102,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            event
+        });
+        attempting_rx.await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(
+            !second.is_finished(),
+            "duplicate writer must wait for the original event transaction"
+        );
+        first_tx.commit().await.unwrap();
+
+        let replay = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .expect("duplicate writer should observe the committed event")
+            .unwrap();
+        assert_eq!(replay["id"], first_event["id"]);
+        assert_eq!(replay["event_hash"], first_event["event_hash"]);
+        assert_eq!(replay["idempotent_replay"], true);
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_events")
+            .fetch_one(&first_pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        close_concurrent_ledger_pools(first_pool, second_pool, path).await;
     }
 
     #[test]
