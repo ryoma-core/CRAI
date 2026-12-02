@@ -73,6 +73,13 @@ mod platform {
             info: *const c_void,
             length: u32,
         ) -> i32;
+        fn QueryInformationJobObject(
+            job: Handle,
+            class: u32,
+            info: *mut c_void,
+            length: u32,
+            return_length: *mut u32,
+        ) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
@@ -400,6 +407,98 @@ mod platform {
     pub fn terminate(guard: Option<&JobGuard>) {
         if let Some(guard) = guard {
             guard.terminate();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::process::Command as StdCommand;
+
+        #[test]
+        fn suspended_child_receives_configured_windows_job_object_limits() {
+            let mut command = StdCommand::new("cmd.exe");
+            command.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
+            prepare_std(&mut command).expect("prepare suspended Windows worker");
+            let mut child = command.spawn().expect("spawn suspended Windows worker");
+            let guard = JobGuard::attach(child.id().expect("worker PID"))
+                .expect("assign worker to a configured Job Object");
+
+            let mut limits = ExtendedLimitInformation {
+                basic_limit_information: BasicLimitInformation {
+                    per_process_user_time_limit: 0,
+                    per_job_user_time_limit: 0,
+                    limit_flags: 0,
+                    minimum_working_set_size: 0,
+                    maximum_working_set_size: 0,
+                    active_process_limit: 0,
+                    affinity: 0,
+                    priority_class: 0,
+                    scheduling_class: 0,
+                },
+                io_info: IoCounters {
+                    read_operation_count: 0,
+                    write_operation_count: 0,
+                    other_operation_count: 0,
+                    read_transfer_count: 0,
+                    write_transfer_count: 0,
+                    other_transfer_count: 0,
+                },
+                process_memory_limit: 0,
+                job_memory_limit: 0,
+                peak_process_memory_used: 0,
+                peak_job_memory_used: 0,
+            };
+            let mut returned = 0u32;
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    guard.handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &mut limits as *mut _ as *mut c_void,
+                    std::mem::size_of::<ExtendedLimitInformation>() as u32,
+                    &mut returned,
+                )
+            };
+            assert_ne!(queried, 0, "QueryInformationJobObject(memory) failed");
+            if guard.memory_limit.is_some() {
+                assert_ne!(
+                    limits.basic_limit_information.limit_flags & JOB_OBJECT_LIMIT_JOB_MEMORY,
+                    0,
+                    "finite Job Object memory limit was not applied"
+                );
+                assert!(limits.job_memory_limit > 0);
+            }
+
+            if guard.cpu_rate.is_some() {
+                let mut cpu = CpuRateControlInformation {
+                    control_flags: 0,
+                    cpu_rate: 0,
+                };
+                let queried = unsafe {
+                    QueryInformationJobObject(
+                        guard.handle,
+                        JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                        &mut cpu as *mut _ as *mut c_void,
+                        std::mem::size_of::<CpuRateControlInformation>() as u32,
+                        &mut returned,
+                    )
+                };
+                assert_ne!(queried, 0, "QueryInformationJobObject(CPU) failed");
+                assert_ne!(
+                    cpu.control_flags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+                    0,
+                    "Job Object CPU rate control is disabled"
+                );
+                assert_ne!(
+                    cpu.control_flags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    0,
+                    "Job Object CPU hard cap is disabled"
+                );
+                assert!((1..=10_000).contains(&cpu.cpu_rate));
+            }
+
+            guard.terminate();
+            let _ = child.wait();
         }
     }
 }
