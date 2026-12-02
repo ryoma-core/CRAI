@@ -581,6 +581,45 @@ mod platform {
         Ok(cgroup_limit.map_or(host_limit, |limit| host_limit.min(limit)))
     }
 
+    pub(super) fn read_cgroup_hierarchy_limit(
+        leaf: &std::path::Path,
+        hierarchy_root: &std::path::Path,
+        limit_file: &str,
+        ignore_at_or_above: Option<u64>,
+    ) -> Option<u64> {
+        if !leaf.starts_with(hierarchy_root)
+            || leaf
+                .strip_prefix(hierarchy_root)
+                .ok()?
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+
+        let mut current = leaf.to_path_buf();
+        let mut effective_limit: Option<u64> = None;
+        loop {
+            let limit = std::fs::read_to_string(current.join(limit_file))
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .filter(|value| ignore_at_or_above.is_none_or(|threshold| *value < threshold));
+            if let Some(limit) = limit {
+                effective_limit = Some(effective_limit.map_or(limit, |current| current.min(limit)));
+            }
+            if current == hierarchy_root {
+                break;
+            }
+            let parent = current.parent()?;
+            if !parent.starts_with(hierarchy_root) {
+                break;
+            }
+            current = parent.to_path_buf();
+        }
+        effective_limit
+    }
+
     fn cgroup_memory_limit_bytes() -> Option<u64> {
         let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
         let mut v2_path = None;
@@ -592,31 +631,39 @@ mod platform {
             let relative = fields.next().unwrap_or_default().trim_start_matches('/');
             if controllers.is_empty() {
                 v2_path = Some(
-                    std::path::Path::new("/sys/fs/cgroup")
-                        .join(relative)
-                        .join("memory.max"),
+                    std::path::Path::new("/sys/fs/cgroup").join(relative),
                 );
             } else if controllers
                 .split(',')
                 .any(|controller| controller == "memory")
             {
                 v1_memory_path = Some(
-                    std::path::Path::new("/sys/fs/cgroup/memory")
-                        .join(relative)
-                        .join("memory.limit_in_bytes"),
+                    std::path::Path::new("/sys/fs/cgroup/memory").join(relative),
                 );
             }
         }
 
-        let read_limit = |path: std::path::PathBuf| {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|raw| raw.trim().parse::<u64>().ok())
-                .filter(|limit| *limit > 0)
-        };
         v2_path
-            .and_then(read_limit)
-            .or_else(|| v1_memory_path.and_then(read_limit))
+            .and_then(|leaf| {
+                read_cgroup_hierarchy_limit(
+                    &leaf,
+                    std::path::Path::new("/sys/fs/cgroup"),
+                    "memory.max",
+                    None,
+                )
+            })
+            .or_else(|| {
+                v1_memory_path.and_then(|leaf| {
+                    // cgroup v1 commonly represents "unlimited" with a very
+                    // large sentinel rather than a textual "max" value.
+                    read_cgroup_hierarchy_limit(
+                        &leaf,
+                        std::path::Path::new("/sys/fs/cgroup/memory"),
+                        "memory.limit_in_bytes",
+                        Some(1u64 << 60),
+                    )
+                })
+            })
     }
 
     fn cpu_limit_seconds() -> io::Result<u64> {
@@ -787,6 +834,52 @@ pub fn preserve_process(_guard: Option<JobGuard>) -> Result<(), String> {
 mod linux_quota_execution_tests {
     use super::prepare_std;
     use std::process::Command;
+
+    #[test]
+    fn effective_cgroup_memory_limit_includes_restrictive_ancestors() {
+        use super::super::platform::read_cgroup_hierarchy_limit;
+        use std::{fs, path::PathBuf};
+
+        let root = std::env::temp_dir().join(format!("crai-cgroup-test-{}", uuid::Uuid::new_v4()));
+        let leaf = root.join("parent").join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(root.join("memory.max"), "max").unwrap();
+        fs::write(root.join("parent").join("memory.max"), "536870912").unwrap();
+        fs::write(leaf.join("memory.max"), "max").unwrap();
+
+        let effective = read_cgroup_hierarchy_limit(
+            &leaf,
+            &root,
+            "memory.max",
+            None,
+        );
+        assert_eq!(effective, Some(536_870_912));
+
+        let escaped = PathBuf::from(&root).join("parent").join("..").join("outside");
+        assert_eq!(
+            read_cgroup_hierarchy_limit(&escaped, &root, "memory.max", None),
+            None,
+            "cgroup membership must not escape its hierarchy root"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cgroup_v1_unlimited_sentinel_is_ignored() {
+        use super::super::platform::read_cgroup_hierarchy_limit;
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("crai-cgroup-v1-test-{}", uuid::Uuid::new_v4()));
+        let leaf = root.join("nested");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(root.join("memory.limit_in_bytes"), (1u64 << 62).to_string()).unwrap();
+        fs::write(leaf.join("memory.limit_in_bytes"), (1u64 << 62).to_string()).unwrap();
+        assert_eq!(
+            read_cgroup_hierarchy_limit(&leaf, &root, "memory.limit_in_bytes", Some(1u64 << 60)),
+            None
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn spawned_child_receives_kernel_resource_limits_and_process_group_isolation() {
