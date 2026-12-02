@@ -1162,7 +1162,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::raw_sql(
-            "CREATE TABLE knowledge_graph_entities(
+            r#"CREATE TABLE knowledge_graph_entities(
                 id TEXT PRIMARY KEY,canonical_name TEXT NOT NULL,canonical_key TEXT NOT NULL,
                 aliases_json TEXT NOT NULL
              );
@@ -1196,7 +1196,7 @@ mod tests {
                 ('source-2','https://example.test/beta','Beta source');
              INSERT INTO knowledge_graph_relations VALUES
                 ('r1','a','b','owns',0.9,0.9,'claim-1',1,NULL,10),
-                ('r2','b','c','hosts',0.7,0.8,'claim-2',1,NULL,11);",
+                ('r2','b','c','hosts',0.7,0.8,'claim-2',1,NULL,11);"#,
         )
         .execute(&pool)
         .await
