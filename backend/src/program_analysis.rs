@@ -427,9 +427,9 @@ impl<'ast> Visit<'ast> for FlowVisitor {
     }
 
     fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
-        let (operator, rhs_condition) = match &node.op {
-            syn::BinOp::And(_) => ("&&", "true"),
-            syn::BinOp::Or(_) => ("||", "false"),
+        let rhs_condition = match &node.op {
+            syn::BinOp::And(_) => "true",
+            syn::BinOp::Or(_) => "false",
             _ => {
                 visit::visit_expr_binary(self, node);
                 return;
@@ -445,7 +445,6 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         let rhs_tainted = self.tainted.clone();
         self.path_conditions.pop();
         self.tainted = baseline.union(&rhs_tainted).cloned().collect();
-        let _ = operator;
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
