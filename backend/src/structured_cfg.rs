@@ -285,20 +285,11 @@ impl FunctionCfg {
                             self.edge(guard_node, next_pattern, "guard_false");
                             self.path_conditions.pop();
                         }
-                    } else {
-                        let (arm_entry, arm_exits) = self.expression(&arm.body);
-                        if let Some(entry) = arm_entry {
-                            self.edge(pattern_node, entry, "pattern_success");
-                            for exit in arm_exits {
-                                self.edge(exit, join, "join");
-                            }
-                        }
                         // A guarded arm falls through when its pattern fails,
                         // or when its pattern matches and its guard evaluates false.
                         // Preserve that disjunction for all subsequent arms.
                         prior_pattern_failures.push(format!(
-                            "{pattern_failure} OR ({pattern_condition} AND guard({}) == false)",
-                            guard.to_token_stream()
+                            "{pattern_failure} OR ({pattern_condition} AND guard({guard_expression}) == false)"
                         ));
                     } else {
                         let (arm_entry, arm_exits) = self.expression(&arm.body);
