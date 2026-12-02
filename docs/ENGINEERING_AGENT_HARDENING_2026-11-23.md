@@ -15,7 +15,7 @@ Remaining:
 - Consider a bounded retry/503 policy for writer-lock timeouts rather than exposing every exhausted busy timeout as a generic server error.
 - Add fault injection for process termination between domain write, ledger append, and transaction commit.
 
-## A. DAG Scheduler
+## B. DAG Scheduler
 
 Implemented:
 - Ready tasks are ordered deterministically by configured priority (descending), then direct pending downstream unlock impact (descending), then task ID.
@@ -38,7 +38,7 @@ Remaining:
 - The stale-run recovery threshold remains the configured one-hour execution window plus five-minute grace; it is not immediate process-death detection.
 - The retry delay is intentionally bounded and currently fixed rather than user-configurable.
 
-## B. Multi-Agent Collaboration
+## C. Multi-Agent Collaboration
 
 Implemented:
 - Reviewer and Tester retain separate role-scoped requests and durable role-state records.
@@ -55,7 +55,7 @@ Remaining:
 - The Tester consultation is not itself a compiler or runtime test. Actual execution evidence must still come from the permission-gated compiler/toolchain/asset verification paths.
 - Expand integration coverage for combinations of multiple Patch Batches, Toolchain Jobs, Asset Jobs, and attached Compiler Checks.
 
-## C. Project Engineering
+## D. Project Engineering
 
 Implemented:
 - Existing project manifest, semantic scan, symbol/dependency graph, impact query, compiler-check, multi-file Patch Batch, approval, hash validation, audit, and rollback paths remain the underlying engineering workflow.
@@ -70,7 +70,7 @@ Remaining:
 - Broaden language/build-system semantic coverage and add real project fixtures for impact precision/recall.
 - Keep explicit approval and rollback requirements for workspace writes.
 
-## D. Asset Agent
+## E. Asset Agent
 
 Implemented:
 - Existing Blender structural QA continues to inspect mesh geometry, UVs, material slots, skin weights, armature binding, and sampled animation deformation.
@@ -90,7 +90,7 @@ Remaining:
 - Add revision-aware lineage so a changed asset can be compared with its prior version and dependent scenes.
 - Validate the GLB validator and content store under actual Windows filesystem conditions and Bevy import workloads.
 
-## E. Experience Memory and Cognitive Core
+## F. Experience Memory and Cognitive Core
 
 Implemented:
 - Project memory search now weights memory type, memory key, and content separately, then applies a bounded 90-day recency decay.
