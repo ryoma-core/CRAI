@@ -291,6 +291,10 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(agent_id) REFERENCES asset_agents(id) ON DELETE SET NULL
         );
         CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue ON asset_jobs(status, created_at_unix);
+        CREATE INDEX IF NOT EXISTS idx_asset_jobs_project_queue
+            ON asset_jobs(asset_project_id,status,created_at_unix,id);
+        CREATE INDEX IF NOT EXISTS idx_asset_jobs_parent_revision
+            ON asset_jobs(asset_project_id,parent_job_id,revision_number DESC);
         CREATE TABLE IF NOT EXISTS asset_conversation_messages (
             id TEXT PRIMARY KEY,
             asset_project_id TEXT NOT NULL,
