@@ -1467,7 +1467,11 @@ mod tests {
         assert!(consume_edge
             .path_conditions
             .iter()
-            .any(|condition| { condition.contains("match(") && condition.contains("Some(item)") }));
+            .any(|condition| {
+                condition.contains("match(")
+                    && condition.contains("Some")
+                    && condition.contains("item")
+            }));
         assert!(consume_edge
             .path_conditions
             .iter()

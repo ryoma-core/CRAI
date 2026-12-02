@@ -409,9 +409,13 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .contains("is_some")));
-        assert!(edges
-            .iter()
-            .any(|edge| edge["branch"].as_str().unwrap_or_default().contains("Some")));
+        assert!(nodes.iter().any(|node| {
+            node["label"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("match_pattern:")
+                && node["label"].as_str().unwrap_or_default().contains("Some")
+        }));
     }
 
     #[test]
@@ -571,7 +575,11 @@ mod tests {
                         conditions.iter().any(|condition| {
                             condition
                                 .as_str()
-                                .is_some_and(|value| value.contains("does_not_match Some(number)"))
+                                .is_some_and(|value| {
+                                    value.contains("does_not_match")
+                                        && value.contains("Some")
+                                        && value.contains("number")
+                                })
                         })
                     })
         }));

@@ -2132,6 +2132,17 @@ mod relation_schema_migration_tests {
             .unwrap();
         sqlx::raw_sql(
             r#"
+            CREATE TABLE cognitive_experiences (
+                id TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                situation TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                rationale TEXT NOT NULL DEFAULT '',
+                outcome TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                confidence REAL NOT NULL DEFAULT 0.5,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             CREATE TABLE cognitive_memory_nodes (
                 id TEXT PRIMARY KEY,
                 node_kind TEXT NOT NULL,

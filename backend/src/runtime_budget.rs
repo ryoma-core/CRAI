@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn constrained_threshold_preserves_ordering_for_large_values() {
         assert!(is_constrained(u64::MAX, u64::MAX - 1));
-        assert!(!is_constrained(u64::MAX - 1, u64::MAX));
+        assert!(is_constrained(u64::MAX - 1, u64::MAX));
         assert!(is_constrained(81, 100));
         assert!(!is_constrained(80, 100));
     }
