@@ -698,9 +698,7 @@ mod tests {
         .unwrap();
 
         let second_writer_pool = second_pool.clone();
-        let (attempting_tx, attempting_rx) = tokio::sync::oneshot::channel();
-        let second = tokio::spawn(async move {
-            attempting_tx.send(()).unwrap();
+        let mut second = tokio::spawn(async move {
             let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             let mut next_request = request();
             next_request.external_event_id = "export-43".into();
@@ -716,11 +714,11 @@ mod tests {
             tx.commit().await.unwrap();
             event
         });
-        attempting_rx.await.unwrap();
-        tokio::task::yield_now().await;
         assert!(
-            !second.is_finished(),
-            "second writer must wait while the first immediate transaction owns the writer slot"
+            tokio::time::timeout(Duration::from_millis(100), &mut second)
+                .await
+                .is_err(),
+            "second writer must block while the first immediate transaction owns the writer slot"
         );
 
         first_tx.commit().await.unwrap();
@@ -747,9 +745,7 @@ mod tests {
         .unwrap();
 
         let second_writer_pool = second_pool.clone();
-        let (attempting_tx, attempting_rx) = tokio::sync::oneshot::channel();
-        let second = tokio::spawn(async move {
-            attempting_tx.send(()).unwrap();
+        let mut second = tokio::spawn(async move {
             let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             let event = append_trusted_event_in_transaction(
                 &mut *tx,
@@ -762,11 +758,11 @@ mod tests {
             tx.commit().await.unwrap();
             event
         });
-        attempting_rx.await.unwrap();
-        tokio::task::yield_now().await;
         assert!(
-            !second.is_finished(),
-            "duplicate writer must wait for the original event transaction"
+            tokio::time::timeout(Duration::from_millis(100), &mut second)
+                .await
+                .is_err(),
+            "duplicate writer must block until the original event transaction commits"
         );
         first_tx.commit().await.unwrap();
 
