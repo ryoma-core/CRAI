@@ -2,6 +2,19 @@
 
 This record describes implementation work on the CRAI master branch. It is a code-change record, not a claim of runtime verification.
 
+## A. Cross-System Ledger
+
+Implemented:
+- External event ingestion now begins with SQLite `BEGIN IMMEDIATE`, reserving the writer slot before reading the idempotency key or the project's previous hash.
+- Concurrent writers across independent backend processes therefore serialize before observing the ledger head. A duplicate request that waits for the first transaction can return the committed event identity as an idempotent replay; distinct events append against the latest committed hash.
+- Added two-connection WAL-mode regression coverage for concurrent distinct appends and same-key idempotent replay. The tests assert a single linear hash chain and exactly one row for a duplicate event.
+- Trusted internal append operations remain part of their caller-owned transaction. Existing call sites write their domain/audit row before appending the ledger event, so they already hold the SQLite writer reservation before the ledger reads.
+
+Remaining:
+- Exercise the concurrency tests against the actual backend database file and multiple backend processes.
+- Consider a bounded retry/503 policy for writer-lock timeouts rather than exposing every exhausted busy timeout as a generic server error.
+- Add fault injection for process termination between domain write, ledger append, and transaction commit.
+
 ## A. DAG Scheduler
 
 Implemented:
