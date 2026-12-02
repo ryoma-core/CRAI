@@ -674,11 +674,17 @@ mod tests {
         assert!(edges.iter().any(|edge| {
             edge["to"] == closure_exit && edge["branch"] == "try_residual_return"
         }));
-        let outer_exit = nodes
+        let closure_function = closure_nodes
+            .iter()
+            .find(|node| node["id"].as_u64() == Some(closure_exit))
+            .unwrap()["function"]
+            .clone();
+        let outer_function = nodes
             .iter()
             .find(|node| node["function"] == "outer" && node["kind"] == "exit")
-            .unwrap()["id"];
-        assert_ne!(closure_exit, outer_exit);
+            .unwrap()["function"]
+            .clone();
+        assert_ne!(closure_function, outer_function);
     }
 
     #[test]
@@ -732,14 +738,20 @@ mod tests {
                 && edge["to"] == async_exit
                 && edge["branch"] == "return_exit"
         }));
-        let outer_exit = nodes
+        let async_function = async_nodes
             .iter()
-            .find(|node| node["function"] == "method:outer" || node["function"] == "outer")
-            .filter(|node| node["kind"] == "exit")
-            .map(|node| node["id"].clone())
-            .next()
-            .unwrap();
-        assert_ne!(async_exit, outer_exit);
+            .find(|node| node["id"].as_u64() == Some(async_exit))
+            .unwrap()["function"]
+            .clone();
+        let outer_function = nodes
+            .iter()
+            .find(|node| {
+                (node["function"] == "outer" || node["function"] == "method:outer")
+                    && node["kind"] == "exit"
+            })
+            .unwrap()["function"]
+            .clone();
+        assert_ne!(async_function, outer_function);
     }
 
     #[test]
