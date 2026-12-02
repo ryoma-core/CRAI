@@ -217,6 +217,7 @@ struct FlowVisitor {
     control: ControlFlowSummary,
     slice: BTreeSet<(String, String)>,
     path_conditions: Vec<String>,
+    next_nested_scope_id: usize,
 }
 
 impl FlowVisitor {
@@ -251,6 +252,70 @@ impl FlowVisitor {
         } else {
             self.tainted.remove(target);
         }
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        let scope_id = self.next_nested_scope_id;
+        self.next_nested_scope_id += 1;
+        let previous_function =
+            std::mem::replace(&mut self.function, format!("closure:{scope_id}"));
+        let previous_tainted = std::mem::take(&mut self.tainted);
+        let previous_paths = std::mem::take(&mut self.path_conditions);
+
+        let mut facts = ExprFacts::default();
+        facts.visit_expr(&node.body);
+        let parameters = node
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                Pat::Ident(pattern) => Some(pattern.ident.to_string()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        self.tainted = previous_tainted
+            .intersection(&facts.identifiers)
+            .filter(|name| !parameters.contains(*name))
+            .cloned()
+            .collect();
+        for parameter in &parameters {
+            let normalized = parameter.to_ascii_lowercase();
+            if [
+                "request", "input", "query", "payload", "body", "command", "path", "args",
+            ]
+            .iter()
+            .any(|candidate| normalized.contains(candidate))
+            {
+                self.tainted.insert(parameter.clone());
+            }
+        }
+        self.control.functions += 1;
+        self.visit_expr(&node.body);
+
+        self.tainted = previous_tainted;
+        self.path_conditions = previous_paths;
+        self.function = previous_function;
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        let scope_id = self.next_nested_scope_id;
+        self.next_nested_scope_id += 1;
+        let previous_function =
+            std::mem::replace(&mut self.function, format!("async_block:{scope_id}"));
+        let previous_tainted = std::mem::take(&mut self.tainted);
+        let previous_paths = std::mem::take(&mut self.path_conditions);
+
+        let mut facts = ExprFacts::default();
+        facts.visit_block(&node.block);
+        self.tainted = previous_tainted
+            .intersection(&facts.identifiers)
+            .cloned()
+            .collect();
+        self.control.functions += 1;
+        self.visit_block(&node.block);
+
+        self.tainted = previous_tainted;
+        self.path_conditions = previous_paths;
+        self.function = previous_function;
     }
 
     fn record_sink(
@@ -528,6 +593,7 @@ struct FunctionCallIndex {
     ambiguous_functions: BTreeSet<String>,
     path_conditions: Vec<String>,
     calls: Vec<(String, String, Vec<Option<String>>, Vec<String>)>,
+    next_nested_scope_id: usize,
 }
 
 impl FunctionCallIndex {
@@ -712,6 +778,28 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
         self.path_conditions.push("loop.body".to_string());
         self.visit_block(&node.body);
         self.path_conditions.pop();
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        let scope_id = self.next_nested_scope_id;
+        self.next_nested_scope_id += 1;
+        let previous =
+            std::mem::replace(&mut self.current_function, format!("closure:{scope_id}"));
+        let previous_paths = std::mem::take(&mut self.path_conditions);
+        visit::visit_expr_closure(self, node);
+        self.current_function = previous;
+        self.path_conditions = previous_paths;
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        let scope_id = self.next_nested_scope_id;
+        self.next_nested_scope_id += 1;
+        let previous =
+            std::mem::replace(&mut self.current_function, format!("async_block:{scope_id}"));
+        let previous_paths = std::mem::take(&mut self.path_conditions);
+        visit::visit_expr_async(self, node);
+        self.current_function = previous;
+        self.path_conditions = previous_paths;
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
@@ -1776,6 +1864,59 @@ mod tests {
             .interprocedural_backward_slice
             .iter()
             .any(|item| { item == "dispatch::request" }));
+    }
+
+    #[test]
+    fn closure_taint_and_calls_do_not_leak_into_the_enclosing_function() {
+        let source = r#"
+            fn execute(value: String) {
+                std::process::Command::new(value);
+            }
+            fn outer(request: String) {
+                let alias = String::from("trusted");
+                let callback = |request: String| {
+                    let alias = request;
+                    execute(alias);
+                    std::process::Command::new(alias);
+                };
+                std::process::Command::new(alias);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert_eq!(report.taint_findings.len(), 1);
+        assert_eq!(report.taint_findings[0].function, "closure:0");
+        assert!(report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "closure:0"
+                && edge.callee == "execute"
+                && edge.argument == "alias"
+                && edge.parameter == "value"
+        }));
+        assert!(!report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "outer" && edge.callee == "execute"
+        }));
+    }
+
+    #[test]
+    fn async_block_calls_are_attributed_to_an_independent_scope() {
+        let source = r#"
+            fn worker(input: String) {}
+            async fn outer(request: String) {
+                let future = async {
+                    worker(request);
+                };
+                future.await;
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "async_block:0"
+                && edge.callee == "worker"
+                && edge.argument == "request"
+                && edge.parameter == "input"
+        }));
+        assert!(!report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "outer" && edge.callee == "worker"
+        }));
     }
 
     #[test]
