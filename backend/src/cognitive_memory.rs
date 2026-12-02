@@ -1416,7 +1416,14 @@ fn memory_retention_score(tier: &str, confidence: f64, outcome_class: &str, age_
     } else {
         36500.0
     };
-    let confidence_weight = 0.25 + 0.75 * confidence.clamp(0.0, 1.0);
+    // SQLite REAL values and legacy rows may contain non-finite confidence values.
+    // Keep retention metadata JSON-safe and fail conservatively instead of propagating NaN.
+    let confidence = if confidence.is_finite() {
+        confidence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let confidence_weight = 0.25 + 0.75 * confidence;
     let evidence_weight = match outcome_class {
         "verified_success" => 1.0,
         "failure_or_unresolved" => 0.8,
@@ -1839,6 +1846,16 @@ mod retention_score_tests {
     fn non_finite_age_is_conservatively_expired() {
         let score = super::memory_retention_score("episodic", 1.0, "verified_success", f64::NAN);
         assert!(score < 0.001);
+    }
+
+    #[test]
+    fn non_finite_confidence_uses_the_conservative_finite_floor() {
+        let baseline = super::memory_retention_score("episodic", 0.0, "verified_success", 0.0);
+        for confidence in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let score = super::memory_retention_score("episodic", confidence, "verified_success", 0.0);
+            assert!(score.is_finite());
+            assert_eq!(score, baseline);
+        }
     }
 }
 
