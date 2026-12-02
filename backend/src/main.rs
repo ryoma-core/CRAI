@@ -7448,6 +7448,8 @@ async fn chat(
                     "planner_version": "query-planner/1.0.0",
                     "decomposed": query_plan.decomposed,
                     "planned_query_count": query_count,
+                    "subquery_budget": 3,
+                    "subqueries_truncated": query_plan.truncated,
                     "retrieval_top_k": retrieval_top_k
                 }),
             )
