@@ -9,7 +9,7 @@ struct FunctionCfg {
     nodes: Vec<Value>,
     edges: Vec<Value>,
     next_id: usize,
-    loop_targets: Vec<(usize, usize)>,
+    loop_targets: Vec<(usize, usize, Option<String>)>,
     function_exit: Option<usize>,
     path_conditions: Vec<String>,
 }
@@ -313,17 +313,22 @@ impl FunctionCfg {
                     "while_condition: {}",
                     loop_expression.cond.to_token_stream()
                 ),
+                loop_expression.label.as_ref().map(|label| label.name.to_string()),
                 &loop_expression.body,
                 true,
             ),
             Expr::ForLoop(loop_expression) => self.loop_expression(
                 &format!("for_iterator: {}", loop_expression.expr.to_token_stream()),
+                loop_expression.label.as_ref().map(|label| label.name.to_string()),
                 &loop_expression.body,
                 true,
             ),
-            Expr::Loop(loop_expression) => {
-                self.loop_expression("loop_header", &loop_expression.body, false)
-            }
+            Expr::Loop(loop_expression) => self.loop_expression(
+                "loop_header",
+                loop_expression.label.as_ref().map(|label| label.name.to_string()),
+                &loop_expression.body,
+                false,
+            ),
             Expr::Block(block) => {
                 let (entry, exits) = self.sequence(&block.block);
                 if entry.is_some() {
@@ -367,32 +372,37 @@ impl FunctionCfg {
                     .as_deref()
                     .map(|expression| self.expression(expression));
                 let id = self.node("terminal", "break");
+                let target = self.resolve_loop_target(
+                    break_expression.label.as_ref().map(|label| label.ident.to_string()),
+                );
                 if let Some((entry, exits)) = value {
                     if let Some(entry) = entry {
                         for exit in exits {
                             self.edge(exit, id, "break_value");
                         }
-                        if let Some(loop_exit) = self.loop_targets.last().map(|(_, exit)| *exit) {
+                        if let Some((_, loop_exit, _)) = target {
                             self.edge(id, loop_exit, "break");
                         }
                         (Some(entry), Vec::new())
                     } else {
-                        if let Some(loop_exit) = self.loop_targets.last().map(|(_, exit)| *exit) {
+                        if let Some((_, loop_exit, _)) = target {
                             self.edge(id, loop_exit, "break");
                         }
                         (Some(id), Vec::new())
                     }
                 } else {
-                    if let Some(loop_exit) = self.loop_targets.last().map(|(_, exit)| *exit) {
+                    if let Some((_, loop_exit, _)) = target {
                         self.edge(id, loop_exit, "break");
                     }
                     (Some(id), Vec::new())
                 }
             }
-            Expr::Continue(_) => {
+            Expr::Continue(continue_expression) => {
                 let id = self.node("terminal", "continue");
-                let loop_header = self.loop_targets.last().map(|(header, _)| *header);
-                if let Some(loop_header) = loop_header {
+                let target = self.resolve_loop_target(
+                    continue_expression.label.as_ref().map(|label| label.ident.to_string()),
+                );
+                if let Some((loop_header, _, _)) = target {
                     self.edge(id, loop_header, "continue");
                 }
                 (Some(id), Vec::new())
@@ -415,15 +425,35 @@ impl FunctionCfg {
         }
     }
 
+    fn resolve_loop_target(
+        &self,
+        label: Option<String>,
+    ) -> Option<(usize, usize, Option<String>)> {
+        match label {
+            Some(label) => self
+                .loop_targets
+                .iter()
+                .rev()
+                .find(|(_, _, candidate)| candidate.as_deref() == Some(label.as_str()))
+                .cloned(),
+            None => self.loop_targets.last().cloned(),
+        }
+    }
+
     fn loop_expression(
         &mut self,
         label: &str,
+        rust_label: Option<String>,
         body: &Block,
         condition_can_exit: bool,
     ) -> (Option<usize>, Vec<usize>) {
-        let header = self.node("loop_header", label);
-        let exit = self.node("join", "loop_exit");
-        self.loop_targets.push((header, exit));
+        let display_label = rust_label
+            .as_deref()
+            .map(|name| format!("{label} [{name}]"))
+            .unwrap_or_else(|| label.to_string());
+        let header = self.node("loop_header", &display_label);
+        let exit = self.node("join", &format!("loop_exit [{display_label}]"));
+        self.loop_targets.push((header, exit, rust_label));
         self.path_conditions.push(format!("{label}:body"));
         let (body_entry, body_exits) = self.sequence(body);
         if let Some(entry) = body_entry {
@@ -497,6 +527,31 @@ pub fn analyze(file: &syn::File) -> (Vec<Value>, Vec<Value>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn labeled_break_and_continue_target_the_named_outer_loop() {
+        let syntax = syn::parse_file(
+            "fn nested() { 'outer: loop { 'inner: loop { continue 'outer; break 'outer; } } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        let outer_header = nodes.iter().find(|node| {
+            node["kind"] == "loop_header"
+                && node["label"].as_str().is_some_and(|label| label.contains("'outer"))
+        }).unwrap()["id"].as_u64().unwrap() as usize;
+        let outer_exit = nodes.iter().find(|node| {
+            node["kind"] == "join"
+                && node["label"].as_str().is_some_and(|label| label.contains("loop_exit") && label.contains("'outer"))
+        }).unwrap()["id"].as_u64().unwrap() as usize;
+        let continue_node = nodes.iter().find(|node| node["label"] == "continue").unwrap()["id"].as_u64().unwrap() as usize;
+        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"].as_u64().unwrap() as usize;
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == continue_node && edge["to"] == outer_header && edge["branch"] == "continue"
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == break_node && edge["to"] == outer_exit && edge["branch"] == "break"
+        }));
+    }
+
     #[test]
     fn emits_branch_labeled_edges_and_join_nodes() {
         let syntax =
