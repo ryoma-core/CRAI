@@ -1327,7 +1327,16 @@ fn game_e2e_body_is_meaningful(category: &str, body: &str) -> bool {
         "crai_e2e_deterministic_replay" => body.contains("replay") && body.contains("hash"),
         "crai_e2e_visual_qa" => {
             (body.contains("screenshot") || body.contains("capture_frame"))
-                && (body.contains("dimensions") || body.contains("pixel") || body.contains("image"))
+                && [
+                    "pixel",
+                    "image_diff",
+                    "perceptual",
+                    "ssim",
+                    "psnr",
+                    "color",
+                ]
+                .iter()
+                .any(|signal| body.contains(signal))
         }
         _ => false,
     }
@@ -3209,7 +3218,7 @@ mod toolchain_policy_tests {
             #[test] fn crai_e2e_network_replication_converges_state() { let replication = network.replicate_state(); assert!(replication.is_converged()); }
             #[tokio::test] async fn crai_e2e_disconnect_reconnect_restores_session() { session.disconnect(); session.reconnect(); assert!(session.is_connected()); }
             #[test] fn crai_e2e_deterministic_replay_matches_state_hash() { let replay = runner.replay(); let hash = replay.state_hash(); assert_eq!(hash, expected_hash); }
-            #[test] fn crai_e2e_visual_qa_checks_scene_screenshot_dimensions() { let screenshot = renderer.capture_frame(); let dimensions = screenshot.dimensions(); assert!(dimensions.width > 0 && dimensions.height > 0); }
+            #[test] fn crai_e2e_visual_qa_compares_scene_screenshot_pixels() { let screenshot = renderer.capture_frame(); let diff = image_diff(&screenshot, &baseline); assert!(diff.changed_pixel_ratio < 0.02); }
         "#,
         )
         .unwrap();
@@ -3244,9 +3253,10 @@ mod toolchain_policy_tests {
     fn game_e2e_visual_qa_requires_capture_and_image_assertions() {
         let fake = r#"
             #[test]
-            fn crai_e2e_visual_qa_only_checks_a_screenshot() {
+            fn crai_e2e_visual_qa_only_checks_dimensions() {
                 let screenshot = renderer.capture_frame();
-                assert!(screenshot.is_some());
+                let dimensions = screenshot.dimensions();
+                assert!(dimensions.width > 0 && dimensions.height > 0);
             }
         "#;
         let found = super::required_game_e2e_test_functions(fake);
