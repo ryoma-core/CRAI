@@ -1008,6 +1008,25 @@ async fn persist_agent_role_state(
     // leave the global role projection ahead of the authoritative task record.
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let result = async {
+        if let Some(task_id) = task_id {
+            let identity_valid: i64 = sqlx::query_scalar(
+                "SELECT
+                    EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)
+                    AND EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)",
+            )
+            .bind(task_id)
+            .bind(project_id)
+            .bind(run_id)
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| format!("Validate {role_name} task/run identity: {error}"))?;
+            if identity_valid != 1 {
+                return Err(format!(
+                    "Refused to persist {role_name} state because the task/run does not belong to the requested project"
+                ));
+            }
+        }
         let result = sqlx::query(
             "INSERT INTO agent_run_role_states
              (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
@@ -15359,6 +15378,59 @@ mod role_state_atomicity_tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
+    async fn task_from_another_project_cannot_be_attached_to_current_run() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE agent_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+            CREATE TABLE project_tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+            CREATE TABLE agent_run_role_states (
+                run_id TEXT NOT NULL, project_id TEXT NOT NULL, role TEXT NOT NULL,
+                stage TEXT NOT NULL, cycle INTEGER NOT NULL, status TEXT NOT NULL,
+                output_json TEXT NOT NULL, revision INTEGER NOT NULL,
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(run_id,role,stage,cycle)
+            );
+            CREATE TABLE agent_task_role_states (
+                run_id TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                role TEXT NOT NULL, stage TEXT NOT NULL, cycle INTEGER NOT NULL,
+                status TEXT NOT NULL, output_json TEXT NOT NULL, revision INTEGER NOT NULL,
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(run_id,task_id,role,stage,cycle)
+            );
+            INSERT INTO agent_runs VALUES ('run-1','project-1');
+            INSERT INTO project_tasks VALUES ('foreign-task','project-2');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let result = super::persist_agent_role_state(
+            &pool,
+            "project-1",
+            "run-1",
+            super::AgentRole::Developer,
+            "review",
+            0,
+            "completed",
+            &json!({"task_id":"foreign-task","version":"new"}),
+        )
+        .await;
+        assert!(result.is_err());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_run_role_states")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn task_state_identity_conflict_rolls_back_global_role_projection() {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -15367,6 +15439,10 @@ mod role_state_atomicity_tests {
             .unwrap();
         sqlx::raw_sql(
             r#"
+            CREATE TABLE agent_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+            CREATE TABLE project_tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+            INSERT INTO agent_runs VALUES ('run-1','project-1');
+            INSERT INTO project_tasks VALUES ('task-1','project-1');
             CREATE TABLE agent_run_role_states (
                 run_id TEXT NOT NULL, project_id TEXT NOT NULL, role TEXT NOT NULL,
                 stage TEXT NOT NULL, cycle INTEGER NOT NULL, status TEXT NOT NULL,
