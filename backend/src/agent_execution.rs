@@ -403,6 +403,41 @@ fn evidence_contains_exact_token(context: &str, needle: &str) -> bool {
     })
 }
 
+fn json_contains_evidence_pair(value: &Value, locator: &str, digest: &str) -> bool {
+    match value {
+        Value::Object(object) => {
+            let has_locator = object.values().any(|item| item.as_str() == Some(locator));
+            let has_digest = object.values().any(|item| {
+                item.as_str().is_some_and(|value| {
+                    value
+                        .strip_prefix("sha256:")
+                        .unwrap_or(value)
+                        .eq_ignore_ascii_case(digest)
+                })
+            });
+            (has_locator && has_digest)
+                || object
+                    .values()
+                    .any(|item| json_contains_evidence_pair(item, locator, digest))
+        }
+        Value::Array(items) => items
+            .iter()
+            .any(|item| json_contains_evidence_pair(item, locator, digest)),
+        _ => false,
+    }
+}
+
+fn evidence_artifact_pair_present(context: &str, locator: &str, digest: &str) -> bool {
+    if let Ok(value) = serde_json::from_str::<Value>(context) {
+        return json_contains_evidence_pair(&value, locator, digest);
+    }
+    context.lines().any(|line| {
+        evidence_contains_exact_token(line, locator)
+            && (evidence_contains_exact_token(line, digest)
+                || evidence_contains_exact_token(line, &format!("sha256:{digest}")))
+    })
+}
+
 fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str) -> Value {
     if findings.get("status").and_then(Value::as_str) != Some("validated") {
         return findings;
@@ -430,8 +465,7 @@ fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str)
                     .unwrap_or_default();
                 !locator.is_empty()
                     && !digest.is_empty()
-                    && evidence_contains_exact_token(evidence_context, locator)
-                    && evidence_contains_exact_token(evidence_context, digest)
+                    && evidence_artifact_pair_present(evidence_context, locator, digest)
             });
         if !grounded {
             return json!({
@@ -447,7 +481,11 @@ fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str)
     findings
 }
 
-fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> Value {
+fn validate_arbitration_evidence(
+    arbitration: Value,
+    finding_context: &str,
+    evidence_context: &str,
+) -> Value {
     if arbitration.get("status").and_then(Value::as_str) != Some("validated") {
         return arbitration;
     }
@@ -470,7 +508,7 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
         if !is_deferred {
             evaluated += 1;
         }
-        if finding_id.is_empty() || !evidence_contains_exact_token(evidence_context, finding_id) {
+        if finding_id.is_empty() || !evidence_contains_exact_token(finding_context, finding_id) {
             invalid_verdicts += 1;
             if first_invalid_finding.is_none() {
                 first_invalid_finding = Some(finding_id.to_string());
@@ -5134,8 +5172,7 @@ async fn run_tool_followup_inner(
     {
         let parsed = parse_agent_arbitration(&content);
         let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
-        let evidence_context = format!("{}\n{}", previous_answer, result_evidence);
-        validate_arbitration_evidence(parsed, &evidence_context)
+        validate_arbitration_evidence(parsed, previous_answer, &result_evidence)
     } else {
         Value::Null
     };
@@ -5178,8 +5215,7 @@ async fn run_tool_followup_inner(
             };
             let parsed = parse_specialist_findings(&content, role_name);
             let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
-            let evidence_context = format!("{}\n{}", previous_answer, result_evidence);
-            validate_specialist_finding_evidence(parsed, &evidence_context)
+            validate_specialist_finding_evidence(parsed, &result_evidence)
         }
         _ => Value::Null,
     };
