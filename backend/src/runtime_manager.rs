@@ -8,9 +8,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+
+const PRIMARY_RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeProfile {
@@ -86,6 +88,7 @@ pub struct RuntimeManager {
     gate: Arc<RwLock<()>>,
     active_profile: RwLock<RuntimeProfile>,
     failover_active: AtomicBool,
+    last_primary_probe: std::sync::Mutex<Instant>,
     operation_timeout: Duration,
 }
 
@@ -112,8 +115,29 @@ impl RuntimeManager {
             gate: Arc::new(RwLock::new(())),
             active_profile: RwLock::new(RuntimeProfile::General),
             failover_active: AtomicBool::new(false),
+            last_primary_probe: std::sync::Mutex::new(
+                Instant::now()
+                    .checked_sub(PRIMARY_RECOVERY_PROBE_INTERVAL)
+                    .unwrap_or_else(Instant::now),
+            ),
             operation_timeout: Duration::from_secs(180),
         }
+    }
+
+    /// Throttle primary health probes while failover is active. A failed primary
+    /// must not add a network timeout to every user request, but recovery remains
+    /// discoverable at a bounded interval.
+    fn should_probe_primary(&self) -> bool {
+        let now = Instant::now();
+        let Ok(mut last_probe) = self.last_primary_probe.lock() else {
+            // A poisoned bookkeeping mutex must not permanently disable recovery.
+            return true;
+        };
+        if now.duration_since(*last_probe) < PRIMARY_RECOVERY_PROBE_INTERVAL {
+            return false;
+        }
+        *last_probe = now;
+        true
     }
 
     fn model_id(&self, profile: RuntimeProfile) -> Option<&str> {
@@ -189,7 +213,15 @@ impl RuntimeManager {
             }
 
             let model_id = model_id.expect("checked above");
-            let model_loaded = self.model_is_loaded(&model_id).await.unwrap_or(false);
+            let failover_active = self.failover_active.load(Ordering::Acquire);
+            let probe_primary = requested != RuntimeProfile::General
+                || !failover_active
+                || self.should_probe_primary();
+            let model_loaded = if probe_primary {
+                self.model_is_loaded(&model_id).await.unwrap_or(false)
+            } else {
+                false
+            };
             if active == requested && model_loaded {
                 let recovered = requested == RuntimeProfile::General
                     && self.failover_active.swap(false, Ordering::AcqRel);
@@ -207,6 +239,29 @@ impl RuntimeManager {
                     self.failover_url.as_deref(),
                     self.failover_text_model_id.as_deref(),
                 ) {
+                    // The healthy failover path is read-only. Do not serialize every
+                    // request behind an exclusive router-management lock merely to
+                    // confirm that the fallback model remains loaded.
+                    if self.failover_active.load(Ordering::Acquire)
+                        && self
+                            .model_is_loaded_at(failover_url, failover_model)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        let fallback_guard = self.gate.clone().read_owned().await;
+                        if self.failover_active.load(Ordering::Acquire) {
+                            return Ok(RuntimeLease {
+                                _guard: fallback_guard,
+                                model_id: Some(failover_model.to_string()),
+                                base_url: failover_url.to_string(),
+                                failover_transition: None,
+                            });
+                        }
+                        drop(fallback_guard);
+                    }
+
+                    // Only take the exclusive gate when the fallback needs recovery
+                    // or when failover is being activated for the first time.
                     let failover_write_guard = self.gate.clone().write_owned().await;
                     let failover_ready =
                         match self.model_is_loaded_at(failover_url, failover_model).await {
