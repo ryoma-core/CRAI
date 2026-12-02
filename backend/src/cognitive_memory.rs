@@ -591,10 +591,17 @@ pub async fn consolidate_memories(
 
 pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
     let rows = sqlx::query(
-        "SELECT tier,COUNT(*) AS node_count,AVG(confidence) AS mean_confidence,
-                MAX(updated_at_unix) AS latest_update
-         FROM cognitive_memory_nodes WHERE node_kind='experience'
-         GROUP BY tier ORDER BY tier",
+        "SELECT memory.tier,COUNT(*) AS node_count,AVG(memory.confidence) AS mean_confidence,
+                MAX(memory.updated_at_unix) AS latest_update
+         FROM cognitive_memory_nodes memory
+         JOIN cognitive_experiences experience ON experience.id=memory.source_experience_id
+         WHERE memory.node_kind='experience'
+           AND COALESCE((
+             SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+             WHERE lifecycle.experience_id=experience.id
+             ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+           ),'quarantined')='active'
+         GROUP BY memory.tier ORDER BY memory.tier",
     )
     .fetch_all(&state.agent_db)
     .await
@@ -611,7 +618,20 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         })
         .collect();
     let roots = sqlx::query(
-        "SELECT id,tier FROM cognitive_memory_nodes WHERE node_kind='tier_root' AND parent_id IS NULL ORDER BY tier",
+        "SELECT id,tier FROM cognitive_memory_nodes root
+         WHERE node_kind='tier_root' AND parent_id IS NULL
+           AND EXISTS (
+             SELECT 1 FROM cognitive_memory_nodes category
+             JOIN cognitive_memory_nodes memory ON memory.parent_id=category.id AND memory.node_kind='experience'
+             JOIN cognitive_experiences experience ON experience.id=memory.source_experience_id
+             WHERE category.parent_id=root.id AND category.node_kind='tier_root'
+               AND COALESCE((
+                 SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=experience.id
+                 ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+               ),'quarantined')='active'
+           )
+         ORDER BY tier",
     )
     .fetch_all(&state.agent_db)
     .await
@@ -627,8 +647,18 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         .collect();
     let cluster_rows = sqlx::query(
         "SELECT id,parent_id,tier,category,confidence,content_json,updated_at_unix
-         FROM cognitive_memory_nodes
+         FROM cognitive_memory_nodes category
          WHERE node_kind='tier_root' AND parent_id IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM cognitive_memory_nodes memory
+             JOIN cognitive_experiences experience ON experience.id=memory.source_experience_id
+             WHERE memory.parent_id=category.id AND memory.node_kind='experience'
+               AND COALESCE((
+                 SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=experience.id
+                 ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+               ),'quarantined')='active'
+           )
          ORDER BY tier,category LIMIT 500",
     )
     .fetch_all(&state.agent_db)
@@ -647,8 +677,20 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         }))
         .collect();
     let relation_rows = sqlx::query(
-        "SELECT relation_kind,COUNT(*) AS relation_count,AVG(similarity) AS mean_similarity
-         FROM cognitive_memory_relations WHERE source_node_id < target_node_id GROUP BY relation_kind ORDER BY relation_kind",
+        "SELECT relation.relation_kind,COUNT(*) AS relation_count,AVG(relation.similarity) AS mean_similarity
+         FROM cognitive_memory_relations relation
+         JOIN cognitive_memory_nodes source ON source.id=relation.source_node_id
+         JOIN cognitive_memory_nodes target ON target.id=relation.target_node_id
+         JOIN cognitive_experiences source_experience ON source_experience.id=source.source_experience_id
+         JOIN cognitive_experiences target_experience ON target_experience.id=target.source_experience_id
+         WHERE relation.source_node_id < relation.target_node_id
+           AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                         WHERE lifecycle.experience_id=source_experience.id
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+           AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                         WHERE lifecycle.experience_id=target_experience.id
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+         GROUP BY relation.relation_kind ORDER BY relation.relation_kind",
     )
     .fetch_all(&state.agent_db)
     .await
@@ -669,7 +711,15 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
          FROM cognitive_memory_relations r
          JOIN cognitive_memory_nodes source ON source.id=r.source_node_id
          JOIN cognitive_memory_nodes target ON target.id=r.target_node_id
+         JOIN cognitive_experiences source_experience ON source_experience.id=source.source_experience_id
+         JOIN cognitive_experiences target_experience ON target_experience.id=target.source_experience_id
          WHERE r.source_node_id < r.target_node_id
+           AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                         WHERE lifecycle.experience_id=source_experience.id
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+           AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                         WHERE lifecycle.experience_id=target_experience.id
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
          ORDER BY r.created_at_unix DESC,r.similarity DESC LIMIT 200",
     )
     .fetch_all(&state.agent_db)
@@ -692,9 +742,17 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         })
         .collect();
     let rows = sqlx::query(
-        "SELECT id,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,updated_at_unix
-         FROM cognitive_memory_nodes WHERE node_kind='experience'
-         ORDER BY updated_at_unix DESC,id LIMIT 200",
+        "SELECT memory.id,memory.parent_id,memory.source_experience_id,memory.tier,memory.category,
+                memory.confidence,memory.outcome_class,memory.content_json,memory.updated_at_unix
+         FROM cognitive_memory_nodes memory
+         JOIN cognitive_experiences experience ON experience.id=memory.source_experience_id
+         WHERE memory.node_kind='experience'
+           AND COALESCE((
+             SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+             WHERE lifecycle.experience_id=experience.id
+             ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+           ),'quarantined')='active'
+         ORDER BY memory.updated_at_unix DESC,memory.id LIMIT 200",
     ).fetch_all(&state.agent_db).await
       .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let memories: Vec<Value> = rows.into_iter().map(|row| json!({
