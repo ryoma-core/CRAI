@@ -1098,6 +1098,7 @@ const REQUIRED_GAME_E2E_TESTS: &[&str] = &[
     "crai_e2e_network_replication",
     "crai_e2e_disconnect_reconnect",
     "crai_e2e_deterministic_replay",
+    "crai_e2e_visual_qa",
 ];
 
 fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, String> {
@@ -1324,6 +1325,10 @@ fn game_e2e_body_is_meaningful(category: &str, body: &str) -> bool {
             body.contains("disconnect") && body.contains("reconnect")
         }
         "crai_e2e_deterministic_replay" => body.contains("replay") && body.contains("hash"),
+        "crai_e2e_visual_qa" => {
+            (body.contains("screenshot") || body.contains("capture_frame"))
+                && (body.contains("dimensions") || body.contains("pixel") || body.contains("image"))
+        }
         _ => false,
     }
 }
@@ -3204,12 +3209,14 @@ mod toolchain_policy_tests {
             #[test] fn crai_e2e_network_replication_converges_state() { let replication = network.replicate_state(); assert!(replication.is_converged()); }
             #[tokio::test] async fn crai_e2e_disconnect_reconnect_restores_session() { session.disconnect(); session.reconnect(); assert!(session.is_connected()); }
             #[test] fn crai_e2e_deterministic_replay_matches_state_hash() { let replay = runner.replay(); let hash = replay.state_hash(); assert_eq!(hash, expected_hash); }
+            #[test] fn crai_e2e_visual_qa_checks_scene_screenshot_dimensions() { let screenshot = renderer.capture_frame(); let dimensions = screenshot.dimensions(); assert!(dimensions.width > 0 && dimensions.height > 0); }
         "#,
         )
         .unwrap();
         let (paths, coverage) = super::validate_game_e2e_harness(&root).unwrap();
         assert_eq!(paths, vec!["crates/game/tests/crai_e2e.rs"]);
-        assert_eq!(coverage.len(), 8);
+        assert_eq!(coverage.len(), 9);
+        assert!(coverage.contains(&"crai_e2e_visual_qa"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3230,6 +3237,22 @@ mod toolchain_policy_tests {
         assert!(
             found.is_empty(),
             "comments, string literals and ignored tests are not executable coverage"
+        );
+    }
+
+    #[test]
+    fn game_e2e_visual_qa_requires_capture_and_image_assertions() {
+        let fake = r#"
+            #[test]
+            fn crai_e2e_visual_qa_only_checks_a_screenshot() {
+                let screenshot = renderer.capture_frame();
+                assert!(screenshot.is_some());
+            }
+        "#;
+        let found = super::required_game_e2e_test_functions(fake);
+        assert!(
+            !found.contains("crai_e2e_visual_qa"),
+            "visual QA must inspect image dimensions or pixels, not merely capture a frame"
         );
     }
 
