@@ -254,7 +254,7 @@ impl FlowVisitor {
         }
     }
 
-    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+    fn visit_expr_closure(&mut self, node: &syn::ExprClosure) {
         let scope_id = self.next_nested_scope_id;
         self.next_nested_scope_id += 1;
         let previous_function =
@@ -296,7 +296,7 @@ impl FlowVisitor {
         self.function = previous_function;
     }
 
-    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+    fn visit_expr_async(&mut self, node: &syn::ExprAsync) {
         let scope_id = self.next_nested_scope_id;
         self.next_nested_scope_id += 1;
         let previous_function =

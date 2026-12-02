@@ -568,7 +568,7 @@ impl<'ast> Visit<'ast> for CfgCollector {
     fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
         let scope_id = self.next_nested_scope_id;
         self.next_nested_scope_id += 1;
-        let signature = node.sig.inputs.to_token_stream().to_string();
+        let signature = node.inputs.to_token_stream().to_string();
         let builder = FunctionCfg {
             function: format!("closure:{scope_id}:|{signature}|"),
             ..FunctionCfg::default()
@@ -732,7 +732,8 @@ mod tests {
         let return_node = async_nodes
             .iter()
             .find(|node| node["kind"] == "terminal" && node["label"] == "return")
-            .unwrap()["id"];
+            .unwrap()["id"]
+            .clone();
         assert!(edges.iter().any(|edge| {
             edge["from"] == return_node
                 && edge["to"] == async_exit
