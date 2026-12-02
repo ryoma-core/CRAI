@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn closure_return_and_try_operator_use_the_closure_exit() {
         let syntax = syn::parse_file(
-            "fn outer() { let callback = |value: Result<i32, E>| { if value.is_err() { return 0; } value? }; }",
+            "fn outer() { let callback = |value: Result<i32, ()>| -> Result<i32, ()> { if value.is_err() { return Err(()); } let inner = value?; Ok(inner) }; }",
         )
         .unwrap();
         let (nodes, edges) = super::analyze(&syntax);
