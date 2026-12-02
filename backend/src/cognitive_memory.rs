@@ -1046,7 +1046,7 @@ pub async fn list_experiences(
         let rationale: String = row.get("rationale");
         let outcome: String = row.get("outcome");
         let tags: String = row.get("tags_json");
-        let confidence: f64 = row.get("confidence");
+        let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
         let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
         let outcome_class = experience_outcome_class_with_provenance(
             &outcome,
@@ -2028,7 +2028,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 let rationale: String = row.get("rationale");
                 let outcome: String = row.get("outcome");
                 let tags: String = row.get("tags_json");
-                let confidence: f64 = row.get("confidence");
+                let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
                 let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
                 let outcome_class = experience_outcome_class_with_provenance(
                     &outcome,
@@ -2113,7 +2113,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                     let rationale: String = row.get("rationale");
                     let outcome: String = row.get("outcome");
                     let tags: String = row.get("tags_json");
-                    let confidence: f64 = row.get("confidence");
+                    let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
                     let tier: String = row.get("tier");
                     let similarity: f64 = row.get("similarity");
                     let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
