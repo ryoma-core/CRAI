@@ -82,8 +82,14 @@ asset_agent_verify:
     - echo "========== ASSET AGENT RUST UNIT TESTS =========="
     - cargo test --manifest-path asset-agent/Cargo.toml
 
-    - echo "========== ASSET AGENT RUST CHECK =========="
+    - echo "========== ASSET AGENT RUST CHECK (LINUX) =========="
     - cargo check --manifest-path asset-agent/Cargo.toml
+
+    # Compile the Windows Job Object implementation and its tests on Linux CI.
+    # Runtime enforcement still requires the paired Windows workstation.
+    - echo "========== ASSET AGENT WINDOWS TARGET CHECK =========="
+    - rustup target add x86_64-pc-windows-gnu
+    - cargo check --manifest-path asset-agent/Cargo.toml --tests --target x86_64-pc-windows-gnu
 
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push"'
