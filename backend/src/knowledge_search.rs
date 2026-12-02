@@ -1,6 +1,6 @@
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{future::Future, pin::Pin, sync::OnceLock, time::Duration};
 use uuid::Uuid;
 
 const MAX_SEARCH_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -90,13 +90,19 @@ pub async fn search_searxng(
         .append_pair("q", query)
         .append_pair("format", "json");
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("Search client could not be initialized: {error}"))?;
+    static SEARCH_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let client = SEARCH_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(12))
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|error| format!("Search client could not be initialized: {error}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
     let response = client
         .get(url)
         .send()

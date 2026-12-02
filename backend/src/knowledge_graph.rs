@@ -265,45 +265,46 @@ async fn ensure_entity(
         return Err("An entity may retain at most 64 aliases".into());
     }
     let aliases = alias_set.into_iter().collect::<Vec<_>>();
-    sqlx::query(
+    let aliases_json = json!(aliases).to_string();
+    let aliases_changed = existing_aliases.as_deref() != Some(aliases_json.as_str());
+    let entity_id: String = sqlx::query_scalar(
         "INSERT INTO knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,identity_key,aliases_json,created_at_unix,updated_at_unix)
          VALUES(?,?,?,?,?,?,?,?)
          ON CONFLICT(identity_key) DO UPDATE SET
            canonical_name=excluded.canonical_name,
            canonical_key=excluded.canonical_key, aliases_json=excluded.aliases_json,
-           updated_at_unix=excluded.updated_at_unix",
+           updated_at_unix=excluded.updated_at_unix
+         RETURNING id",
     )
     .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key).bind(identity_key)
-    .bind(json!(aliases).to_string()).bind(now).bind(now)
-    .execute(&mut **tx).await.map_err(|e| e.to_string())?;
-    let entity_id: String = sqlx::query("SELECT id FROM knowledge_graph_entities WHERE identity_key=?")
-        .bind(identity_key)
-        .fetch_one(&mut **tx)
-        .await
-        .map(|row| row.get::<String, _>("id"))
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM knowledge_graph_entity_aliases WHERE entity_id=?")
-        .bind(&entity_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    for alias in &aliases {
-        let alias_key = canonical_key(alias);
-        if alias_key.is_empty() || alias_key == key {
-            continue;
+    .bind(&aliases_json).bind(now).bind(now)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if aliases_changed {
+        sqlx::query("DELETE FROM knowledge_graph_entity_aliases WHERE entity_id=?")
+            .bind(&entity_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        for alias in &aliases {
+            let alias_key = canonical_key(alias);
+            if alias_key.is_empty() || alias_key == key {
+                continue;
+            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO knowledge_graph_entity_aliases
+                 (entity_id,entity_type,alias,alias_key,created_at_unix) VALUES(?,?,?,?,?)",
+            )
+            .bind(&entity_id)
+            .bind(&entity_type)
+            .bind(alias)
+            .bind(&alias_key)
+            .bind(now)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
         }
-        sqlx::query(
-            "INSERT OR IGNORE INTO knowledge_graph_entity_aliases
-             (entity_id,entity_type,alias,alias_key,created_at_unix) VALUES(?,?,?,?,?)",
-        )
-        .bind(&entity_id)
-        .bind(&entity_type)
-        .bind(alias)
-        .bind(&alias_key)
-        .bind(now)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| e.to_string())?;
     }
     Ok(entity_id)
 }
