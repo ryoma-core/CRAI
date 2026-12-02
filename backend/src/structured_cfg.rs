@@ -504,6 +504,26 @@ impl FunctionCfg {
         let exit = self.node("exit", "function_exit");
         self.function_exit = Some(exit);
         let (body_entry, body_exits) = self.sequence(body);
+        self.connect_function_body(entry, exit, body_entry, body_exits);
+        (self.nodes, self.edges)
+    }
+
+    fn finish_expression(mut self, body: &Expr) -> (Vec<Value>, Vec<Value>) {
+        let entry = self.node("entry", "closure_entry");
+        let exit = self.node("exit", "closure_exit");
+        self.function_exit = Some(exit);
+        let (body_entry, body_exits) = self.expression(body);
+        self.connect_function_body(entry, exit, body_entry, body_exits);
+        (self.nodes, self.edges)
+    }
+
+    fn connect_function_body(
+        &mut self,
+        entry: usize,
+        exit: usize,
+        body_entry: Option<usize>,
+        body_exits: Vec<usize>,
+    ) {
         if let Some(body_entry) = body_entry {
             self.edge(entry, body_entry, "entry");
             for body_exit in body_exits {
@@ -512,7 +532,6 @@ impl FunctionCfg {
         } else {
             self.edge(entry, exit, "empty_function");
         }
-        (self.nodes, self.edges)
     }
 }
 
@@ -543,6 +562,29 @@ impl<'ast> Visit<'ast> for CfgCollector {
         self.nodes.append(&mut nodes);
         self.edges.append(&mut edges);
         visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        let signature = node.sig.inputs.to_token_stream().to_string();
+        let builder = FunctionCfg {
+            function: format!("closure:|{signature}|"),
+            ..FunctionCfg::default()
+        };
+        let (mut nodes, mut edges) = builder.finish_expression(&node.body);
+        self.nodes.append(&mut nodes);
+        self.edges.append(&mut edges);
+        visit::visit_expr_closure(self, node);
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        let builder = FunctionCfg {
+            function: "async_block".to_string(),
+            ..FunctionCfg::default()
+        };
+        let (mut nodes, mut edges) = builder.finish(&node.block);
+        self.nodes.append(&mut nodes);
+        self.edges.append(&mut edges);
+        visit::visit_expr_async(self, node);
     }
 }
 
@@ -593,6 +635,81 @@ mod tests {
         assert!(edges.iter().any(|edge| {
             edge["from"] == break_node && edge["to"] == block_exit && edge["branch"] == "break"
         }));
+    }
+
+    #[test]
+    fn closure_return_and_try_operator_use_the_closure_exit() {
+        let syntax = syn::parse_file(
+            "fn outer() { let callback = |value: Result<i32, E>| { if value.is_err() { return 0; } value? }; }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        let closure_nodes: Vec<_> = nodes
+            .iter()
+            .filter(|node| node["function"].as_str().is_some_and(|name| name.starts_with("closure:")))
+            .collect();
+        assert!(!closure_nodes.is_empty());
+        let closure_exit = closure_nodes
+            .iter()
+            .find(|node| node["kind"] == "exit" && node["label"] == "closure_exit")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let closure_return = closure_nodes
+            .iter()
+            .find(|node| node["kind"] == "terminal" && node["label"] == "return")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == closure_return
+                && edge["to"] == closure_exit
+                && edge["branch"] == "return_exit"
+        }));
+        assert!(edges.iter().any(|edge| {
+            edge["to"] == closure_exit && edge["branch"] == "try_residual_return"
+        }));
+        let outer_exit = nodes
+            .iter()
+            .find(|node| node["function"] == "outer" && node["kind"] == "exit")
+            .unwrap()["id"];
+        assert_ne!(closure_exit, outer_exit);
+    }
+
+    #[test]
+    fn async_block_has_an_independent_return_boundary() {
+        let syntax = syn::parse_file(
+            "async fn outer() { let future = async { if ready() { return; } finish(); }; await_future(future).await; }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        let async_nodes: Vec<_> = nodes
+            .iter()
+            .filter(|node| node["function"] == "async_block")
+            .collect();
+        let async_exit = async_nodes
+            .iter()
+            .find(|node| node["kind"] == "exit" && node["label"] == "function_exit")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let return_node = async_nodes
+            .iter()
+            .find(|node| node["kind"] == "terminal" && node["label"] == "return")
+            .unwrap()["id"];
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == return_node
+                && edge["to"] == async_exit
+                && edge["branch"] == "return_exit"
+        }));
+        let outer_exit = nodes
+            .iter()
+            .find(|node| node["function"] == "method:outer" || node["function"] == "outer")
+            .filter(|node| node["kind"] == "exit")
+            .map(|node| node["id"].clone())
+            .next()
+            .unwrap();
+        assert_ne!(async_exit, outer_exit);
     }
 
     #[test]
