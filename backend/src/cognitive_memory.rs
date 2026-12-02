@@ -230,7 +230,7 @@ pub async fn consolidate_memories(
         let rationale: String = row.get("rationale");
         let outcome: String = row.get("outcome");
         let tags: String = row.get("tags_json");
-        let confidence: f64 = row.get("confidence");
+        let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
         let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
         let outcome_class = experience_outcome_class_with_provenance(
             &outcome,
@@ -1342,6 +1342,17 @@ fn experience_outcome_class(outcome: &str) -> &'static str {
     "unknown"
 }
 
+/// Normalize persisted confidence at the database boundary.
+/// Legacy/corrupt rows may contain non-finite or out-of-range values; keep
+/// retrieval, hierarchy decisions, and JSON projections deterministic.
+fn normalize_memory_confidence(confidence: f64) -> f64 {
+    if confidence.is_finite() {
+        confidence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Derived hierarchy for experiences. Promotion is deliberately conservative:
 /// procedural and semantic tiers require independently verified provenance.
 fn memory_tier(
@@ -2313,6 +2324,16 @@ mod context_tests {
         assert!(
             super::memory_tier_weight("archival_candidate") < super::memory_tier_weight("episodic")
         );
+    }
+
+    #[test]
+    fn persisted_confidence_is_normalized_before_projection() {
+        assert_eq!(super::normalize_memory_confidence(0.7), 0.7);
+        assert_eq!(super::normalize_memory_confidence(-0.1), 0.0);
+        assert_eq!(super::normalize_memory_confidence(1.1), 1.0);
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(super::normalize_memory_confidence(value), 0.0);
+        }
     }
 
     #[test]
