@@ -590,6 +590,7 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
     let mut json_document: Option<Value> = None;
     let mut json_chunk_bytes = 0usize;
     let mut binary_chunk_bytes = 0usize;
+    let mut binary_chunk_data_start = None;
     let mut seen_binary_chunk = false;
     let mut chunk_count = 0usize;
     while cursor < bytes.len() {
@@ -627,6 +628,7 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
             }
             seen_binary_chunk = true;
             binary_chunk_bytes = chunk_length;
+            binary_chunk_data_start = Some(cursor);
         }
         cursor = end;
         chunk_count += 1;
@@ -669,6 +671,24 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<Value, String> {
         } else if index == 0 {
             if !seen_binary_chunk || required > binary_chunk_bytes as u64 {
                 return Err("GLB embedded buffer byteLength exceeds or lacks its BIN chunk".into());
+            }
+            let padding_length = binary_chunk_bytes as u64 - required;
+            if padding_length > 3 {
+                return Err("GLB BIN chunk contains more than three padding bytes".into());
+            }
+            let required_length = usize::try_from(required)
+                .map_err(|_| "GLB embedded buffer length is out of range")?;
+            let padding_start = binary_chunk_data_start
+                .and_then(|start| start.checked_add(required_length))
+                .ok_or("GLB BIN chunk padding offset overflow")?;
+            let padding_end = binary_chunk_data_start
+                .and_then(|start| start.checked_add(binary_chunk_bytes))
+                .ok_or("GLB BIN chunk end offset overflow")?;
+            if bytes
+                .get(padding_start..padding_end)
+                .is_none_or(|padding| padding.iter().any(|byte| *byte != 0))
+            {
+                return Err("GLB BIN chunk padding must contain zero bytes".into());
             }
         } else {
             return Err(format!(
@@ -3510,6 +3530,41 @@ mod toolchain_policy_tests {
         assert!(validate_glb_bytes(&misaligned_offset)
             .unwrap_err()
             .contains("aligned to four bytes"));
+    }
+
+    #[test]
+    fn glb_validator_rejects_invalid_binary_chunk_padding() {
+        fn make_glb(buffer_length: u32, padding: &[u8]) -> Vec<u8> {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{buffer_length}}}]}}"#
+            );
+            let json_bytes = json.as_bytes();
+            let json_padding = (4 - (json_bytes.len() % 4)) % 4;
+            let mut json_chunk = json_bytes.to_vec();
+            json_chunk.extend(std::iter::repeat(b' ').take(json_padding));
+            let mut bin_chunk = vec![0u8; buffer_length as usize];
+            bin_chunk.extend_from_slice(padding);
+            let total = 12 + 8 + json_chunk.len() + 8 + bin_chunk.len();
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"glTF");
+            bytes.extend_from_slice(&2u32.to_le_bytes());
+            bytes.extend_from_slice(&(total as u32).to_le_bytes());
+            bytes.extend_from_slice(&(json_chunk.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+            bytes.extend_from_slice(&json_chunk);
+            bytes.extend_from_slice(&(bin_chunk.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0x004E4942u32.to_le_bytes());
+            bytes.extend_from_slice(&bin_chunk);
+            bytes
+        }
+
+        assert!(validate_glb_bytes(&make_glb(1, &[0, 0, 0, 0]))
+            .unwrap_err()
+            .contains("more than three padding bytes"));
+        assert!(validate_glb_bytes(&make_glb(1, &[0, 1, 0]))
+            .unwrap_err()
+            .contains("padding must contain zero bytes"));
+        assert!(validate_glb_bytes(&make_glb(1, &[0, 0, 0])).is_ok());
     }
 
     #[test]
