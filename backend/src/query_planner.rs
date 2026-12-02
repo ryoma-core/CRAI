@@ -6,6 +6,8 @@
 pub struct QueryPlan {
     pub queries: Vec<String>,
     pub decomposed: bool,
+    /// True when explicit list items were omitted by the bounded planner.
+    pub truncated: bool,
 }
 
 impl QueryPlan {
@@ -17,10 +19,12 @@ impl QueryPlan {
             return Self {
                 queries: Vec::new(),
                 decomposed: false,
+                truncated: false,
             };
         }
 
         let mut subqueries = Vec::new();
+        let mut truncated = false;
 
         for line in question.lines() {
             let item = extract_list_item(line);
@@ -39,6 +43,7 @@ impl QueryPlan {
 
             subqueries.push(item);
             if subqueries.len() == MAX_SUBQUERIES {
+                truncated = true;
                 break;
             }
         }
@@ -50,6 +55,7 @@ impl QueryPlan {
         Self {
             queries,
             decomposed,
+            truncated,
         }
     }
 }
@@ -442,6 +448,16 @@ mod tests {
         let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목\n4. D 항목";
         let plan = QueryPlan::from_question(question);
 
+        assert_eq!(plan.queries.len(), 4);
+        assert!(!plan.queries.iter().any(|query| query == "D 항목"));
+    }
+
+    #[test]
+    fn reports_when_explicit_subqueries_are_truncated_by_the_budget() {
+        let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목\n4. D 항목";
+        let plan = QueryPlan::from_question(question);
+        assert!(plan.decomposed);
+        assert!(plan.truncated);
         assert_eq!(plan.queries.len(), 4);
         assert!(!plan.queries.iter().any(|query| query == "D 항목"));
     }
