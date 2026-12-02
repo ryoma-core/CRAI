@@ -47,6 +47,17 @@ export default function EvaluationWorkspace() {
     rates: { deferral_rate: number; decision_coverage_rate: number; invalid_verdict_rate: number }
     interpretation: string
   } | null>(null)
+  const [arbitrationProjectId, setArbitrationProjectId] = useState('')
+  const [arbitrationRunId, setArbitrationRunId] = useState('')
+  const [arbitrationFindingId, setArbitrationFindingId] = useState('')
+  const [arbitrationExpected, setArbitrationExpected] = useState('accept')
+  const [arbitrationLabeler, setArbitrationLabeler] = useState('')
+  const [arbitrationRationale, setArbitrationRationale] = useState('')
+  const [arbitrationEvidenceRefs, setArbitrationEvidenceRefs] = useState('')
+  const [arbitrationQuality, setArbitrationQuality] = useState<{
+    label_count: number; agreement_count: number; disagreement_count: number;
+    agreement_rate: number; calibrated_model_quality: boolean; interpretation: string
+  } | null>(null)
 
   const load = useCallback(async () => {
     const [datasetResponse, reportResponse] = await Promise.all([
@@ -181,6 +192,47 @@ export default function EvaluationWorkspace() {
     setNotice(`Persisted arbitration history · ${Number(data.arbitration_samples)} samples · grounding ${(Number(data.evidence?.grounding_rate ?? 0) * 100).toFixed(1)}%`)
   })
 
+  const submitArbitrationLabel = () => run(async () => {
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' })
+    if (token) headers.set('x-crai-control-token', token)
+    const evidence_refs = arbitrationEvidenceRefs.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+    const response = await fetch(`${API}/evaluation/agent-arbitration/labels`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        project_id: arbitrationProjectId.trim(),
+        run_id: arbitrationRunId.trim(),
+        finding_id: arbitrationFindingId.trim(),
+        expected_decision: arbitrationExpected,
+        labeler_id: arbitrationLabeler.trim(),
+        rationale: arbitrationRationale.trim(),
+        evidence_refs,
+      }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Arbitration human label 저장 실패')
+    setNotice(`Human adjudication 저장 · expected ${data.expected_decision} / actual ${data.actual_decision} · ${data.agreement ? 'agreement' : 'disagreement'}`)
+    setArbitrationFindingId('')
+    setArbitrationRationale('')
+    setArbitrationEvidenceRefs('')
+  })
+
+  const loadArbitrationQuality = () => run(async () => {
+    if (!arbitrationProjectId.trim()) throw new Error('Project ID를 입력해 주세요.')
+    const headers = new Headers({ Accept: 'application/json' })
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    if (token) headers.set('x-crai-control-token', token)
+    const response = await fetch(`${API}/evaluation/agent-arbitration/quality?project_id=${encodeURIComponent(arbitrationProjectId.trim())}`, {
+      headers,
+      cache: 'no-store',
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Arbitration human-label quality 조회 실패')
+    setArbitrationQuality(data)
+    setNotice(`Human-labelled arbitration · ${Number(data.label_count)} labels · agreement ${(Number(data.agreement_rate) * 100).toFixed(1)}%`)
+  })
+
   const createDataset = () => run(async () => {
     let cases: DatasetCase[]
     try { cases = JSON.parse(casesText) as DatasetCase[] }
@@ -246,6 +298,28 @@ export default function EvaluationWorkspace() {
             <span>Expected {String(result.expected_pass)} · Actual {String(result.actual)}</span>
           </article>)}
         </div>}
+        <h3>실제 Agent 결과 Human Adjudication</h3>
+        <p>완료된 Developer arbitration 결과에서 Finding을 선택해 독립 검토자가 정답 결정을 기록합니다. 이 라벨은 변경 이력으로 보존되고 Cross-System Ledger에도 기록됩니다.</p>
+        <div className="evaluation-fields">
+          <label className="evaluation-field"><span>Project ID</span><input value={arbitrationProjectId} onChange={event => setArbitrationProjectId(event.target.value)} /></label>
+          <label className="evaluation-field"><span>Agent Run ID</span><input value={arbitrationRunId} onChange={event => setArbitrationRunId(event.target.value)} /></label>
+          <label className="evaluation-field"><span>Finding ID</span><input value={arbitrationFindingId} onChange={event => setArbitrationFindingId(event.target.value)} /></label>
+          <label className="evaluation-field"><span>Expected decision</span><select value={arbitrationExpected} onChange={event => setArbitrationExpected(event.target.value)}><option value="accept">accept</option><option value="reject">reject</option><option value="defer">defer</option></select></label>
+          <label className="evaluation-field"><span>Reviewer identity</span><input value={arbitrationLabeler} onChange={event => setArbitrationLabeler(event.target.value)} placeholder="reviewer handle" /></label>
+          <label className="evaluation-field"><span>Review rationale</span><textarea rows={2} value={arbitrationRationale} onChange={event => setArbitrationRationale(event.target.value)} /></label>
+          <label className="evaluation-field"><span>Evidence references · one per line</span><textarea rows={2} value={arbitrationEvidenceRefs} onChange={event => setArbitrationEvidenceRefs(event.target.value)} /></label>
+        </div>
+        <div className="project-card-actions">
+          <button disabled={busy || !arbitrationProjectId.trim() || !arbitrationRunId.trim() || !arbitrationFindingId.trim() || !arbitrationLabeler.trim() || !arbitrationRationale.trim()} onClick={() => void submitArbitrationLabel()}>Save human adjudication</button>
+          <button className="secondary-button" disabled={busy || !arbitrationProjectId.trim()} onClick={() => void loadArbitrationQuality()}>Load human agreement</button>
+        </div>
+        {arbitrationQuality && <div className="project-diff-stats">
+          <span>Labels: {arbitrationQuality.label_count}</span>
+          <span>Agreement: {(arbitrationQuality.agreement_rate * 100).toFixed(1)}% ({arbitrationQuality.agreement_count}/{arbitrationQuality.label_count})</span>
+          <span>Disagreements: {arbitrationQuality.disagreement_count}</span>
+          <span>Calibrated score: no</span>
+        </div>}
+        {arbitrationQuality && <p>{arbitrationQuality.interpretation}</p>}
       </section>
       <section className="evaluation-panel" style={{ marginBottom: 18 }}>
         <h2>ANN / HNSW · Opt-in Benchmark</h2>
