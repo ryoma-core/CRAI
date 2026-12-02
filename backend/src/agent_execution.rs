@@ -14937,6 +14937,7 @@ pub async fn submit_arbitration_label(
             }),
             evidence_refs: payload.evidence_refs.clone(),
         },
+        created_at_unix,
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
