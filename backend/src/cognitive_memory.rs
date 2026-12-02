@@ -27,6 +27,14 @@ pub struct UpdateProfile {
 /// Adds the provenance columns required by verified experience promotion.
 /// Safe to run on both fresh and existing databases.
 async fn ensure_verified_experience_columns(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    let table_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cognitive_experiences')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !table_exists {
+        return Ok(());
+    }
     let columns = sqlx::query("PRAGMA table_info(cognitive_experiences)")
         .fetch_all(pool)
         .await?;

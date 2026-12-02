@@ -1468,7 +1468,7 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| {
-                condition.contains("match(")
+                condition.contains("match.arm")
                     && condition.contains("Some")
                     && condition.contains("item")
             }));
