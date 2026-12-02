@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -261,6 +262,8 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
     let mut previous_hash: Option<String> = None;
     let mut checked = 0usize;
     let mut last_rowid = 0i64;
+    let mut source_counts = BTreeMap::<String, usize>::new();
+    let mut event_type_counts = BTreeMap::<String, usize>::new();
 
     loop {
         let rows = sqlx::query(
@@ -323,6 +326,8 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
                 }));
             }
             previous_hash = Some(stored_hash);
+            *source_counts.entry(event.source.clone()).or_default() += 1;
+            *event_type_counts.entry(event.event_type.clone()).or_default() += 1;
             checked += 1;
         }
     }
@@ -331,7 +336,15 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
         "status":"verified",
         "verified":true,
         "checked_events":checked,
-        "head_hash":previous_hash
+        "head_hash":previous_hash,
+        "projection": {
+            "kind":"verified_event_count_projection",
+            "rebuild_mode":"deterministic_read_only_scan",
+            "last_rowid":last_rowid,
+            "source_counts":source_counts,
+            "event_type_counts":event_type_counts,
+            "side_effect_replay":false
+        }
     }))
 }
 
@@ -671,6 +684,10 @@ mod tests {
             .unwrap();
         assert_eq!(valid["verified"], true);
         assert_eq!(valid["checked_events"], 2);
+        assert_eq!(valid["projection"]["kind"], "verified_event_count_projection");
+        assert_eq!(valid["projection"]["last_rowid"], 2);
+        assert_eq!(valid["projection"]["source_counts"]["blender"], 2);
+        assert_eq!(valid["projection"]["event_type_counts"]["scene.review.completed"], 1);
 
         sqlx::query("UPDATE cross_system_events SET payload_json='{}' WHERE id='event-1'")
             .execute(&pool)

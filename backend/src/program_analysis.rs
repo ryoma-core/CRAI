@@ -230,7 +230,9 @@ impl FlowVisitor {
                     function: self.function.clone(),
                     source_variable: source.clone(),
                     target_variable: target.to_string(),
-                    relation: if sanitizer_candidate && self.tainted.contains(source) {
+                    relation: if matches!(expr, Expr::Reference(_)) {
+                        "reference_alias_dependency"
+                    } else if sanitizer_candidate && self.tainted.contains(source) {
                         "sanitization_candidate_dependency"
                     } else {
                         "value_dependency"
@@ -880,7 +882,8 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
             "CFG nodes and true/false, match-arm, loop, break, continue, and backedge links are derived from Rust syntax; compiler lowering, implicit drop edges, panic/unwind edges, and macro expansion are not modeled.",
             "Taint sources and sinks are conservative name-based heuristics and require human review.",
             "Interprocedural argument-to-parameter slicing is syntax-based, preserves call-site path conditions, and resolves direct named functions plus uniquely named impl methods in the same parsed file; ambiguous method names remain unresolved.",
-            "Alias analysis, sanitizers, macros, dynamic dispatch, generic monomorphization, and cross-crate call resolution are not modeled.",
+            "Explicit local reference bindings are reported as reference-alias dependencies, but heap/field/index aliasing, reborrows across control-flow joins, and points-to analysis are not modeled.",
+            "Sanitizers, macros, dynamic dispatch, generic monomorphization, and cross-crate call resolution are not modeled.",
         ],
     })
 }
@@ -1318,6 +1321,27 @@ mod tests {
             .data_flow_edges
             .iter()
             .any(|edge| edge.source_variable == "new" || edge.source_variable == "var"));
+    }
+
+    #[test]
+    fn tracks_explicit_reference_aliases_without_claiming_full_points_to_analysis() {
+        let source = r#"
+            fn launch(request: String) {
+                let alias = &request;
+                std::process::Command::new(alias);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert_eq!(report.taint_findings.len(), 1);
+        assert!(report.data_flow_edges.iter().any(|edge| {
+            edge.relation == "reference_alias_dependency"
+                && edge.source_variable == "request"
+                && edge.target_variable == "alias"
+        }));
+        assert!(report.taint_findings[0]
+            .tainted_variables
+            .contains(&"alias".to_string()));
+        assert!(report.limitations.iter().any(|item| item.contains("heap/field/index aliasing")));
     }
 
     #[test]

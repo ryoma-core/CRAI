@@ -85,6 +85,13 @@ impl AdaptiveRetrievalProfile {
         ]
         .iter()
         .any(|term| q.contains(term));
+        let temporal = [
+            "timeline", "historical", "history", "as of", "valid from", "valid to",
+            "before", "after", "since", "until", "언제", "시점", "기간", "이전",
+            "이후", "과거", "변경 이력", "유효 기간",
+        ]
+        .iter()
+        .any(|term| q.contains(term));
         let comparative = ["compare", "versus", " vs ", "차이", "비교", "trade-off"]
             .iter()
             .any(|term| q.contains(term));
@@ -104,12 +111,15 @@ impl AdaptiveRetrievalProfile {
         let long = question.chars().count() > 420;
         let complexity = (diagnostic as u8)
             + (comparative as u8)
+            + (temporal as u8)
             + (implementation as u8)
             + (explicit_multi_part as u8)
             + (long as u8);
 
         let (intent, strategy, factor) = if diagnostic {
             ("diagnostic", "expanded_hybrid_candidates", 1.5)
+        } else if temporal {
+            ("temporal", "temporally_expanded_hybrid_candidates", 1.2)
         } else if explicit_multi_part || comparative {
             ("multi_part", "multi_query_hybrid_rrf", 1.3)
         } else if implementation {
@@ -400,6 +410,15 @@ mod tests {
         assert_eq!(diagnostic.intent, "diagnostic");
         assert!(diagnostic.recommended_top_k > lookup.recommended_top_k);
         assert_eq!(lookup.intent, "lookup");
+    }
+
+    #[test]
+    fn adaptive_retrieval_expands_temporal_questions() {
+        let question = "Compare the system state before and after the migration timeline";
+        let profile = AdaptiveRetrievalProfile::for_question(question, 16);
+        assert_eq!(profile.intent, "temporal");
+        assert_eq!(profile.strategy, "temporally_expanded_hybrid_candidates");
+        assert!(profile.recommended_top_k > 16);
     }
 
     #[test]

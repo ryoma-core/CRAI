@@ -787,6 +787,18 @@ fn build_traversal_paths(
                 } else {
                     path_confidences.iter().sum::<f64>() / path_confidences.len() as f64
                 };
+                // Keep the bottleneck as the conservative confidence bound. The
+                // geometric mean is a length-normalized ranking signal, not a
+                // calibrated probability and must not replace source evidence.
+                let confidence_geometric_mean = if path_confidences.is_empty() {
+                    0.0
+                } else {
+                    path_confidences
+                        .iter()
+                        .map(|value| value.clamp(0.0, 1.0))
+                        .product::<f64>()
+                        .powf(1.0 / path_confidences.len() as f64)
+                };
                 paths.push(json!({
                     "seed_entity_id":seed_id,
                     "seed_entity":seed_name,
@@ -795,6 +807,8 @@ fn build_traversal_paths(
                     "nodes":node_names,
                     "confidence_bottleneck":confidence_bottleneck,
                     "mean_relation_confidence":mean_relation_confidence,
+                    "confidence_geometric_mean":confidence_geometric_mean,
+                    "confidence_aggregation":"heuristic_geometric_mean; source claim provenance remains authoritative",
                     "relations":next_relations.iter()
                         .map(|index| edges[*index].relation.clone())
                         .collect::<Vec<_>>()
@@ -1254,6 +1268,8 @@ mod tests {
         assert_eq!(paths[1]["relations"][1]["id"], "r2");
         assert_eq!(paths[1]["confidence_bottleneck"], 0.6);
         assert_eq!(paths[1]["mean_relation_confidence"], 0.75);
+        assert!((paths[1]["confidence_geometric_mean"].as_f64().unwrap()
+            - (0.9_f64 * 0.6_f64).sqrt()).abs() < 1e-9);
 
         let depth_three = super::build_traversal_paths(&seeds, &edges, 3, 10);
         assert_eq!(depth_three.len(), 3);
