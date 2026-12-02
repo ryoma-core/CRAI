@@ -869,7 +869,10 @@ fn store_content_addressed_glb(
     let digest = validation
         .get("sha256")
         .and_then(Value::as_str)
-        .ok_or("Validated GLB has no SHA-256 digest")?;
+        .filter(|digest| {
+            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .ok_or("Validated GLB has no valid SHA-256 digest")?;
     let store_dir = root.join(".crai").join("assets").join("sha256");
     fs::create_dir_all(&store_dir)
         .map_err(|error| format!("Create content-addressed asset store: {error}"))?;
@@ -878,41 +881,80 @@ fn store_content_addressed_glb(
     if !canonical_store_dir.starts_with(&canonical_root) {
         return Err("Content-addressed asset store escaped the registered project root".into());
     }
-    let stored = canonical_store_dir.join(format!("{digest}.glb"));
-    let existed = stored.exists();
-    if existed {
-        let canonical_stored = fs::canonicalize(&stored)
-            .map_err(|error| format!("Resolve existing content-addressed GLB: {error}"))?;
-        if !canonical_stored.starts_with(&canonical_root) || !canonical_stored.is_file() {
-            return Err(
-                "Existing content-addressed GLB resolves outside the registered project".into(),
-            );
-        }
-        let existing_validation = validate_glb_file(&canonical_stored)?;
-        if existing_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
-            return Err("Existing content-addressed GLB failed digest verification".into());
-        }
-    } else {
-        fs::copy(asset, &stored)
-            .map_err(|error| format!("Store content-addressed GLB: {error}"))?;
+    let canonical_asset = fs::canonicalize(asset)
+        .map_err(|error| format!("Resolve generated GLB before storing: {error}"))?;
+    if !canonical_asset.starts_with(&canonical_root) || !canonical_asset.is_file() {
+        return Err("Generated GLB resolves outside the registered project root".into());
     }
 
-    let stored_source =
-        fs::canonicalize(&stored).map_err(|error| format!("Resolve stored GLB source: {error}"))?;
-    if !stored_source.starts_with(&canonical_root) {
-        return Err("Stored GLB source resolves outside the registered project".into());
+    let stored = canonical_store_dir.join(format!("{digest}.glb"));
+    // Snapshot the source before publishing it. Re-validate the snapshot so a
+    // concurrent modification cannot put bytes under a digest for other bytes.
+    let snapshot = canonical_store_dir.join(format!(".{digest}.{}.tmp", Uuid::new_v4()));
+    let snapshot_result = (|| -> Result<(), String> {
+        let mut source = File::open(&canonical_asset)
+            .map_err(|error| format!("Open generated GLB snapshot source: {error}"))?;
+        let mut destination = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&snapshot)
+            .map_err(|error| format!("Create immutable GLB snapshot: {error}"))?;
+        io::copy(&mut source, &mut destination)
+            .map_err(|error| format!("Copy generated GLB snapshot: {error}"))?;
+        destination
+            .sync_all()
+            .map_err(|error| format!("Flush generated GLB snapshot: {error}"))?;
+        drop(destination);
+        let snapshot_validation = validate_glb_file(&snapshot)?;
+        if snapshot_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
+            return Err("Generated GLB changed after validation; content digest does not match".into());
+        }
+        Ok(())
+    })();
+    if let Err(error) = snapshot_result {
+        let _ = fs::remove_file(&snapshot);
+        return Err(error);
     }
-    let replacement = work.join(format!(".asset-{digest}.tmp"));
-    let _ = fs::remove_file(&replacement);
-    let linked = fs::hard_link(&stored_source, &replacement).is_ok();
+
+    // Publish with a same-volume hard link. Creation is atomic and never
+    // overwrites an existing digest, even when multiple workers race.
+    let (existed, published) = match fs::hard_link(&snapshot, &stored) {
+        Ok(()) => (false, true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (true, false),
+        Err(error) => {
+            let _ = fs::remove_file(&snapshot);
+            return Err(format!(
+                "Atomically publish content-addressed GLB (hard links are required): {error}"
+            ));
+        }
+    };
+    let _ = fs::remove_file(&snapshot);
+
+    let canonical_stored = fs::canonicalize(&stored)
+        .map_err(|error| format!("Resolve stored GLB source: {error}"))?;
+    if !canonical_stored.starts_with(&canonical_root) || !canonical_stored.is_file() {
+        return Err("Stored GLB resolves outside the registered project".into());
+    }
+    let stored_validation = validate_glb_file(&canonical_stored)?;
+    if stored_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
+        return Err("Existing content-addressed GLB failed digest verification".into());
+    }
+
+    let replacement = work.join(format!(".asset-{digest}-{}.tmp", Uuid::new_v4()));
+    let linked = fs::hard_link(&canonical_stored, &replacement).is_ok();
     if !linked {
-        fs::copy(&stored_source, &replacement)
+        fs::copy(&canonical_stored, &replacement)
             .map_err(|error| format!("Prepare deduplicated GLB: {error}"))?;
+        let replacement_validation = validate_glb_file(&replacement)?;
+        if replacement_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
+            let _ = fs::remove_file(&replacement);
+            return Err("Copied GLB failed content digest verification".into());
+        }
     }
     fs::remove_file(asset)
         .map_err(|error| format!("Replace generated GLB with content-addressed asset: {error}"))?;
     if let Err(error) = fs::rename(&replacement, asset) {
-        let _ = fs::copy(&stored_source, asset);
+        let _ = fs::copy(&canonical_stored, asset);
         let _ = fs::remove_file(&replacement);
         return Err(format!("Finalize content-addressed GLB: {error}"));
     }
@@ -928,6 +970,7 @@ fn store_content_addressed_glb(
     } else {
         "verified_copy_fallback"
     });
+    report["content_store_published"] = json!(published);
     Ok(report)
 }
 
@@ -3618,6 +3661,74 @@ mod toolchain_policy_tests {
         assert!(validate_glb_bytes(&bytes)
             .unwrap_err()
             .contains("exactly one of uri or bufferView"));
+    }
+
+    #[test]
+    fn content_addressed_glb_store_rejects_untrusted_digest_paths() {
+        let root = std::env::temp_dir().join(format!("crai-glb-invalid-digest-{}", Uuid::new_v4()));
+        let work = root.join(".crai/jobs/one");
+        std::fs::create_dir_all(&work).unwrap();
+        let asset = work.join("asset.glb");
+        std::fs::write(&asset, b"not a glb").unwrap();
+        let result = store_content_addressed_glb(
+            &root,
+            &work,
+            &asset,
+            &serde_json::json!({"sha256":"../../outside"}),
+        );
+        assert!(result.is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_content_addressed_publication_never_exposes_partial_files() {
+        let root = std::env::temp_dir().join(format!("crai-glb-race-{}", Uuid::new_v4()));
+        let first_work = root.join(".crai/jobs/first");
+        let second_work = root.join(".crai/jobs/second");
+        std::fs::create_dir_all(&first_work).unwrap();
+        std::fs::create_dir_all(&second_work).unwrap();
+        let json = br#"{"asset":{"version":"2.0"}}"#;
+        let padding = (4 - (json.len() % 4)) % 4;
+        let mut chunk = json.to_vec();
+        chunk.extend(std::iter::repeat(b' ').take(padding));
+        let total = 12 + 8 + chunk.len();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        bytes.extend_from_slice(&chunk);
+        let first_asset = first_work.join("asset.glb");
+        let second_asset = second_work.join("asset.glb");
+        std::fs::write(&first_asset, &bytes).unwrap();
+        std::fs::write(&second_asset, &bytes).unwrap();
+        let first_validation = validate_glb_file(&first_asset).unwrap();
+        let second_validation = validate_glb_file(&second_asset).unwrap();
+
+        let root_a = root.clone();
+        let work_a = first_work.clone();
+        let asset_a = first_asset.clone();
+        let validation_a = first_validation.clone();
+        let first = std::thread::spawn(move || {
+            store_content_addressed_glb(&root_a, &work_a, &asset_a, &validation_a)
+        });
+        let root_b = root.clone();
+        let work_b = second_work.clone();
+        let asset_b = second_asset.clone();
+        let second = std::thread::spawn(move || {
+            store_content_addressed_glb(&root_b, &work_b, &asset_b, &second_validation)
+        });
+        let first_report = first.join().unwrap().unwrap();
+        let second_report = second.join().unwrap().unwrap();
+        assert_eq!(first_report["sha256"], second_report["sha256"]);
+        let stored = root.join(".crai/assets/sha256")
+            .join(format!("{}.glb", first_report["sha256"].as_str().unwrap()));
+        let stored_validation = validate_glb_file(&stored).unwrap();
+        assert_eq!(stored_validation["sha256"], first_report["sha256"]);
+        assert!(validate_glb_file(&first_asset).is_ok());
+        assert!(validate_glb_file(&second_asset).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
