@@ -744,6 +744,11 @@ mod tests {
             .lock()
             .unwrap()
             .insert("primary-text-model".into());
+        // Recovery probes are intentionally throttled while failover is active.
+        // Advance the probe deadline so this test verifies recovery, not the cooldown.
+        *manager.last_primary_probe.lock().unwrap() = Instant::now()
+            .checked_sub(PRIMARY_RECOVERY_PROBE_INTERVAL)
+            .unwrap();
         let recovered = manager.lease(RuntimeProfile::General).await.unwrap();
         assert_eq!(recovered.base_url(), primary_url);
         assert_eq!(recovered.failover_transition(), Some("recovered"));

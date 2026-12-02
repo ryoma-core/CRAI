@@ -2045,9 +2045,10 @@ mod verified_experience_provenance_tests {
                 ('source','project-1','completed',100,150),
                 ('verify','project-1','completed',160,200);
              INSERT INTO agent_run_role_states VALUES
-                ('source','project-1','Developer','completed','{}',150),
+                ('source','project-1','Developer','completed',
+                 '{"runtime_execution":{"runtime_url":"http://127.0.0.1:11434/v1","selected_model":"developer-model","model_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}',150),
                 ('verify','project-1','Reviewer','completed',
-                 '{"runtime_execution":{"identity_verified":true}}',200);
+                 '{"runtime_execution":{"identity_verified":true,"runtime_url":"http://127.0.0.1:11435/v1","selected_model":"reviewer-model","model_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"specialist_findings":{"findings":[{"evidence_refs":[{"locator":"src/main.rs","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}}',200);
              INSERT INTO snapshots VALUES('snapshot','project-1','complete',140);
              INSERT INTO snapshot_files VALUES(
                 'snapshot','src/main.rs',
@@ -3068,19 +3069,26 @@ mod projection_pruning_tests {
         let counts = prune_inactive_memory_projection(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
 
-        assert_eq!(counts, (2, 1, 1));
+        assert_eq!(counts, (1, 1, 1));
         let remaining: Vec<String> =
             sqlx::query_scalar("SELECT id FROM cognitive_memory_nodes ORDER BY id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(remaining, vec!["active-node", "category", "root"]);
+        assert_eq!(remaining, vec!["active-node", "archived-node", "category", "root"]);
         let relation_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_memory_relations")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(relation_count, 0);
+        assert_eq!(relation_count, 1, "archived projection relations must remain available");
+        let retained_relation: String = sqlx::query_scalar(
+            "SELECT id FROM cognitive_memory_relations"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(retained_relation, "relation-active-archived");
         let source_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences")
                 .fetch_one(&pool)

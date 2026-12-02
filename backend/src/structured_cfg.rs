@@ -188,8 +188,12 @@ impl FunctionCfg {
             }
             Expr::If(branch) => {
                 let predicate = branch.cond.to_token_stream().to_string();
+                let (condition_entry, condition_exits) = self.expression(&branch.cond);
                 let condition_label = format!("if_condition: {predicate}");
                 let condition = self.node("branch", &condition_label);
+                for exit in condition_exits {
+                    self.edge(exit, condition, "condition_test");
+                }
                 let join = self.node("join", "if_join");
 
                 self.path_conditions
@@ -221,7 +225,7 @@ impl FunctionCfg {
                     self.edge(condition, join, "false");
                 }
                 self.path_conditions.pop();
-                (Some(condition), vec![join])
+                (condition_entry.or(Some(condition)), vec![join])
             }
             Expr::Match(expression) => {
                 let selector_expression = expression.expr.to_token_stream().to_string();
@@ -314,26 +318,26 @@ impl FunctionCfg {
                     "while_condition: {}",
                     loop_expression.cond.to_token_stream()
                 ),
-                loop_expression.label.as_ref().map(|label| label.name.to_string()),
+                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
                 &loop_expression.body,
                 true,
             ),
             Expr::ForLoop(loop_expression) => self.loop_expression(
                 &format!("for_iterator: {}", loop_expression.expr.to_token_stream()),
-                loop_expression.label.as_ref().map(|label| label.name.to_string()),
+                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
                 &loop_expression.body,
                 true,
             ),
             Expr::Loop(loop_expression) => self.loop_expression(
                 "loop_header",
-                loop_expression.label.as_ref().map(|label| label.name.to_string()),
+                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
                 &loop_expression.body,
                 false,
             ),
             Expr::Block(block) => {
                 if let Some(label) = block.label.as_ref() {
                     let label_name = label.name.ident.to_string();
-                    let join = self.node("join", &format!("labeled_block_exit [{label_name}]"));
+                    let join = self.node("join", &format!("labeled_block_exit ['{label_name}]"));
                     self.break_targets.push((join, Some(label_name)));
                     let (entry, exits) = self.sequence(&block.block);
                     self.break_targets.pop();
@@ -474,7 +478,7 @@ impl FunctionCfg {
     ) -> (Option<usize>, Vec<usize>) {
         let display_label = rust_label
             .as_deref()
-            .map(|name| format!("{label} [{name}]"))
+            .map(|name| format!("{label} ['{name}]"))
             .unwrap_or_else(|| label.to_string());
         let header = self.node("loop_header", &display_label);
         let exit = self.node("join", &format!("loop_exit [{display_label}]"));

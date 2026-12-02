@@ -375,6 +375,14 @@ impl FlowVisitor {
 }
 
 impl<'ast> Visit<'ast> for FlowVisitor {
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        FlowVisitor::visit_expr_closure(self, node);
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        FlowVisitor::visit_expr_async(self, node);
+    }
+
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         let previous_function = std::mem::replace(&mut self.function, node.sig.ident.to_string());
         let previous_tainted = std::mem::take(&mut self.tainted);
