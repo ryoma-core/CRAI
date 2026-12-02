@@ -1239,8 +1239,7 @@ async fn claim_ready_tasks_impl(
         let retry_after = now.saturating_add(scheduler_retry_backoff_seconds(attempt));
         sqlx::query(
             "UPDATE agent_task_dispatches SET status=?,
-             retry_after_unix=CASE WHEN agent_run_id IS NULL THEN ? ELSE retry_after_unix END,
-             updated_at_unix=?
+             retry_after_unix=?,updated_at_unix=?
              WHERE id=? AND project_id=? AND status IN ('claimed','running')
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?",
         )
