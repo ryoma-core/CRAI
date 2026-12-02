@@ -99,6 +99,31 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   const [replayIndex, setReplayIndex] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
 
+  // Record only explicit UI actions. The ledger stores evidence, never replayable commands.
+  const recordUiEvent = useCallback(async (eventType: string, payload: Record<string, unknown>) => {
+    if (!projectId) return
+    try {
+      const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
+      const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' })
+      if (controlToken) headers.set('x-crai-control-token', controlToken)
+      await fetch(`/api/projects/${encodeURIComponent(projectId)}/events`, {
+        method: 'POST',
+        headers,
+        keepalive: true,
+        body: JSON.stringify({
+          source: 'ui',
+          event_type: eventType,
+          external_event_id: `project-trace:${eventType}:${crypto.randomUUID()}`,
+          correlation_id: projectId,
+          actor: 'ui:project-trace-panel',
+          payload: { component: 'ProjectTracePanel', ...payload },
+        }),
+      })
+    } catch {
+      // Observability must never make timeline navigation unavailable.
+    }
+  }, [projectId])
+
   const refresh = useCallback(async () => {
     if (!projectId) return
     setBusy(true)
@@ -180,7 +205,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
           <h3>실행 이벤트 타임라인</h3>
           <p>Audit, Agent, Asset, Blender, Game, UI, Runtime, Query, Retrieval, Workspace, Patch, Repair, Snapshot, Memory 증거를 하나의 시간순으로 확인합니다.</p>
         </div>
-        <button type="button" onClick={() => void refresh()} disabled={busy}>{busy ? '불러오는 중…' : '새로고침'}</button>
+        <button type="button" onClick={() => { void recordUiEvent('ui.project_trace.refresh_requested', { visible_event_count: events.length }); void refresh() }} disabled={busy}>{busy ? '불러오는 중…' : '새로고침'}</button>
       </div>
       {error && <div className="project-engineering-error">{error}</div>}
       {trace && (
@@ -195,7 +220,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
           </div>
           <div className="project-trace-filters">
             {['all', 'audit', 'runtime', 'memory', 'knowledge', 'security', 'agent', 'agent_run', 'agent_role', 'agent_dispatch', 'asset_job', 'asset_promotion', 'cross_system_event', 'policy', 'blender', 'game', 'ui', 'query_execution', 'retrieval_run', 'patch_batch', 'workspace_scan', 'project_snapshot', 'repair_attempt', 'repair_run', 'cognitive_experience'].map((kind) => (
-              <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { setFilter(kind); setReplayIndex(null); setReplayPlaying(false) }}>
+              <button key={kind} type="button" className={filter === kind ? 'active' : ''} onClick={() => { void recordUiEvent('ui.project_trace.filter_changed', { filter: kind }); setFilter(kind); setReplayIndex(null); setReplayPlaying(false) }}>
                 {kind === 'all' ? 'ALL' : kind.replace('_', ' ').toUpperCase()}
               </button>
             ))}
@@ -218,9 +243,12 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
               <div>
                 <button type="button" onClick={() => setReplayIndex(0)}>처음부터</button>
                 <button type="button" onClick={() => {
-                  if (replayIsPlaying) setReplayPlaying(false)
-                  else {
+                  if (replayIsPlaying) {
+                    void recordUiEvent('ui.project_trace.playback_paused', { position: replayIndex, event_kind: replayEvents[replayIndex]?.kind })
+                    setReplayPlaying(false)
+                  } else {
                     if (replayAtEnd) setReplayIndex(0)
+                    void recordUiEvent('ui.project_trace.playback_started', { position: replayAtEnd ? 0 : replayIndex, event_kind: replayEvents[replayAtEnd ? 0 : replayIndex]?.kind, event_count: replayEvents.length })
                     setReplayPlaying(true)
                   }
                 }} disabled={replayEvents.length < 2}>
@@ -252,10 +280,10 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                     Arbitration · {event.output.arbitration.status ?? 'unknown'} · grounded {((event.output.arbitration.summary?.evidence_grounding_rate ?? 0) * 100).toFixed(0)}% · deferred {((event.output.arbitration.summary?.deferral_rate ?? 0) * 100).toFixed(0)}% · blocked {event.output.arbitration.automatic_actions_blocked ? 'yes' : 'no'}
                   </small>}
                   <div className="project-trace-event-actions">
-                    <button type="button" onClick={() => setExpanded(expanded === event.id ? null : event.id)}>
+                    <button type="button" onClick={() => { const opening = expanded !== event.id; if (opening) void recordUiEvent('ui.project_trace.event_inspected', { event_kind: event.kind, event_id: event.id }); setExpanded(opening ? event.id : null) }}>
                       {expanded === event.id ? '상세 닫기' : '상세 보기'}
                     </button>
-                    <button type="button" onClick={() => { setReplayPlaying(false); setReplayIndex(replayEvents.findIndex((item) => item.id === event.id && item.kind === event.kind)) }}>
+                    <button type="button" onClick={() => { const index = replayEvents.findIndex((item) => item.id === event.id && item.kind === event.kind); void recordUiEvent('ui.project_trace.event_selected_for_playback', { event_kind: event.kind, event_id: event.id, position: index }); setReplayPlaying(false); setReplayIndex(index) }}>
                       이 이벤트부터 보기
                     </button>
                   </div>
