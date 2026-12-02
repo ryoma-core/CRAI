@@ -10,6 +10,7 @@ struct FunctionCfg {
     edges: Vec<Value>,
     next_id: usize,
     loop_targets: Vec<(usize, usize, Option<String>)>,
+    break_targets: Vec<(usize, Option<String>)>,
     function_exit: Option<usize>,
     path_conditions: Vec<String>,
 }
@@ -330,12 +331,24 @@ impl FunctionCfg {
                 false,
             ),
             Expr::Block(block) => {
-                let (entry, exits) = self.sequence(&block.block);
-                if entry.is_some() {
-                    (entry, exits)
+                if let Some(label) = block.label.as_ref() {
+                    let label_name = label.name.ident.to_string();
+                    let join = self.node("join", &format!("labeled_block_exit [{label_name}]"));
+                    self.break_targets.push((join, Some(label_name)));
+                    let (entry, exits) = self.sequence(&block.block);
+                    self.break_targets.pop();
+                    for exit in exits {
+                        self.edge(exit, join, "block_exit");
+                    }
+                    (entry.or(Some(join)), vec![join])
                 } else {
-                    let id = self.node("statement", "empty_block");
-                    (Some(id), vec![id])
+                    let (entry, exits) = self.sequence(&block.block);
+                    if entry.is_some() {
+                        (entry, exits)
+                    } else {
+                        let id = self.node("statement", "empty_block");
+                        (Some(id), vec![id])
+                    }
                 }
             }
             Expr::Return(return_expression) => {
@@ -372,7 +385,7 @@ impl FunctionCfg {
                     .as_deref()
                     .map(|expression| self.expression(expression));
                 let id = self.node("terminal", "break");
-                let target = self.resolve_loop_target(
+                let target = self.resolve_break_target(
                     break_expression.label.as_ref().map(|label| label.ident.to_string()),
                 );
                 if let Some((entry, exits)) = value {
@@ -380,18 +393,18 @@ impl FunctionCfg {
                         for exit in exits {
                             self.edge(exit, id, "break_value");
                         }
-                        if let Some((_, loop_exit, _)) = target {
+                        if let Some(loop_exit) = target {
                             self.edge(id, loop_exit, "break");
                         }
                         (Some(entry), Vec::new())
                     } else {
-                        if let Some((_, loop_exit, _)) = target {
+                        if let Some(loop_exit) = target {
                             self.edge(id, loop_exit, "break");
                         }
                         (Some(id), Vec::new())
                     }
                 } else {
-                    if let Some((_, loop_exit, _)) = target {
+                    if let Some(loop_exit) = target {
                         self.edge(id, loop_exit, "break");
                     }
                     (Some(id), Vec::new())
@@ -425,6 +438,18 @@ impl FunctionCfg {
         }
     }
 
+    fn resolve_break_target(&self, label: Option<String>) -> Option<usize> {
+        match label {
+            Some(label) => self
+                .break_targets
+                .iter()
+                .rev()
+                .find(|(_, candidate)| candidate.as_deref() == Some(label.as_str()))
+                .map(|(exit, _)| *exit),
+            None => self.loop_targets.last().map(|(_, exit, _)| *exit),
+        }
+    }
+
     fn resolve_loop_target(
         &self,
         label: Option<String>,
@@ -453,7 +478,8 @@ impl FunctionCfg {
             .unwrap_or_else(|| label.to_string());
         let header = self.node("loop_header", &display_label);
         let exit = self.node("join", &format!("loop_exit [{display_label}]"));
-        self.loop_targets.push((header, exit, rust_label));
+        self.loop_targets.push((header, exit, rust_label.clone()));
+        self.break_targets.push((exit, rust_label));
         self.path_conditions.push(format!("{label}:body"));
         let (body_entry, body_exits) = self.sequence(body);
         if let Some(entry) = body_entry {
@@ -469,6 +495,7 @@ impl FunctionCfg {
             self.path_conditions.pop();
         }
         self.loop_targets.pop();
+        self.break_targets.pop();
         (Some(header), vec![exit])
     }
 
@@ -549,6 +576,22 @@ mod tests {
         }));
         assert!(edges.iter().any(|edge| {
             edge["from"] == break_node && edge["to"] == outer_exit && edge["branch"] == "break"
+        }));
+    }
+
+    #[test]
+    fn labeled_block_break_targets_the_block_exit() {
+        let syntax = syn::parse_file(
+            "fn labeled_block() { 'done: { if ready() { break 'done; } finish(); } after(); }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        let block_exit = nodes.iter().find(|node| {
+            node["label"].as_str().is_some_and(|label| label == "labeled_block_exit ['done]")
+        }).unwrap()["id"].as_u64().unwrap() as usize;
+        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"].as_u64().unwrap() as usize;
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == break_node && edge["to"] == block_exit && edge["branch"] == "break"
         }));
     }
 
