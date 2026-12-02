@@ -140,6 +140,12 @@ impl RuntimeManager {
         true
     }
 
+    fn mark_primary_probe(&self) {
+        if let Ok(mut last_probe) = self.last_primary_probe.lock() {
+            *last_probe = Instant::now();
+        }
+    }
+
     fn model_id(&self, profile: RuntimeProfile) -> Option<&str> {
         let value = match profile {
             RuntimeProfile::General => &self.text_model_id,
@@ -278,6 +284,12 @@ impl RuntimeManager {
                     drop(failover_write_guard);
                     if failover_ready {
                         let activated = !self.failover_active.swap(true, Ordering::AcqRel);
+                        if activated {
+                            // The failed primary probe that led here starts the
+                            // recovery cooldown; the very next request must not
+                            // repeat the same slow failure path.
+                            self.mark_primary_probe();
+                        }
                         let fallback_guard = self.gate.clone().read_owned().await;
                         return Ok(RuntimeLease {
                             _guard: fallback_guard,
@@ -629,6 +641,20 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("http://{address}"), task, loaded)
+    }
+
+    #[test]
+    fn primary_recovery_probe_is_throttled_and_can_be_rearmed() {
+        let manager = RuntimeManager::new(
+            Client::new(),
+            "http://127.0.0.1:1".into(),
+            "primary-text-model".into(),
+            "vision-model".into(),
+        );
+        assert!(manager.should_probe_primary());
+        assert!(!manager.should_probe_primary());
+        manager.mark_primary_probe();
+        assert!(!manager.should_probe_primary());
     }
 
     #[tokio::test]
