@@ -1436,11 +1436,18 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        let call = report.direct_call_sites.iter().find(|site| {
-            site.caller == "caller"
-                && site.callee == "helper"
-                && site.arguments.iter().any(|argument| argument.as_deref() == Some("request"))
-        }).expect("else-branch helper call must be indexed");
+        let call = report
+            .direct_call_sites
+            .iter()
+            .find(|site| {
+                site.caller == "caller"
+                    && site.callee == "helper"
+                    && site
+                        .arguments
+                        .iter()
+                        .any(|argument| argument.as_deref() == Some("request"))
+            })
+            .expect("else-branch helper call must be indexed");
         assert!(call.path_conditions.iter().any(|condition| {
             condition.starts_with("if.else(!") && condition.contains("condition")
         }));
@@ -1458,11 +1465,18 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        let fallback = report.direct_call_sites.iter().find(|site| {
-            site.caller == "caller"
-                && site.callee == "helper"
-                && site.arguments.iter().any(|argument| argument.as_deref() == Some("request"))
-        }).expect("fallback helper call must be indexed");
+        let fallback = report
+            .direct_call_sites
+            .iter()
+            .find(|site| {
+                site.caller == "caller"
+                    && site.callee == "helper"
+                    && site
+                        .arguments
+                        .iter()
+                        .any(|argument| argument.as_deref() == Some("request"))
+            })
+            .expect("fallback helper call must be indexed");
         assert!(fallback.path_conditions.iter().any(|condition| {
             condition.contains(" OR ")
                 && condition.contains("does_not_match")
