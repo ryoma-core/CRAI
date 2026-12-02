@@ -481,11 +481,7 @@ fn validate_specialist_finding_evidence(findings: Value, evidence_context: &str)
     findings
 }
 
-fn validate_arbitration_evidence(
-    arbitration: Value,
-    finding_context: &str,
-    evidence_context: &str,
-) -> Value {
+fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> Value {
     if arbitration.get("status").and_then(Value::as_str) != Some("validated") {
         return arbitration;
     }
@@ -494,6 +490,9 @@ fn validate_arbitration_evidence(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // The final line is the serialized tool-result payload. Keep model-authored
+    // prior answers only for finding-ID lookup; citations must resolve in tool output.
+    let tool_evidence_context = evidence_context.rsplit('\n').next().unwrap_or(evidence_context);
     let mut evaluated = 0usize;
     let mut deferred = 0usize;
     let mut grounded = 0usize;
@@ -508,7 +507,7 @@ fn validate_arbitration_evidence(
         if !is_deferred {
             evaluated += 1;
         }
-        if finding_id.is_empty() || !evidence_contains_exact_token(finding_context, finding_id) {
+        if finding_id.is_empty() || !evidence_contains_exact_token(evidence_context, finding_id) {
             invalid_verdicts += 1;
             if first_invalid_finding.is_none() {
                 first_invalid_finding = Some(finding_id.to_string());
@@ -527,7 +526,7 @@ fn validate_arbitration_evidence(
         let evidence_is_grounded = !refs.is_empty()
             && refs.iter().all(|item| {
                 item.as_str().is_some_and(|reference| {
-                    evidence_contains_exact_token(evidence_context, reference)
+                    evidence_contains_exact_token(tool_evidence_context, reference)
                 })
             });
         if evidence_is_grounded {
@@ -5172,7 +5171,8 @@ async fn run_tool_followup_inner(
     {
         let parsed = parse_agent_arbitration(&content);
         let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
-        validate_arbitration_evidence(parsed, previous_answer, &result_evidence)
+        let evidence_context = format!("{}\n{}", previous_answer, result_evidence);
+        validate_arbitration_evidence(parsed, &evidence_context)
     } else {
         Value::Null
     };
