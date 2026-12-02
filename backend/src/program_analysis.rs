@@ -426,6 +426,28 @@ impl<'ast> Visit<'ast> for FlowVisitor {
         self.tainted = then_tainted.union(&else_tainted).cloned().collect();
     }
 
+    fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
+        let (operator, rhs_condition) = match &node.op {
+            syn::BinOp::And(_) => ("&&", "true"),
+            syn::BinOp::Or(_) => ("||", "false"),
+            _ => {
+                visit::visit_expr_binary(self, node);
+                return;
+            }
+        };
+        self.visit_expr(&node.left);
+        let baseline = self.tainted.clone();
+        let predicate = node.left.to_token_stream().to_string();
+        self.path_conditions
+            .push(format!("short_circuit.rhs_if_{rhs_condition}({predicate})"));
+        self.tainted = baseline.clone();
+        self.visit_expr(&node.right);
+        let rhs_tainted = self.tainted.clone();
+        self.path_conditions.pop();
+        self.tainted = baseline.union(&rhs_tainted).cloned().collect();
+        let _ = operator;
+    }
+
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
         self.control.matches += 1;
         self.control.branches += node.arms.len();
@@ -612,6 +634,23 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
             self.visit_expr(else_expression);
             self.path_conditions.pop();
         }
+    }
+
+    fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
+        let rhs_condition = match &node.op {
+            syn::BinOp::And(_) => "true",
+            syn::BinOp::Or(_) => "false",
+            _ => {
+                visit::visit_expr_binary(self, node);
+                return;
+            }
+        };
+        self.visit_expr(&node.left);
+        let predicate = node.left.to_token_stream().to_string();
+        self.path_conditions
+            .push(format!("short_circuit.rhs_if_{rhs_condition}({predicate})"));
+        self.visit_expr(&node.right);
+        self.path_conditions.pop();
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
@@ -1485,6 +1524,39 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| { condition.contains("guard(") && condition.contains("false") }));
+    }
+
+    #[test]
+    fn short_circuit_rhs_taint_findings_keep_the_execution_predicate() {
+        let source = r#"
+            fn inspect(request: String, enabled: bool) {
+                let _ = enabled && std::process::Command::new(request);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert_eq!(report.taint_findings.len(), 1);
+        assert!(report.taint_findings[0].path_conditions.iter().any(|condition| {
+            condition.contains("short_circuit.rhs_if_true") && condition.contains("enabled")
+        }));
+    }
+
+    #[test]
+    fn short_circuit_rhs_calls_keep_their_interprocedural_path_condition() {
+        let source = r#"
+            fn consume(input: String) -> bool { true }
+            fn caller(enabled: bool, request: String) {
+                let _ = enabled && consume(request);
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.interprocedural_edges.iter().any(|edge| {
+            edge.caller == "caller"
+                && edge.callee == "consume"
+                && edge.path_conditions.iter().any(|condition| {
+                    condition.contains("short_circuit.rhs_if_true")
+                        && condition.contains("enabled")
+                })
+        }));
     }
 
     #[test]
