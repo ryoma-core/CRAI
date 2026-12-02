@@ -1003,46 +1003,60 @@ async fn persist_agent_role_state(
         return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
     }
     let now = now_unix();
-    let result = sqlx::query(
-        "INSERT INTO agent_run_role_states
-         (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
-         VALUES(?,?,?,?,?,?,?,1,?,?)
-         ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
-            status=excluded.status,
-            output_json=excluded.output_json,
-            revision=agent_run_role_states.revision+1,
-            updated_at_unix=excluded.updated_at_unix
-         WHERE agent_run_role_states.project_id=excluded.project_id"
-    )
-    .bind(run_id).bind(project_id).bind(role_name).bind(&persisted_stage)
-    .bind(cycle as i64).bind(status).bind(&encoded).bind(now).bind(now)
-    .execute(pool).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
-    if result.rows_affected() != 1 {
-        return Err(format!(
-            "Refused to overwrite {role_name} state because the run/project identity did not match"
-        ));
-    }
-    if let Some(task_id) = task_id {
-        let task_result = sqlx::query(
-            "INSERT INTO agent_task_role_states
-             (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
-             VALUES(?,?,?,?,?,?,?, ?,1,?,?)
-             ON CONFLICT(run_id,task_id,role,stage,cycle) DO UPDATE SET
-                status=excluded.status,output_json=excluded.output_json,
-                revision=agent_task_role_states.revision+1,
+    // The run-level and task-scoped records are two views of one logical state
+    // transition. Persist them atomically so a failed task-scoped write cannot
+    // leave the global role projection ahead of the authoritative task record.
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let result = async {
+        let result = sqlx::query(
+            "INSERT INTO agent_run_role_states
+             (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+             VALUES(?,?,?,?,?,?,?,1,?,?)
+             ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
+                status=excluded.status,
+                output_json=excluded.output_json,
+                revision=agent_run_role_states.revision+1,
                 updated_at_unix=excluded.updated_at_unix
-             WHERE agent_task_role_states.project_id=excluded.project_id"
+             WHERE agent_run_role_states.project_id=excluded.project_id"
         )
-        .bind(run_id).bind(project_id).bind(task_id).bind(role_name).bind(stage)
+        .bind(run_id).bind(project_id).bind(role_name).bind(&persisted_stage)
         .bind(cycle as i64).bind(status).bind(&encoded).bind(now).bind(now)
-        .execute(pool).await.map_err(|error| format!("Persist {role_name} task state: {error}"))?;
-        if task_result.rows_affected() != 1 {
+        .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
+        if result.rows_affected() != 1 {
             return Err(format!(
-                "Refused to overwrite {role_name} state for a different task/project identity"
+                "Refused to overwrite {role_name} state because the run/project identity did not match"
             ));
         }
+        if let Some(task_id) = task_id {
+            let task_result = sqlx::query(
+                "INSERT INTO agent_task_role_states
+                 (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+                 VALUES(?,?,?,?,?,?,?, ?,1,?,?)
+                 ON CONFLICT(run_id,task_id,role,stage,cycle) DO UPDATE SET
+                    status=excluded.status,output_json=excluded.output_json,
+                    revision=agent_task_role_states.revision+1,
+                    updated_at_unix=excluded.updated_at_unix
+                 WHERE agent_task_role_states.project_id=excluded.project_id"
+            )
+            .bind(run_id).bind(project_id).bind(task_id).bind(role_name).bind(stage)
+            .bind(cycle as i64).bind(status).bind(&encoded).bind(now).bind(now)
+            .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} task state: {error}"))?;
+            if task_result.rows_affected() != 1 {
+                return Err(format!(
+                    "Refused to overwrite {role_name} state for a different task/project identity"
+                ));
+            }
+        }
+        Ok::<(), String>(())
+    }.await;
+
+    match result {
+        Ok(()) => tx.commit().await.map_err(|error| format!("Commit {role_name} state: {error}")),
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
     }
-    Ok(())
 }
 
 fn terminal_role_recipients(
@@ -15337,5 +15351,75 @@ mod arbitration_benchmark_tests {
         assert_eq!(report["total"], 7);
         assert_eq!(report["failed"], 0, "{report}");
         assert_eq!(report["passed"], 7);
+    }
+}
+#[cfg(test)]
+mod role_state_atomicity_tests {
+    use serde_json::json;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn task_state_identity_conflict_rolls_back_global_role_projection() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE agent_run_role_states (
+                run_id TEXT NOT NULL, project_id TEXT NOT NULL, role TEXT NOT NULL,
+                stage TEXT NOT NULL, cycle INTEGER NOT NULL, status TEXT NOT NULL,
+                output_json TEXT NOT NULL, revision INTEGER NOT NULL,
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(run_id,role,stage,cycle)
+            );
+            CREATE TABLE agent_task_role_states (
+                run_id TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                role TEXT NOT NULL, stage TEXT NOT NULL, cycle INTEGER NOT NULL,
+                status TEXT NOT NULL, output_json TEXT NOT NULL, revision INTEGER NOT NULL,
+                started_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(run_id,task_id,role,stage,cycle)
+            );
+            INSERT INTO agent_run_role_states VALUES
+                ('run-1','project-1','Developer','task:task-1:review',0,'running','{"version":"old"}',1,1,1);
+            INSERT INTO agent_task_role_states VALUES
+                ('run-1','other-project','task-1','Developer','review',0,'running','{"version":"old"}',1,1,1);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let result = super::persist_agent_role_state(
+            &pool,
+            "project-1",
+            "run-1",
+            super::AgentRole::Developer,
+            "review",
+            0,
+            "completed",
+            &json!({"task_id":"task-1","version":"new"}),
+        )
+        .await;
+        assert!(result.is_err());
+
+        let global_output: String = sqlx::query_scalar(
+            "SELECT output_json FROM agent_run_role_states
+             WHERE run_id='run-1' AND role='Developer' AND stage='task:task-1:review' AND cycle=0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let global_revision: i64 = sqlx::query_scalar(
+            "SELECT revision FROM agent_run_role_states
+             WHERE run_id='run-1' AND role='Developer' AND stage='task:task-1:review' AND cycle=0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&global_output).unwrap()["version"], "old");
+        assert_eq!(global_revision, 1);
+        pool.close().await;
     }
 }
