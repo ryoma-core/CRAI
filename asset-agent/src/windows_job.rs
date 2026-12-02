@@ -223,15 +223,9 @@ mod platform {
                 )
             };
             if process.is_null() {
-                let error = io::Error::last_os_error();
-                let resume_handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, process_id) };
-                if !resume_handle.is_null() {
-                    let _ = unsafe { NtResumeProcess(resume_handle) };
-                    unsafe {
-                        CloseHandle(resume_handle);
-                    }
-                }
-                return Err(error);
+                // The caller still owns the Child handle and must terminate this
+                // CREATE_SUSPENDED process on failure. Never resume it outside a Job.
+                return Err(io::Error::last_os_error());
             }
             let result = Self::attach_handle(process);
             unsafe {
@@ -243,9 +237,9 @@ mod platform {
         fn attach_handle(process: Handle) -> io::Result<Self> {
             let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
             if handle.is_null() {
-                let error = io::Error::last_os_error();
-                let _ = unsafe { NtResumeProcess(process) };
-                return Err(error);
+                // Keep the child suspended. The spawn wrapper terminates it after
+                // this error, avoiding even a brief unsandboxed execution window.
+                return Err(io::Error::last_os_error());
             }
             let mut guard = Self {
                 handle,
@@ -337,9 +331,10 @@ mod platform {
                 Ok(())
             })();
             if let Err(error) = configured {
-                if !guard.assigned {
-                    let _ = unsafe { NtResumeProcess(process) };
-                }
+                // If assignment failed, the child is still suspended and the caller
+                // terminates it. If assignment succeeded but resume failed, dropping
+                // this guard closes the KILL_ON_JOB_CLOSE Job Object and terminates
+                // the assigned process tree. Never resume an uncontained process.
                 return Err(error);
             }
             Ok(guard)
