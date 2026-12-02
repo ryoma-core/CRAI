@@ -4988,16 +4988,21 @@ async fn run_tool_followup_inner(
     // A deployment fingerprint is meaningful only for the exact model ID
     // configured alongside it. Persisted per-run model overrides must not
     // inherit a hash belonging to a different default model.
-    let configured_model_matches = !model_env.is_empty()
-        && std::env::var(model_env)
-            .ok()
-            .is_some_and(|configured| {
-                selected_model.is_some_and(|selected| selected == configured.trim())
-            });
-    let model_fingerprint = configured_model_matches
-        .then(|| std::env::var(fingerprint_env).ok())
-        .flatten()
-        .filter(|value| is_sha256_fingerprint(value));
+    let configured_model = if model_env.is_empty() {
+        None
+    } else {
+        std::env::var(model_env).ok()
+    };
+    let configured_fingerprint = if fingerprint_env.is_empty() {
+        None
+    } else {
+        std::env::var(fingerprint_env).ok()
+    };
+    let model_fingerprint = model_fingerprint_for_selected_model(
+        selected_model,
+        configured_model.as_deref(),
+        configured_fingerprint.as_deref(),
+    );
     runtime_identity["model_sha256"] = model_fingerprint
         .map(Value::String)
         .unwrap_or(Value::Null);
@@ -5476,6 +5481,20 @@ async fn append_round_two_actions(
 
 pub(crate) fn is_sha256_fingerprint(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn model_fingerprint_for_selected_model(
+    selected_model: Option<&str>,
+    configured_model: Option<&str>,
+    fingerprint: Option<&str>,
+) -> Option<String> {
+    let selected_model = selected_model?.trim();
+    let configured_model = configured_model?.trim();
+    let fingerprint = fingerprint?;
+    (!selected_model.is_empty()
+        && selected_model == configured_model
+        && is_sha256_fingerprint(fingerprint))
+    .then(|| fingerprint.to_string())
 }
 
 pub(crate) fn canonical_runtime_identity(value: &str) -> Option<String> {
@@ -12599,6 +12618,27 @@ mod tests {
         assert!(!model_fingerprints_are_independent(
             "missing", &reviewer, &tester
         ));
+    }
+
+    #[test]
+    fn deployment_fingerprint_is_bound_to_the_exact_selected_model() {
+        let digest = "a".repeat(64);
+        assert_eq!(
+            model_fingerprint_for_selected_model(Some("model-a"), Some("model-a"), Some(&digest)),
+            Some(digest.clone())
+        );
+        assert_eq!(
+            model_fingerprint_for_selected_model(Some("model-b"), Some("model-a"), Some(&digest)),
+            None
+        );
+        assert_eq!(
+            model_fingerprint_for_selected_model(Some("model-a"), Some("model-a"), Some("invalid")),
+            None
+        );
+        assert_eq!(
+            model_fingerprint_for_selected_model(Some("model-a"), None, Some(&digest)),
+            None
+        );
     }
 
     #[test]
