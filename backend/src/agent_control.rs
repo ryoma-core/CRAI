@@ -631,12 +631,31 @@ pub async fn record_event(
 fn cross_system_source_for_audit_event(event_type: &str) -> Option<&'static str> {
     if event_type.starts_with("runtime.") {
         Some("runtime")
-    } else if event_type.starts_with("knowledge.") {
+    } else if event_type.starts_with("knowledge.") || event_type.starts_with("query.") {
         Some("knowledge")
     } else if event_type.starts_with("agent.") {
         Some("agent")
     } else {
         None
+    }
+}
+
+fn audit_event_correlation_id(
+    event_type: &str,
+    project_id: &str,
+    resource_id: Option<&str>,
+    details: &Value,
+) -> String {
+    if event_type.starts_with("query.") {
+        details
+            .get("query_execution_id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .or(resource_id)
+            .unwrap_or(project_id)
+            .to_string()
+    } else {
+        project_id.to_string()
     }
 }
 
@@ -683,7 +702,12 @@ pub async fn record_event_as(
                 source: source.into(),
                 event_type: event_type.to_string(),
                 external_event_id: Uuid::new_v4().to_string(),
-                correlation_id: Some(project_id.to_string()),
+                correlation_id: Some(audit_event_correlation_id(
+                    event_type,
+                    project_id,
+                    resource_id,
+                    &payload,
+                )),
                 actor: Some(actor.to_string()),
                 occurred_at_unix: None,
                 payload,
@@ -841,6 +865,44 @@ mod cross_system_audit_mapping_tests {
         assert_eq!(
             cross_system_source_for_audit_event("asset.job.created"),
             None
+        );
+        assert_eq!(
+            cross_system_source_for_audit_event("query.evidence.contract_validated"),
+            Some("knowledge")
+        );
+    }
+
+    #[test]
+    fn query_audit_events_share_the_query_execution_correlation_id() {
+        use super::audit_event_correlation_id;
+        use serde_json::json;
+
+        assert_eq!(
+            audit_event_correlation_id(
+                "query.evidence.contract_validated",
+                "project-1",
+                Some("query-resource"),
+                &json!({"query_execution_id":"query-123"})
+            ),
+            "query-123"
+        );
+        assert_eq!(
+            audit_event_correlation_id(
+                "query.execution.planned",
+                "project-1",
+                Some("query-123"),
+                &json!({})
+            ),
+            "query-123"
+        );
+        assert_eq!(
+            audit_event_correlation_id(
+                "agent.execution.completed",
+                "project-1",
+                Some("run-123"),
+                &json!({"query_execution_id":"query-123"})
+            ),
+            "project-1"
         );
     }
 }
