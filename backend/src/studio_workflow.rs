@@ -1670,17 +1670,32 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             .fetch_all(&state.agent_db)
             .await;
 
-            let projects = match projects {
+            let mut projects = match projects {
                 Ok(projects) => projects,
                 Err(error) => {
                     eprintln!("Persistent DAG worker project scan failed: {error}");
                     continue;
                 }
             };
-            if projects.is_empty() {
-                // Wrap to the beginning after reaching the end of the keyspace.
+            if projects.is_empty() && !project_scan_cursor.is_empty() {
+                // Wrap immediately so the recovery scan still runs on this tick.
                 project_scan_cursor.clear();
-                continue;
+                projects = match sqlx::query_as::<_, (String, i64)>(
+                    "SELECT scheduler.project_id,scheduler.max_parallelism
+                     FROM agent_project_dag_schedulers AS scheduler
+                     WHERE scheduler.enabled=1 AND scheduler.project_id>?
+                     ORDER BY scheduler.project_id LIMIT 256",
+                )
+                .bind(&project_scan_cursor)
+                .fetch_all(&state.agent_db)
+                .await
+                {
+                    Ok(projects) => projects,
+                    Err(error) => {
+                        eprintln!("Persistent DAG worker wrapped project scan failed: {error}");
+                        continue;
+                    }
+                };
             }
             if let Some((last_project_id, _)) = projects.last() {
                 project_scan_cursor = last_project_id.clone();
