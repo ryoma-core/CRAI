@@ -3124,3 +3124,58 @@ mod tests {
         assert_eq!(epoch, 2);
     }
 }
+    #[tokio::test]
+    async fn expired_agent_run_lease_receives_retry_deadline_for_resume() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                attempt INTEGER NOT NULL,lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,agent_run_id TEXT,
+                retry_after_unix INTEGER,updated_at_unix INTEGER NOT NULL
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('dispatch-1','project-1','running',1,'worker-a:lease',4,99,'run-1',NULL,10);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let now = 100i64;
+        let retry_after = now.saturating_add(scheduler_retry_backoff_seconds(1));
+        let updated = sqlx::query(
+            "UPDATE agent_task_dispatches SET status=?,
+             retry_after_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND status IN ('claimed','running')
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?",
+        )
+        .bind("failed")
+        .bind(retry_after)
+        .bind(now)
+        .bind("dispatch-1")
+        .bind("project-1")
+        .bind("worker-a:lease")
+        .bind(4i64)
+        .bind(now)
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+
+        let row = sqlx::query(
+            "SELECT status,retry_after_unix,agent_run_id FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "failed");
+        assert_eq!(row.get::<Option<i64>, _>("retry_after_unix"), Some(130));
+        assert_eq!(row.get::<Option<String>, _>("agent_run_id").as_deref(), Some("run-1"));
+        db.close().await;
+    }
+}
