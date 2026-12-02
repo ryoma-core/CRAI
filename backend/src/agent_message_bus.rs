@@ -153,6 +153,7 @@ pub async fn send_message(
          FROM agent_task_dispatches d
          JOIN project_tasks t ON t.id=d.task_id AND t.project_id=d.project_id
          JOIN agent_runs r ON r.id=? AND r.project_id=d.project_id
+             AND r.status='running' AND r.cancel_requested_at_unix IS NULL
          WHERE d.id=? AND d.project_id=? AND d.task_id=?"
     )
     .bind(&run_id).bind(&input.dispatch_id).bind(&project_id).bind(&input.task_id)
@@ -185,7 +186,7 @@ pub async fn send_message(
     if status != "running"
         || lease_epoch != input.lease_epoch
         || lease_owner != input.lease_owner
-        || expires < now_unix()
+        || expires <= now_unix()
     {
         return Err(err(
             StatusCode::CONFLICT,
@@ -238,8 +239,36 @@ pub async fn send_message(
 #[derive(Deserialize)]
 pub struct ListQuery {
     pub task_id: Option<String>,
+    /// Per-task sequence cursor, or the sequence component of a global cursor.
     pub after_sequence: Option<i64>,
+    /// Global cursor components. Both must be supplied together.
+    pub after_created_at: Option<i64>,
+    pub after_task_id: Option<String>,
     pub limit: Option<i64>,
+}
+
+fn validate_list_cursor(query: &ListQuery) -> Result<(), &'static str> {
+    if query.after_sequence.is_some_and(|value| value < 0) {
+        return Err("after_sequence must not be negative");
+    }
+    if let Some(task_id) = query.task_id.as_deref() {
+        if task_id.trim().is_empty() || task_id.len() > 128 {
+            return Err("task_id is invalid");
+        }
+        if query.after_created_at.is_some() || query.after_task_id.is_some() {
+            return Err("Task-scoped pagination accepts only after_sequence");
+        }
+        return Ok(());
+    }
+    match (query.after_created_at, query.after_task_id.as_deref(), query.after_sequence) {
+        (None, None, None) => Ok(()),
+        (Some(created_at), Some(task_id), Some(_))
+            if created_at >= 0 && !task_id.trim().is_empty() && task_id.len() <= 128 =>
+        {
+            Ok(())
+        }
+        _ => Err("Global pagination requires after_created_at, after_task_id, and after_sequence"),
+    }
 }
 
 pub async fn list_messages(
@@ -249,6 +278,8 @@ pub async fn list_messages(
     Query(query): Query<ListQuery>,
 ) -> ApiResult {
     authorize(&headers)?;
+    validate_list_cursor(&query)
+        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let run_exists: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM agent_runs WHERE id=? AND project_id=?")
@@ -266,17 +297,39 @@ pub async fn list_messages(
              FROM agent_inter_messages WHERE project_id=? AND run_id=? AND task_id=? AND sequence>?
              ORDER BY sequence ASC LIMIT ?"
         ).bind(&project_id).bind(&run_id).bind(task_id)
-         .bind(query.after_sequence.unwrap_or(0).max(0)).bind(limit)
+         .bind(query.after_sequence.unwrap_or(0)).bind(limit + 1)
          .fetch_all(&state.agent_db).await
     } else {
         sqlx::query(
             "SELECT id,task_id,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,dispatch_id,lease_epoch,created_at_unix
-             FROM agent_inter_messages WHERE project_id=? AND run_id=? AND sequence>?
+             FROM agent_inter_messages
+             WHERE project_id=? AND run_id=? AND (
+                 ? IS NULL
+                 OR created_at_unix>?
+                 OR (created_at_unix=? AND task_id>?)
+                 OR (created_at_unix=? AND task_id=? AND sequence>?)
+             )
              ORDER BY created_at_unix ASC,task_id ASC,sequence ASC LIMIT ?"
         ).bind(&project_id).bind(&run_id)
-         .bind(0i64).bind(limit)
+         .bind(query.after_created_at).bind(query.after_created_at)
+         .bind(query.after_created_at).bind(query.after_task_id.as_deref())
+         .bind(query.after_created_at).bind(query.after_task_id.as_deref())
+         .bind(query.after_sequence.unwrap_or(0)).bind(limit + 1)
          .fetch_all(&state.agent_db).await
     }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let has_more = rows.len() > limit as usize;
+    let next_cursor = rows.get(limit.saturating_sub(1) as usize).map(|row| {
+        if query.task_id.is_some() {
+            json!({"after_sequence":row.get::<i64,_>("sequence")})
+        } else {
+            json!({
+                "after_created_at":row.get::<i64,_>("created_at_unix"),
+                "after_task_id":row.get::<String,_>("task_id"),
+                "after_sequence":row.get::<i64,_>("sequence")
+            })
+        }
+    });
+    let rows = rows.into_iter().take(limit as usize).collect::<Vec<_>>();
     let messages: Vec<Value> = rows.into_iter().map(|row| {
         let encoded: String = row.get("evidence_refs_json");
         json!({
@@ -291,6 +344,7 @@ pub async fn list_messages(
     }).collect();
     Ok(Json(
         json!({"project_id":project_id,"run_id":run_id,"messages":messages,
+        "has_more":has_more,"next_cursor":if has_more { next_cursor } else { None },
         "append_only":true,"sequence_scope":"per_run_and_task","lease_fenced":true}),
     ))
 }
@@ -322,6 +376,48 @@ mod tests {
             &json!([{"kind":"file","locator":"src/lib.rs","sha256":"bad"}])
         )
         .is_err());
+    }
+
+    #[test]
+    fn message_list_cursor_requires_complete_scope_specific_keys() {
+        let first_page = ListQuery {
+            task_id: None,
+            after_sequence: None,
+            after_created_at: None,
+            after_task_id: None,
+            limit: Some(100),
+        };
+        assert!(validate_list_cursor(&first_page).is_ok());
+
+        let global_page = ListQuery {
+            task_id: None,
+            after_sequence: Some(4),
+            after_created_at: Some(1_800_000_000),
+            after_task_id: Some("task-a".into()),
+            limit: Some(100),
+        };
+        assert!(validate_list_cursor(&global_page).is_ok());
+
+        let partial_global_page = ListQuery {
+            after_task_id: Some("task-a".into()),
+            ..first_page
+        };
+        assert!(validate_list_cursor(&partial_global_page).is_err());
+
+        let task_page = ListQuery {
+            task_id: Some("task-a".into()),
+            after_sequence: Some(4),
+            after_created_at: None,
+            after_task_id: None,
+            limit: Some(100),
+        };
+        assert!(validate_list_cursor(&task_page).is_ok());
+
+        let mixed_scope = ListQuery {
+            after_created_at: Some(1_800_000_000),
+            ..task_page
+        };
+        assert!(validate_list_cursor(&mixed_scope).is_err());
     }
 
     #[test]
