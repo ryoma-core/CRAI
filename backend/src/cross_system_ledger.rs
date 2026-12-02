@@ -354,7 +354,10 @@ pub async fn ingest_event(
         )
     })?;
 
-    let mut tx = state.agent_db.begin().await.map_err(|error| {
+    // Reserve SQLite's writer slot before reading the idempotency key or chain head.
+    // This serializes concurrent writers across backend processes, so a replay observes
+    // the first committed event instead of failing with a deferred read-to-write race.
+    let mut tx = state.agent_db.begin_with("BEGIN IMMEDIATE").await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":error.to_string()})),
