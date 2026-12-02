@@ -1406,6 +1406,59 @@ mod tests {
         assert_eq!(indexed, 1);
     }
 
+    #[tokio::test]
+    async fn exact_entity_and_alias_lookup_remain_available_after_two_thousand_rows() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY)")
+            .execute(&pool).await.unwrap();
+        initialize(&pool).await.unwrap();
+
+        for index in 0..=2000 {
+            let name = format!("Entity {index:04}");
+            let alias = if index == 2000 {
+                "[\"Late Alias\"]".to_string()
+            } else {
+                "[]".to_string()
+            };
+            sqlx::query(
+                "INSERT INTO knowledge_graph_entities
+                 (id,entity_type,canonical_name,canonical_key,identity_key,aliases_json,created_at_unix,updated_at_unix)
+                 VALUES(?,?,?,?,?,?,1,1)",
+            )
+            .bind(format!("entity-{index:04}"))
+            .bind("service")
+            .bind(&name)
+            .bind(canonical_key(&name))
+            .bind(format!("identity-{index:04}"))
+            .bind(alias)
+            .execute(&pool).await.unwrap();
+        }
+        initialize(&pool).await.unwrap();
+
+        let canonical_id: String = sqlx::query_scalar(
+            "SELECT id FROM knowledge_graph_entities
+             WHERE canonical_key=? AND entity_type=?",
+        )
+        .bind("entity 2000")
+        .bind("service")
+        .fetch_one(&pool).await.unwrap();
+        let alias_id: String = sqlx::query_scalar(
+            "SELECT e.id FROM knowledge_graph_entity_aliases a
+             JOIN knowledge_graph_entities e ON e.id=a.entity_id
+             WHERE a.alias_key=? AND a.entity_type=?",
+        )
+        .bind("late alias")
+        .bind("service")
+        .fetch_one(&pool).await.unwrap();
+
+        assert_eq!(canonical_id, "entity-2000");
+        assert_eq!(alias_id, "entity-2000");
+    }
+
     #[test]
     fn canonical_key_collapses_whitespace_and_case_for_display_only() {
         assert_eq!(canonical_key("  Active   Directory "), "active directory");
