@@ -231,7 +231,7 @@ async fn prune_inactive_memory_projection(
                    FROM cognitive_experience_lifecycle_events lifecycle
                    WHERE lifecycle.experience_id=e.id
                    ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-                 ),'quarantined')='active'
+                 ),'quarantined') IN ('active','archived')
              )
            )",
     )
@@ -290,13 +290,18 @@ pub async fn consolidate_memories(
         "SELECT id,created_at,category,situation,decision,rationale,outcome,tags_json,confidence,
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
                 verified_at_unix,verification_status,
+                COALESCE((
+                    SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
+                    WHERE lifecycle.experience_id=cognitive_experiences.id
+                    ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+                ),'quarantined') AS lifecycle_state,
                 MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
          FROM cognitive_experiences
          WHERE COALESCE((
              SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
              WHERE lifecycle.experience_id=cognitive_experiences.id
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-         ),'quarantined')='active'
+         ),'quarantined') IN ('active','archived')
            AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
          ORDER BY created_at DESC,id DESC LIMIT ?",
     )
@@ -363,7 +368,15 @@ pub async fn consolidate_memories(
                 .unwrap_or_else(|_| "unverified".into())
                 .as_str(),
         );
-        let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+        let lifecycle_state: String = row.get("lifecycle_state");
+        let tier = memory_tier_for_lifecycle(
+            &lifecycle_state,
+            &category,
+            &tags,
+            confidence,
+            outcome_class,
+            age_days,
+        );
         let retention_score = memory_retention_score(tier, confidence, outcome_class, age_days);
         let root_id = format!("tier-root:{tier}");
         sqlx::query(
@@ -418,7 +431,8 @@ pub async fn consolidate_memories(
         let content = json!({
             "representation":representation,
             "tags":tags_value,
-            "reuse_policy":experience_reuse_policy(outcome_class),
+            "lifecycle_state":lifecycle_state,
+            "reuse_policy":if lifecycle_state=="archived" {"archived_reference_only"} else {experience_reuse_policy(outcome_class)},
             "consolidation_action":consolidation_action(tier),
             "retention": {
                 "score": retention_score,
@@ -600,7 +614,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
              SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
              WHERE lifecycle.experience_id=experience.id
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-           ),'quarantined')='active'
+           ),'quarantined') IN ('active','archived')
          GROUP BY memory.tier ORDER BY memory.tier",
     )
     .fetch_all(&state.agent_db)
@@ -629,7 +643,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
                  SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
                  WHERE lifecycle.experience_id=experience.id
                  ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-               ),'quarantined')='active'
+               ),'quarantined') IN ('active','archived')
            )
          ORDER BY tier",
     )
@@ -657,7 +671,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
                  SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
                  WHERE lifecycle.experience_id=experience.id
                  ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-               ),'quarantined')='active'
+               ),'quarantined') IN ('active','archived')
            )
          ORDER BY tier,category LIMIT 500",
     )
@@ -686,10 +700,10 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
          WHERE relation.source_node_id < relation.target_node_id
            AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
                          WHERE lifecycle.experience_id=source_experience.id
-                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined') IN ('active','archived')
            AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
                          WHERE lifecycle.experience_id=target_experience.id
-                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined') IN ('active','archived')
          GROUP BY relation.relation_kind ORDER BY relation.relation_kind",
     )
     .fetch_all(&state.agent_db)
@@ -716,10 +730,10 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
          WHERE r.source_node_id < r.target_node_id
            AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
                          WHERE lifecycle.experience_id=source_experience.id
-                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined') IN ('active','archived')
            AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
                          WHERE lifecycle.experience_id=target_experience.id
-                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined') IN ('active','archived')
          ORDER BY r.created_at_unix DESC,r.similarity DESC LIMIT 200",
     )
     .fetch_all(&state.agent_db)
@@ -743,7 +757,10 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         .collect();
     let rows = sqlx::query(
         "SELECT memory.id,memory.parent_id,memory.source_experience_id,memory.tier,memory.category,
-                memory.confidence,memory.outcome_class,memory.content_json,memory.updated_at_unix
+                memory.confidence,memory.outcome_class,memory.content_json,memory.updated_at_unix,
+                (SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=experience.id
+                 ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1) AS lifecycle_state
          FROM cognitive_memory_nodes memory
          JOIN cognitive_experiences experience ON experience.id=memory.source_experience_id
          WHERE memory.node_kind='experience'
@@ -751,7 +768,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
              SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
              WHERE lifecycle.experience_id=experience.id
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-           ),'quarantined')='active'
+           ),'quarantined') IN ('active','archived')
          ORDER BY memory.updated_at_unix DESC,memory.id LIMIT 200",
     ).fetch_all(&state.agent_db).await
       .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -763,6 +780,7 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         "category":row.get::<String,_>("category"),
         "confidence":row.get::<f64,_>("confidence"),
         "outcome_class":row.get::<String,_>("outcome_class"),
+        "lifecycle_state":row.get::<Option<String>,_>("lifecycle_state").unwrap_or_else(||"active".into()),
         "content":serde_json::from_str::<Value>(&row.get::<String,_>("content_json")).unwrap_or(json!({})),
         "updated_at_unix":row.get::<i64,_>("updated_at_unix")
     })).collect();
@@ -1651,6 +1669,23 @@ fn memory_tier(
         return "semantic";
     }
     "episodic"
+}
+
+/// Lifecycle archival is a retention state; archival_candidate is the
+/// corresponding hierarchy tier. Quarantined experiences are never projected.
+fn memory_tier_for_lifecycle(
+    lifecycle_state: &str,
+    category: &str,
+    tags: &str,
+    confidence: f64,
+    outcome_class: &str,
+    age_days: f64,
+) -> &'static str {
+    if lifecycle_state == "archived" {
+        "archival_candidate"
+    } else {
+        memory_tier(category, tags, confidence, outcome_class, age_days)
+    }
 }
 
 /// Conservative temporal retention score for memory prioritization.
@@ -2641,6 +2676,18 @@ mod context_tests {
         assert_eq!(
             super::memory_tier("knowledge", "architecture", 0.85, "verified_success", 30.0),
             "semantic"
+        );
+    }
+
+    #[test]
+    fn archived_lifecycle_maps_to_archival_candidate_without_promotion() {
+        assert_eq!(
+            super::memory_tier_for_lifecycle("archived", "procedure", "runbook", 0.99, "verified_success", 2.0),
+            "archival_candidate"
+        );
+        assert_eq!(
+            super::memory_tier_for_lifecycle("active", "procedure", "runbook", 0.99, "verified_success", 400.0),
+            "procedural"
         );
     }
 
