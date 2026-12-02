@@ -313,21 +313,43 @@ impl FunctionCfg {
                 }
                 (Some(selector), vec![join])
             }
-            Expr::While(loop_expression) => self.loop_expression(
-                &format!(
-                    "while_condition: {}",
-                    loop_expression.cond.to_token_stream()
-                ),
-                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
-                &loop_expression.body,
-                true,
-            ),
-            Expr::ForLoop(loop_expression) => self.loop_expression(
-                &format!("for_iterator: {}", loop_expression.expr.to_token_stream()),
-                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
-                &loop_expression.body,
-                true,
-            ),
+            Expr::While(loop_expression) => {
+                // Model condition evaluation before the loop header so nested
+                // &&/|| expressions retain their own path-sensitive CFG nodes.
+                let (condition_entry, condition_exits) = self.expression(&loop_expression.cond);
+                let (loop_entry, loop_exits) = self.loop_expression(
+                    &format!(
+                        "while_condition: {}",
+                        loop_expression.cond.to_token_stream()
+                    ),
+                    loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+                    &loop_expression.body,
+                    true,
+                );
+                if let Some(header) = loop_entry {
+                    for exit in condition_exits {
+                        self.edge(exit, header, "condition_test");
+                    }
+                }
+                (condition_entry.or(loop_entry), loop_exits)
+            }
+            Expr::ForLoop(loop_expression) => {
+                // Iterator construction can call user code or fail; include it
+                // before entering the loop rather than representing only a label.
+                let (iterator_entry, iterator_exits) = self.expression(&loop_expression.expr);
+                let (loop_entry, loop_exits) = self.loop_expression(
+                    &format!("for_iterator: {}", loop_expression.expr.to_token_stream()),
+                    loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+                    &loop_expression.body,
+                    true,
+                );
+                if let Some(header) = loop_entry {
+                    for exit in iterator_exits {
+                        self.edge(exit, header, "iterator_ready");
+                    }
+                }
+                (iterator_entry.or(loop_entry), loop_exits)
+            },
             Expr::Loop(loop_expression) => self.loop_expression(
                 "loop_header",
                 loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
@@ -644,6 +666,19 @@ mod tests {
         assert!(edges.iter().any(|edge| {
             edge["from"] == break_node && edge["to"] == block_exit && edge["branch"] == "break"
         }));
+    }
+
+    #[test]
+    fn while_and_for_headers_include_condition_and_iterator_evaluation() {
+        let syntax = syn::parse_file(
+            "fn loops(values: Vec<i32>) { while ready() && check() { tick(); } for value in values.into_iter() { use_value(value); } }",
+        )
+        .unwrap();
+        let (nodes, edges) = super::analyze(&syntax);
+        assert!(nodes.iter().any(|node| node["label"].as_str()
+            .is_some_and(|label| label.starts_with("short_circuit:"))));
+        assert!(edges.iter().any(|edge| edge["branch"] == "condition_test"));
+        assert!(edges.iter().any(|edge| edge["branch"] == "iterator_ready"));
     }
 
     #[test]
