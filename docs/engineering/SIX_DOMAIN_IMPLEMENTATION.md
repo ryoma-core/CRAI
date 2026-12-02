@@ -135,3 +135,5 @@ A post-fix pipeline, `3140660821` on `1f340abd`, could not start any jobs becaus
 
 The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 
+The Windows `JobGuard` is intentionally `Send` but not `Sync`: one owner serializes termination, quota mutation, interactive preservation, and handle closure.
+

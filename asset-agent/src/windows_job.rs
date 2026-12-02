@@ -205,10 +205,10 @@ mod platform {
         assigned: bool,
     }
 
-    // The handle is an owned Windows kernel object handle and can be moved
-    // between Tokio worker threads; access remains serialized by ownership.
+    // The owned handle may move between Tokio worker threads. Do not make the
+    // guard Sync: termination and quota-preservation operations mutate shared
+    // kernel Job Object state and must retain unique ownership at call sites.
     unsafe impl Send for JobGuard {}
-    unsafe impl Sync for JobGuard {}
 
     impl JobGuard {
         pub fn attach(process_id: u32) -> io::Result<Self> {
