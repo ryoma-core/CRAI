@@ -306,15 +306,16 @@ pub async fn list_messages(
          .bind(query.after_rowid).bind(query.after_rowid).bind(limit + 1)
          .fetch_all(&state.agent_db).await
     }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let has_more = rows.len() > limit as usize;
-    let next_cursor = rows.get(limit.saturating_sub(1) as usize).map(|row| {
+    let page_len = rows.len().min(limit as usize);
+    let has_more = rows.len() > page_len;
+    let next_cursor = rows.get(page_len.saturating_sub(1)).filter(|_| page_len > 0).map(|row| {
         if query.task_id.is_some() {
             json!({"after_sequence":row.get::<i64,_>("sequence")})
         } else {
             json!({"after_rowid":row.get::<i64,_>("global_rowid")})
         }
     });
-    let rows = rows.into_iter().take(limit as usize).collect::<Vec<_>>();
+    let rows = rows.into_iter().take(page_len).collect::<Vec<_>>();
     let messages: Vec<Value> = rows.into_iter().map(|row| {
         let encoded: String = row.get("evidence_refs_json");
         json!({
@@ -329,7 +330,7 @@ pub async fn list_messages(
     }).collect();
     Ok(Json(
         json!({"project_id":project_id,"run_id":run_id,"messages":messages,
-        "has_more":has_more,"next_cursor":if has_more { next_cursor } else { None },
+        "has_more":has_more,"next_cursor":next_cursor,
         "append_only":true,"sequence_scope":"per_run_and_task","lease_fenced":true}),
     ))
 }
