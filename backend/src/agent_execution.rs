@@ -490,9 +490,6 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    // The final line is the serialized tool-result payload. Keep model-authored
-    // prior answers only for finding-ID lookup; citations must resolve in tool output.
-    let tool_evidence_context = evidence_context.rsplit('\n').next().unwrap_or(evidence_context);
     let mut evaluated = 0usize;
     let mut deferred = 0usize;
     let mut grounded = 0usize;
@@ -526,7 +523,7 @@ fn validate_arbitration_evidence(arbitration: Value, evidence_context: &str) -> 
         let evidence_is_grounded = !refs.is_empty()
             && refs.iter().all(|item| {
                 item.as_str().is_some_and(|reference| {
-                    evidence_contains_exact_token(tool_evidence_context, reference)
+                    evidence_contains_exact_token(evidence_context, reference)
                 })
             });
         if evidence_is_grounded {
@@ -682,6 +679,7 @@ fn arbitration_covers_specialist_findings(
     };
     let mut expected = BTreeMap::<String, String>::new();
     let mut expected_evidence = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut topic_evidence = BTreeMap::<String, BTreeSet<String>>::new();
     for source in [reviewer, tester] {
         for finding in source
             .get("findings")
@@ -715,6 +713,10 @@ fn arbitration_covers_specialist_findings(
             if finding_evidence.is_empty() {
                 return false;
             }
+            topic_evidence
+                .entry(topic.to_ascii_lowercase())
+                .or_default()
+                .extend(finding_evidence.iter().cloned());
             expected_evidence.insert(id.to_string(), finding_evidence);
         }
     }
@@ -743,10 +745,23 @@ fn arbitration_covers_specialist_findings(
         let Some(finding_evidence) = expected_evidence.get(id) else {
             return false;
         };
-        if !references.iter().filter_map(Value::as_str).any(|reference| {
-            finding_evidence.contains(reference)
-                || finding_evidence.contains(&reference.to_ascii_lowercase())
-        }) {
+        let Some(topic) = expected.get(id) else {
+            return false;
+        };
+        let Some(allowed_topic_evidence) = topic_evidence.get(&topic.to_ascii_lowercase()) else {
+            return false;
+        };
+        let reference_values: Vec<&str> = references.iter().filter_map(Value::as_str).collect();
+        if reference_values.is_empty()
+            || !reference_values.iter().any(|reference| {
+                finding_evidence.contains(*reference)
+                    || finding_evidence.contains(&reference.to_ascii_lowercase())
+            })
+            || reference_values.iter().any(|reference| {
+                !allowed_topic_evidence.contains(*reference)
+                    && !allowed_topic_evidence.contains(&reference.to_ascii_lowercase())
+            })
+        {
             return false;
         }
     }
