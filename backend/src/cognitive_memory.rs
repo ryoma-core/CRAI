@@ -212,7 +212,7 @@ fn validate_consolidation_cursor(
     }
 }
 
-/// Removes projection rows whose source experience is no longer active.
+/// Removes projection rows whose source experience is quarantined or missing.
 /// Source experiences and lifecycle events remain untouched; foreign-key cascades
 /// remove only derived relations that reference the stale projection nodes.
 async fn prune_inactive_memory_projection(

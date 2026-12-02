@@ -107,7 +107,7 @@ Implemented:
 - Cognitive Memory UI exposes hierarchy counts, relation summaries, and an explicit consolidation action.
 - Verified experience promotion now validates source and verification run lineage, Reviewer/Tester identity verdict, and snapshot artifact SHA-256 provenance. An additive, idempotent migration preserves legacy experiences and supplies the verification columns needed by the API.
 - Lifecycle evaluation, operator transitions, deletion, and consolidation serialize their source reads and writes with SQLite `BEGIN IMMEDIATE` transactions.
-- Consolidation prunes only inactive/missing derived experience nodes and empty hierarchy clusters; source experiences and lifecycle audit events remain intact. Explicit experience deletion removes the source and cascading projection while retaining lifecycle history as audit evidence, which the API now reports as retained rather than deleted.
+- Consolidation projects active and archived experiences, maps archived lifecycle state to the `archival_candidate` tier, and prunes only quarantined/missing derived nodes and empty hierarchy clusters; source experiences and lifecycle audit events remain intact. Archived records are visible in the hierarchy but remain excluded from retrieval. Explicit experience deletion removes the source and cascading projection while retaining lifecycle history as audit evidence, which the API now reports as retained rather than deleted.
 
 Endpoints:
 - POST /api/cognitive/memory/consolidate
