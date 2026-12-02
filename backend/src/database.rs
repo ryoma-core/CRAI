@@ -441,6 +441,12 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_task_dispatches_active_task
             ON agent_task_dispatches(task_id) WHERE status IN ('claimed','running');
+        CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_lease_expiry
+            ON agent_task_dispatches(project_id,lease_expires_at_unix,created_at_unix,id)
+            WHERE status IN ('claimed','running');
+        CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_retry_due
+            ON agent_task_dispatches(project_id,retry_after_unix)
+            WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<3;
 
         CREATE TABLE IF NOT EXISTS agent_task_role_states (
             run_id TEXT NOT NULL,
@@ -771,6 +777,10 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_cross_system_events_project_time
             ON cross_system_events(project_id, occurred_at_unix DESC, received_at_unix DESC);
+        -- A project-only index is ordered by rowid after its key, matching the
+        -- append-order keyset scan used by ledger verification.
+        CREATE INDEX IF NOT EXISTS idx_cross_system_events_project_sequence
+            ON cross_system_events(project_id);
         CREATE INDEX IF NOT EXISTS idx_cross_system_events_correlation
             ON cross_system_events(project_id, correlation_id);
         CREATE TRIGGER IF NOT EXISTS trg_cross_system_events_no_update
