@@ -531,6 +531,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/evaluation/agent-arbitration/history",
             get(agent_execution::evaluate_arbitration_history),
         )
+        .route(
+            "/api/evaluation/agent-arbitration/labels",
+            post(agent_execution::submit_arbitration_label),
+        )
+        .route(
+            "/api/evaluation/agent-arbitration/quality",
+            get(agent_execution::get_arbitration_quality),
+        )
         .route("/api/evaluation/answers/run", post(run_answer_evaluation))
         .route(
             "/api/evaluation/answers/domain-coverage",

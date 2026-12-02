@@ -387,6 +387,26 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_agent_run_role_states_project
             ON agent_run_role_states(project_id,run_id,updated_at_unix DESC);
 
+        -- Human adjudication labels provide ground truth for persisted arbitration decisions.
+        CREATE TABLE IF NOT EXISTS agent_arbitration_labels (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            finding_id TEXT NOT NULL,
+            expected_decision TEXT NOT NULL CHECK(expected_decision IN ('accept','reject','defer')),
+            actual_decision TEXT NOT NULL CHECK(actual_decision IN ('accept','reject','defer')),
+            labeler_id TEXT NOT NULL,
+            rationale TEXT NOT NULL,
+            evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_arbitration_labels_project_time
+            ON agent_arbitration_labels(project_id,created_at_unix DESC);
+        CREATE INDEX IF NOT EXISTS idx_agent_arbitration_labels_finding
+            ON agent_arbitration_labels(project_id,run_id,finding_id,labeler_id,created_at_unix DESC);
+
         -- Durable DAG dispatch leases. A task can have only one active lease,
         -- while completed/failed attempts remain available for audit and recovery.
         CREATE TABLE IF NOT EXISTS agent_task_dispatches (

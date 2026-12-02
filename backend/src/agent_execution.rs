@@ -2,7 +2,7 @@ use crate::bm25::{Bm25Document, Bm25Index};
 use crate::embedding::EmbeddingProvider;
 use crate::vector_search::{reciprocal_rank_fusion, VectorDocument, VectorIndex};
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
@@ -14817,6 +14817,202 @@ pub async fn evaluate_arbitration_history(
         }
     }
     Ok(Json(aggregate.as_json(rows_examined, history_truncated)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ArbitrationLabelRequest {
+    pub project_id: String,
+    pub run_id: String,
+    pub finding_id: String,
+    pub expected_decision: String,
+    pub labeler_id: String,
+    pub rationale: String,
+    #[serde(default)]
+    pub evidence_refs: Vec<String>,
+}
+
+pub async fn submit_arbitration_label(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<ArbitrationLabelRequest>,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    let project_id = payload.project_id.trim();
+    let run_id = payload.run_id.trim();
+    let finding_id = payload.finding_id.trim();
+    let labeler_id = payload.labeler_id.trim();
+    let rationale = payload.rationale.trim();
+    if project_id.is_empty()
+        || project_id.len() > 128
+        || run_id.is_empty()
+        || run_id.len() > 128
+        || finding_id.is_empty()
+        || finding_id.len() > 128
+        || labeler_id.is_empty()
+        || labeler_id.len() > 128
+        || rationale.is_empty()
+        || rationale.len() > 4096
+        || !matches!(payload.expected_decision.as_str(), "accept" | "reject" | "defer")
+        || payload.evidence_refs.len() > 32
+        || payload.evidence_refs.iter().any(|value| value.trim().is_empty() || value.len() > 1024)
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Arbitration label fields are invalid or exceed their bounds"));
+    }
+    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+
+    let output: Option<String> = sqlx::query_scalar(
+        "SELECT output_json FROM agent_run_role_states
+         WHERE project_id=? AND run_id=? AND role='Developer' AND status='completed'
+         ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let output = output
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Completed Developer arbitration output was not found"))?;
+    let verdicts = output
+        .pointer("/arbitration/verdicts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Developer output contains no arbitration verdict list"))?;
+    let verdict = verdicts
+        .iter()
+        .find(|verdict| verdict.get("finding_id").and_then(Value::as_str) == Some(finding_id))
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Finding ID does not exist in the persisted arbitration output"))?;
+    let actual_decision = verdict
+        .get("decision")
+        .and_then(Value::as_str)
+        .filter(|decision| matches!(*decision, "accept" | "reject" | "defer"))
+        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Persisted arbitration verdict has no valid decision"))?
+        .to_string();
+
+    let id = Uuid::new_v4().to_string();
+    let created_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let evidence_refs = json!(payload.evidence_refs);
+    let mut tx = state.agent_db.begin().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query(
+        "INSERT INTO agent_arbitration_labels(
+            id,project_id,run_id,finding_id,expected_decision,actual_decision,
+            labeler_id,rationale,evidence_refs_json,created_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(project_id)
+    .bind(run_id)
+    .bind(finding_id)
+    .bind(&payload.expected_decision)
+    .bind(&actual_decision)
+    .bind(labeler_id)
+    .bind(rationale)
+    .bind(evidence_refs.to_string())
+    .bind(created_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    crate::cross_system_ledger::append_trusted_event_in_transaction(
+        &mut *tx,
+        project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source: "agent".into(),
+            event_type: "agent.arbitration.human_label_submitted".into(),
+            external_event_id: id.clone(),
+            correlation_id: Some(run_id.to_string()),
+            actor: labeler_id.to_string(),
+            occurred_at_unix: Some(created_at_unix),
+            payload: json!({
+                "label_id": id,
+                "run_id": run_id,
+                "finding_id": finding_id,
+                "expected_decision": payload.expected_decision,
+                "actual_decision": actual_decision,
+                "agreement": payload.expected_decision == actual_decision,
+                "rationale": rationale
+            }),
+            evidence_refs: payload.evidence_refs.clone(),
+        },
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit().await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    Ok(Json(json!({
+        "id": id,
+        "saved": true,
+        "run_id": run_id,
+        "finding_id": finding_id,
+        "expected_decision": payload.expected_decision,
+        "actual_decision": actual_decision,
+        "agreement": payload.expected_decision == actual_decision,
+        "labeler_id": labeler_id
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ArbitrationQualityQuery {
+    pub project_id: String,
+}
+
+pub async fn get_arbitration_quality(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ArbitrationQualityQuery>,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    let project_id = query.project_id.trim();
+    if project_id.is_empty() || project_id.len() > 128 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "A bounded project_id is required"));
+    }
+    agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+
+    let rows = sqlx::query(
+        "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision
+         FROM agent_arbitration_labels WHERE project_id=?
+         ORDER BY created_at_unix DESC,id DESC LIMIT 5000",
+    )
+    .bind(project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let mut latest = BTreeSet::new();
+    let mut total = 0u64;
+    let mut agreement = 0u64;
+    let mut confusion = BTreeMap::<(String, String), u64>::new();
+    for row in rows {
+        let key = (
+            row.get::<String,_>("run_id"),
+            row.get::<String,_>("finding_id"),
+            row.get::<String,_>("labeler_id"),
+        );
+        if !latest.insert(key) { continue; }
+        let expected: String = row.get("expected_decision");
+        let actual: String = row.get("actual_decision");
+        total = total.saturating_add(1);
+        if expected == actual { agreement = agreement.saturating_add(1); }
+        *confusion.entry((expected, actual)).or_default() += 1;
+    }
+    let matrix = confusion.into_iter()
+        .map(|((expected, actual), count)| (format!("{expected}_vs_{actual}"), count))
+        .collect::<BTreeMap<_, _>>();
+    Ok(Json(json!({
+        "project_id": project_id,
+        "scope": "latest_human_labels_per_finding_and_labeler",
+        "label_count": total,
+        "agreement_count": agreement,
+        "disagreement_count": total.saturating_sub(agreement),
+        "agreement_rate": if total == 0 { 0.0 } else { agreement as f64 / total as f64 },
+        "confusion_matrix": matrix,
+        "calibrated_model_quality": false,
+        "interpretation": "Agreement against persisted human adjudication labels. This is a measured project signal, not a population-level or calibrated model-quality score."
+    })))
 }
 
 #[cfg(test)]
