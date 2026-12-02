@@ -1138,9 +1138,16 @@ pub async fn update_memory_lifecycle(
             "Invalid experience lifecycle transition",
         ));
     }
+    // Serialize lifecycle append against explicit experience deletion and other
+    // lifecycle writers. The existence check and append are one atomic decision.
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences WHERE id=?")
         .bind(&experience_id)
-        .fetch_one(&state.agent_db)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if exists == 0 {
@@ -1150,7 +1157,10 @@ pub async fn update_memory_lifecycle(
     let now = now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,?,?)")
         .bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim()).bind(p.evidence.to_string()).bind("control_operator").bind(now)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(
         json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."}),
     ))
@@ -1191,8 +1201,15 @@ pub async fn evaluate_memory_lifecycle(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
+    // Keep provenance evaluation and its lifecycle append on the same serialized
+    // snapshot so a concurrent delete cannot leave an orphan lifecycle event.
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .bind(&experience_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
     let category: String = row.get("category");
     let outcome: String = row.get("outcome");
@@ -1227,9 +1244,9 @@ pub async fn evaluate_memory_lifecycle(
     );
     let age_days: f64 = sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))")
         .bind(row.get::<String, _>("created_at"))
-        .fetch_one(&state.agent_db)
+        .fetch_one(&mut *tx)
         .await
-        .unwrap_or(0.0);
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let (next_state, reason) = classify_memory_lifecycle(outcome_class, confidence, age_days);
     let evidence = json!({"category":category,"outcome_class":outcome_class,
         "confidence":confidence,"verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days});
@@ -1237,7 +1254,10 @@ pub async fn evaluate_memory_lifecycle(
     let now = now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,'crai-memory-lifecycle-policy/1',?)")
         .bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(evidence.to_string()).bind(now)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(
         json!({"experience_id":experience_id,"state":next_state,"reason":reason,"evidence":evidence,"recorded":true,
         "policy":"Evaluation never deletes memory. Quarantine and archive are reversible lifecycle states."}),
