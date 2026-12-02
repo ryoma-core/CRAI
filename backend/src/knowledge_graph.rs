@@ -83,6 +83,17 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_knowledge_graph_entities_type
             ON knowledge_graph_entities(entity_type, canonical_key);
+        CREATE TABLE IF NOT EXISTS knowledge_graph_entity_aliases (
+            entity_id TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            alias TEXT NOT NULL,
+            alias_key TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            PRIMARY KEY(entity_id, alias_key),
+            FOREIGN KEY(entity_id) REFERENCES knowledge_graph_entities(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_graph_entity_alias_lookup
+            ON knowledge_graph_entity_aliases(entity_type, alias_key, entity_id);
         CREATE TABLE IF NOT EXISTS knowledge_graph_relations (
             id TEXT PRIMARY KEY,
             subject_entity_id TEXT NOT NULL,
@@ -129,6 +140,40 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_graph_entities_identity ON knowledge_graph_entities(identity_key)",
     ).execute(pool).await?;
+
+    // Backfill the normalized alias index from legacy JSON without changing entity identity.
+    let legacy_entities = sqlx::query(
+        "SELECT id,entity_type,canonical_name,aliases_json FROM knowledge_graph_entities",
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in legacy_entities {
+        let entity_id: String = row.get("id");
+        let entity_type: String = row.get("entity_type");
+        let canonical_name: String = row.get("canonical_name");
+        let aliases: Vec<String> = serde_json::from_str(
+            &row.get::<String, _>("aliases_json"),
+        )
+        .unwrap_or_default();
+        for alias in aliases {
+            let alias = alias.trim();
+            let alias_key = canonical_key(alias);
+            if alias_key.is_empty() || alias_key == canonical_key(&canonical_name) {
+                continue;
+            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO knowledge_graph_entity_aliases
+                 (entity_id,entity_type,alias,alias_key,created_at_unix) VALUES(?,?,?,?,?)",
+            )
+            .bind(&entity_id)
+            .bind(&entity_type)
+            .bind(alias)
+            .bind(&alias_key)
+            .bind(now_unix())
+            .execute(pool)
+            .await?;
+        }
+    }
     Ok(())
 }
 
@@ -231,12 +276,36 @@ async fn ensure_entity(
     .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key).bind(identity_key)
     .bind(json!(aliases).to_string()).bind(now).bind(now)
     .execute(&mut **tx).await.map_err(|e| e.to_string())?;
-    sqlx::query("SELECT id FROM knowledge_graph_entities WHERE identity_key=?")
+    let entity_id: String = sqlx::query("SELECT id FROM knowledge_graph_entities WHERE identity_key=?")
         .bind(identity_key)
         .fetch_one(&mut **tx)
         .await
         .map(|row| row.get::<String, _>("id"))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM knowledge_graph_entity_aliases WHERE entity_id=?")
+        .bind(&entity_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    for alias in &aliases {
+        let alias_key = canonical_key(alias);
+        if alias_key.is_empty() || alias_key == key {
+            continue;
+        }
+        sqlx::query(
+            "INSERT OR IGNORE INTO knowledge_graph_entity_aliases
+             (entity_id,entity_type,alias,alias_key,created_at_unix) VALUES(?,?,?,?,?)",
+        )
+        .bind(&entity_id)
+        .bind(&entity_type)
+        .bind(alias)
+        .bind(&alias_key)
+        .bind(now)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(entity_id)
 }
 
 pub async fn ingest(
@@ -386,75 +455,107 @@ pub async fn resolve_entity(
         .entity_type
         .as_deref()
         .map(|value| value.trim().to_lowercase());
-    let rows = sqlx::query(
-        "SELECT id,entity_type,canonical_name,identity_key,aliases_json
+
+    // Exact canonical and alias lookups are indexed and are not subject to the
+    // bounded fuzzy-discovery window.
+    let canonical_rows = sqlx::query(
+        "SELECT id,entity_type,canonical_name,identity_key
          FROM knowledge_graph_entities
-         WHERE (? IS NULL OR entity_type=?)
-         ORDER BY entity_type,canonical_key LIMIT 2001",
+         WHERE canonical_key=? AND (? IS NULL OR entity_type=?)
+         ORDER BY entity_type,id",
     )
+    .bind(&requested)
     .bind(entity_type.as_deref())
     .bind(entity_type.as_deref())
     .fetch_all(&state.agent_db)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let scan_truncated = rows.len() > 2000;
-    let mut matches = Vec::new();
-    let mut fuzzy_candidates = Vec::<(f64, Value)>::new();
-    for row in rows.into_iter().take(2000) {
-        let name: String = row.get("canonical_name");
-        let aliases: Vec<String> =
-            serde_json::from_str(&row.get::<String, _>("aliases_json")).unwrap_or_default();
-        let matched_by = if canonical_key(&name) == requested {
-            Some("canonical_name")
-        } else if aliases
-            .iter()
-            .any(|alias| canonical_key(alias) == requested)
-        {
-            Some("alias")
-        } else {
-            None
-        };
+    let alias_rows = sqlx::query(
+        "SELECT e.id,e.entity_type,e.canonical_name,e.identity_key
+         FROM knowledge_graph_entity_aliases a
+         JOIN knowledge_graph_entities e ON e.id=a.entity_id
+         WHERE a.alias_key=? AND (? IS NULL OR a.entity_type=?)
+         ORDER BY e.entity_type,e.id",
+    )
+    .bind(&requested)
+    .bind(entity_type.as_deref())
+    .bind(entity_type.as_deref())
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let mut matches_by_id = BTreeMap::<String, Value>::new();
+    for row in canonical_rows {
         let id: String = row.get("id");
-        let entity_type_value: String = row.get("entity_type");
-        let identity_key: String = row.get("identity_key");
-        if let Some(matched_by) = matched_by {
-            matches.push(json!({
+        matches_by_id.insert(
+            id.clone(),
+            json!({
                 "id":id,
-                "entity_type":entity_type_value,
-                "name":name,
-                "identity_key":identity_key,
-                "matched_by":matched_by
-            }));
-        } else if query.fuzzy {
+                "entity_type":row.get::<String,_>("entity_type"),
+                "name":row.get::<String,_>("canonical_name"),
+                "identity_key":row.get::<String,_>("identity_key"),
+                "matched_by":"canonical_name"
+            }),
+        );
+    }
+    for row in alias_rows {
+        let id: String = row.get("id");
+        matches_by_id.entry(id.clone()).or_insert_with(|| json!({
+            "id":id,
+            "entity_type":row.get::<String,_>("entity_type"),
+            "name":row.get::<String,_>("canonical_name"),
+            "identity_key":row.get::<String,_>("identity_key"),
+            "matched_by":"alias"
+        }));
+    }
+    let matches = matches_by_id.into_values().collect::<Vec<_>>();
+
+    let mut fuzzy_candidates = Vec::<(f64, Value)>::new();
+    let mut scan_truncated = false;
+    if query.fuzzy && matches.is_empty() {
+        let rows = sqlx::query(
+            "SELECT id,entity_type,canonical_name,identity_key,aliases_json
+             FROM knowledge_graph_entities
+             WHERE (? IS NULL OR entity_type=?)
+             ORDER BY entity_type,canonical_key LIMIT 2001",
+        )
+        .bind(entity_type.as_deref())
+        .bind(entity_type.as_deref())
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        scan_truncated = rows.len() > 2000;
+        for row in rows.into_iter().take(2000) {
+            let name: String = row.get("canonical_name");
+            let aliases: Vec<String> =
+                serde_json::from_str(&row.get::<String, _>("aliases_json")).unwrap_or_default();
             let best_score = std::iter::once(&name)
                 .chain(aliases.iter())
                 .map(|candidate| normalized_similarity(&requested, &canonical_key(candidate)))
                 .fold(0.0_f64, f64::max);
             if best_score >= 0.82 {
+                let id: String = row.get("id");
                 fuzzy_candidates.push((
                     best_score,
                     json!({
                         "id":id,
-                        "entity_type":entity_type_value,
+                        "entity_type":row.get::<String,_>("entity_type"),
                         "name":name,
-                        "identity_key":identity_key,
+                        "identity_key":row.get::<String,_>("identity_key"),
                         "similarity":(best_score * 1000.0).round() / 1000.0,
                         "matched_by":"fuzzy_candidate"
                     }),
                 ));
             }
         }
+        fuzzy_candidates.sort_by(|left, right| right.0.total_cmp(&left.0));
+        fuzzy_candidates.truncate(10);
     }
-    fuzzy_candidates.sort_by(|left, right| right.0.total_cmp(&left.0));
-    fuzzy_candidates.truncate(10);
-    let status = if scan_truncated {
+
+    let status = if !matches.is_empty() {
+        if matches.len() == 1 { "resolved" } else { "ambiguous" }
+    } else if scan_truncated {
         "incomplete"
-    } else if !matches.is_empty() {
-        if matches.len() == 1 {
-            "resolved"
-        } else {
-            "ambiguous"
-        }
     } else if query.fuzzy && !fuzzy_candidates.is_empty() {
         "fuzzy_candidates"
     } else {
@@ -467,9 +568,10 @@ pub async fn resolve_entity(
         "matches":matches,
         "fuzzy_candidates":fuzzy_candidates.into_iter().map(|(_,candidate)| candidate).collect::<Vec<_>>(),
         "fuzzy_enabled":query.fuzzy,
-        "scan_limit":2000,
+        "exact_lookup":"indexed_canonical_and_alias",
+        "fuzzy_scan_limit":2000,
         "scan_truncated":scan_truncated,
-        "policy":"Exact canonical-name/alias matches remain authoritative. Fuzzy matches are ranked suggestions only and never merge or resolve identities automatically; incomplete scans are not definitive."
+        "policy":"Exact canonical-name/alias matches are indexed and authoritative regardless of graph size. Fuzzy matches are bounded ranked suggestions only and never merge or resolve identities automatically; incomplete fuzzy scans are not definitive."
     })))
 }
 
@@ -1269,6 +1371,39 @@ mod tests {
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_knowledge_graph_entities_identity'"
         ).fetch_one(&pool).await.unwrap();
         assert_eq!(index_exists, 1);
+    }
+
+    #[tokio::test]
+    async fn initialize_backfills_normalized_alias_lookup_index() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY)")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE knowledge_graph_entities(
+                id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,canonical_name TEXT NOT NULL,
+                canonical_key TEXT NOT NULL,aliases_json TEXT NOT NULL DEFAULT '[]',
+                created_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+            )",
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO knowledge_graph_entities
+             (id,entity_type,canonical_name,canonical_key,aliases_json,created_at_unix,updated_at_unix)
+             VALUES('legacy-alias','service','Domain Controller','domain controller',
+                    '[\"Active Directory Domain Services\"]',1,1)",
+        ).execute(&pool).await.unwrap();
+
+        initialize(&pool).await.unwrap();
+
+        let indexed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM knowledge_graph_entity_aliases
+             WHERE entity_id='legacy-alias' AND entity_type='service'
+               AND alias_key='active directory domain services'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(indexed, 1);
     }
 
     #[test]
