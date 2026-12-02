@@ -3123,7 +3123,7 @@ mod tests {
                 .unwrap();
         assert_eq!(epoch, 2);
     }
-}
+
     #[tokio::test]
     async fn expired_agent_run_lease_receives_retry_deadline_for_resume() {
         use sqlx::sqlite::SqlitePoolOptions;
