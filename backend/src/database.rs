@@ -390,6 +390,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_agent_run_role_states_project
             ON agent_run_role_states(project_id,run_id,updated_at_unix DESC);
+        CREATE INDEX IF NOT EXISTS idx_agent_run_role_states_role_status
+            ON agent_run_role_states(project_id,run_id,role,status,updated_at_unix DESC);
 
         -- Human adjudication labels provide ground truth for persisted arbitration decisions.
         CREATE TABLE IF NOT EXISTS agent_arbitration_labels (
