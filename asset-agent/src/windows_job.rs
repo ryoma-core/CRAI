@@ -785,7 +785,7 @@ mod linux_quota_execution_tests {
         let mut command = Command::new("sh");
         command.args([
             "-c",
-            r#"printf 'AS_LIMIT_KIB='; ulimit -v; printf 'CPU_LIMIT_SECONDS='; ulimit -t; printf 'NO_NEW_PRIVS='; awk '/^NoNewPrivs:/ {print $2}' /proc/self/status; read -r pid comm state ppid pgid rest < /proc/self/stat; printf 'PID=%s\\nPGID=%s\\n' "$pid" "$pgid""#,
+            r#"printf 'AS_LIMIT_KIB='; ulimit -v; printf 'CPU_LIMIT_SECONDS='; ulimit -t; printf 'NO_NEW_PRIVS='; awk '/^NoNewPrivs:/ {print $2}' /proc/self/status; read -r pid comm state ppid pgid rest < /proc/self/stat; printf 'PID=%s\nPGID=%s\n' "$pid" "$pgid""#,
         ]);
         prepare_std(&mut command).expect("configure Linux child resource limits");
         let output = command.output().expect("spawn quota-limited child");
