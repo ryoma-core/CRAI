@@ -8205,12 +8205,17 @@ async fn chat(
             .get("status")
             .cloned()
             .unwrap_or_else(|| json!("not_evaluated"));
+        let retrieval_status = if citation_sources.is_empty() {
+            "no_local_evidence"
+        } else {
+            "evidence_linked"
+        };
         let mut evidence_envelope = json!({
             "schema": "cr-evidence-envelope/1.0.0",
             "query_execution_id": query_execution_id,
             "retrieval_run_id": retrieval_run_id,
             "user_query": user_query,
-            "status": if citation_sources.is_empty() { "no_local_evidence" } else { "evidence_linked" },
+            "status": retrieval_status,
             "citation_to_evidence": citation_map,
             "evidence_ids": evidence_ids,
             "citations": citations,
@@ -8231,6 +8236,10 @@ async fn chat(
                     json!({ "status": "invalid", "schema": "cr-evidence-envelope/1.0.0", "error": error })
                 }
             };
+        if evidence_contract_validation["status"] != "valid" {
+            evidence_envelope["retrieval_status"] = json!(retrieval_status);
+            evidence_envelope["status"] = json!("contract_invalid");
+        }
         evidence_envelope["contract_validation"] = evidence_contract_validation.clone();
         body["crai_evidence_flow"] = evidence_envelope;
         database::complete_query_execution(
