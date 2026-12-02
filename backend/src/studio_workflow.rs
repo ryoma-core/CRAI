@@ -1166,9 +1166,12 @@ async fn claim_ready_tasks_impl(
         )
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    // Claim cycles read the current lease set before inserting new dispatches.
+    // Reserve SQLite's writer slot up front so concurrent workers cannot both
+    // build decisions from the same deferred read snapshot and fail on upgrade.
     let mut tx = state
         .agent_db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !enforce_user_permission {
