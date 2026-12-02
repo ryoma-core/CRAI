@@ -788,6 +788,42 @@ pub struct CreateVerifiedExperience {
     pub verified_at_unix: i64,
 }
 
+fn verifier_output_cites_artifact(
+    verifier_output: &Value,
+    artifact_path: &str,
+    artifact_sha256: &str,
+) -> bool {
+    if verifier_output
+        .pointer("/specialist_findings/status")
+        .and_then(Value::as_str)
+        != Some("validated")
+    {
+        return false;
+    }
+    verifier_output
+        .pointer("/specialist_findings/findings")
+        .and_then(Value::as_array)
+        .is_some_and(|findings| {
+            findings.iter().any(|finding| {
+                finding
+                    .get("evidence_refs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|references| {
+                        references.iter().any(|reference| {
+                            reference.get("locator").and_then(Value::as_str)
+                                == Some(artifact_path)
+                                && reference
+                                    .get("sha256")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|digest| {
+                                        digest.eq_ignore_ascii_case(artifact_sha256)
+                                    })
+                        })
+                    })
+            })
+        })
+}
+
 async fn validate_verified_experience_provenance(
     pool: &sqlx::SqlitePool,
     source_run_id: &str,
@@ -864,7 +900,7 @@ async fn validate_verified_experience_provenance(
     let source_developer_output: Option<String> = sqlx::query_scalar(
         "SELECT output_json FROM agent_run_role_states
          WHERE run_id=? AND project_id=? AND role='Developer' AND status='completed'
-         ORDER BY updated_at_unix DESC LIMIT 1",
+         ORDER BY updated_at_unix DESC,rowid DESC LIMIT 1",
     )
     .bind(source_run_id)
     .bind(&project_id)
@@ -878,7 +914,7 @@ async fn validate_verified_experience_provenance(
     let verifier_output: Option<String> = sqlx::query_scalar(
         "SELECT output_json FROM agent_run_role_states
          WHERE run_id=? AND project_id=? AND role=? AND status='completed'
-         ORDER BY updated_at_unix DESC LIMIT 1",
+         ORDER BY updated_at_unix DESC,rowid DESC LIMIT 1",
     )
     .bind(verification_run_id)
     .bind(&project_id)
@@ -908,6 +944,12 @@ async fn validate_verified_experience_provenance(
                 .into(),
         );
     }
+    if !verifier_output_cites_artifact(&verifier_output, artifact_path, artifact_sha256) {
+        return Err(
+            "Verifier output must contain a validated specialist finding that cites the exact artifact path and SHA-256"
+                .into(),
+        );
+    }
 
     let artifact_matches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM snapshot_files files
@@ -920,7 +962,7 @@ async fn validate_verified_experience_provenance(
     .bind(artifact_path)
     .bind(artifact_sha256.to_ascii_lowercase())
     .bind(source_started)
-    .bind(verified_at_unix)
+    .bind(verification_started)
     .fetch_one(pool)
     .await
     .map_err(|error| error.to_string())?;
@@ -2057,6 +2099,36 @@ mod independent_verification_runtime_tests {
             "model_sha256":hash,
             "identity_verified":true
         })
+    }
+
+    #[test]
+    fn verifier_must_cite_the_exact_artifact_digest() {
+        let digest = "a".repeat(64);
+        let output = json!({
+            "specialist_findings":{
+                "status":"validated",
+                "findings":[{
+                    "evidence_refs":[
+                        {"kind":"file","locator":"src/lib.rs","sha256":digest.clone()}
+                    ]
+                }]
+            }
+        });
+        assert!(verifier_output_cites_artifact(&output, "src/lib.rs", &digest));
+        assert!(!verifier_output_cites_artifact(&output, "src/main.rs", &digest));
+        assert!(!verifier_output_cites_artifact(&output, "src/lib.rs", &"b".repeat(64)));
+
+        let unverified = json!({
+            "specialist_findings":{
+                "status":"evidence_unverified",
+                "findings":[{
+                    "evidence_refs":[
+                        {"kind":"file","locator":"src/lib.rs","sha256":digest.clone()}
+                    ]
+                }]
+            }
+        });
+        assert!(!verifier_output_cites_artifact(&unverified, "src/lib.rs", &digest));
     }
 
     #[test]
