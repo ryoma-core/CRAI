@@ -87,6 +87,7 @@ Existing implementation reused:
 - Developer arbitration with evidence validation.
 - Automatic follow-up actions are blocked when findings are not fully arbitrated with evidence.
 - Post-change Reviewer/Tester review is read-only.
+- Run-level and task-level role-state projections are committed atomically; task/run ownership is checked against the authoritative project records before persistence.
 
 Independent runtime execution still depends on deployment configuration. Shared-runtime sequential passes are not represented as independent reasoning. Configured Reviewer/Tester routes are rejected when they resolve to the shared primary runtime, including routes supplied through persisted request metadata. Arbitration validation reports evidence-grounding, invalid-verdict, and deferral metrics; the metrics are persisted with role output and surfaced in the unified trace. GET /api/evaluation/agent-arbitration runs seven deterministic fixtures covering grounded completion, fabricated evidence, missing/deferred verdicts, duplicate IDs, and conflict resolution; the Evaluation Harness UI exposes the fixture report and longitudinal metrics. GET /api/evaluation/agent-arbitration/history aggregates up to 2,000 persisted Developer arbitration outputs, reporting evidence-grounding, decision coverage, deferral, and invalid-verdict rates without exposing raw run content. POST /api/evaluation/agent-arbitration/labels now records a human expected decision against the actual decision extracted from a completed persisted run, and transactionally appends the adjudication to the Cross-System Ledger. GET /api/evaluation/agent-arbitration/quality reports latest-per-reviewer agreement and a confusion matrix. Reviewer handles are caller-asserted, so this is not authenticated reviewer identity or a calibrated model-quality score. A representative real-world label set must still be populated before reporting empirical model accuracy.
 
@@ -106,7 +107,7 @@ Implemented:
 - Cognitive Memory UI exposes hierarchy counts, relation summaries, and an explicit consolidation action.
 - Verified experience promotion now validates source and verification run lineage, Reviewer/Tester identity verdict, and snapshot artifact SHA-256 provenance. An additive, idempotent migration preserves legacy experiences and supplies the verification columns needed by the API.
 - Lifecycle evaluation, operator transitions, deletion, and consolidation serialize their source reads and writes with SQLite `BEGIN IMMEDIATE` transactions.
-- Consolidation prunes only inactive/missing derived experience nodes and empty hierarchy clusters; source experiences and lifecycle audit events remain intact.
+- Consolidation prunes only inactive/missing derived experience nodes and empty hierarchy clusters; source experiences and lifecycle audit events remain intact. Explicit experience deletion removes the source and cascading projection while retaining lifecycle history as audit evidence, which the API now reports as retained rather than deleted.
 
 Endpoints:
 - POST /api/cognitive/memory/consolidate
