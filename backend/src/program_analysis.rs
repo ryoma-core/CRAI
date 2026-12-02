@@ -631,7 +631,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
         self.visit_block(&node.then_branch);
         self.path_conditions.pop();
         if let Some((_, else_expression)) = &node.else_branch {
-            self.path_conditions.push(format!("if.else({predicate})"));
+            self.path_conditions.push(format!("if.else(!{predicate})"));
             self.visit_expr(else_expression);
             self.path_conditions.pop();
         }
@@ -673,8 +673,13 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
                     .push(format!("guard({guard_expression}) == true"));
                 self.visit_expr(&arm.body);
                 self.path_conditions.truncate(outer_path_depth);
-                prior_failures.push(format!("match({selector}) does_not_match {pattern}"));
-                prior_failures.push(format!("guard({guard_expression}) == false"));
+                // A guarded arm is skipped either because its pattern did not
+                // match, or because the pattern matched and its guard was false.
+                // Keep that disjunction as one path predicate; representing both
+                // clauses as separate conditions would incorrectly require both.
+                prior_failures.push(format!(
+                    "match({selector}) does_not_match {pattern} OR (match({selector}) matches {pattern} AND guard({guard_expression}) == false)"
+                ));
             } else {
                 self.visit_expr(&arm.body);
                 self.path_conditions.truncate(outer_path_depth);
@@ -1226,7 +1231,8 @@ pub async fn analyze_project(
                     "callee_path": callee_path,
                     "callee": callee,
                     "argument": argument,
-                    "parameter": parameter
+                    "parameter": parameter,
+                    "path_conditions": call_site.get("path_conditions").cloned().unwrap_or_else(|| json!([]))
                 }));
             }
         }
@@ -1414,6 +1420,54 @@ mod tests {
             edge.target_variable == "request"
                 && edge.path_conditions.len() == 1
                 && edge.path_conditions[0].contains("condition")
+        }));
+    }
+
+    #[test]
+    fn records_negated_else_predicate_for_interprocedural_calls() {
+        let source = r#"
+            fn helper(input: String) {}
+            fn caller(request: String, condition: bool) {
+                if condition {
+                    helper("constant".to_string());
+                } else {
+                    helper(request);
+                }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        let call = report.direct_call_sites.iter().find(|site| {
+            site.caller == "caller"
+                && site.callee == "helper"
+                && site.arguments.iter().any(|argument| argument.as_deref() == Some("request"))
+        }).expect("else-branch helper call must be indexed");
+        assert!(call.path_conditions.iter().any(|condition| {
+            condition.starts_with("if.else(!") && condition.contains("condition")
+        }));
+    }
+
+    #[test]
+    fn guarded_match_failure_is_encoded_as_a_disjunction() {
+        let source = r#"
+            fn helper(input: String) {}
+            fn caller(value: Option<String>, request: String) {
+                match value {
+                    Some(_) if request.is_empty() => helper("constant".to_string()),
+                    _ => helper(request),
+                }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        let fallback = report.direct_call_sites.iter().find(|site| {
+            site.caller == "caller"
+                && site.callee == "helper"
+                && site.arguments.iter().any(|argument| argument.as_deref() == Some("request"))
+        }).expect("fallback helper call must be indexed");
+        assert!(fallback.path_conditions.iter().any(|condition| {
+            condition.contains(" OR ")
+                && condition.contains("does_not_match")
+                && condition.contains("guard(")
+                && condition.contains("== false")
         }));
     }
 
