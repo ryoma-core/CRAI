@@ -81,7 +81,11 @@ Project-scoped lifecycle operations append to `project_execution_audit` through 
 - Query Executions;
 - Retrieval Runs.
 
-The endpoint is read-only. The UI exposes filtering, event details, and step-through replay of the recorded timeline in the Project Engineering workspace. This replays stored evidence only; it does not re-execute queries, Agent roles, dispatches, Blender jobs, or promotions. Deterministic execution replay still requires captured request inputs, role/model fingerprints, tool outputs, runtime settings, and explicit authorization.
+The endpoint is read-only. The UI exposes filtering, event details, and step-through playback of the recorded timeline in the Project Engineering workspace. Explicit UI actions (manual refresh, filter changes, event inspection/selection, and playback start/pause) are appended to the authenticated cross-system ledger as `source=ui` events; automatic polling and timer ticks are not recorded. This playback replays stored evidence only; it does not re-execute queries, Agent roles, dispatches, Blender jobs, or promotions. Deterministic execution replay still requires captured request inputs, role/model fingerprints, tool outputs, runtime settings, and explicit authorization.
+
+## Blender-to-Bevy asset E2E
+
+The approval-gated `asset_pipeline_e2e` job runs a selected Blender generation stage, captures QA and GLB validation reports, stores the output content-addressably, and then invokes a Bevy AssetServer reload/scene-spawn check against the exact uploaded GLB digest. The result is successful only when Blender export/QA, GLB container validation, and Bevy runtime checks all pass. CI unit tests validate the worker's policy and helper logic; they do not substitute for an actual Blender process, graphics/runtime environment, or paired Windows Agent execution.
 
 ## Gameplay and multiplayer E2E contract
 

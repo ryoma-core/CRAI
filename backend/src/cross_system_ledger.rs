@@ -524,6 +524,12 @@ mod tests {
         policy.source = "Policy".into();
         policy.event_type = "policy.permission.granted".into();
         assert_eq!(validate_event(policy, 100).unwrap().source, "policy");
+        let mut ui = request();
+        ui.source = "UI".into();
+        ui.event_type = "ui.project_trace.filter_changed".into();
+        let ui_event = validate_event(ui, 100).unwrap();
+        assert_eq!(ui_event.source, "ui");
+        assert_eq!(ui_event.event_type, "ui.project_trace.filter_changed");
     }
 
     #[test]
