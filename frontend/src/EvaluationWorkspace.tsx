@@ -299,13 +299,13 @@ export default function EvaluationWorkspace() {
           </article>)}
         </div>}
         <h3>실제 Agent 결과 Human Adjudication</h3>
-        <p>완료된 Developer arbitration 결과에서 Finding을 선택해 독립 검토자가 정답 결정을 기록합니다. 이 라벨은 변경 이력으로 보존되고 Cross-System Ledger에도 기록됩니다.</p>
+        <p>완료된 Developer arbitration 결과에서 Finding을 선택해 검토자가 정답 결정을 기록합니다. Reviewer handle은 호출자가 입력한 값이며 신원 인증을 의미하지 않습니다. 라벨은 변경 이력으로 보존되고 Cross-System Ledger에도 기록됩니다.</p>
         <div className="evaluation-fields">
           <label className="evaluation-field"><span>Project ID</span><input value={arbitrationProjectId} onChange={event => setArbitrationProjectId(event.target.value)} /></label>
           <label className="evaluation-field"><span>Agent Run ID</span><input value={arbitrationRunId} onChange={event => setArbitrationRunId(event.target.value)} /></label>
           <label className="evaluation-field"><span>Finding ID</span><input value={arbitrationFindingId} onChange={event => setArbitrationFindingId(event.target.value)} /></label>
           <label className="evaluation-field"><span>Expected decision</span><select value={arbitrationExpected} onChange={event => setArbitrationExpected(event.target.value)}><option value="accept">accept</option><option value="reject">reject</option><option value="defer">defer</option></select></label>
-          <label className="evaluation-field"><span>Reviewer identity</span><input value={arbitrationLabeler} onChange={event => setArbitrationLabeler(event.target.value)} placeholder="reviewer handle" /></label>
+          <label className="evaluation-field"><span>Reviewer handle (self-declared)</span><input value={arbitrationLabeler} onChange={event => setArbitrationLabeler(event.target.value)} placeholder="reviewer handle" /></label>
           <label className="evaluation-field"><span>Review rationale</span><textarea rows={2} value={arbitrationRationale} onChange={event => setArbitrationRationale(event.target.value)} /></label>
           <label className="evaluation-field"><span>Evidence references · one per line</span><textarea rows={2} value={arbitrationEvidenceRefs} onChange={event => setArbitrationEvidenceRefs(event.target.value)} /></label>
         </div>

@@ -14854,7 +14854,7 @@ pub async fn submit_arbitration_label(
         || rationale.len() > 4096
         || !matches!(payload.expected_decision.as_str(), "accept" | "reject" | "defer")
         || payload.evidence_refs.len() > 32
-        || payload.evidence_refs.iter().any(|value| value.trim().is_empty() || value.len() > 1024)
+        || payload.evidence_refs.iter().any(|value| value.trim().is_empty() || value.len() > 256)
     {
         return Err(api_error(StatusCode::BAD_REQUEST, "Arbitration label fields are invalid or exceed their bounds"));
     }
@@ -14952,7 +14952,8 @@ pub async fn submit_arbitration_label(
         "expected_decision": payload.expected_decision,
         "actual_decision": actual_decision,
         "agreement": payload.expected_decision == actual_decision,
-        "labeler_id": labeler_id
+        "labeler_id": labeler_id,
+        "labeler_identity_assurance": "caller_asserted"
     })))
 }
 
@@ -15012,7 +15013,8 @@ pub async fn get_arbitration_quality(
         "agreement_rate": if total == 0 { 0.0 } else { agreement as f64 / total as f64 },
         "confusion_matrix": matrix,
         "calibrated_model_quality": false,
-        "interpretation": "Agreement against persisted human adjudication labels. This is a measured project signal, not a population-level or calibrated model-quality score."
+        "labeler_identity_assurance": "caller_asserted",
+        "interpretation": "Agreement against persisted human adjudication labels with caller-asserted reviewer handles. This is a measured project signal, not a population-level or calibrated model-quality score."
     })))
 }
 
