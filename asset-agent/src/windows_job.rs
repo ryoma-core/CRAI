@@ -667,3 +667,41 @@ pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
 pub fn preserve_process(_guard: Option<JobGuard>) -> Result<(), String> {
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_quota_execution_tests {
+    use super::prepare_std;
+    use std::process::Command;
+
+    #[test]
+    fn spawned_child_receives_kernel_resource_limits_and_process_group_isolation() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "printf 'AS_LIMIT_KIB='; ulimit -v; printf 'CPU_LIMIT_SECONDS='; ulimit -t; printf 'NO_NEW_PRIVS='; awk '/^NoNewPrivs:/ {print $2}' /proc/self/status; printf 'PID='; echo $; printf 'PGID='; ps -o pgid= -p $ | tr -d ' '",
+        ]);
+        prepare_std(&mut command).expect("configure Linux child resource limits");
+        let output = command.output().expect("spawn quota-limited child");
+        assert!(
+            output.status.success(),
+            "quota-limited child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("child output must be UTF-8");
+        let value = |key: &str| -> u64 {
+            stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .and_then(|raw| raw.trim().parse().ok())
+                .unwrap_or_else(|| panic!("missing or invalid {key} in child output: {stdout}"))
+        };
+        assert!(value("AS_LIMIT_KIB=") > 0, "RLIMIT_AS must be finite");
+        assert!(value("CPU_LIMIT_SECONDS=") > 0, "RLIMIT_CPU must be finite");
+        assert_eq!(value("NO_NEW_PRIVS="), 1, "PR_SET_NO_NEW_PRIVS must be active");
+        assert_eq!(
+            value("PID="),
+            value("PGID="),
+            "the child must be isolated in its own process group"
+        );
+    }
+}
