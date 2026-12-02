@@ -1063,10 +1063,9 @@ pub(crate) async fn retrieve_graph_paths(
          LEFT JOIN knowledge_artifacts artifact ON artifact.id=c.artifact_id
          LEFT JOIN knowledge_source_versions version ON version.id=artifact.source_version_id
          LEFT JOIN knowledge_sources source ON source.id=version.source_id
-         WHERE (?=1 OR (
-             r.valid_from_unix<=CAST(strftime('%s','now') AS INTEGER)
-             AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=CAST(strftime('%s','now') AS INTEGER))
-         ))
+         WHERE r.valid_from_unix<=CAST(strftime('%s','now') AS INTEGER)
+           AND (?=1 OR r.valid_to_unix IS NULL
+                OR r.valid_to_unix>=CAST(strftime('%s','now') AS INTEGER))
            AND c.validation_status='verified'
          ORDER BY r.valid_from_unix DESC,r.confidence DESC,r.observed_at_unix DESC,r.id
          LIMIT ?",
@@ -1323,7 +1322,9 @@ mod tests {
                 ('source-2','https://example.test/beta','Beta source');
              INSERT INTO knowledge_graph_relations VALUES
                 ('r1','a','b','owns',0.9,0.9,'claim-1',1,NULL,10),
-                ('r2','b','c','hosts',0.7,0.8,'claim-2',1,NULL,11);"#,
+                ('r2','b','c','hosts',0.7,0.8,'claim-2',1,NULL,11),
+                ('r3','a','c','future',0.95,0.95,'claim-1',9223372036854775807,NULL,12),
+                ('r4','a','c','historical',0.6,0.6,'claim-1',1,2,13);"#,
         )
         .execute(&pool)
         .await
@@ -1344,6 +1345,21 @@ mod tests {
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         );
         assert_eq!(paths[1]["confidence_bottleneck"], 0.7);
+
+        let temporal_paths =
+            super::retrieve_graph_paths(&pool, &["alpha".to_string()], true, 2, 10)
+                .await
+                .unwrap();
+        assert!(temporal_paths.iter().any(|path| {
+            path["relations"]
+                .as_array()
+                .is_some_and(|relations| relations.iter().any(|relation| relation["id"] == "r4"))
+        }), "temporal retrieval should include expired historical relations");
+        assert!(!temporal_paths.iter().any(|path| {
+            path["relations"]
+                .as_array()
+                .is_some_and(|relations| relations.iter().any(|relation| relation["id"] == "r3"))
+        }), "temporal retrieval must never include future relations");
         pool.close().await;
     }
 
