@@ -99,7 +99,10 @@ mod platform {
                 )
             })?;
             if mib == 0 {
-                return Ok(None);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Windows Asset Agent requires a finite memory limit; zero is not allowed",
+                ));
             }
             return mib.checked_mul(1024 * 1024).map(Some).ok_or_else(|| {
                 io::Error::new(
@@ -141,7 +144,10 @@ mod platform {
                 )
             })?;
             if percent == 0 {
-                return Ok(None);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Windows Asset Agent requires a finite CPU hard cap; zero is not allowed",
+                ));
             }
             if percent > 100 {
                 return Err(io::Error::new(
@@ -423,6 +429,8 @@ mod platform {
             let mut child = command.spawn().expect("spawn suspended Windows worker");
             let guard = JobGuard::attach(child.id().expect("worker PID"))
                 .expect("assign worker to a configured Job Object");
+            assert!(guard.memory_limit.is_some(), "Windows worker must have a finite memory cap");
+            assert!(guard.cpu_rate.is_some(), "Windows worker must have a CPU hard cap");
 
             let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
