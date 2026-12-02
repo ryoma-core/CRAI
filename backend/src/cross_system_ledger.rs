@@ -259,6 +259,12 @@ pub async fn append_trusted_event_in_transaction(
 
 /// Verifies the append-only per-project hash chain in insertion order.
 pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Result<Value, String> {
+    // Hold one read transaction for the complete keyset scan. SQLite then gives
+    // this verification a stable snapshot even while other workers append events.
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("Cross-system ledger snapshot begin failed: {error}"))?;
     let mut previous_hash: Option<String> = None;
     let mut checked = 0usize;
     let mut last_rowid = 0i64;
@@ -275,7 +281,7 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
         )
         .bind(project_id)
         .bind(last_rowid)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| format!("Cross-system ledger read failed: {error}"))?;
 
@@ -331,6 +337,10 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
             checked += 1;
         }
     }
+
+    tx.commit()
+        .await
+        .map_err(|error| format!("Cross-system ledger snapshot commit failed: {error}"))?;
 
     Ok(json!({
         "status":"verified",
