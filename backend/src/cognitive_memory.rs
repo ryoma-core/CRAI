@@ -1347,8 +1347,8 @@ pub async fn delete_experience(
     Ok(Json(json!({
         "id":experience_id,
         "deleted":true,
-        "lifecycle_events_deleted":lifecycle_event_count,
-        "policy":"Explicit authenticated deletion only; every deletion is retained in the execution audit."
+        "lifecycle_events_retained":lifecycle_event_count,
+        "policy":"The source experience and cascading memory projection are deleted; append-only lifecycle history is retained as audit evidence."
     })))
 }
 
