@@ -39,6 +39,9 @@ Implemented:
 - CFG labels and taint path conditions preserve source predicates and match patterns, including loop conditions and match guards.
 - Match CFG models ordered pattern fallthrough and routes a failed arm guard to the next pattern test instead of treating every arm as an independent selector branch.
 - Let-else CFG evaluates the initializer before the pattern branch, separates success/failure predicates, and carries the successful pattern condition through the remainder of its lexical block.
+- Short-circuit `&&` / `||` expressions model conditional RHS evaluation with explicit path predicates; the `?` operator models success continuation and residual early-return edges.
+- Return and break expressions evaluate their value-producing subexpressions before terminal control-flow edges.
+- Taint findings and interprocedural call-site records preserve short-circuit RHS predicates, so conditionally evaluated calls and sinks retain their control dependency.
 - Data-flow edges, direct call-site records, and interprocedural argument-to-parameter edges retain distinct branch path conditions; ambiguous same-named impl methods are excluded rather than guessed.
 - Function-scoped backward slice over recorded local data dependencies from tainted sink variables; same-named variables in different functions are not merged.
 - Direct named-call argument-to-parameter edges support interprocedural backward propagation within a parsed file and unique direct-call matches across indexed workspace files.
