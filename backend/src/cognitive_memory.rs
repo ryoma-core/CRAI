@@ -24,6 +24,51 @@ pub struct UpdateProfile {
     pub boundaries: Value,
 }
 
+
+/// Adds the provenance columns required by verified experience promotion.
+/// Safe to run on both fresh and existing databases.
+async fn ensure_verified_experience_columns(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    let columns = sqlx::query("PRAGMA table_info(cognitive_experiences)")
+        .fetch_all(pool)
+        .await?;
+    let mut existing = columns
+        .iter()
+        .map(|row| row.get::<String, _>("name").to_ascii_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+
+    for (name, definition) in [
+        ("source_run_id", "TEXT"),
+        ("verification_run_id", "TEXT"),
+        ("artifact_path", "TEXT"),
+        ("artifact_sha256", "TEXT"),
+        ("verifier_identity", "TEXT"),
+        ("verified_at_unix", "INTEGER"),
+        ("verification_status", "TEXT NOT NULL DEFAULT 'unverified'"),
+    ] {
+        if existing.insert(name.to_string()) {
+            sqlx::query(&format!(
+                "ALTER TABLE cognitive_experiences ADD COLUMN {name} {definition}"
+            ))
+            .execute(pool)
+            .await?;
+        }
+    }
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_source_run
+         ON cognitive_experiences(source_run_id,verification_status)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_verification_run
+         ON cognitive_experiences(verification_run_id)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Creates the persistent hierarchical memory index. Experience records remain
 /// the source of truth; these nodes are a rebuildable projection.
 pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
@@ -64,6 +109,12 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             ON cognitive_memory_relations(source_node_id,similarity DESC);
         "#,
     ).execute(pool).await?;
+
+    // Additive migration for trusted experience provenance. The base cognitive_experiences
+    // table is created by initialize_agent_schema and may already contain legacy rows.
+    // Keep those rows readable while ensuring verified inserts and list/consolidation
+    // queries have the columns they require.
+    ensure_verified_experience_columns(pool).await?;
 
     let relation_schema: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='cognitive_memory_relations'",
@@ -1556,6 +1607,75 @@ fn apply_experience_verification_weight(score: f64, outcome_class: &str) -> f64 
         score * (1.15 / 0.85)
     } else {
         score
+    }
+}
+
+#[cfg(test)]
+mod verified_experience_schema_migration_tests {
+    use super::ensure_verified_experience_columns;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn adds_provenance_columns_without_changing_legacy_experiences_and_is_idempotent() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"CREATE TABLE cognitive_experiences(
+                id TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                situation TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                rationale TEXT NOT NULL DEFAULT '',
+                outcome TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                confidence REAL NOT NULL DEFAULT 0.5,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO cognitive_experiences(id,category,situation,decision)
+            VALUES('legacy','systems','old situation','old decision');"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        ensure_verified_experience_columns(&pool).await.unwrap();
+        ensure_verified_experience_columns(&pool).await.unwrap();
+
+        let row = sqlx::query(
+            "SELECT source_run_id,verification_run_id,artifact_path,artifact_sha256,
+                    verifier_identity,verified_at_unix,verification_status
+             FROM cognitive_experiences WHERE id='legacy'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        use sqlx::Row;
+        assert!(row.get::<Option<String>, _>("source_run_id").is_none());
+        assert!(row.get::<Option<String>, _>("verification_run_id").is_none());
+        assert!(row.get::<Option<String>, _>("artifact_path").is_none());
+        assert!(row.get::<Option<String>, _>("artifact_sha256").is_none());
+        assert!(row.get::<Option<String>, _>("verifier_identity").is_none());
+        assert!(row.get::<Option<i64>, _>("verified_at_unix").is_none());
+        assert_eq!(
+            row.get::<String, _>("verification_status"),
+            "unverified"
+        );
+
+        sqlx::query(
+            "INSERT INTO cognitive_experiences(
+                id,category,situation,decision,source_run_id,verification_run_id,
+                artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status
+             ) VALUES('verified','systems','situation','decision','source','verify',
+                      'artifacts/test.log',?, 'Reviewer',190,'verified_success')",
+        )
+        .bind("a".repeat(64))
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
     }
 }
 
