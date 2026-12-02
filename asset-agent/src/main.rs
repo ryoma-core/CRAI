@@ -3558,7 +3558,7 @@ mod toolchain_policy_tests {
             bytes
         }
 
-        assert!(validate_glb_bytes(&make_glb(1, &[0, 0, 0, 0]))
+        assert!(validate_glb_bytes(&make_glb(4, &[0, 0, 0, 0]))
             .unwrap_err()
             .contains("more than three padding bytes"));
         assert!(validate_glb_bytes(&make_glb(1, &[0, 1, 0]))
