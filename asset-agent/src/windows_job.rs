@@ -359,6 +359,26 @@ mod platform {
                 flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
                 memory_limit = bytes;
             }
+            // Apply every fallible quota update before clearing KILL_ON_JOB_CLOSE.
+            // If any update fails, dropping this guard must still terminate Blender.
+            if let Some(cpu_rate) = self.cpu_rate {
+                let mut cpu = CpuRateControlInformation {
+                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                        | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    cpu_rate,
+                };
+                let updated = unsafe {
+                    SetInformationJobObject(
+                        self.handle,
+                        JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                        &mut cpu as *mut _ as *const c_void,
+                        std::mem::size_of::<CpuRateControlInformation>() as u32,
+                    )
+                };
+                if updated == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
             let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
                     per_process_user_time_limit: 0,
@@ -394,24 +414,6 @@ mod platform {
             };
             if updated == 0 {
                 return Err(io::Error::last_os_error());
-            }
-            if let Some(cpu_rate) = self.cpu_rate {
-                let mut cpu = CpuRateControlInformation {
-                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
-                        | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-                    cpu_rate,
-                };
-                let updated = unsafe {
-                    SetInformationJobObject(
-                        self.handle,
-                        JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
-                        &mut cpu as *mut _ as *const c_void,
-                        std::mem::size_of::<CpuRateControlInformation>() as u32,
-                    )
-                };
-                if updated == 0 {
-                    return Err(io::Error::last_os_error());
-                }
             }
             Ok(())
         }
