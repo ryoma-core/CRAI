@@ -4963,28 +4963,41 @@ async fn run_tool_followup_inner(
     runtime_identity["runtime_url"] = canonical_runtime_identity(&runtime_url)
         .map(Value::String)
         .unwrap_or(Value::Null);
-    let fingerprint_env = match role {
-        AgentRole::Architect => "CRAI_AGENT_ARCHITECT_MODEL_SHA256",
-        AgentRole::Developer => "CRAI_AGENT_DEVELOPER_MODEL_SHA256",
-        AgentRole::Reviewer => "CRAI_AGENT_REVIEWER_MODEL_SHA256",
-        AgentRole::Tester => "CRAI_AGENT_TESTER_MODEL_SHA256",
-        AgentRole::AssetAgent => "",
+    let (model_env, fingerprint_env) = match role {
+        AgentRole::Architect => (
+            "CRAI_AGENT_ARCHITECT_MODEL",
+            "CRAI_AGENT_ARCHITECT_MODEL_SHA256",
+        ),
+        AgentRole::Developer => (
+            "CRAI_AGENT_DEVELOPER_MODEL",
+            "CRAI_AGENT_DEVELOPER_MODEL_SHA256",
+        ),
+        AgentRole::Reviewer => (
+            "CRAI_AGENT_REVIEWER_MODEL",
+            "CRAI_AGENT_REVIEWER_MODEL_SHA256",
+        ),
+        AgentRole::Tester => (
+            "CRAI_AGENT_TESTER_MODEL",
+            "CRAI_AGENT_TESTER_MODEL_SHA256",
+        ),
+        AgentRole::AssetAgent => ("", ""),
     };
-    let model_fingerprint = if fingerprint_env.is_empty() {
-        None
-    } else {
-        std::env::var(fingerprint_env)
+    let selected_model = runtime_identity
+        .get("selected_model")
+        .and_then(Value::as_str);
+    // A deployment fingerprint is meaningful only for the exact model ID
+    // configured alongside it. Persisted per-run model overrides must not
+    // inherit a hash belonging to a different default model.
+    let configured_model_matches = !model_env.is_empty()
+        && std::env::var(model_env)
             .ok()
-            .or_else(|| {
-                (role == AgentRole::Developer).then(|| {
-                    std::env::var("CRAI_PRIMARY_MODEL_SHA256")
-                        .or_else(|_| std::env::var("CRAI_AGENT_ARCHITECT_MODEL_SHA256"))
-                        .or_else(|_| std::env::var("CRAI_MODEL_SHA256"))
-                        .ok()
-                }).flatten()
-            })
-            .filter(|value| is_sha256_fingerprint(value))
-    };
+            .is_some_and(|configured| {
+                selected_model.is_some_and(|selected| selected == configured.trim())
+            });
+    let model_fingerprint = configured_model_matches
+        .then(|| std::env::var(fingerprint_env).ok())
+        .flatten()
+        .filter(|value| is_sha256_fingerprint(value));
     runtime_identity["model_sha256"] = model_fingerprint
         .map(Value::String)
         .unwrap_or(Value::Null);
