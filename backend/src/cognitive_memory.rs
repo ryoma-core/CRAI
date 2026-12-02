@@ -73,6 +73,12 @@ async fn ensure_verified_experience_columns(pool: &sqlx::SqlitePool) -> Result<(
     )
     .execute(pool)
     .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cognitive_experiences_consolidation_cursor
+         ON cognitive_experiences(created_at DESC,id DESC)",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
