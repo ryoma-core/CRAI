@@ -8242,6 +8242,25 @@ async fn chat(
         }
         evidence_envelope["contract_validation"] = evidence_contract_validation.clone();
         body["crai_evidence_flow"] = evidence_envelope;
+        if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+            agent_control::record_event_as(
+                &state,
+                project_id,
+                "query.evidence.contract_validated",
+                Some(query_execution_id.as_str()),
+                "system:evidence-validator",
+                json!({
+                    "query_execution_id": query_execution_id,
+                    "retrieval_run_id": retrieval_run_id,
+                    "validation": evidence_contract_validation,
+                    "evidence_count": body.pointer("/crai_evidence_flow/evidence_ids")
+                        .and_then(Value::as_array).map_or(0, Vec::len),
+                    "citation_count": body.pointer("/crai_evidence_flow/citations")
+                        .and_then(Value::as_array).map_or(0, Vec::len)
+                }),
+            )
+            .await?;
+        }
         database::complete_query_execution(
             &state.user_db,
             &query_execution_id,
