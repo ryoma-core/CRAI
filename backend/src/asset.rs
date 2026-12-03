@@ -1929,9 +1929,14 @@ pub async fn list_jobs(
     // Fetch child collections in two bounded queries instead of issuing two
     // additional queries for every job (up to 201 round trips for one page).
     let artifact_rows = sqlx::query(
-        "SELECT job_id,filename,size_bytes,sha256
-         FROM asset_artifacts WHERE asset_project_id=?
-         ORDER BY job_id,filename",
+        "SELECT artifact.job_id,artifact.filename,artifact.size_bytes,artifact.sha256
+         FROM asset_artifacts artifact
+         INNER JOIN (
+             SELECT id FROM asset_jobs
+             WHERE asset_project_id=?
+             ORDER BY created_at_unix DESC,id DESC LIMIT 100
+         ) page_jobs ON page_jobs.id=artifact.job_id
+         ORDER BY artifact.job_id,artifact.filename",
     )
     .bind(&id)
     .fetch_all(&state.agent_db)
@@ -1950,10 +1955,18 @@ pub async fn list_jobs(
     }
 
     let promotion_rows = sqlx::query(
-        "SELECT job_id,id,status,destination_relative_path,sha256,error_text
-         FROM asset_promotions WHERE asset_project_id=?
-         ORDER BY created_at_unix DESC,id DESC",
+        "SELECT promotion.job_id,promotion.id,promotion.status,
+                promotion.destination_relative_path,promotion.sha256,promotion.error_text
+         FROM asset_promotions promotion
+         INNER JOIN (
+             SELECT id FROM asset_jobs
+             WHERE asset_project_id=?
+             ORDER BY created_at_unix DESC,id DESC LIMIT 100
+         ) page_jobs ON page_jobs.id=promotion.job_id
+         WHERE promotion.asset_project_id=?
+         ORDER BY promotion.created_at_unix DESC,promotion.id DESC",
     )
+    .bind(&id)
     .bind(&id)
     .fetch_all(&state.agent_db)
     .await
