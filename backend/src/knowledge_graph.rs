@@ -358,9 +358,11 @@ pub async fn ingest(
         ));
     }
     let now = now_unix();
+    // Reserve SQLite's writer slot before entity/alias reads. Concurrent graph
+    // ingests must not race while upgrading a deferred read transaction to a writer.
     let mut tx = state
         .agent_db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut entity_ids = std::collections::HashMap::<String, String>::new();
@@ -398,6 +400,8 @@ pub async fn ingest(
         if predicate.is_empty()
             || predicate.len() > 128
             || relation.source_claim_id.trim().is_empty()
+            || relation.source_claim_id.len() > 256
+            || relation.source_claim_id.chars().any(char::is_control)
             || !relation.extraction_confidence.is_finite()
             || !(0.0..=1.0).contains(&relation.extraction_confidence)
         {
@@ -414,7 +418,7 @@ pub async fn ingest(
             ));
         }
         let claim = sqlx::query("SELECT validation_status FROM knowledge_claims WHERE id=?")
-            .bind(&relation.source_claim_id)
+            .bind(relation.source_claim_id.trim())
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
