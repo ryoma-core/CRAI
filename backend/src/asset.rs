@@ -2179,49 +2179,6 @@ pub async fn upload_artifact(
     body: Bytes,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    if !matches!(
-        filename.as_str(),
-        "asset.glb"
-            | "asset.blend"
-            | "preview.png"
-            | "quality-report.json"
-            | "vision-report.json"
-            | "bevy-reload-report.json"
-            | "cargo-test-report.json"
-            | "cargo-run-report.json"
-    ) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Unsupported asset artifact filename",
-        ));
-    }
-    if body.is_empty() || body.len() > 128 * 1024 * 1024 {
-        return Err(err(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Artifact must be between 1 byte and 128 MiB",
-        ));
-    }
-    let job=sqlx::query("SELECT id FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'")
-        .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Running job not found for this agent"))?;
-    let _ = job;
-    let root = env::var("CRAI_ASSET_STORAGE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("./data/assets"));
-    let directory = root.join(&project_id).join(&job_id);
-    tokio::fs::create_dir_all(&directory)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let path = directory.join(&filename);
-    let temporary = directory.join(format!("{filename}.uploading"));
-    tokio::fs::write(&temporary, &body)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    tokio::fs::rename(&temporary, &path)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let digest = hex::encode(Sha256::digest(&body));
     let content_type = match filename.as_str() {
         "asset.glb" => "model/gltf-binary",
         "asset.blend" => "application/octet-stream",
@@ -2231,15 +2188,126 @@ pub async fn upload_artifact(
         | "bevy-reload-report.json"
         | "cargo-test-report.json"
         | "cargo-run-report.json" => "application/json",
-        _ => return Err(err(StatusCode::BAD_REQUEST, "Unsupported artifact")),
+        _ => return Err(err(StatusCode::BAD_REQUEST, "Unsupported asset artifact filename")),
     };
-    sqlx::query("INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&job_id).bind(&filename).bind(content_type)
-        .bind(body.len() as i64).bind(&digest).bind(path.to_string_lossy().to_string()).bind(now())
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(
-        json!({"job_id":job_id,"filename":filename,"size_bytes":body.len(),"sha256":digest,"url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}")}),
-    ))
+    if body.is_empty() || body.len() > 128 * 1024 * 1024 {
+        return Err(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Artifact must be between 1 byte and 128 MiB",
+        ));
+    }
+
+    sqlx::query(
+        "SELECT id FROM asset_jobs
+         WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'",
+    )
+    .bind(&job_id)
+    .bind(&project_id)
+    .bind(&device_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Running job not found for this agent"))?;
+
+    let root = env::var("CRAI_ASSET_STORAGE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("./data/assets"));
+    let directory = root.join(&project_id).join(&job_id);
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    // Each upload gets an immutable, unique storage path. A shared
+    // "{filename}.uploading" file allowed concurrent workers to overwrite one
+    // another before the corresponding SQLite metadata was committed.
+    let digest = hex::encode(Sha256::digest(&body));
+    let upload_id = Uuid::new_v4().to_string();
+    let temporary = directory.join(format!(".{filename}.{upload_id}.uploading"));
+    let path = directory.join(format!("{filename}.{digest}.{upload_id}"));
+    if let Err(error) = tokio::fs::write(&temporary, &body).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
+    if let Err(error) = tokio::fs::rename(&temporary, &path).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
+
+    // Serialize metadata replacement. The database row always points to this
+    // upload's immutable file, even when two uploads of the same filename race.
+    let mut tx = match state.agent_db.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
+    let previous_path: Option<String> = match sqlx::query_scalar(
+        "SELECT storage_path FROM asset_artifacts
+         WHERE asset_project_id=? AND job_id=? AND filename=?",
+    )
+    .bind(&project_id)
+    .bind(&job_id)
+    .bind(&filename)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(path) => path,
+        Err(error) => {
+            tx.rollback().await.ok();
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
+
+    if let Err(error) = sqlx::query(
+        "INSERT INTO asset_artifacts(
+            id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(job_id,filename) DO UPDATE SET
+            content_type=excluded.content_type,
+            size_bytes=excluded.size_bytes,
+            sha256=excluded.sha256,
+            storage_path=excluded.storage_path,
+            created_at_unix=excluded.created_at_unix",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&project_id)
+    .bind(&job_id)
+    .bind(&filename)
+    .bind(content_type)
+    .bind(body.len() as i64)
+    .bind(&digest)
+    .bind(path.to_string_lossy().to_string())
+    .bind(now())
+    .execute(&mut *tx)
+    .await
+    {
+        tx.rollback().await.ok();
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
+
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    // Retire the previous immutable blob only after the replacement row commits.
+    // Never follow a path outside this job's storage directory.
+    if let Some(previous_path) = previous_path {
+        let previous_path = PathBuf::from(previous_path);
+        if previous_path != path && previous_path.parent() == Some(directory.as_path()) {
+            let _ = tokio::fs::remove_file(previous_path).await;
+        }
+    }
+
+    Ok(Json(json!({
+        "job_id":job_id,
+        "filename":filename,
+        "size_bytes":body.len(),
+        "sha256":digest,
+        "url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}")
+    })))
 }
 pub async fn get_artifact(
     State(state): State<Arc<AppState>>,
