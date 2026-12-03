@@ -363,6 +363,11 @@ pub async fn project_trace(
     }
 
     for row in ledger_rows {
+        let payload = parse_bounded_json(&row.get::<String,_>("payload_json"), 16 * 1024);
+        let causation_id = payload
+            .get("causation_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         events.push(json!({
             "id": row.get::<String,_>("id"),
             "timestamp_unix": row.get::<i64,_>("occurred_at_unix"),
@@ -372,8 +377,9 @@ pub async fn project_trace(
             "event_type": row.get::<String,_>("event_type"),
             "external_event_id": row.get::<String,_>("external_event_id"),
             "correlation_id": row.get::<Option<String>,_>("correlation_id"),
+            "causation_id": causation_id,
             "actor": row.get::<String,_>("actor"),
-            "payload": parse_bounded_json(&row.get::<String,_>("payload_json"), 16 * 1024),
+            "payload": payload,
             "evidence_refs": parse_bounded_json(&row.get::<String,_>("evidence_refs_json"), 8 * 1024),
             "previous_hash": row.get::<Option<String>,_>("previous_hash"),
             "event_hash": row.get::<String,_>("event_hash"),

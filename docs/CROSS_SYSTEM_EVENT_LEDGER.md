@@ -47,6 +47,11 @@ Fields:
 - `external_event_id`: producer-stable idempotency key, unique per project
   and source.
 - `correlation_id`: optional cross-system workflow/job identifier.
+- `payload.causation_id`: optional ID of an earlier event in the same project's
+  ledger. CRAI validates that the parent exists before appending the child. The
+  field is included in the payload hash, returned as a top-level trace field,
+  and creates a directed parent-to-child causal edge. Parent references cannot
+  point across projects or to future events.
 - `actor`: optional producer identity. Defaults to `external:<source>`.
 - `occurred_at_unix`: optional event time. If omitted, CRAI records receipt
   time. Future timestamps are limited to 24 hours of clock skew.
@@ -87,4 +92,6 @@ curl --fail-with-body -X POST "$CRAI_URL/api/projects/$PROJECT_ID/events" \
 ```
 
 After ingestion, refresh the project's Unified Execution Trace to inspect the
-event and verify the external ledger chain.
+event, follow its `causation_id` parent link, and verify the external ledger chain.
+Because a child can only reference an already committed event, the causal graph
+is acyclic by construction and does not require replaying any side effects.

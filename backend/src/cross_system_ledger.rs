@@ -106,6 +106,9 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
     if !request.payload.is_object() {
         return Err("payload must be a JSON object".into());
     }
+    // A causation_id points to an earlier event in this same project's ledger.
+    // It is inside payload_json, which is already covered by the event hash.
+    causation_id_from_payload(&request.payload)?;
     if request.evidence_refs.len() > MAX_EVIDENCE_REFS
         || request
             .evidence_refs
@@ -143,6 +146,44 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         payload_json,
         evidence_refs_json,
     })
+}
+
+fn causation_id_from_payload(payload: &Value) -> Result<Option<String>, String> {
+    match payload.get("causation_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            let value = value.trim();
+            if !bounded_identifier(value, 128) {
+                return Err("payload.causation_id must contain 1..=128 printable bytes".into());
+            }
+            Ok(Some(value.to_string()))
+        }
+        Some(_) => Err("payload.causation_id must be a string or null".into()),
+    }
+}
+
+async fn validate_causation_parent(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+    payload_json: &str,
+) -> Result<Option<String>, String> {
+    let payload: Value = serde_json::from_str(payload_json)
+        .map_err(|error| format!("Causation payload parsing failed: {error}"))?;
+    let Some(causation_id) = causation_id_from_payload(&payload)? else {
+        return Ok(None);
+    };
+    let parent: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?",
+    )
+    .bind(project_id)
+    .bind(&causation_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
+    if parent.is_none() {
+        return Err("payload.causation_id must reference an existing event in the same project".into());
+    }
+    Ok(Some(causation_id))
 }
 
 fn event_hash(
@@ -211,6 +252,7 @@ pub async fn append_trusted_event_in_transaction(
         }));
     }
 
+    let causation_id = validate_causation_parent(connection, project_id, &event.payload_json).await?;
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
     )
@@ -253,6 +295,7 @@ pub async fn append_trusted_event_in_transaction(
         "id":id,
         "event_hash":hash,
         "previous_hash":previous_hash,
+        "causation_id":causation_id,
         "idempotent_replay":false
     }))
 }
@@ -434,6 +477,9 @@ pub async fn ingest_event(
         })));
     }
 
+    let causation_id = validate_causation_parent(&mut *tx, &project_id, &event.payload_json)
+        .await
+        .map_err(|message| (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error":message}))))?;
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
     )
@@ -494,6 +540,7 @@ pub async fn ingest_event(
             "event_type":event.event_type,
             "external_event_id":event.external_event_id,
             "correlation_id":event.correlation_id,
+            "causation_id":causation_id,
             "event_hash":hash
         }),
     )
@@ -517,6 +564,7 @@ pub async fn ingest_event(
         "id":id,
         "event_hash":hash,
         "previous_hash":previous_hash,
+        "causation_id":causation_id,
         "idempotent_replay":false,
         "append_only":true,
         "replay_available":false
@@ -580,6 +628,62 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
         let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[tokio::test]
+    async fn causation_requires_an_existing_parent_in_the_same_project() {
+        let (first, second, path) = concurrent_ledger_pools().await;
+        sqlx::query(
+            "INSERT INTO cross_system_events(
+                id,project_id,source,event_type,external_event_id,correlation_id,actor,
+                occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+             ) VALUES('parent-1','project-1','ui','ui.test','external-1',NULL,'test',100,'{}','[]',NULL,'hash-1',100)",
+        )
+        .execute(&first)
+        .await
+        .unwrap();
+
+        let mut connection = first.acquire().await.unwrap();
+        let valid = validate_causation_parent(
+            &mut connection,
+            "project-1",
+            r#"{"causation_id":"parent-1"}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(valid.as_deref(), Some("parent-1"));
+
+        let wrong_project = validate_causation_parent(
+            &mut connection,
+            "project-2",
+            r#"{"causation_id":"parent-1"}"#,
+        )
+        .await;
+        assert!(wrong_project.is_err());
+
+        let missing = validate_causation_parent(
+            &mut connection,
+            "project-1",
+            r#"{"causation_id":"missing"}"#,
+        )
+        .await;
+        assert!(missing.is_err());
+        drop(connection);
+        close_concurrent_ledger_pools(first, second, path).await;
+    }
+
+    #[test]
+    fn causation_id_is_validated_as_a_bounded_payload_identifier() {
+        let mut valid = request();
+        valid.payload["causation_id"] = json!("parent-event-id");
+        assert_eq!(
+            causation_id_from_payload(&valid.payload).unwrap().as_deref(),
+            Some("parent-event-id")
+        );
+        valid.payload["causation_id"] = json!({"nested":"not-an-id"});
+        assert!(causation_id_from_payload(&valid.payload).is_err());
+        valid.payload["causation_id"] = json!("\n");
+        assert!(causation_id_from_payload(&valid.payload).is_err());
     }
 
     #[test]
