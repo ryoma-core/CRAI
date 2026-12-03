@@ -1923,45 +1923,75 @@ pub async fn list_jobs(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let rows=sqlx::query("SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,j.revision_number,j.created_at_unix,j.updated_at_unix,j.result_json,(SELECT COUNT(*) FROM asset_jobs child WHERE child.parent_job_id=j.id) AS revision_child_count FROM asset_jobs j WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC LIMIT 100")
+    let rows=sqlx::query("SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,j.revision_number,j.created_at_unix,j.updated_at_unix,j.result_json,(SELECT COUNT(*) FROM asset_jobs child WHERE child.parent_job_id=j.id) AS revision_child_count FROM asset_jobs j WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
         .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+
+    // Fetch child collections in two bounded queries instead of issuing two
+    // additional queries for every job (up to 201 round trips for one page).
+    let artifact_rows = sqlx::query(
+        "SELECT job_id,filename,size_bytes,sha256
+         FROM asset_artifacts WHERE asset_project_id=?
+         ORDER BY job_id,filename",
+    )
+    .bind(&id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut artifacts_by_job = std::collections::HashMap::<String, Vec<Value>>::new();
+    for artifact in artifact_rows {
+        let job_id: String = artifact.get("job_id");
+        let filename: String = artifact.get("filename");
+        artifacts_by_job.entry(job_id.clone()).or_default().push(json!({
+            "filename":filename,
+            "size_bytes":artifact.get::<i64,_>("size_bytes"),
+            "sha256":artifact.get::<String,_>("sha256"),
+            "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")
+        }));
+    }
+
+    let promotion_rows = sqlx::query(
+        "SELECT job_id,id,status,destination_relative_path,sha256,error_text
+         FROM asset_promotions WHERE asset_project_id=?
+         ORDER BY created_at_unix DESC,id DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut promotion_by_job = std::collections::HashMap::<String, Value>::new();
+    for row in promotion_rows {
+        let job_id: String = row.get("job_id");
+        promotion_by_job.entry(job_id).or_insert_with(|| json!({
+            "id":row.get::<String,_>("id"),
+            "status":row.get::<String,_>("status"),
+            "destination_relative_path":row.get::<String,_>("destination_relative_path"),
+            "sha256":row.get::<String,_>("sha256"),
+            "error":row.get::<Option<String>,_>("error_text")
+        }));
+    }
+
     let mut items = Vec::with_capacity(rows.len());
-    for r in rows {
-        let job_id: String = r.get("id");
-        let artifacts=sqlx::query("SELECT filename,size_bytes,sha256 FROM asset_artifacts WHERE job_id=? ORDER BY filename")
-            .bind(&job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let artifact_values:Vec<Value>=artifacts.into_iter().map(|a|{
-            let filename:String=a.get("filename");
-            json!({"filename":filename,"size_bytes":a.get::<i64,_>("size_bytes"),"sha256":a.get::<String,_>("sha256"),
-                "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")})
-        }).collect();
-        let promotion_row = sqlx::query(
-            "SELECT id,status,destination_relative_path,sha256,error_text
-             FROM asset_promotions WHERE job_id=? ORDER BY created_at_unix DESC LIMIT 1",
-        )
-        .bind(&job_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let promotion = promotion_row.map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "status":row.get::<String,_>("status"),
-                "destination_relative_path":row.get::<String,_>("destination_relative_path"),
-                "sha256":row.get::<String,_>("sha256"),
-                "error":row.get::<Option<String>,_>("error_text")
-            })
-        });
-        items.push(json!({"id":job_id,"title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),
-            "status":r.get::<String,_>("status"),"job_type":r.get::<String,_>("job_type"),
-            "priority":r.get::<i64,_>("priority"),
-            "effective_priority":queue_priority_score(r.get::<i64,_>("priority"),r.get::<i64,_>("created_at_unix"),now()),
-            "parent_job_id":r.get::<Option<String>,_>("parent_job_id"),
-            "revision_number":r.get::<i64,_>("revision_number"),
-            "revision_child_count":r.get::<i64,_>("revision_child_count"),
-            "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),
-            "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok()),
-            "artifacts":artifact_values,"promotion":promotion}));
+    for row in rows {
+        let job_id: String = row.get("id");
+        let artifact_values = artifacts_by_job.remove(&job_id).unwrap_or_default();
+        let promotion = promotion_by_job.remove(&job_id);
+        items.push(json!({
+            "id":job_id,
+            "title":row.get::<String,_>("title"),
+            "brief":row.get::<String,_>("brief"),
+            "status":row.get::<String,_>("status"),
+            "job_type":row.get::<String,_>("job_type"),
+            "priority":row.get::<i64,_>("priority"),
+            "effective_priority":queue_priority_score(row.get::<i64,_>("priority"),row.get::<i64,_>("created_at_unix"),now()),
+            "parent_job_id":row.get::<Option<String>,_>("parent_job_id"),
+            "revision_number":row.get::<i64,_>("revision_number"),
+            "revision_child_count":row.get::<i64,_>("revision_child_count"),
+            "created_at_unix":row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
+            "result":row.get::<Option<String>,_>("result_json").and_then(|value|serde_json::from_str::<Value>(&value).ok()),
+            "artifacts":artifact_values,
+            "promotion":promotion
+        }));
     }
     Ok(Json(json!({"items":items})))
 }
