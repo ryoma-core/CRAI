@@ -107,8 +107,12 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         return Err("payload must be a JSON object".into());
     }
     // A causation_id points to an earlier event in this same project's ledger.
-    // It is inside payload_json, which is already covered by the event hash.
-    causation_id_from_payload(&request.payload)?;
+    // Normalize it before serialization so lookup, trace navigation and hashing
+    // all use exactly the same identifier.
+    let mut payload = request.payload;
+    if let Some(causation_id) = causation_id_from_payload(&payload)? {
+        payload["causation_id"] = Value::String(causation_id);
+    }
     if request.evidence_refs.len() > MAX_EVIDENCE_REFS
         || request
             .evidence_refs
@@ -125,7 +129,7 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
     if occurred_at_unix < 0 || occurred_at_unix > now.saturating_add(86_400) {
         return Err("occurred_at_unix is outside the accepted clock-skew window".into());
     }
-    let payload_json = serde_json::to_string(&request.payload)
+    let payload_json = serde_json::to_string(&payload)
         .map_err(|error| format!("payload serialization failed: {error}"))?;
     let evidence_refs_json = serde_json::to_string(&request.evidence_refs)
         .map_err(|error| format!("evidence_refs serialization failed: {error}"))?;
@@ -675,11 +679,15 @@ mod tests {
     #[test]
     fn causation_id_is_validated_as_a_bounded_payload_identifier() {
         let mut valid = request();
-        valid.payload["causation_id"] = json!("parent-event-id");
+        valid.payload["causation_id"] = json!(" parent-event-id ");
         assert_eq!(
             causation_id_from_payload(&valid.payload).unwrap().as_deref(),
             Some("parent-event-id")
         );
+        let normalized = validate_event(valid, 100).unwrap();
+        let normalized_payload: Value = serde_json::from_str(&normalized.payload_json).unwrap();
+        assert_eq!(normalized_payload["causation_id"], "parent-event-id");
+        let mut valid = request();
         valid.payload["causation_id"] = json!({"nested":"not-an-id"});
         assert!(causation_id_from_payload(&valid.payload).is_err());
         valid.payload["causation_id"] = json!("\n");
