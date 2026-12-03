@@ -2364,7 +2364,7 @@ pub async fn get_artifact(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=60"),
     );
-    let etag = HeaderValue::from_str(&format!("\"{}\" ", expected_sha256.trim()))
+    let etag = HeaderValue::from_str(&format!("\"{}\"", expected_sha256.trim()))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     response.headers_mut().insert(header::ETAG, etag);
     let checksum = HeaderValue::from_str(&expected_sha256)
