@@ -2326,18 +2326,30 @@ pub async fn get_artifact(
     ) {
         return Err(err(StatusCode::NOT_FOUND, "Artifact not found"));
     }
-    let row=sqlx::query("SELECT content_type,storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
+    let row=sqlx::query("SELECT content_type,storage_path,size_bytes,sha256 FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
         .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(&state.agent_db).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::NOT_FOUND,"Artifact not found"))?;
     let content_type: String = row.get("content_type");
     let storage_path: String = row.get("storage_path");
+    let expected_size: i64 = row.get("size_bytes");
+    let expected_sha256: String = row.get("sha256");
     let bytes = tokio::fs::read(&storage_path).await.map_err(|_| {
         err(
             StatusCode::NOT_FOUND,
             "Artifact file is missing from storage",
         )
     })?;
+    let actual_sha256 = hex::encode(Sha256::digest(&bytes));
+    if expected_size < 0
+        || bytes.len() as u64 != expected_size as u64
+        || actual_sha256 != expected_sha256
+    {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Artifact integrity verification failed",
+        ));
+    }
     let mut response = Response::new(Body::from(bytes));
     let content_type = match content_type.as_str() {
         "model/gltf-binary" => HeaderValue::from_static("model/gltf-binary"),
@@ -2352,6 +2364,12 @@ pub async fn get_artifact(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=60"),
     );
+    let etag = HeaderValue::from_str(&format!("\"{}\" ", expected_sha256.trim()))
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    response.headers_mut().insert(header::ETAG, etag);
+    let checksum = HeaderValue::from_str(&expected_sha256)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    response.headers_mut().insert("x-content-sha256", checksum);
     if filename == "vision-report.json" {
         response.headers_mut().insert(
             header::CONTENT_DISPOSITION,
