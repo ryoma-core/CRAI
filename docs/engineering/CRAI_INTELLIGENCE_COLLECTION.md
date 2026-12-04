@@ -16,8 +16,6 @@ Sources/Engineering/
 │   └── Ghidra/
 ├── Compiler/
 │   └── rustc-dev-guide/
-├── OSInternals/
-│   └── Linux-Kernel-Documentation/
 └── Concurrency/
     ├── Rust-Atomics-and-Locks/
     └── Tokio/

@@ -28,15 +28,7 @@ $env:CRAI_CONTROL_TOKEN = "<32-256-character-control-token>"
 .\scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId "<project-id>" -IntervalSeconds 15
 ```
 
-Linux:
-
-```bash
-export CRAI_CONTROL_TOKEN="<32-256-character-control-token>"
-chmod +x scripts/collect-crai-resource-telemetry.sh
-./scripts/collect-crai-resource-telemetry.sh --project-id "<project-id>" --interval-seconds 15
-```
-
-Use `-Once` for a one-shot sample for a one-shot sample. GPU telemetry is `null` when `nvidia-smi` is unavailable. The collector intentionally omits active-job count because the scheduler obtains active dispatch count from its own durable database query.
+Use `-Once` for a one-shot sample. GPU telemetry is `null` when `nvidia-smi` is unavailable. The collector intentionally omits active-job count because the scheduler obtains active dispatch count from its own durable database query.
 
 Sample payload:
 
@@ -152,7 +144,7 @@ Windows PowerShell: `scripts/Collect-CRAIResourceTelemetry.ps1 -ProjectId <id> -
 
 Linux: `scripts/collect-crai-resource-telemetry.sh --project-id <id> --api-base-url http://127.0.0.1:8080`.
 
-Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. Each request must include the `x-crai-control-token` header matching the server's `CRAI_CONTROL_TOKEN`. The project must also have a reusable (not one-time) project-scoped `workspace.write` grant. The control token is a shared secret: keep it out of source control and process logs, and keep the CRAI API bound to a trusted interface.
+The collector submits CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. Each request must include the `x-crai-control-token` header matching the server's `CRAI_CONTROL_TOKEN`. The project must also have a reusable (not one-time) project-scoped `workspace.write` grant. The control token is a shared secret: keep it out of source control and process logs, and keep the CRAI API bound to a trusted interface.
 
 ## Remaining verification and scope boundaries
 

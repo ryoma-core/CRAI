@@ -98,7 +98,7 @@ Implemented:
 - Persistent, rebuildable hierarchy projection in cognitive_memory_nodes.
 - Explicit consolidation endpoint.
 - Semantic/procedural promotion requires verified-success provenance, including distinct source and verifier runs, a safe relative artifact path, a SHA-256 digest, verifier identity, and verification timestamp.
-- Artifact path validation is host-independent and rejects Windows drive/UNC syntax, backslash traversal, dot segments, alternate data stream syntax, control characters, invalid Windows filename characters, trailing dots/spaces, and reserved device names even when validation runs on Linux.
+- Artifact path validation is host-independent and rejects Windows drive/UNC syntax, backslash traversal, dot segments, alternate data stream syntax, control characters, invalid Windows filename characters, trailing dots/spaces, and reserved device names independent of host-native path parsing.
 - Procedural records retain preconditions, steps, rationale, and verification.
 - Semantic records retain concept, statement, context, and supporting rationale.
 - Retrieval weighting prefers verified semantic/procedural memories while down-weighting archival candidates.
@@ -134,9 +134,9 @@ The trace endpoint validates bounded per-thread acquire/release events and deriv
 
 ## Validation
 
-GitLab pipeline `3140644215` ran against commit `88ca6849`. `frontend_verify` passed. `asset_agent_verify` passed with 11 Rust tests and `cargo check`; the Linux integration test spawned a real child process and verified finite `RLIMIT_AS`, `RLIMIT_CPU`, `PR_SET_NO_NEW_PRIVS`, and a dedicated process group. `backend_verify` compiled and ran 785 tests: 779 passed, 5 failed, and 1 was ignored. The five failures were in migration fixture setup, a large-value runtime-budget threshold expectation, and path-condition/CFG expectations; follow-up commits `ca8f82cf`, `c02fc0bf`, and `1f340abd` corrected those test assumptions and the isolated-schema migration behavior. The backend release build did not run because the test stage failed.
+GitLab pipeline `3140644215` ran against commit `88ca6849`. `frontend_verify` passed. `asset_agent_verify` passed with 11 Rust tests and `cargo check`; the historical non-Windows integration test exercised process-tree and resource-limit behavior. That result is not current Windows runtime evidence. `backend_verify` compiled and ran 785 tests: 779 passed, 5 failed, and 1 was ignored. The five failures were in migration fixture setup, a large-value runtime-budget threshold expectation, and path-condition/CFG expectations; follow-up commits `ca8f82cf`, `c02fc0bf`, and `1f340abd` corrected those test assumptions and the isolated-schema migration behavior. The backend release build did not run because the test stage failed.
 
-A post-fix pipeline, `3140660821` on `1f340abd`, could not start any jobs because GitLab returned `ci_quota_exceeded`. The Windows GNU target compile check for the Job Object implementation and its tests has been added to `asset_agent_verify`, but it has not run yet due to that quota failure. Thus the Linux child-process quota behavior is verified; Windows runtime enforcement, Blender/GLB/Bevy E2E, and real-project gameplay/multiplayer acceptance still require their paired Windows workstation and game-project runs. Human arbitration labels likewise need to be populated by reviewers before empirical quality can be reported.
+A post-fix pipeline, `3140660821` on `1f340abd`, could not start any jobs because GitLab returned `ci_quota_exceeded`. A Windows MSVC target compile check for the Job Object implementation and its tests is now the required CI path. Windows runtime enforcement, Blender/GLB/Bevy E2E, and real-project gameplay/multiplayer acceptance still require their paired Windows workstation and game-project runs. Human arbitration labels likewise need to be populated by reviewers before empirical quality can be reported.
 
 The paired Windows Agent must separately verify Blender interactive review and Job Object behavior; a real Game Project must supply the eight project-owned E2E tests before gameplay/multiplayer behavior can be claimed as passing.
 

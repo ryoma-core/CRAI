@@ -24,7 +24,7 @@
 - GitLab verification jobs require a Windows x64 shell runner tagged `windows`.
 - The backend never executes generated code directly. Code compilation/execution checks remain unavailable until a Windows-native isolated sandbox is implemented and tested.
 - Windows Job Objects enforce process-tree and resource limits; they are not filesystem/network isolation.
-- Historical Linux/OCI test records are not current runtime requirements or verification evidence.
+- Historical non-Windows test records are not current runtime requirements or verification evidence.
 
 ## Verification state
 

@@ -233,7 +233,7 @@ function Publish-RunLogs {
     $payload = @{
         branch = $branch
         content = $fullContent
-        commit_message = "chore(update): overwrite OCI-TEST-LATEST.log ($Status) [skip ci]"
+        commit_message = "chore(update): overwrite WINDOWS-TEST-LATEST.log ($Status) [skip ci]"
         encoding = 'text'
     }
     $json = $payload | ConvertTo-Json -Depth 5 -Compress
@@ -279,7 +279,7 @@ function Publish-RunLogs {
     Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
 
     if ($response.StatusCode -eq 403) {
-        Add-Diagnostic '[확인 항목] 기존 OCI-TEST-LATEST.log 파일에 대한 Repository Update 권한 또는 master Branch 정책을 확인하세요.'
+        Add-Diagnostic '[확인 항목] 기존 WINDOWS-TEST-LATEST.log 파일에 대한 Repository Update 권한 또는 master Branch 정책을 확인하세요.'
     }
     return $false
 }
