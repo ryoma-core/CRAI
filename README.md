@@ -662,35 +662,16 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 
 **최종 목표:** CRAI가 단순히 Assembly 문법이나 API 문서를 찾아주는 수준을 넘어서, 소스 코드·컴파일러·ABI·기계어·OS·Runtime의 연결 관계를 설명하고, 분석 결과를 재현 가능한 Evidence와 함께 제시하도록 만드는 것이다.
 
-## CRAI Intelligence Knowledge 수집 및 Incremental Sync
+## CRAI Knowledge 수집 및 Incremental Sync
 
-Embedding / Generation 모델 역할:
-- Primary Embedding: CRAI_EMBEDDING_URL / CRAI_EMBEDDING_MODEL. Knowledge Chunk를 벡터화하고 검색 시 Query Vector도 생성한다.
-- Generation LLM: CRAI_RUNTIME_URL로 연결되는 생성 모델. Knowledge 전체를 재임베딩하지 않으며, Query 시점에 검색된 Chunk를 Context로 받아 답변을 생성한다.
-- Optional Secondary Embedding: CRAI_EMBEDDING_SECONDARY_URL / CRAI_EMBEDDING_SECONDARY_MODEL. 설정된 경우 같은 chunks.jsonl을 별도 모델로 다시 벡터화하고 독립 Checkpoint 및 embeddings.secondary.jsonl을 만든다.
-- 기본 Sync는 Primary Embedding을 필수로 검증하고 Secondary가 설정되어 있으면 함께 연결 테스트한다. Secondary가 없는 현재 단일-Embedding 구성도 허용한다. 두 번째 Embedding 모델까지 필수화하려면 -RequireSecondaryEmbedding을 지정한다.
-- Primary와 Secondary는 공유 GPU의 VRAM 급증을 피하기 위해 순차 실행한다. Secondary Artifact는 현재 기본 Retriever 검색 점수에 합산되지 않으며 별도 Retrieval Integration/Evaluation 대상이다.
+현재 로컬 Inventory에서 Engineering, Blender Manual, glTF, Bevy v0.20.1, MPFB2, Blender Python API, Rustc-Dev-Guide 및 Tokio 자료가 확인되었습니다. 이미 수집된 Engineering/Bevy 다운로드 스크립트는 제거했으며, 기존 로컬 Source Tree와 Manifest는 삭제하지 않았습니다.
 
+- 누락된 LLVM-IR, Capstone, angr, Ghidra, Rust-Atomics-and-Locks 자료가 필요할 때만 \`scripts/Download-CRAIIntelligenceKnowledge.ps1\`를 실행합니다.
+- 누락된 MPFB binary asset packs가 필요할 때만 \`scripts/Download-AssetKnowledge.ps1\`를 실행합니다.
+- 이미 수집된 Blender Manual, Bevy, MPFB2, Blender Python API는 다른 경로에 다시 Clone/Download하지 않습니다.
+- 기존 Source를 색인할 때는 \`scripts/Sync-CRAIKnowledge.ps1\`를 별도로 실행합니다. 이 스크립트는 Embedding preflight와 Backend \`POST /api/knowledge/sync\`만 수행하며 Source 다운로드/Clone/삭제를 하지 않습니다.
 
-자료 수집과 Knowledge Sync는 별도 단계로 실행한다. 수집 스크립트는 다운로드·분류·Manifest 생성만 수행하며 Sync API를 직접 호출하지 않는다.
-
-```powershell
-# 전체 Knowledge 수집, 분류 및 Incremental Sync를 한 번에 실행
-.\CRAI.ps1 sync
-
-# 필요 시 Sync HTTP 대기 한도 조정 (기본 24시간, 최대 24시간)
-.\CRAI.ps1 sync -SyncTimeoutSec 86400
-
-# 두 번째 Embedding 모델까지 반드시 실행하려는 경우
-.\CRAI.ps1 sync -RequireSecondaryEmbedding
-```
-
-- 저장 위치: `D:\RYOMA-AI\Knowledge\Sources\Engineering\<Domain>\<Repository>`
-- 수집 결과: `00-CRAI-INTELLIGENCE-SOURCE-CATALOG.md`, `CRAI_INTELLIGENCE_SOURCE_MANIFEST.json`
-- Sync는 기존 `Download-EngineeringKnowledge.ps1 -Sync` 및 Backend `POST /api/knowledge/sync` 경로를 사용한다.
-- Backend는 `BuildMode::Incremental`로 동작하며 변경 없는 파일, Chunk 및 Embedding은 기존 상태를 재사용한다.
-- FullRebuild는 사용하지 않는다. Sync 후 `stats`, `embeddings`, `incremental_reuse`와 신규 자료 검색 결과를 검증한다.
-- 자세한 범위와 안전 정책: [CRAI Intelligence Knowledge Collection](docs/engineering/CRAI_INTELLIGENCE_COLLECTION.md)
+Sync는 Incremental 방식이며 FullRebuild를 호출하지 않습니다. 파일 Inventory는 파일 존재를 증명할 뿐 Extraction, Chunking, Embedding 또는 Retrieval 완료를 증명하지 않습니다.
 
 ## Knowledge source workflow (2026-12-04 inventory)
 

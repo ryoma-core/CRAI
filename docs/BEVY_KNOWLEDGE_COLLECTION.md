@@ -2,7 +2,13 @@
 
 ## Version baseline
 
-The collector defaults to Bevy 0.20.1 (v0.20.1), released on 2026-10-28. Upstream release: https://github.com/bevyengine/bevy/releases/tag/v0.20.1.
+The local inventory supplied on 2026-12-04 confirms the version-pinned Bevy 0.20.1 collection at:
+
+\`\`\`text
+D:\RYOMA-AI\Knowledge\Sources\Bevy\0.20.1
+\`\`\`
+
+The collection includes \`CRAI_SOURCE_MANIFEST.json\`, engine source files, examples, documentation and website material. A separate \`Sources\Bevy\bevy\` checkout is also present in the inventory, but the version-pinned \`0.20.1\` directory is the canonical source for TEA_TIME compatibility work.
 
 Official references:
 - https://bevy.org/news/bevy-0-20/
@@ -10,26 +16,20 @@ Official references:
 - https://docs.rs/bevy/0.20.1/bevy/
 - https://github.com/bevyengine/bevy/tree/v0.20.1/examples
 
-## Collection
+## Collection status and operating rule
 
-Run from PowerShell:
+The one-time downloader \`scripts/Download-BevyKnowledge.ps1\` has been removed because its output and manifest are already present in the supplied local inventory. Do not recreate the same collection under another directory or download it again.
 
-    .\scripts\Download-BevyKnowledge.ps1
+The existing source tree is preserved. This inventory confirms local file presence only; it does not prove that CRAI has completed extraction, chunking, embedding or active-generation publication.
 
-By default, the script writes to CRAI_HOME\Knowledge\Sources\Bevy\0.20.1 (or USERPROFILE\CRAI\Knowledge\Sources\Bevy\0.20.1 when CRAI_HOME is unset). It fetches the upstream Bevy Git tree for the exact tag and the official bevy-website Git tree at a recorded commit. It rejects truncated tree responses and downloads selected official sources from:
-- Animation, glTF, 3D, Asset, and ECS engine examples
-- bevy_animation, bevy_asset, bevy_gltf, and bevy_scene source modules
-- Repository README and Cargo feature documentation
-- Official Quick Start and Book pages
-- The version-matched 0.19-to-0.20 migration guide
-- Official learning-code examples for animation, glTF, assets, 3D, and scenes
+Run the separate incremental Knowledge Sync only when the local source tree is ready:
 
-Bevy engine sources are stored under the version directory. Website material is stored under website/<website-commit>/ so refreshed website snapshots cannot silently overwrite older documentation. CRAI_SOURCE_MANIFEST.json records both commit SHAs, collection timestamp, file counts, and downloaded paths. The knowledge pipeline can be run separately after review, or requested explicitly with the collector's `-Sync` switch. That switch calls CRAI's incremental `POST /api/knowledge/sync` endpoint after the manifest is written; it does not trigger a full knowledge rebuild. Example:
+\`\`\`powershell
+.\scripts\Sync-CRAIKnowledge.ps1
+\`\`\`
 
-    .\scripts\Download-BevyKnowledge.ps1 -Version v0.20.1 -Sync -BaseUrl http://127.0.0.1:8080
-
-The CRAI backend must already be running and its configured Knowledge Sources root must resolve to the same `CRAI_HOME\Knowledge\Sources` location. Review the manifest and source version before syncing.
+The Sync script does not download, clone, refresh or delete Bevy sources and does not invoke FullRebuild.
 
 ## Version discipline
 
-A project-specific Bevy version must be read from its Cargo.toml/Cargo.lock. Do not answer version-sensitive API questions from this collection if the project's pinned version differs. Collect that exact version as a separate source directory and keep multiple Bevy versions isolated. Bevy releases frequently contain breaking API changes, so source files from different versions must not be merged into one unversioned knowledge corpus.
+A project-specific Bevy version must be read from its Cargo.toml/Cargo.lock. Do not answer version-sensitive API questions from this collection if the project's pinned version differs. Keep multiple Bevy versions isolated. Bevy releases frequently contain breaking API changes, so source files from different versions must not be merged into one unversioned knowledge corpus.
