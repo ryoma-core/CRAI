@@ -145,7 +145,8 @@ impl TieredMemoryPlan {
             "execution_mode": self.execution_mode,
             "limitations": [
                 "This is a placement estimate only; it does not allocate, migrate, pin, or prefetch model weights",
-                "GPU free memory is device-wide and may change before model loading",
+                "GPU free memory is device-wide, includes current process allocations, and may change before model loading",
+                "The planner does not estimate memory that would be reclaimed by unloading the currently active model",
                 "System RAM and NVMe capacities must be explicitly configured",
                 "Actual llama.cpp offload behavior depends on backend, model format, GPU layer settings, and runtime build"
             ]
