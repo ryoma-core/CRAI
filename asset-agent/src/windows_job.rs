@@ -1632,7 +1632,6 @@ pub fn preserve_process(_guard: Option<JobGuard>) -> Result<(), String> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_quota_execution_tests {
-    use super::prepare_std;
     use std::process::Command;
 
     #[test]
@@ -1961,7 +1960,8 @@ mod linux_quota_execution_tests {
             "-c",
             r#"printf 'AS_LIMIT_KIB='; ulimit -v; printf 'CPU_LIMIT_SECONDS='; ulimit -t; printf 'NO_NEW_PRIVS='; awk '/^NoNewPrivs:/ {print $2}' /proc/self/status; read -r pid comm state ppid pgid rest < /proc/self/stat; printf 'PID=%s\nPGID=%s\n' "$pid" "$pgid""#,
         ]);
-        prepare_std(&mut command).expect("configure Linux child resource limits");
+        super::platform::configure_with_mode(&mut command, false)
+            .expect("configure Linux child resource limits");
         let output = command.output().expect("spawn quota-limited child");
         assert!(
             output.status.success(),
