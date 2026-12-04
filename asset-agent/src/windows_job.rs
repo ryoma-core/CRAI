@@ -1052,18 +1052,6 @@ mod platform {
         let is_blender = program
             .file_name()
             .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"));
-        if is_blender {
-            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-                let blender_cache = home.join(".cache/blender");
-                std::fs::create_dir_all(&blender_cache).map_err(|error| {
-                    io::Error::other(format!(
-                        "Create Blender sandbox cache {}: {error}",
-                        blender_cache.display()
-                    ))
-                })?;
-                write_paths.insert(writable_directory(&blender_cache, "Blender cache grant")?);
-            }
-        }
         for path in split_path_environment("CRAI_ASSET_SANDBOX_WRITE_PATHS") {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
@@ -1235,6 +1223,13 @@ mod platform {
                 command.env("TMPDIR", cwd);
                 command.env("TMP", cwd);
                 command.env("TEMP", cwd);
+                if command
+                    .get_program()
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"))
+                {
+                    command.env("XDG_CACHE_HOME", cwd);
+                }
             }
         }
         command.process_group(0);
