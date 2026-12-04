@@ -22,6 +22,7 @@ pub struct ProgramAnalysis {
     pub data_flow_edges: Vec<DataFlowEdge>,
     pub control_flow: ControlFlowSummary,
     pub taint_findings: Vec<TaintFinding>,
+    pub unsafe_findings: Vec<UnsafeFinding>,
     pub backward_slice_variables: Vec<String>,
     pub interprocedural_edges: Vec<InterproceduralEdge>,
     pub interprocedural_backward_slice: Vec<String>,
@@ -82,6 +83,15 @@ pub struct TaintFinding {
     pub severity: &'static str,
     pub confidence: &'static str,
     pub path_conditions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UnsafeFinding {
+    pub function: String,
+    pub construct: String,
+    pub detail: String,
+    pub severity: &'static str,
+    pub confidence: &'static str,
 }
 
 #[derive(Default)]
@@ -214,6 +224,7 @@ struct FlowVisitor {
     tainted: BTreeSet<String>,
     edges: Vec<DataFlowEdge>,
     findings: Vec<TaintFinding>,
+    unsafe_findings: Vec<UnsafeFinding>,
     control: ControlFlowSummary,
     slice: BTreeSet<(String, String)>,
     path_conditions: Vec<String>,
@@ -375,6 +386,41 @@ impl FlowVisitor {
 }
 
 impl<'ast> Visit<'ast> for FlowVisitor {
+    fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
+        let detail = node
+            .to_token_stream()
+            .to_string()
+            .chars()
+            .take(512)
+            .collect::<String>();
+        self.unsafe_findings.push(UnsafeFinding {
+            function: self.function.clone(),
+            construct: "unsafe_block".to_string(),
+            detail,
+            severity: "high_review",
+            confidence: "syntactic",
+        });
+        visit::visit_expr_unsafe(self, node);
+    }
+
+    fn visit_item_foreign_mod(&mut self, node: &'ast syn::ItemForeignMod) {
+        for item in &node.items {
+            self.unsafe_findings.push(UnsafeFinding {
+                function: self.function.clone(),
+                construct: "foreign_function_interface".to_string(),
+                detail: item
+                    .to_token_stream()
+                    .to_string()
+                    .chars()
+                    .take(512)
+                    .collect(),
+                severity: "high_review",
+                confidence: "syntactic",
+            });
+        }
+        visit::visit_item_foreign_mod(self, node);
+    }
+
     fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
         self.analyze_closure_scope(node);
     }
@@ -385,6 +431,15 @@ impl<'ast> Visit<'ast> for FlowVisitor {
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         let previous_function = std::mem::replace(&mut self.function, node.sig.ident.to_string());
+        if node.sig.unsafety.is_some() {
+            self.unsafe_findings.push(UnsafeFinding {
+                function: self.function.clone(),
+                construct: "unsafe_function".to_string(),
+                detail: "Function exposes an unsafe call contract; callers must uphold its documented invariants.".to_string(),
+                severity: "high_review",
+                confidence: "syntactic",
+            });
+        }
         let previous_tainted = std::mem::take(&mut self.tainted);
         let previous_paths = std::mem::take(&mut self.path_conditions);
         self.control.functions += 1;
@@ -952,6 +1007,13 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
     visitor
         .findings
         .sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
+    visitor.unsafe_findings.sort_by(|a, b| {
+        (&a.function, &a.construct, &a.detail)
+            .cmp(&(&b.function, &b.construct, &b.detail))
+    });
+    visitor.unsafe_findings.dedup_by(|a, b| {
+        a.function == b.function && a.construct == b.construct && a.detail == b.detail
+    });
     visitor.control.representation = "structured_rust_cfg_with_path_labeled_edges";
 
     Ok(ProgramAnalysis {
@@ -959,6 +1021,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         data_flow_edges: visitor.edges,
         control_flow: visitor.control,
         taint_findings: visitor.findings,
+        unsafe_findings: visitor.unsafe_findings,
         backward_slice_variables: visitor.slice.iter().map(|(_, variable)| variable.clone()).collect::<BTreeSet<_>>().into_iter().collect(),
         interprocedural_edges,
         interprocedural_backward_slice: visitor.slice.into_iter().map(|(function, variable)| format!("{function}::{variable}")).collect(),
@@ -985,6 +1048,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
             "Interprocedural argument-to-parameter slicing is syntax-based, preserves call-site path conditions, and resolves direct named functions plus uniquely named impl methods in the same parsed file; ambiguous method names remain unresolved.",
             "Explicit local reference bindings are reported as reference-alias dependencies, but heap/field/index aliasing, reborrows across control-flow joins, and points-to analysis are not modeled.",
             "Sanitizers, macros, dynamic dispatch, generic monomorphization, and cross-crate call resolution are not modeled.",
+            "Unsafe blocks, unsafe function contracts, and FFI declarations are inventoried syntactically; this is an audit queue, not proof of memory unsafety or a substitute for compiler/Miri/sanitizer analysis.",
         ],
     })
 }
@@ -1401,6 +1465,20 @@ pub async fn analyze_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_analysis_inventories_unsafe_blocks_functions_and_ffi() {
+        let source = r#"
+            extern "C" { fn native_call(value: *mut u8); }
+            unsafe fn raw_access(pointer: *mut u8) {
+                unsafe { *pointer = 1; }
+            }
+        "#;
+        let report = analyze_rust_source(source).unwrap();
+        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "unsafe_function"));
+        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "unsafe_block"));
+        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "foreign_function_interface"));
+    }
 
     #[test]
     fn tracks_taint_through_local_assignments_to_command_sink() {
