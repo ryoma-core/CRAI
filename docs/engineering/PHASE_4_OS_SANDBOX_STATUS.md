@@ -10,7 +10,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 
 ### Linux x86_64 and aarch64
 
-- Strict mode is opt-in through `CRAI_ASSET_SANDBOX_MODE=required` (alias: `strict`). Default `resource` mode preserves the existing quota-only behavior.
+- Strict mode is opt-in through `CRAI_ASSET_SANDBOX_MODE=required` (alias: `strict`). Default `resource` mode preserves the existing quota-only behavior. Strict mode refuses EUID 0 and requires an unprivileged Asset Agent account.
 - Landlock ABI v5 is a hard requirement. The ruleset handles filesystem rights through `IoctlDev` and TCP bind/connect rights. Unsupported kernels or policy-construction failures prevent worker launch.
 - Strict mode requires an explicit worker working directory and refuses to fall back to the Asset Agent's own current directory. The worker working directory is writable. Explicit read and write grants are canonicalized, must exist, and cannot point at the filesystem root. Writable system roots are rejected.
 - Read-only project inputs are passed to Blender background jobs through `CRAI_ASSET_SANDBOX_READ_PATHS`, preserving any operator-provided read grants.
@@ -22,7 +22,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 - Strict mode is headless-only. Interactive Blender review is rejected because GUI socket access is denied.
 - Existing CPU, memory, file-descriptor, core-dump, and process-group controls remain in place.
 - Blender version discovery now uses the same sandboxed spawn wrapper. Toolchain/Bevy cancellation and timeout terminate the attached Job Object/process group instead of launching an unsandboxed `taskkill.exe` helper.
-- Unit tests cover strict-mode parsing, explicit working-directory enforcement, interactive-Blender rejection, environment/credential filtering, system write-path rejection, write-right exclusions, seccomp syscall filter construction, actual socket-denial and filesystem-confidentiality child-process tests when supported, and Linux process-tree termination.
+- Unit tests cover strict-mode parsing, non-root enforcement, explicit working-directory enforcement, interactive-Blender rejection, environment/credential filtering and HOME/XDG relocation, system write-path rejection, GPU device-path validation, write-right exclusions, seccomp network/signal/privileged-syscall filter construction, actual socket/signal denial and filesystem/procfs confidentiality child-process tests when supported, and Linux process-tree termination.
 
 ### Windows
 
@@ -41,7 +41,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 
 ## Validation status
 
-Source-level tests have been added, but they have **not yet been executed against the current HEAD**.
+Source-level tests have been added, but they have **not yet been executed against the current HEAD** (`f07a998764be9963f07c268a01f3f28d60a622bb` at this record update).
 
 A manual API pipeline was attempted on 2026-12-04:
 - Pipeline: [3151687072](https://gitlab.com/jim186918/CRAI/-/pipelines/3151687072)
