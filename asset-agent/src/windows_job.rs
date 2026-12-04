@@ -187,19 +187,20 @@ mod platform {
         true
     }
 
-    fn reject_unsupported_strict_mode() -> Result<(), String> {
-        match std::env::var("CRAI_ASSET_SANDBOX_MODE")
-            .unwrap_or_else(|_| "resource".to_string())
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
+    fn validate_windows_sandbox_mode(value: Option<&str>) -> Result<(), String> {
+        match value.unwrap_or("resource").trim().to_ascii_lowercase().as_str() {
             "resource" | "quotas" => Ok(()),
             "required" | "strict" => Err(
                 "CRAI_ASSET_SANDBOX_MODE=required cannot run on Windows yet: filesystem/network isolation is not implemented; refusing to launch an unsandboxed worker".into()
             ),
             _ => Err("CRAI_ASSET_SANDBOX_MODE must be resource or required".into()),
         }
+    }
+
+    fn reject_unsupported_strict_mode() -> Result<(), String> {
+        validate_windows_sandbox_mode(
+            std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref(),
+        )
     }
 
     pub fn prepare_async(command: &mut Command) -> Result<(), String> {
@@ -464,6 +465,16 @@ mod platform {
     mod tests {
         use super::*;
         use std::process::Command as StdCommand;
+
+        #[test]
+        fn strict_sandbox_mode_fails_closed_on_windows() {
+            assert!(validate_windows_sandbox_mode(None).is_ok());
+            assert!(validate_windows_sandbox_mode(Some("resource")).is_ok());
+            assert!(validate_windows_sandbox_mode(Some("quotas")).is_ok());
+            assert!(validate_windows_sandbox_mode(Some("required")).is_err());
+            assert!(validate_windows_sandbox_mode(Some("strict")).is_err());
+            assert!(validate_windows_sandbox_mode(Some("unknown")).is_err());
+        }
 
         #[test]
         fn suspended_child_receives_configured_windows_job_object_limits() {
