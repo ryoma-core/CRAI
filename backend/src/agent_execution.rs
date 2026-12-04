@@ -4759,6 +4759,14 @@ async fn select_agent_runtime_candidate(
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
     for candidate in candidates {
+        if isolation_required
+            && candidate.trim_end_matches('/')
+                == fallback_runtime_url.trim_end_matches('/')
+        {
+            // Do not let a fast shared endpoint win selection and cause a later
+            // isolation failure while a valid specialist candidate is available.
+            continue;
+        }
         let client = client.clone();
         let requested_model = requested_model.clone();
         probes.spawn(async move {
