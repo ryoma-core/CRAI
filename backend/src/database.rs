@@ -452,7 +452,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             WHERE status IN ('claimed','running');
         CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_retry_due
             ON agent_task_dispatches(project_id,retry_after_unix)
-            WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<3;
+            WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<7;
 
         CREATE TABLE IF NOT EXISTS agent_task_role_states (
             run_id TEXT NOT NULL,
@@ -1402,13 +1402,19 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .execute(pool).await?;
     }
 
+    // Retry eligibility is part of the index predicate. Rebuild this index so
+    // databases upgraded from the previous three-attempt policy also include
+    // all dispatches covered by the six-retry exponential backoff budget.
+    sqlx::query("DROP INDEX IF EXISTS idx_agent_task_dispatches_retry_due")
+        .execute(pool)
+        .await?;
     // These partial indexes keep the scheduler's periodic recovery scans bounded
     // as completed dispatch history grows. They are created after legacy-column
     // migrations so older databases can be upgraded safely.
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_agent_task_dispatches_retry_due
          ON agent_task_dispatches(retry_after_unix,updated_at_unix)
-         WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<3",
+         WHERE status='failed' AND agent_run_id IS NOT NULL AND attempt<7",
     )
     .execute(pool)
     .await?;
