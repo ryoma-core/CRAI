@@ -4848,6 +4848,15 @@ async fn select_agent_runtime_candidate(
         Some(requested_model)
     };
 
+    // Filter shared endpoints before circuit recovery selection so an open
+    // circuit on the shared URL cannot hide an eligible isolated specialist.
+    let candidates = candidates
+        .into_iter()
+        .filter(|candidate| {
+            !isolation_required
+                || preserves_runtime_isolation(candidate, fallback_runtime_url)
+        })
+        .collect();
     // Open circuits suppress repeated five-second timeouts for unhealthy
     // endpoints. When every circuit is open, one bounded recovery probe remains.
     let candidates = runtime_probe_candidates(candidates)?;
@@ -4855,13 +4864,6 @@ async fn select_agent_runtime_candidate(
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
     for candidate in candidates {
-        if isolation_required
-            && !preserves_runtime_isolation(&candidate, fallback_runtime_url)
-        {
-            // Do not let a fast shared endpoint win selection and cause a later
-            // isolation failure while a valid specialist candidate is available.
-            continue;
-        }
         let client = client.clone();
         let requested_model = requested_model.clone();
         probes.spawn(async move {
