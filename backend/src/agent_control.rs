@@ -98,8 +98,19 @@ fn validate_grant_policy(
 }
 
 fn scope_matches(scope: &str, resource: &str) -> bool {
-    scope == "project"
-        || resource == scope
+    // Permission checks operate on normalized project-relative paths. Reject
+    // traversal, drive-qualified, absolute, and backslash forms before applying
+    // prefix semantics; otherwise "src/../secrets" could satisfy a "src" grant.
+    if resource != "project" && !crate::patch_engine::valid_patch_path(resource) {
+        return false;
+    }
+    if scope == "project" {
+        return true;
+    }
+    if !crate::patch_engine::valid_patch_path(scope) {
+        return false;
+    }
+    resource == scope
         || resource
             .strip_prefix(scope)
             .is_some_and(|suffix| suffix.starts_with('/'))
@@ -121,6 +132,11 @@ mod capability_tests {
         assert!(!scope_matches("src/lib", "src/library.rs"));
         assert!(!scope_matches("src/lib", "tests/main.rs"));
         assert!(!scope_matches("src/lib", "src"));
+        assert!(!scope_matches("src", "src/../secrets.env"));
+        assert!(!scope_matches("src", "src\\\\secrets.env"));
+        assert!(!scope_matches("../", "secrets.env"));
+        assert!(!scope_matches("src", "C:/secrets.env"));
+        assert!(scope_matches("project", "src/main.rs"));
     }
 
     #[test]
