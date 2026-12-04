@@ -486,7 +486,11 @@ log "Skipped     : $SKIPPED"
 log "Local logs  : $LOG_DIR"
 
 if [ "$FAILED" -eq 0 ]; then
-    log "[SUCCESS] CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD"
+    if [ "$SKIPPED" -gt 0 ]; then
+        log "[PASS-WITH-SKIPS] All selected checks passed; skipped=$SKIPPED. This is not a full-suite validation."
+    else
+        log "[SUCCESS] CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD"
+    fi
     exit 0
 fi
 log "[FAILED] CRAI PIPELINE"

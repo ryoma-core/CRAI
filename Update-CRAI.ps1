@@ -19,6 +19,18 @@ $TranscriptStarted = $false
 $RunStatus = 'STARTED'
 $InitialScriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
 
+function Get-CurrentPowerShellExecutable {
+    # Preserve the active engine: PowerShell 7 uses pwsh.exe, while
+    # Windows PowerShell 5.1 uses powershell.exe.
+    foreach ($name in @('pwsh.exe', 'powershell.exe')) {
+        $candidate = Join-Path $PSHOME $name
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    throw "현재 PowerShell 실행 파일을 PSHOME에서 찾을 수 없습니다: $PSHOME"
+}
+
 $AvailableTests = @(
     'BackendFormat',
     'BackendDependencyRefresh',
@@ -303,7 +315,7 @@ function Invoke-Check {
     $processCommand = $Command
     $processArguments = @($Arguments)
     if ([IO.Path]::GetExtension($Command) -ieq '.ps1') {
-        $processCommand = Join-Path $PSHOME 'powershell.exe'
+        $processCommand = (Get-CurrentPowerShellExecutable)
         $processArguments = @(
             '-NoLogo', '-NoProfile', '-NonInteractive',
             '-ExecutionPolicy', 'Bypass', '-File', $Command
