@@ -133,6 +133,22 @@ impl AgentRole {
             })
     }
 
+    fn runtime_pool_is_configured(self, request_payload: &Value) -> bool {
+        let persisted_pool = self
+            .runtime_key()
+            .and_then(|key| {
+                request_payload
+                    .pointer("/crai_agent_runtime_urls")
+                    .and_then(|routes| routes.get(key))
+            })
+            .is_some_and(Value::is_array);
+        persisted_pool
+            || self
+                .runtime_pool_env_key()
+                .and_then(|key| std::env::var(key).ok())
+                .is_some_and(|value| !value.trim().is_empty())
+    }
+
     fn runtime_route_is_configured(self, request_payload: &Value) -> bool {
         self.has_persisted_runtime_route(request_payload)
             || self
@@ -4719,7 +4735,7 @@ async fn select_agent_runtime_candidate(
     isolation_required: bool,
 ) -> Result<(String, Option<tokio::sync::OwnedSemaphorePermit>), String> {
     let candidates = role.runtime_candidates_for_request(request_payload, fallback_runtime_url);
-    if candidates.len() <= 1 {
+    if candidates.len() <= 1 && !role.runtime_pool_is_configured(request_payload) {
         return Ok((
             candidates.into_iter().next().unwrap_or_else(|| {
                 role.runtime_url_for_request(request_payload, fallback_runtime_url)
@@ -12434,6 +12450,7 @@ mod tests {
             ]
         );
         assert!(AgentRole::Reviewer.has_persisted_runtime_route(&multi_routes));
+        assert!(AgentRole::Reviewer.runtime_pool_is_configured(&multi_routes));
         assert_eq!(
             AgentRole::Reviewer.runtime_url_for_request(
                 &multi_routes,
