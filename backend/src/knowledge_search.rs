@@ -211,8 +211,11 @@ pub async fn search_searxng(
 
 fn canonical_search_result_url(raw_url: &str) -> Option<(String, String)> {
     let mut parsed = Url::parse(raw_url).ok()?;
+    let (_, after_scheme) = raw_url.split_once("://")?;
+    let authority = after_scheme.split(['/', '?', '#']).next()?;
     if parsed.scheme() != "https"
         || parsed.host_str().is_none()
+        || authority.contains('@')
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
@@ -311,6 +314,7 @@ mod tests {
         assert!(canonical_search_result_url("http://example.com/docs").is_none());
         assert!(canonical_search_result_url("https://user@example.com/docs").is_none());
         assert!(canonical_search_result_url("https://user:secret@example.com/docs").is_none());
+        assert!(canonical_search_result_url("https://@example.com/docs").is_none());
         let (url, domain) =
             canonical_search_result_url("https://Example.com/docs#section").unwrap();
         assert_eq!(url, "https://example.com/docs");
