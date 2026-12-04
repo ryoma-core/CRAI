@@ -12,6 +12,9 @@ param(
     [int]$VisionContextSize = 8192,
     [ValidateRange(0, 999)]
     [int]$GpuLayers = 99,
+    [bool]$AutoFit = $true,
+    [ValidateRange(256, 16384)]
+    [int]$FitTargetMiB = 1024,
     [ValidateRange(1, 1)]
     [int]$MaxLoadedModels = 1,
     [ValidateRange(30, 600)]
@@ -79,6 +82,18 @@ if ($missingOptions.Count -gt 0) {
     throw "This llama.cpp build does not expose router options: $($missingOptions -join ', '). Upgrade llama.cpp to a build with model-router support. No process was started."
 }
 
+$supportsAutoFit = ($helpText -match '(?m)--fit(?:\s|$)') -and ($helpText -match '(?m)--fit-target(?:\s|$)')
+if ($AutoFit -and $supportsAutoFit) {
+    # Keep the explicitly configured context sizes, but let llama.cpp choose
+    # the GPU layer count that fits the currently visible device memory.
+    $gpuPlacementPreset = "fit = on`nfit-target = $FitTargetMiB"
+} else {
+    $gpuPlacementPreset = "n-gpu-layers = $GpuLayers"
+    if ($AutoFit) {
+        Write-Warning "This llama.cpp build does not expose --fit and --fit-target; falling back to the explicit -GpuLayers value ($GpuLayers)."
+    }
+}
+
 $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 if ($listener) {
     throw "Port $Port is already listening. The existing process was not modified. Stop it deliberately or choose another port."
@@ -96,7 +111,7 @@ version = 1
 
 [*]
 ctx-size = 8192
-n-gpu-layers = $GpuLayers
+$gpuPlacementPreset
 parallel = 1
 
 [$resolvedTextModel]
