@@ -1289,12 +1289,6 @@ mod platform {
             .map(PathBuf::from)
             .map(|path| resolve_from_worker_directory(path, &cwd))
         {
-            std::fs::create_dir_all(&target_dir).map_err(|error| {
-                io::Error::other(format!(
-                    "Create Cargo target directory {}: {error}",
-                    target_dir.display()
-                ))
-            })?;
             let target_dir = writable_directory(&target_dir, "Cargo target directory")?;
             write_paths.insert(target_dir.clone());
             execution_paths.insert(target_dir);
@@ -1657,7 +1651,10 @@ mod linux_quota_execution_tests {
     fn strict_sandbox_requires_an_explicit_worker_working_directory() {
         use super::platform::build_landlock_ruleset;
         let command = Command::new("sh");
-        let error = build_landlock_ruleset(&command).unwrap_err();
+        let error = match build_landlock_ruleset(&command) {
+            Err(error) => error,
+            Ok(_) => panic!("strict sandbox unexpectedly accepted an implicit working directory"),
+        };
         assert!(error.to_string().contains("explicit worker working directory"));
     }
 
