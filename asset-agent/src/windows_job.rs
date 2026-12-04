@@ -1174,6 +1174,28 @@ mod platform {
     }
 
     fn reject_workspace_secrets(root: &Path) -> io::Result<()> {
+        for relative in [
+            ".ssh",
+            ".aws",
+            ".azure",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".pki",
+            ".password-store",
+            ".config/gcloud",
+            ".local/share/keyrings",
+        ] {
+            if root.join(relative).exists() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Strict sandbox refuses workspace containing credential-store path: {}",
+                        root.join(relative).display()
+                    ),
+                ));
+            }
+        }
         for (relative, label) in [
             (".env", "workspace environment file"),
             (".env.local", "workspace environment file"),
