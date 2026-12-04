@@ -484,7 +484,7 @@ Assembly는 x86-64만 모으는 것으로 끝내지 않는다. CRAI의 Windows �
 |---|---|---|---|
 | P0 | x86 / x86-64 ISA | [Intel 64 and IA-32 Software Developer Manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html): instruction reference, register, flags, privilege, paging, exceptions, interrupts, VMX, PMU, optimization manuals | `Sources/Assembly/x86/Intel-SDM` |
 | P0 | AMD64 ISA | [AMD64 Architecture Programmer's Manuals](https://www.amd.com/en/search/documentation/hub.html): instruction semantics, system programming, memory model, virtualization, optimization, AMD-specific extensions | `Sources/Assembly/x86/AMD64-APM` |
-| P0 | x86-64 ABI | [System V AMD64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI): register usage, parameter passing, stack alignment, red zone, ELF relocation, unwind conventions | `Sources/Assembly/ABI/x86_64-SystemV-ABI` |
+| P0 | x86-64 ABI | [Microsoft x64 calling convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention): register usage, parameter passing, stack alignment, unwind conventions | `Sources/Assembly/ABI/x86_64-SystemV-ABI` |
 | P0 | Windows x64 ABI | [Microsoft x64 Calling Convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention) 및 [x64 exception handling](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64): shadow space, volatile/nonvolatile registers, prologue/epilogue, unwind metadata | `Sources/Assembly/ABI/Windows-x64-ABI` |
 | P0 | ARM / AArch64 | [Arm Architecture Reference Manual](https://support.arm.com/documentation/): AArch64/AArch32, A64 instruction set, exception levels, system registers, memory model, NEON/SVE 관련 문서 | `Sources/Assembly/ARM/Arm-Architecture-Reference` |
 | P1 | RISC-V | [RISC-V Ratified Specifications](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html) 및 [ISA Manual source](https://github.com/riscv/riscv-isa-manual): RV32/RV64, extensions, privileged architecture, calling convention 연계 | `Sources/Assembly/RISCV/RISC-V-ISA` |
@@ -510,7 +510,7 @@ Assembly는 x86-64만 모으는 것으로 끝내지 않는다. CRAI의 Windows �
 | 우선순위 | 주제 | 수집 대상 및 공식 자료 | 권장 Source 경로 |
 |---|---|---|---|
 | P0 | Ghidra | [NSA Ghidra](https://github.com/NationalSecurityAgency/ghidra): disassembly, decompiler, processor language specification, P-code, Function/CFG, data type, scripting, extension API | `Sources/Assembly/Reverse-Engineering/Ghidra` |
-| P0 | Executable formats | [Microsoft PE/COFF Format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format), [System V ABI / ELF](https://refspecs.linuxfoundation.org/elf/elf.pdf), Mach-O format references | `Sources/Assembly/Binary-Formats` |
+| P0 | Executable formats | [Microsoft PE/COFF Format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format), PDB and Windows loader references | `Sources/Assembly/Binary-Formats` |
 | P0 | Debug symbols | [DWARF Standard](https://dwarfstd.org/), [Microsoft PDB / DIA SDK](https://learn.microsoft.com/en-us/visualstudio/debugger/debug-interface-access/debug-interface-access-sdk), CodeView 및 unwind metadata | `Sources/Assembly/Debug-Information` |
 | P0 | Binary analysis framework | [angr Documentation](https://docs.angr.io/en/latest/): loader, CFG recovery, symbolic execution, backward slicing, decompiler, data dependency | `Sources/Assembly/Reverse-Engineering/angr` |
 | P1 | Disassembly library | [Capstone](https://www.capstone-engine.org/): multi-architecture disassembly API, instruction detail, operand/register access | `Sources/Assembly/Reverse-Engineering/Capstone` |
@@ -524,14 +524,13 @@ Assembly는 x86-64만 모으는 것으로 끝내지 않는다. CRAI의 Windows �
 **Reverse Engineering 문서에서 반드시 확보할 지식**
 
 - PE/COFF: DOS Header, NT Headers, Sections, RVA/VA/File Offset, Imports/Exports, Relocations, TLS, Resources, Load Config, Exception Directory, Authenticode, ASLR/DEP/CFG.
-- ELF: ELF Header, Program/Section Headers, PT_LOAD, Dynamic Linking, GOT/PLT, Relocations, Symbol Tables, TLS, PIE, RELRO, GNU properties.
 - Mach-O: Header, Load Commands, Segments/Sections, dyld, Code Signature, Universal/Fat Binary.
 - Debug metadata: PDB, CodeView, DWARF, source-line mapping, inline call site, stack unwind, symbol server.
 - Static analysis: disassembly, function boundary recovery, CFG, call graph, cross-reference, type recovery, decompilation, data-flow, alias analysis, program slicing.
 - Dynamic analysis: debugger, breakpoints, watchpoints, API/system-call tracing, memory/register snapshots, instruction trace, deterministic replay.
 - Compiler fingerprints: optimization level, compiler/runtime signatures, RTTI, vtables, exception handling, C++ name mangling, Rust symbol mangling, generic/monomorphized code.
 - Security analysis: stack/heap corruption, integer overflow, use-after-free, race condition, unsafe deserialization, cryptographic misuse, mitigation detection.
-- Firmware/driver analysis: PE/ELF variants, kernel modules, symbols, IOCTL interfaces, calling context, privilege boundary. 실제 대상 형식에 한해 추가한다.
+- Windows driver analysis: PE images, kernel symbols, IOCTL interfaces, calling context, privilege boundary.
 
 ### C. Compiler, Linker, Runtime 및 Intermediate Representation
 
@@ -631,19 +630,19 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 | 6 | Concurrency + Database + Distributed Systems + TLA+ | DAG recovery, lease, deadlock, replay, idempotency 강화 | failure scenario와 invariant 기반 테스트 데이터 확보 |
 | 7 | LLM Runtime + GPU + Retrieval Evaluation + Agent Systems | CRAI의 실제 모델/검색/에이전트 성능 개선 | latency, recall, answer faithfulness, memory provenance 평가 데이터 확보 |
 
-**먼저 수집할 최소 P0 묶음:** Intel SDM, AMD64 APM, System V AMD64 ABI, Windows x64 ABI, Arm ARM, PE/COFF, ELF, DWARF 5, Ghidra, LLVM LangRef, rustc-dev-guide, Clang Static Analyzer, CodeQL, Windows Driver Documentation.
+**먼저 수집할 최소 P0 묶음:** Intel SDM, AMD64 APM, Windows x64 ABI, Arm ARM, PE/COFF, PDB, DWARF 5, Ghidra, LLVM LangRef, rustc-dev-guide, Clang Static Analyzer, CodeQL, Windows Driver Documentation.
 
 ### J. 수집·인덱싱 품질 규칙
 
 1. **공식 문서 우선:** ISA/ABI/Executable Format/OS API는 vendor 또는 표준화 기구 원문을 기준으로 한다. 블로그와 튜토리얼은 해설 자료로 별도 분류한다.
 2. **버전 고정:** 문서마다 upstream URL, Git commit/tag 또는 release/version, retrieval date, license, SHA-256을 기록한다. `latest` 문서는 수집 시점의 commit/version을 별도로 보존한다.
 3. **중복 제거:** 같은 문서의 HTML/PDF/Markdown mirror를 무조건 중복 인덱싱하지 않는다. 원본/정식 버전을 canonical source로 지정하고 다른 형식은 대체 포맷으로 연결한다.
-4. **Binary 분리:** PDF/HTML/Markdown/Source code는 Extractor 지원 여부를 확인한다. EXE, DLL, ELF, object, firmware, disk image, model, archive는 일반 텍스트 Extractor에 넣지 않는다. Binary 분석 결과는 별도 Artifact 및 Provenance를 가진 파생 문서로 관리한다.
+4. **Binary 분리:** PDF/HTML/Markdown/Source code는 Extractor 지원 여부를 확인한다. EXE, DLL, object, firmware, disk image, model, archive는 일반 텍스트 Extractor에 넣지 않는다. Binary 분석 결과는 별도 Artifact 및 Provenance를 가진 파생 문서로 관리한다.
 5. **실행 금지:** 수집된 바이너리나 샘플을 Sync/Extraction 과정에서 실행하지 않는다. Dynamic Analysis는 승인된 실습 샘플과 격리 환경에서 별도 수행한다.
 6. **라이선스 준수:** 공식 공개 문서, 오픈소스 Repository, 명시적으로 재배포 가능한 자료를 우선한다. 유료 도서/강의, NDA 자료, 무단 미러, 라이선스 불명확한 데이터는 수집/재배포하지 않는다.
 7. **Evidence 보존:** 문서 Chunk에는 Source URI, Version/Commit, Heading/Page, Offset, Content Hash를 연결한다. Reverse Engineering 파생 결과에는 Binary SHA-256, Tool/Version, Analysis Configuration, Address Range, Confidence를 추가한다.
 8. **Confidence 구분:** 표준 명세의 사실, 도구의 heuristic 추정, 분석자가 작성한 해석을 서로 다른 Evidence Type으로 저장한다. Decompiler의 C 유사 코드를 원본 Source로 간주하지 않는다.
-9. **Cross-domain Retrieval:** "C++ virtual call → vtable → ABI → machine instructions → PE/ELF relocation → runtime loader"처럼 개념 간 관계를 검증하는 질문을 Evaluation Dataset에 추가한다.
+9. **Cross-domain Retrieval:** "C++ virtual call → vtable → ABI → machine instructions → PE relocation → runtime loader"처럼 개념 간 관계를 검증하는 질문을 Evaluation Dataset에 추가한다.
 10. **Incremental Sync:** 기존 Active Generation을 유지한 채 신규/변경 문서만 처리한다. Sync 후 검색 평가와 Provenance 검증을 통과해야 Knowledge 추가 완료로 기록한다.
 
 ### K. CRAI Intelligence를 위한 핵심 평가 질문

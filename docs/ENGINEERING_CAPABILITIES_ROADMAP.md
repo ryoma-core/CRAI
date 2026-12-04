@@ -120,7 +120,7 @@ Prefer established parsers and versioned grammar support over regex-only claims.
 - Detect knowledge gaps before answering or planning.
 - Search authoritative documentation and record source URL, product/version, retrieval time, and content hash.
 - Keep acquisition, extraction, indexing, and retrieval states observable.
-- Maintain version-aware domain packs for Windows/Linux internals, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, shader engineering, Identity/Directory (including Quest products), Networking, Security Engineering and AI/Knowledge Systems.
+- Maintain version-aware domain packs for Windows Internals, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, shader engineering, Identity/Directory (including Quest products), Networking, Security Engineering and AI/Knowledge Systems.
 - Treat domain packs as curated knowledge sources, not as a substitute for code parsers or task evaluation.
 
 ### F. Evaluation
@@ -324,7 +324,7 @@ Safety invariants:
 
 ## Blender-based Asset Generation Engine (implemented vertical slices; E2E gates pending)
 
-The repository now contains a user-supervised Asset Project workspace and paired local worker. Implemented slices include fixed-script static props, MPFB humanoid base mesh/game-engine rig generation, TRELLIS.2 image-to-3D integration, artifact upload, evaluated Blender animation/deformation QA, and Bevy GLB mesh/scene-spawn checks. The QA implementations still require execution on the actual paired Windows workstation with Blender 5.0 and each target project's pinned Bevy version. Animation generation/retargeting, visual review, gameplay simulation, robust re-import coverage, and end-to-end user verification remain open.
+The repository now contains a user-supervised Asset Project workspace and paired local worker. Implemented slices include fixed-script static props, MPFB humanoid base mesh/game-engine rig generation, Stable Fast 3D experimental Windows image-to-3D adapter, artifact upload, evaluated Blender animation/deformation QA, and Bevy GLB mesh/scene-spawn checks. The QA implementations still require execution on the actual paired Windows workstation with Blender 5.0 and each target project's pinned Bevy version. Animation generation/retargeting, visual review, gameplay simulation, robust re-import coverage, and end-to-end user verification remain open.
 
 ### Target workflow
 
@@ -353,7 +353,7 @@ Blender Python scripts and Toolchain Jobs are executable code. The current Windo
 
 ### Initial provider candidates for evaluation
 
-- Image-to-3D: Hunyuan3D and TRELLIS.2.
+- Image-to-3D: Stable Fast 3D (experimental Windows support only).
 - Rigging: UniRig and compatible Blender rigging workflows.
 - Motion generation: HY-Motion and retargeting workflows.
 - DCC automation: Blender Python API.
@@ -375,7 +375,7 @@ These are candidates, not selected dependencies or verified production integrati
 
 - Asset Projects, local directory registration, pairing codes, agent heartbeat, job queueing, explicit approval, cancellation, artifact upload and per-job reports are implemented in the backend and React workspace.
 - The paired Windows worker discovers Blender and reports version/health. It receives approved jobs over an authenticated outbound connection; the backend stores opaque directory IDs and display labels rather than workstation paths.
-- Implemented asset jobs include static props, MPFB humanoid generation, TRELLIS.2 image-to-3D, and Bevy reload checks. The humanoid path creates a base human and game-engine rig; animation generation/retargeting is not yet implemented.
+- Implemented asset jobs include static props, MPFB humanoid generation, Stable Fast 3D image-to-3D, and Bevy reload checks. The humanoid path creates a base human and game-engine rig; animation generation/retargeting is not yet implemented.
 - Approved Toolchain Jobs include Cargo Test/Build/Run, npm Build/Lint/Test and Python pytest. Cargo requires an existing Cargo.lock; npm requires an existing package lockfile and CRAI does not install dependencies.
 - The UI exposes job creation, approval, cancellation, previews, artifacts and QA/reload reports. Asset promotion/revision workflows and full production QA still require additional implementation.
 - Blender and toolchain execution happen on the paired workstation, not in the backend API process. Fixed scripts and a command allowlist are used; arbitrary model-generated scripts and arbitrary shell commands are not accepted.

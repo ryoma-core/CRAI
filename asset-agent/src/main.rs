@@ -1095,10 +1095,10 @@ async fn generate_image_to_3d(
     let provider = provider.trim().trim_end_matches('/');
     let token = std::env::var("CRAI_3D_PROVIDER_TOKEN").ok();
     let expected_model = std::env::var("CRAI_3D_PROVIDER_MODEL")
-        .unwrap_or_else(|_| "microsoft/TRELLIS.2-4B".to_string());
+        .unwrap_or_else(|_| "stabilityai/stable-fast-3d".to_string());
     if !matches!(
         expected_model.as_str(),
-        "microsoft/TRELLIS.2-4B" | "stabilityai/stable-fast-3d"
+        "stabilityai/stable-fast-3d"
     ) {
         return Err("CRAI_3D_PROVIDER_MODEL is not an approved provider model".into());
     }

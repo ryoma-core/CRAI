@@ -69,23 +69,6 @@ fn ram_batch_budget_mib(available_mib: u64, reserve_mib: u64, configured_mib: u6
 }
 
 fn query_available_ram_mib() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        let contents = fs::read_to_string("/proc/meminfo").ok()?;
-        return contents.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if name != "MemAvailable" {
-                return None;
-            }
-            value
-                .split_whitespace()
-                .next()?
-                .parse::<u64>()
-                .ok()
-                .map(|kib| kib / 1024)
-        });
-    }
-
     #[cfg(target_os = "windows")]
     {
         let mut child = Command::new("powershell.exe")
@@ -119,10 +102,7 @@ fn query_available_ram_mib() -> Option<u64> {
         return output.trim().parse::<u64>().ok();
     }
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+    
 }
 
 fn configured_embedding_batch_ceiling() -> usize {

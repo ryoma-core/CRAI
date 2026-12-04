@@ -31,17 +31,11 @@ Linux, WSL, Docker, or OCI must not be required to start, load, or use the prima
 
 Windows is the primary product execution and local inference platform.
 
-Linux may remain in the repository for clearly separate purposes:
-- OCI-hosted preview/control-plane infrastructure and Docker image builds.
-- GitLab CI compilation and portable Rust unit tests.
-- Linux operating-system knowledge, documentation, and code-analysis domains.
-- Explicitly optional third-party providers whose upstream software does not support Windows.
-
-These Linux uses must never become hidden runtime dependencies of the Windows local LLM, embedding pipeline, or normal CRAI startup path.
+CRAI product runtime, local inference, Asset Agent, Blender automation, and Bevy validation target Windows only. Do not add Linux, WSL, Docker, or Linux-only providers as product execution targets.
 
 ## 4. Optional specialist providers
 
-Image-to-3D, image generation, speech, or other specialist models are not the primary CRAI chat LLM. Each provider must be independently enabled, versioned, licensed, health-checked, and disableable. A provider that requires Linux/WSL (for example, a specific upstream TRELLIS.2 release) must be described as an optional external service. Its absence must not prevent core chat, retrieval, embedding, or project engineering workflows from operating.
+Image-to-3D, image generation, speech, or other specialist models are not the primary CRAI chat LLM. Each provider must be independently enabled, versioned, licensed, health-checked, and disableable. Only providers with a Windows execution path may be considered; Linux/WSL-only providers are excluded. Its absence must not prevent core chat, retrieval, embedding, or project engineering workflows from operating.
 
 The Windows Asset Agent remains the local execution worker for Blender, Bevy, and approved workstation toolchain jobs. A separate provider endpoint may be configured for a specific asset job, but that endpoint must not be confused with `CRAI_HOST`, `CRAI_MODEL`, the generation runtime, or the embedding runtime.
 
