@@ -906,6 +906,17 @@ mod platform {
             .unwrap_or_default()
     }
 
+    fn sandbox_write_access() -> BitFlags<AccessFs> {
+        AccessFs::WriteFile
+            | AccessFs::RemoveDir
+            | AccessFs::RemoveFile
+            | AccessFs::MakeDir
+            | AccessFs::MakeReg
+            | AccessFs::MakeSym
+            | AccessFs::Refer
+            | AccessFs::Truncate
+    }
+
     fn merge_landlock_grant(
         grants: &mut BTreeMap<PathBuf, BitFlags<AccessFs>>,
         path: PathBuf,
@@ -1083,7 +1094,7 @@ mod platform {
             merge_landlock_grant(
                 &mut grants,
                 path,
-                AccessFs::from_read(ABI::V5) | AccessFs::from_write(ABI::V5),
+                (AccessFs::from_read(ABI::V5) & !AccessFs::Execute) | sandbox_write_access(),
             );
         }
 
