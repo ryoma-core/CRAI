@@ -90,6 +90,9 @@ $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 | GPU Layers | `99` (AutoFit 미지원 빌드의 fallback) |
 | AutoFit | `true` (지원 빌드에서 자동 GPU layer fitting) |
 | Fit Target | `1024 MiB` |
+| CPU MoE Offload | 기본 비활성화, `-EnableCpuMoe`로 Text 모델에 선택 적용 |
+| MoE GPU Cache | `-MoeCacheMiB`로 명시, 기본 `0 MiB` |
+| MoE Cache Miss CPU Share | `-MoeCacheCpuShare`로 설정, 기본 `0.0` |
 | 최대 로드 모델 수 | `1` |
 | Startup Timeout | `90`초 |
 
