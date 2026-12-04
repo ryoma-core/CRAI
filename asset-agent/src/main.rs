@@ -1407,8 +1407,12 @@ const REQUIRED_GAME_E2E_TESTS: &[&str] = &[
 ];
 
 fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, String> {
+    const MAX_GAME_E2E_HARNESSES: usize = 16;
+    const MAX_HARNESS_BYTES: usize = 1024 * 1024;
+    const MAX_TOTAL_HARNESS_BYTES: usize = 4 * 1024 * 1024;
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut visited = 0usize;
+    let mut total_harness_bytes = 0usize;
     let mut harnesses = Vec::new();
     while let Some((directory, depth)) = pending.pop() {
         if depth > 8 {
@@ -1453,8 +1457,30 @@ fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, Stri
                     .and_then(Path::file_name)
                     .is_some_and(|value| value.to_string_lossy() == "tests")
             {
-                let source = fs::read_to_string(&path).map_err(|error| {
-                    format!("Read Game E2E harness {}: {error}", path.display())
+                if harnesses.len() >= MAX_GAME_E2E_HARNESSES {
+                    return Err("Game E2E harness discovery exceeded the 16-file safety limit".into());
+                }
+                let mut file = File::open(&path)
+                    .map_err(|error| format!("Open Game E2E harness {}: {error}", path.display()))?;
+                let mut bytes = Vec::new();
+                file.by_ref()
+                    .take((MAX_HARNESS_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| format!("Read Game E2E harness {}: {error}", path.display()))?;
+                if bytes.len() > MAX_HARNESS_BYTES {
+                    return Err(format!(
+                        "Game E2E harness {} exceeds the 1 MiB per-file limit",
+                        path.display()
+                    ));
+                }
+                total_harness_bytes = total_harness_bytes
+                    .checked_add(bytes.len())
+                    .ok_or("Game E2E harness byte count overflow")?;
+                if total_harness_bytes > MAX_TOTAL_HARNESS_BYTES {
+                    return Err("Game E2E harnesses exceed the 4 MiB total safety limit".into());
+                }
+                let source = String::from_utf8(bytes).map_err(|error| {
+                    format!("Game E2E harness {} is not valid UTF-8: {error}", path.display())
                 })?;
                 let relative = path
                     .strip_prefix(root)
