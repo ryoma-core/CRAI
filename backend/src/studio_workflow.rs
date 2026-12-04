@@ -372,11 +372,10 @@ fn task_unlock_impact(task_id: &str, tasks: &[TaskRecord]) -> usize {
 // The lease-backed scheduler below performs dispatch through the normal Agent Run
 // and Patch Batch / Toolchain / Asset approval lifecycle.
 fn scheduler_retry_backoff_seconds(attempt: i64) -> i64 {
-    match attempt {
-        i64::MIN..=1 => 30,
-        2 => 60,
-        _ => 120,
-    }
+    // Match the SQLite dispatch paths: 30s * 2^(attempt-1), capped at 900s.
+    // Clamp before shifting so negative and adversarially large values are safe.
+    let exponent = attempt.saturating_sub(1).clamp(0, 5) as u32;
+    (30i64 << exponent).min(900)
 }
 
 /// Identify the actual members of dependency cycles among Kahn's residual nodes.
@@ -1855,7 +1854,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                             .as_secs() as i64;
                         let reset = sqlx::query(
                             "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                             retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
+                             retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                              WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
                         ).bind(reset_now).bind(reset_now).bind(reset_now).bind(&dispatch_id)
                          .bind(&recovery_lease_owner).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
@@ -1921,7 +1920,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         .as_secs() as i64;
                     let failed = sqlx::query(
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                         retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
+                         retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                          WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
                     ).bind(now).bind(now).bind(now).bind(&dispatch_id).bind(&recovery_lease_owner)
                      .bind(recovery_epoch).bind(now).execute(&state.agent_db).await;
@@ -2280,11 +2279,17 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_retry_backoff_grows_and_is_bounded() {
+    fn scheduler_retry_backoff_grows_exponentially_and_caps_at_fifteen_minutes() {
+        assert_eq!(scheduler_retry_backoff_seconds(i64::MIN), 30);
+        assert_eq!(scheduler_retry_backoff_seconds(0), 30);
         assert_eq!(scheduler_retry_backoff_seconds(1), 30);
         assert_eq!(scheduler_retry_backoff_seconds(2), 60);
         assert_eq!(scheduler_retry_backoff_seconds(3), 120);
-        assert_eq!(scheduler_retry_backoff_seconds(99), 120);
+        assert_eq!(scheduler_retry_backoff_seconds(4), 240);
+        assert_eq!(scheduler_retry_backoff_seconds(5), 480);
+        assert_eq!(scheduler_retry_backoff_seconds(6), 900);
+        assert_eq!(scheduler_retry_backoff_seconds(99), 900);
+        assert_eq!(scheduler_retry_backoff_seconds(i64::MAX), 900);
     }
 
     #[test]
