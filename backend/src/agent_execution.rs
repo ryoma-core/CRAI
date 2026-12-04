@@ -376,10 +376,20 @@ fn parse_agent_arbitration(content: &str) -> Value {
     if content[start + OPEN.len()..].contains(OPEN) {
         return json!({"status":"invalid","reason":"Multiple arbitration blocks are not allowed"});
     }
-    let Some(end) = content[start + OPEN.len()..].find(CLOSE) else {
+    let payload_start = start + OPEN.len();
+    let Some(end) = content[payload_start..].find(CLOSE) else {
         return json!({"status":"invalid","reason":"Arbitration closing marker is missing"});
     };
-    let encoded = content[start + OPEN.len()..start + OPEN.len() + end].trim();
+    let payload_end = payload_start + end;
+    // Treat the structured block as a single bounded protocol frame. Extra
+    // closing markers are ambiguous and may hide a second, conflicting verdict.
+    if content[payload_end + CLOSE.len()..].contains(CLOSE) {
+        return json!({"status":"invalid","reason":"Multiple arbitration closing markers are not allowed"});
+    }
+    let encoded = content[payload_start..payload_end].trim();
+    if encoded.len() > 32 * 1024 {
+        return json!({"status":"invalid","reason":"Arbitration payload exceeds the 32 KiB limit"});
+    }
     let Ok(value) = serde_json::from_str::<Value>(encoded) else {
         return json!({"status":"invalid","reason":"Arbitration payload is not valid JSON"});
     };
@@ -13731,6 +13741,22 @@ mod tests {
         assert_eq!(valid["status"], "validated");
         assert_eq!(valid["summary"]["accepted"], 1);
         assert_eq!(valid["summary"]["deferred"], 1);
+
+        let duplicate_close = parse_agent_arbitration(
+            r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-1","decision":"defer","rationale":"Wait","evidence_refs":[]}]}</crai_arbitration></crai_arbitration>"#,
+        );
+        assert_eq!(duplicate_close["status"], "invalid");
+        assert_eq!(
+            duplicate_close["reason"],
+            "Multiple arbitration closing markers are not allowed"
+        );
+
+        let oversized = format!(
+            r#"<crai_arbitration>{{"version":1,"verdicts":[],"padding":"{}"}}</crai_arbitration>"#,
+            "x".repeat(32 * 1024)
+        );
+        assert_eq!(parse_agent_arbitration(&oversized)["status"], "invalid");
+
         let unsupported_accept = parse_agent_arbitration(
             r#"<crai_arbitration>{"version":1,"verdicts":[{"finding_id":"R-2","decision":"accept","rationale":"Looks right","evidence_refs":[]}]}</crai_arbitration>"#,
         );
