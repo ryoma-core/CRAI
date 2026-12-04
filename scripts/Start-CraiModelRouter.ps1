@@ -15,6 +15,11 @@ param(
     [bool]$AutoFit = $true,
     [ValidateRange(256, 16384)]
     [int]$FitTargetMiB = 1024,
+    [switch]$EnableCpuMoe,
+    [ValidateRange(0, 131072)]
+    [int]$MoeCacheMiB = 0,
+    [ValidateRange(0.0, 1.0)]
+    [double]$MoeCacheCpuShare = 0.0,
     [ValidateRange(1, 1)]
     [int]$MaxLoadedModels = 1,
     [ValidateRange(30, 600)]
@@ -94,6 +99,31 @@ if ($AutoFit -and $supportsAutoFit) {
     }
 }
 
+$textMoePreset = ""
+if ($EnableCpuMoe) {
+    if ($helpText -notmatch [regex]::Escape("--cpu-moe")) {
+        throw "-EnableCpuMoe was requested, but this llama.cpp build does not expose --cpu-moe."
+    }
+    $textMoePreset = "cpu-moe = true"
+    if ($MoeCacheMiB -gt 0) {
+        if ($helpText -notmatch [regex]::Escape("--moe-cache-mib")) {
+            throw "-MoeCacheMiB was set, but this llama.cpp build does not expose --moe-cache-mib."
+        }
+        $textMoePreset += "`nmoe-cache-mib = $MoeCacheMiB"
+    }
+    if ($MoeCacheCpuShare -gt 0) {
+        if ($MoeCacheMiB -le 0) {
+            throw "-MoeCacheCpuShare requires -MoeCacheMiB greater than zero."
+        }
+        if ($helpText -notmatch [regex]::Escape("--moe-cache-cpu-share")) {
+            throw "-MoeCacheCpuShare was set, but this llama.cpp build does not expose --moe-cache-cpu-share."
+        }
+        $textMoePreset += "`nmoe-cache-cpu-share = $MoeCacheCpuShare"
+    }
+} elseif ($MoeCacheMiB -gt 0 -or $MoeCacheCpuShare -gt 0) {
+    throw "-MoeCacheMiB and -MoeCacheCpuShare require -EnableCpuMoe."
+}
+
 $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 if ($listener) {
     throw "Port $Port is already listening. The existing process was not modified. Stop it deliberately or choose another port."
@@ -116,30 +146,35 @@ parallel = 1
 
 [$resolvedTextModel]
 ctx-size = $TextContextSize
+$textMoePreset
 
 [$resolvedVisionModel]
 ctx-size = $VisionContextSize
 
 [$resolvedTextModelForward]
 ctx-size = $TextContextSize
+$textMoePreset
 
 [$resolvedVisionModelForward]
 ctx-size = $VisionContextSize
 
 [$([IO.Path]::GetFileName($resolvedTextModel))]
 ctx-size = $TextContextSize
+$textMoePreset
 
 [$([IO.Path]::GetFileName($resolvedVisionModel))]
 ctx-size = $VisionContextSize
 
 [$relativeTextModel]
 ctx-size = $TextContextSize
+$textMoePreset
 
 [$relativeVisionModel]
 ctx-size = $VisionContextSize
 
 [$relativeTextModelForward]
 ctx-size = $TextContextSize
+$textMoePreset
 
 [$relativeVisionModelForward]
 ctx-size = $VisionContextSize
@@ -205,6 +240,10 @@ try {
     [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$visionModelWeightsMiB, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$visionModelWeightsMiB, "Process")
+    [Environment]::SetEnvironmentVariable("CRAI_TEXT_MOE_CACHE_MIB", [string]$MoeCacheMiB, "User")
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", "0", "User")
+    [Environment]::SetEnvironmentVariable("CRAI_TEXT_MOE_CACHE_MIB", [string]$MoeCacheMiB, "Process")
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", "0", "Process")
     Write-Host "CRAI llama.cpp model router is ready."
     Write-Host "Endpoint: http://127.0.0.1:$Port"
     Write-Host "PID: $($process.Id)"
@@ -213,6 +252,7 @@ try {
     Write-Host "Vision model ID: $($visionEntry[0].id)"
     Write-Host "Text model weights (GGUF): $textModelWeightsMiB MiB"
     Write-Host "Vision model weights (GGUF + mmproj): $visionModelWeightsMiB MiB"
+    Write-Host "CPU MoE offload: $([bool]$EnableCpuMoe); expert GPU cache: $MoeCacheMiB MiB; CPU cache-miss share: $MoeCacheCpuShare"
     Write-Host "Text context: $TextContextSize · Vision context: $VisionContextSize"
     Write-Host "CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID were saved to the current Windows user environment. Restart CRAI Backend to apply them."
     Write-Host "Discovered models:"
