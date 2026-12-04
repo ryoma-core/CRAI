@@ -520,7 +520,7 @@ try {
             $restartArgs += @($Test)
         }
         $restartText = ($restartArgs | ForEach-Object { ConvertTo-ProcessArgument -Argument ([string]$_) }) -join ' '
-        $restartProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $restartText -NoNewWindow -Wait -PassThru
+        $restartProcess = Start-Process -FilePath (Get-CurrentPowerShellExecutable) -ArgumentList $restartText -NoNewWindow -Wait -PassThru
         $RunStatus = 'RESTARTED'
         exit [int]$restartProcess.ExitCode
     }
