@@ -906,6 +906,15 @@ mod platform {
             .unwrap_or_default()
     }
 
+    fn merge_landlock_grant(
+        grants: &mut BTreeMap<PathBuf, BitFlags<AccessFs>>,
+        path: PathBuf,
+        access: BitFlags<AccessFs>,
+    ) {
+        let entry = grants.entry(path).or_insert_with(BitFlags::empty);
+        *entry = *entry | access;
+    }
+
     fn build_landlock_ruleset(command: &StdCommand) -> io::Result<landlock::RulesetCreated> {
         // ABI v5 includes IoctlDev as well as the filesystem rights through REFER/TRUNCATE.
         // HardRequirement makes an unsupported kernel a launch failure.
@@ -1037,11 +1046,6 @@ mod platform {
         // Merge all rights by canonical path. Landlock rules are additive,
         // and a duplicate path rule is unnecessary and may be rejected.
         let mut grants: BTreeMap<PathBuf, BitFlags<AccessFs>> = BTreeMap::new();
-        let mut merge_grant = |path: PathBuf, access: BitFlags<AccessFs>| {
-            let entry = grants.entry(path).or_insert_with(BitFlags::empty);
-            *entry = *entry | access;
-        };
-
         for path in read_paths {
             let fd_is_directory = path.is_dir();
             let access = if fd_is_directory {
@@ -1049,10 +1053,10 @@ mod platform {
             } else {
                 AccessFs::ReadFile | AccessFs::Execute
             };
-            merge_grant(path, access);
+            merge_landlock_grant(&mut grants, path, access);
         }
         for path in write_paths {
-            merge_grant(path, AccessFs::from_all(ABI::V5));
+            merge_landlock_grant(&mut grants, path, AccessFs::from_all(ABI::V5));
         }
 
         // Landlock directory traversal is a separate right from reading or
@@ -1063,7 +1067,7 @@ mod platform {
         for path in granted_paths {
             let mut parent = path.parent();
             while let Some(directory) = parent {
-                merge_grant(directory.to_path_buf(), AccessFs::Execute.into());
+                merge_landlock_grant(&mut grants, directory.to_path_buf(), AccessFs::Execute.into());
                 if directory == Path::new("/") {
                     break;
                 }
