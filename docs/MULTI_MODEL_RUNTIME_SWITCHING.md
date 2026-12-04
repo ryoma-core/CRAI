@@ -45,7 +45,15 @@ Router mode starts llama-server without a default -m or -hf model and exposes mo
 - POST /models/load with {"model":"<model-id>"}
 - POST /models/unload with {"model":"<model-id>"}
 
-The launcher creates a model preset with a 32K context for the existing Text model and an 8K context for Gemma 3 Vision. AutoFit is enabled by default: when the installed build exposes both `--fit` and `--fit-target`, llama.cpp selects the GPU layer count that fits the currently visible device memory while the configured context sizes remain fixed. If those options are unavailable, the launcher falls back to the explicit `-GpuLayers` value (default 99). To force the manual setting on a build that supports AutoFit, run `-AutoFit $false -GpuLayers 99`. The exact Text model path can be overridden with CRAI_TEXT_MODEL_PATH or the TextModelPath parameter. The default path reflects the current workstation model path recorded for CRAI. The Gemma model path can be overridden with CRAI_VISION_MODEL_PATH or VisionModelPath.
+The launcher creates a model preset with a 32K context for the existing Text model and an 8K context for Gemma 3 Vision. AutoFit is enabled by default: when the installed build exposes both `--fit` and `--fit-target`, llama.cpp selects the GPU layer count that fits the currently visible device memory while the configured context sizes remain fixed. If those options are unavailable, the launcher falls back to the explicit `-GpuLayers` value (default 99). To force the manual setting on a build that supports AutoFit, run `-AutoFit $false -GpuLayers 99`.
+
+For a MoE Text model, CPU expert placement is available as an explicit opt-in. The launcher checks that the installed build exposes `--cpu-moe` before adding `cpu-moe = true` to the Text model presets. An optional GPU expert cache can be configured with `-MoeCacheMiB`, and `-MoeCacheCpuShare` controls the fraction of cache misses computed by CPU instead of uploading the host expert. Example (only for a model whose architecture is MoE):
+
+~~~powershell
+.\scripts\Start-CraiModelRouter.ps1 -EnableCpuMoe -MoeCacheMiB 4096 -MoeCacheCpuShare 0.15
+~~~
+
+The cache budget is included in the Backend VRAM estimate. CPU expert weights still require sufficient host memory and can reduce token throughput; this option is not enabled by default and does not make dense models benefit from MoE offload. The exact Text model path can be overridden with CRAI_TEXT_MODEL_PATH or the TextModelPath parameter. The default path reflects the current workstation model path recorded for CRAI. The Gemma model path can be overridden with CRAI_VISION_MODEL_PATH or VisionModelPath.
 
 The router launcher records the selected GGUF file sizes per profile. For the Vision profile it includes the single matching mmproj GGUF, and it accounts for split GGUF shards when the selected model uses the standard -00001-of-NNNNN naming pattern. The estimate still does not include additional runtime allocations for the vision encoder, graph buffers, allocator fragmentation, or concurrent Embedding Runtime allocations. Keep the first Vision load at 8K context and verify actual VRAM with nvidia-smi.
 
