@@ -551,25 +551,47 @@ pub async fn enroll_agent(
     Json(p): Json<EnrollRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let code = p.pairing_code.trim().to_uppercase();
-    if code.len() != 16 || p.name.trim().is_empty() || p.os.trim().is_empty() {
+    let name = p.name.trim();
+    let os = p.os.trim();
+    if code.len() != 16
+        || !code.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || name.is_empty()
+        || name.len() > 128
+        || name.chars().any(char::is_control)
+        || os.is_empty()
+        || os.len() > 64
+        || os.chars().any(char::is_control)
+        || p.blender_path.as_deref().is_some_and(|value| {
+            value.len() > 1024 || value.chars().any(char::is_control)
+        })
+        || p.blender_version.as_deref().is_some_and(|value| {
+            value.len() > 128 || value.chars().any(char::is_control)
+        })
+    {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid enrollment payload"));
     }
     let timestamp = now();
+    // Serialize pairing-code consumption across backend processes. A deferred
+    // read transaction could let two enrollments observe the same unused code.
     let mut tx = state
         .agent_db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query("SELECT asset_project_id FROM asset_pairing_codes WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?")
         .bind(hash(&code)).bind(timestamp).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::UNAUTHORIZED,"Pairing code is invalid, expired, or already used"))?;
     let project_id: String = row.get("asset_project_id");
-    sqlx::query("UPDATE asset_pairing_codes SET consumed_at_unix=? WHERE code_hash=? AND consumed_at_unix IS NULL")
-        .bind(timestamp).bind(hash(&code)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let consumed = sqlx::query("UPDATE asset_pairing_codes SET consumed_at_unix=? WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?")
+        .bind(timestamp).bind(hash(&code)).bind(timestamp)
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if consumed.rows_affected() != 1 {
+        return Err(err(StatusCode::UNAUTHORIZED, "Pairing code was consumed or expired during enrollment"));
+    }
     let device_id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO asset_agents(id,asset_project_id,name,os,token_hash,blender_path,blender_version,last_seen_unix,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(&device_id).bind(&project_id).bind(p.name.trim()).bind(p.os.trim()).bind(hash(&token)).bind(p.blender_path).bind(p.blender_version).bind(timestamp).bind(timestamp)
+        .bind(&device_id).bind(&project_id).bind(name).bind(os).bind(hash(&token)).bind(p.blender_path).bind(p.blender_version).bind(timestamp).bind(timestamp)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tx.commit()
         .await
