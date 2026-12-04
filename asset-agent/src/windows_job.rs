@@ -634,6 +634,46 @@ mod platform {
                 0,
                 "interactive process must survive release of the Agent job handle"
             );
+            assert_ne!(
+                preserved.basic_limit_information.limit_flags & JOB_OBJECT_LIMIT_JOB_MEMORY,
+                0,
+                "interactive process preservation must retain the Job Object memory ceiling"
+            );
+            assert_eq!(
+                preserved.job_memory_limit,
+                guard.memory_limit.expect("configured memory ceiling"),
+                "interactive process preservation changed the configured memory ceiling"
+            );
+
+            let mut preserved_cpu = CpuRateControlInformation {
+                control_flags: 0,
+                cpu_rate: 0,
+            };
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    guard.handle,
+                    JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                    &mut preserved_cpu as *mut _ as *mut c_void,
+                    std::mem::size_of::<CpuRateControlInformation>() as u32,
+                    &mut returned,
+                )
+            };
+            assert_ne!(queried, 0, "QueryInformationJobObject(preserved CPU) failed");
+            assert_ne!(
+                preserved_cpu.control_flags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+                0,
+                "interactive process preservation must retain CPU rate control"
+            );
+            assert_ne!(
+                preserved_cpu.control_flags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                0,
+                "interactive process preservation must retain the CPU hard cap"
+            );
+            assert_eq!(
+                preserved_cpu.cpu_rate,
+                guard.cpu_rate.expect("configured CPU ceiling"),
+                "interactive process preservation changed the configured CPU ceiling"
+            );
 
             drop(guard);
             assert!(
