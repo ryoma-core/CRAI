@@ -32,4 +32,4 @@ Each candidate must expose `GET /v1/models` and `POST /v1/chat/completions`. If 
 - The selected endpoint's permit is held for the full Agent follow-up invocation. If every isolated candidate is unhealthy, has the wrong model, or is at capacity, Reviewer/Tester fail closed.
 - Non-isolated roles may fall back to the shared runtime when no pool candidate is usable.
 
-The pool registry is process-local and bounded to 128 distinct endpoint URLs. These controls apply to Agent follow-up dispatch; they do not replace RuntimeManager's primary/failover lifecycle for the shared runtime.
+The semaphore and circuit-health registries are process-local, bounded to 128 distinct endpoint URLs each, and reset on backend restart. Circuit state is advisory transport health, not persisted operational history. These controls apply to Agent follow-up dispatch; they do not replace RuntimeManager's primary/failover lifecycle for the shared runtime.
