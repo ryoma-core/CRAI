@@ -1521,6 +1521,24 @@ mod platform {
             execution_paths.insert(target_dir);
         }
 
+        // Re-check canonical grants after resolving symlinks from PATH,
+        // toolchains, and explicit environment paths. Never expose credential stores.
+        for path in read_paths
+            .iter()
+            .chain(write_paths.iter())
+            .chain(execution_paths.iter())
+            .chain(execution_files.iter())
+            .chain(device_paths.iter())
+            .chain(special_device_paths.iter())
+        {
+            if contains_sensitive_directory(path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("Strict sandbox resolved a grant into a credential store: {}", path.display()),
+                ));
+            }
+        }
+
         // Merge all rights by canonical path. Landlock's read-only directory
         // profile includes Execute for directory traversal; write rights remain
         // separate and do not implicitly grant execution.
