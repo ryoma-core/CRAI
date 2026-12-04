@@ -85,7 +85,8 @@ pub async fn search_searxng(
         .host_str()
         .ok_or_else(|| "Search endpoint must contain a hostname".to_string())?
         .trim_start_matches('[')
-        .trim_end_matches(']');
+        .trim_end_matches(']')
+        .to_string();
     let local_endpoint = host.eq_ignore_ascii_case("localhost")
         || host.eq_ignore_ascii_case("::1")
         || host == "127.0.0.1";
@@ -109,7 +110,7 @@ pub async fn search_searxng(
         let addresses: Vec<SocketAddr> = if let Ok(address) = host.parse::<IpAddr>() {
             vec![SocketAddr::new(address, port)]
         } else {
-            tokio::net::lookup_host((host, port))
+            tokio::net::lookup_host((host.as_str(), port))
                 .await
                 .map_err(|error| format!("Search endpoint DNS resolution failed: {error}"))?
                 .collect()
@@ -137,7 +138,7 @@ pub async fn search_searxng(
         .timeout(Duration::from_secs(12))
         .connect_timeout(Duration::from_secs(5));
     if let Some(addresses) = pinned_addresses.as_ref() {
-        builder = builder.resolve_to_addrs(host, addresses);
+        builder = builder.resolve_to_addrs(&host, addresses);
     }
     let client = builder
         .build()
