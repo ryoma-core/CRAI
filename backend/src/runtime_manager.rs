@@ -187,6 +187,14 @@ impl RuntimeManager {
         std::env::var(key).ok()?.trim().parse::<u64>().ok().filter(|value| *value > 0)
     }
 
+    fn moe_cache_mib_for_profile(&self, profile: RuntimeProfile) -> u64 {
+        let key = match profile {
+            RuntimeProfile::General => "CRAI_TEXT_MOE_CACHE_MIB",
+            RuntimeProfile::Asset => "CRAI_VISION_MOE_CACHE_MIB",
+        };
+        std::env::var(key).ok().and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(0)
+    }
+
     pub fn status_json(&self, profile: RuntimeProfile, live_free_vram_mib: Option<u64>) -> Value {
         let model_weights_mib = self.model_weights_mib_for_profile(profile);
         let resource_budget = runtime_budget::RuntimeBudget::from_environment_with_live_vram_and_weights(
