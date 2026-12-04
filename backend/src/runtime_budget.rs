@@ -12,6 +12,7 @@ pub struct RuntimeBudget {
     kv_cache_mib: Option<u64>,
     model_weights_mib: Option<u64>,
     compute_buffer_mib: Option<u64>,
+    moe_cache_mib: u64,
     estimated_required_vram_mib: Option<u64>,
     available_vram_mib: Option<u64>,
     live_free_vram_mib: Option<u64>,
@@ -25,12 +26,13 @@ impl RuntimeBudget {
     }
 
     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
-        Self::from_environment_with_live_vram_and_weights(live_free_vram_mib, None)
+        Self::from_environment_with_live_vram_and_weights(live_free_vram_mib, None, None)
     }
 
     pub fn from_environment_with_live_vram_and_weights(
         live_free_vram_mib: Option<u64>,
         model_weights_override_mib: Option<u64>,
+        moe_cache_override_mib: Option<u64>,
     ) -> Self {
         let total_vram_mib = env_u64("CRAI_VRAM_TOTAL_MIB");
         let reserve_vram_mib = env_u64("CRAI_VRAM_RESERVE_MIB").unwrap_or(1024);
@@ -38,6 +40,8 @@ impl RuntimeBudget {
             .filter(|value| *value > 0)
             .or_else(|| env_u64("CRAI_MODEL_WEIGHTS_MIB").filter(|value| *value > 0));
         let compute_buffer_mib = Some(env_u64("CRAI_COMPUTE_BUFFER_MIB").unwrap_or(512));
+        let moe_cache_mib = moe_cache_override_mib
+            .unwrap_or_else(|| env_u64("CRAI_MOE_CACHE_MIB").unwrap_or(0));
         let context = env_u64("CRAI_KV_CONTEXT_TOKENS");
         let layers = env_u64("CRAI_KV_LAYERS");
         let kv_heads = env_u64("CRAI_KV_HEADS");
@@ -58,7 +62,7 @@ impl RuntimeBudget {
             .or_else(|| total_vram_mib.map(|total| total.saturating_sub(reserve_vram_mib)));
 
         let estimated_required_vram_mib =
-            estimate_required_vram_mib(model_weights_mib, kv_cache_mib, compute_buffer_mib);
+            estimate_required_vram_mib(model_weights_mib, kv_cache_mib, compute_buffer_mib, moe_cache_mib);
 
         let (status, recommendation) =
             match (available_vram_mib, estimated_required_vram_mib) {
@@ -81,6 +85,7 @@ impl RuntimeBudget {
             kv_cache_mib,
             model_weights_mib,
             compute_buffer_mib,
+            moe_cache_mib,
             estimated_required_vram_mib,
             available_vram_mib,
             live_free_vram_mib,
@@ -97,6 +102,10 @@ impl RuntimeBudget {
         self.compute_buffer_mib
     }
 
+    pub fn moe_cache_mib(&self) -> u64 {
+        self.moe_cache_mib
+    }
+
     pub fn as_json(&self) -> Value {
         json!({
             "source": if self.live_free_vram_mib.is_some() {
@@ -111,6 +120,7 @@ impl RuntimeBudget {
             "estimated_kv_cache_mib": self.kv_cache_mib,
             "configured_model_weights_mib": self.model_weights_mib,
             "configured_compute_buffer_mib": self.compute_buffer_mib,
+            "configured_moe_cache_mib": self.moe_cache_mib,
             "estimated_required_vram_mib": self.estimated_required_vram_mib,
             "status": self.status,
             "recommendation": self.recommendation,
@@ -129,10 +139,12 @@ fn estimate_required_vram_mib(
     model_weights_mib: Option<u64>,
     kv_cache_mib: Option<u64>,
     compute_buffer_mib: Option<u64>,
+    moe_cache_mib: u64,
 ) -> Option<u64> {
     model_weights_mib?
         .checked_add(kv_cache_mib?)?
-        .checked_add(compute_buffer_mib?)
+        .checked_add(compute_buffer_mib?)?
+        .checked_add(moe_cache_mib)
 }
 
 fn is_constrained(required_mib: u64, available_mib: u64) -> bool {
@@ -210,6 +222,7 @@ mod tests {
             kv_cache_mib: None,
             model_weights_mib: None,
             compute_buffer_mib: Some(512),
+            moe_cache_mib: 0,
             estimated_required_vram_mib: None,
             available_vram_mib: None,
             live_free_vram_mib: None,
@@ -228,7 +241,8 @@ mod tests {
         let weights = 10_500u64;
         let kv = estimate_kv_cache_mib(8192, 32, 8, 128, 2).unwrap();
         let compute = 1_024u64;
-        let required = weights + kv + compute;
+        let moe_cache = 0u64;
+        let required = weights + kv + compute + moe_cache;
         let available = 12_288u64 - 1_024;
         let status = if required > available {
             "over_budget"
@@ -241,21 +255,28 @@ mod tests {
             kv_cache_mib: Some(kv),
             model_weights_mib: Some(weights),
             compute_buffer_mib: Some(compute),
+            moe_cache_mib: moe_cache,
             estimated_required_vram_mib: Some(required),
             available_vram_mib: Some(available),
             live_free_vram_mib: None,
             status,
             recommendation: "reduce_context_or_unload_or_offload",
         };
-        assert_eq!(budget.estimated_required_vram_mib, Some(weights + kv + compute));
+        assert_eq!(budget.estimated_required_vram_mib, Some(weights + kv + compute + moe_cache));
         assert_eq!(budget.status, "over_budget");
         assert_eq!(budget.as_json()["configured_model_weights_mib"], 10_500);
     }
 
     #[test]
+    fn moe_gpu_cache_is_included_in_vram_requirement() {
+        assert_eq!(estimate_required_vram_mib(Some(100), Some(200), Some(50), 300), Some(650));
+        assert_eq!(estimate_required_vram_mib(Some(u64::MAX), Some(0), Some(0), 1), None);
+    }
+
+    #[test]
     fn vram_estimate_overflow_is_unknown_not_a_false_fit() {
         assert_eq!(
-            estimate_required_vram_mib(Some(u64::MAX), Some(1), Some(1)),
+            estimate_required_vram_mib(Some(u64::MAX), Some(1), Some(1), 0),
             None
         );
     }
