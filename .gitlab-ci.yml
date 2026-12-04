@@ -1,178 +1,72 @@
 workflow:
   rules:
-    # Prefer the MR pipeline when a branch already has an open merge request.
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "api"'
-
 stages:
   - verify
-  - deploy
-
 variables:
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
   NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.npm"
-
-# ==========================================
-# Rust Backend
-# ==========================================
+# Windows x64 shell runner tagged windows is required.
+# Tools: Rust MSVC + Windows SDK, Python 3, Node.js 26.
 backend_verify:
   stage: verify
-
-  image: rust:1.90-bookworm
-
+  tags: [windows]
   cache:
     key:
-      files:
-        - backend/Cargo.lock
-    paths:
-      - .cargo/registry/
-      - .cargo/git/
-
-  before_script:
-    - cd backend
-    - rustup component add rustfmt
-
+      files: [backend/Cargo.lock]
+    paths: [.cargo/registry/, .cargo/git/]
   script:
-    # The committed lockfile is the reproducible source of truth.
-    # Set CRAI_REFRESH_CARGO_LOCK=1 only for an intentional dependency refresh.
-    - if [ "$CI_PIPELINE_SOURCE" = "api" ] && [ "${CRAI_REFRESH_CARGO_LOCK:-0}" = "1" ]; then cargo generate-lockfile; fi
-    - echo "========== RUST FORMAT CHECK =========="
-    - cargo fmt -- --check
-
-    - echo "========== RUST UNIT TEST =========="
-    - cargo test --locked
-
-    - echo "========== RUST RELEASE BUILD =========="
-    - cargo build --release --locked
-
+    - '$ErrorActionPreference = "Stop"'
+    - 'Set-Location "$env:CI_PROJECT_DIR"'
+    - 'if ($env:CI_PIPELINE_SOURCE -eq "api" -and $env:CRAI_REFRESH_CARGO_LOCK -eq "1") { cargo generate-lockfile --manifest-path backend/Cargo.toml; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }'
+    - 'cargo fmt --manifest-path backend/Cargo.toml -- --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'cargo check --manifest-path backend/Cargo.toml --locked; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'cargo test --manifest-path backend/Cargo.toml --locked; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'cargo build --manifest-path backend/Cargo.toml --release --locked; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "api"'
-
-# ==========================================
-# Asset Agent (Rust + Python quality metrics)
-# ==========================================
 asset_agent_verify:
   stage: verify
-  image: rust:1.90-bookworm
-
+  tags: [windows]
   cache:
-    key: "asset-agent-cargo-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - .cargo/registry/
-      - .cargo/git/
-
-  before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends python3
-    - rustup component add rustfmt
-
+    key: "asset-agent-cargo-$CI_COMMIT_REF_SLUG"
+    paths: [.cargo/registry/, .cargo/git/]
   script:
-    - echo "========== PYTHON ASSET QUALITY UNIT TESTS =========="
-    - python3 --version
-    - python3 -m unittest discover -s asset-agent/tests -v
-
-    - echo "========== ASSET AGENT RUST FORMAT CHECK =========="
-    - cargo fmt --manifest-path asset-agent/Cargo.toml -- --check
-
-    - echo "========== ASSET AGENT RUST UNIT TESTS =========="
-    - cargo test --manifest-path asset-agent/Cargo.toml
-
-    - echo "========== ASSET AGENT RUST CHECK (LINUX) =========="
-    - cargo check --manifest-path asset-agent/Cargo.toml
-
-    # Compile the Windows Job Object implementation and its tests on Linux CI.
-    # Runtime enforcement still requires the paired Windows workstation.
-    - echo "========== ASSET AGENT WINDOWS TARGET CHECK =========="
-    - rustup target add x86_64-pc-windows-gnu
-    - cargo check --manifest-path asset-agent/Cargo.toml --tests --target x86_64-pc-windows-gnu
-
+    - '$ErrorActionPreference = "Stop"'
+    - 'Set-Location "$env:CI_PROJECT_DIR"'
+    - 'python --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'python -m unittest discover -s asset-agent/tests -v; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'cargo fmt --manifest-path asset-agent/Cargo.toml -- --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'cargo check --manifest-path asset-agent/Cargo.toml --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'cargo test --manifest-path asset-agent/Cargo.toml --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "api"'
-
-# ==========================================
-# React Frontend
-# ==========================================
 frontend_verify:
   stage: verify
-
-  image: node:26-bookworm-slim
-
+  tags: [windows]
   cache:
     key:
-      files:
-        - frontend/package-lock.json
-    paths:
-      - .npm/
-
-  before_script:
-    - cd frontend
-
+      files: [frontend/package-lock.json]
+    paths: [.npm/]
   script:
-    - echo "========== NODE VERSION =========="
-    - node --version
-    - npm --version
-
-    - echo "========== INSTALL DEPENDENCIES =========="
-    - npm ci
-
-    - echo "========== FRONTEND LINT =========="
-    - npm run lint
-
-    - echo "========== FRONTEND PRODUCTION BUILD =========="
-    - npm run build
-
+    - '$ErrorActionPreference = "Stop"'
+    - 'Set-Location "$env:CI_PROJECT_DIR"'
+    - 'node --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'npm.cmd ci --prefix frontend; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'npm.cmd run lint --prefix frontend; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    - 'npm.cmd run build --prefix frontend; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
   artifacts:
-    paths:
-      - frontend/dist/
+    paths: [frontend/dist/]
     expire_in: 1 day
-
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "api"'
-
-# ==========================================
-# CRAI Preview Deployment
-# ==========================================
-# Configure these GitLab CI/CD variables before enabling deployment:
-#   CRAI_PREVIEW_HOST             server public IP / DNS name
-#   CRAI_PREVIEW_USER             SSH user (normally ubuntu)
-#   CRAI_PREVIEW_SSH_PRIVATE_KEY  File-type variable containing private key
-#   CRAI_PREVIEW_KNOWN_HOSTS      verified known_hosts entry for the server
-#
-# Deployment is restricted to pushes on the ChatGPT branch. The preview
-# client IP allowlist is enforced separately by OCI and the server firewall.
-frontend_deploy:
-  stage: deploy
-  image: alpine:3.21
-
-  needs:
-    - job: frontend_verify
-      artifacts: true
-
-  before_script:
-    - apk add --no-cache openssh-client
-    - install -m 700 -d ~/.ssh
-    - install -m 600 "$CRAI_PREVIEW_SSH_PRIVATE_KEY" ~/.ssh/id_ed25519
-    - printf '%s\n' "$CRAI_PREVIEW_KNOWN_HOSTS" > ~/.ssh/known_hosts
-    - chmod 600 ~/.ssh/known_hosts
-
-  script:
-    - test -d frontend/dist
-    - set -o pipefail
-    - tar -C frontend/dist -czf - . | ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$CRAI_PREVIEW_USER@$CRAI_PREVIEW_HOST" "mkdir -p /home/$CRAI_PREVIEW_USER/crai-preview-dist && tar -xzf - -C /home/$CRAI_PREVIEW_USER/crai-preview-dist"
-    - ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$CRAI_PREVIEW_USER@$CRAI_PREVIEW_HOST" "sudo docker cp /home/$CRAI_PREVIEW_USER/crai-preview-dist/. crai-preview:/usr/share/nginx/html/ && sudo docker exec crai-preview nginx -t && sudo docker exec crai-preview nginx -s reload"
-
-  environment:
-    name: preview
-    url: http://$CRAI_PREVIEW_HOST:1869
-
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "ChatGPT" && $CRAI_PREVIEW_HOST && $CRAI_PREVIEW_USER && $CRAI_PREVIEW_SSH_PRIVATE_KEY && $CRAI_PREVIEW_KNOWN_HOSTS'

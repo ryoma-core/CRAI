@@ -43,7 +43,7 @@ If only one secondary setting is present, Sync fails closed and does not activat
 ## CPU, RAM and GPU/VRAM
 
 - CPU hashing workers default to the OS-reported logical parallelism and can be lowered with `CRAI_KNOWLEDGE_WORKERS`.
-- Chunk input is streamed and embedding requests are bounded by item count and an in-flight text-payload budget. The budget is reduced using OS-reported available RAM (Linux MemAvailable or Windows CIM), with a configurable 4 GiB default reserve. The embedding cache/vector store remains memory-resident; this is backpressure, not a hard process-wide RAM quota or automatic cache eviction.
+- Chunk input is streamed and embedding requests are bounded by item count and an in-flight text-payload budget. The budget is reduced using Windows CIM-reported available physical RAM, with a configurable 4 GiB default reserve. The embedding cache/vector store remains memory-resident; this is backpressure, not a hard process-wide RAM quota or automatic cache eviction.
 - The embedding backend sends requests to an OpenAI-compatible server. Actual CUDA offload, GPU layer count, VRAM reservation, and model residency are controlled by that server/runtime, not by the Knowledge HTTP client.
 - `CRAI_VRAM_TOTAL_MIB` and `CRAI_VRAM_RESERVE_MIB` feed the existing conservative runtime budget estimate. They are configuration inputs, not live VRAM telemetry or enforcement.
 - Use the existing Windows resource telemetry collector for measured CPU/RAM/GPU memory observations. Missing `nvidia-smi` data is reported as unknown, not zero.
