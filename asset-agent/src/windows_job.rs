@@ -1858,6 +1858,20 @@ mod linux_quota_execution_tests {
         assert!(names.contains("CARGO_NET_OFFLINE"));
         assert!(names.contains("npm_config_cache"));
         assert!(names.contains("TMPDIR"));
+        let home = command
+            .get_envs()
+            .filter(|(name, _)| *name == std::ffi::OsStr::new("HOME"))
+            .last()
+            .and_then(|(_, value)| *value)
+            .expect("strict worker HOME must be explicit");
+        assert_eq!(PathBuf::from(home), work);
+        let xdg_config = command
+            .get_envs()
+            .filter(|(name, _)| *name == std::ffi::OsStr::new("XDG_CONFIG_HOME"))
+            .last()
+            .and_then(|(_, value)| *value)
+            .expect("strict worker XDG_CONFIG_HOME must be explicit");
+        assert_eq!(PathBuf::from(xdg_config), work.join(".config"));
         std::fs::remove_dir_all(work).unwrap();
     }
 
