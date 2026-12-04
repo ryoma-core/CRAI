@@ -1307,7 +1307,7 @@ async fn claim_ready_tasks_impl(
             +
             (SELECT COUNT(*) FROM agent_task_dispatches
              WHERE project_id=? AND status='failed' AND agent_run_id IS NOT NULL
-               AND attempt<3 AND retry_after_unix<=?)",
+               AND attempt<7 AND retry_after_unix<=?)",
     )
     .bind(&project_id)
     .bind(now)
@@ -1661,7 +1661,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     WHERE agent_task_dispatches.project_id=agent_project_dag_schedulers.project_id
                       AND agent_task_dispatches.status='failed'
                       AND agent_task_dispatches.agent_run_id IS NOT NULL
-                      AND agent_task_dispatches.attempt<3
+                      AND agent_task_dispatches.attempt<7
                  )",
             )
             .bind(
@@ -1752,7 +1752,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                    ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
                  WHERE dispatch.status='failed'
                    AND dispatch.agent_run_id IS NOT NULL
-                   AND dispatch.attempt<3
+                   AND dispatch.attempt<7
                    AND dispatch.retry_after_unix<=?
                  ORDER BY dispatch.updated_at_unix LIMIT 16",
             )
@@ -2370,7 +2370,7 @@ mod tests {
                 +
                 (SELECT COUNT(*) FROM agent_task_dispatches
                  WHERE project_id='p' AND status='failed' AND agent_run_id IS NOT NULL
-                   AND attempt<3 AND retry_after_unix<=100)",
+                   AND attempt<7 AND retry_after_unix<=100)",
         )
         .fetch_one(&db)
         .await
