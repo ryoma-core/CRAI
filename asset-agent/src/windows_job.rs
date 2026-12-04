@@ -638,11 +638,11 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use landlock::{
-        Access, AccessFs, AccessNet, ABI, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
+        Access, AccessFs, AccessNet, ABI, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
         RulesetAttr, RulesetCreatedAttr,
     };
     use std::{
-        collections::BTreeSet,
+        collections::{BTreeMap, BTreeSet},
         io,
         os::unix::process::CommandExt,
         path::{Path, PathBuf},
@@ -1034,53 +1034,51 @@ mod platform {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
 
+        // Merge all rights by canonical path. Landlock rules are additive,
+        // and a duplicate path rule is unnecessary and may be rejected.
+        let mut grants: BTreeMap<PathBuf, BitFlags<AccessFs>> = BTreeMap::new();
+        let mut merge_grant = |path: PathBuf, access: BitFlags<AccessFs>| {
+            let entry = grants.entry(path).or_insert_with(BitFlags::empty);
+            *entry = *entry | access;
+        };
+
+        for path in read_paths {
+            let fd_is_directory = path.is_dir();
+            let access = if fd_is_directory {
+                AccessFs::from_read(ABI::V5) | AccessFs::Execute
+            } else {
+                AccessFs::ReadFile | AccessFs::Execute
+            };
+            merge_grant(path, access);
+        }
+        for path in write_paths {
+            merge_grant(path, AccessFs::from_all(ABI::V5));
+        }
+
         // Landlock directory traversal is a separate right from reading or
         // writing a descendant. Grant execute-only on each ancestor so an
         // explicitly allowed nested path remains reachable without granting
         // directory listing or file contents on its parents.
-        for path in read_paths.iter().chain(write_paths.iter()) {
+        let granted_paths = grants.keys().cloned().collect::<Vec<_>>();
+        for path in granted_paths {
             let mut parent = path.parent();
             while let Some(directory) = parent {
-                execute_paths.insert(directory.to_path_buf());
+                merge_grant(directory.to_path_buf(), AccessFs::Execute.into());
                 if directory == Path::new("/") {
                     break;
                 }
                 parent = directory.parent();
             }
         }
-        for path in execute_paths {
+
+        for (path, access) in grants {
             let fd = PathFd::new(&path).map_err(|error| {
-                io::Error::other(format!("Open sandbox traversal grant {}: {error}", path.display()))
+                io::Error::other(format!("Open sandbox grant {}: {error}", path.display()))
             })?;
-            ruleset = ruleset
-                .add_rule(PathBeneath::new(fd, AccessFs::Execute))
-                .map_err(|error| {
-                    io::Error::other(format!("Add sandbox traversal grant {}: {error}", path.display()))
-                })?;
-        }
-        for path in read_paths {
-            let fd = PathFd::new(&path).map_err(|error| {
-                io::Error::other(format!("Open sandbox read grant {}: {error}", path.display()))
-            })?;
-            let access = if path.is_dir() {
-                AccessFs::from_read(ABI::V5) | AccessFs::Execute
-            } else {
-                AccessFs::ReadFile | AccessFs::Execute
-            };
             ruleset = ruleset
                 .add_rule(PathBeneath::new(fd, access))
                 .map_err(|error| {
-                    io::Error::other(format!("Add sandbox read grant {}: {error}", path.display()))
-                })?;
-        }
-        for path in write_paths {
-            let fd = PathFd::new(&path).map_err(|error| {
-                io::Error::other(format!("Open sandbox write grant {}: {error}", path.display()))
-            })?;
-            ruleset = ruleset
-                .add_rule(PathBeneath::new(fd, AccessFs::from_all(ABI::V5)))
-                .map_err(|error| {
-                    io::Error::other(format!("Add sandbox write grant {}: {error}", path.display()))
+                    io::Error::other(format!("Add sandbox grant {}: {error}", path.display()))
                 })?;
         }
         Ok(ruleset)
