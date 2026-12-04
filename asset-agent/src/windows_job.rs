@@ -1051,7 +1051,7 @@ mod platform {
         let mut safe_environment = BTreeMap::new();
         for name in ALLOWED_ENV {
             if let Some(value) = command_env_value(command, name) {
-                safe_environment.insert(OsString::from(name), value);
+                safe_environment.insert(OsString::from(*name), value);
             }
         }
 
@@ -1251,7 +1251,15 @@ mod platform {
             .map(PathBuf::from)
             .map(|path| resolve_from_worker_directory(path, &cwd))
         {
-            write_paths.insert(writable_directory(&target_dir, "Cargo target directory")?);
+            std::fs::create_dir_all(&target_dir).map_err(|error| {
+                io::Error::other(format!(
+                    "Create Cargo target directory {}: {error}",
+                    target_dir.display()
+                ))
+            })?;
+            let target_dir = writable_directory(&target_dir, "Cargo target directory")?;
+            write_paths.insert(target_dir.clone());
+            execution_paths.insert(target_dir);
         }
 
         // Merge all rights by canonical path. Landlock's read-only directory
