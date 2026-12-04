@@ -949,6 +949,129 @@ mod platform {
             .collect()
     }
 
+    fn validate_strict_command(command: &StdCommand) -> io::Result<()> {
+        let program_name = Path::new(command.get_program())
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if program_name.contains("blender")
+            && !command
+                .get_args()
+                .any(|argument| argument == OsStr::new("--background"))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "strict Asset Agent mode is headless-only; interactive Blender review requires resource mode because GUI socket access is denied",
+            ));
+        }
+        Ok(())
+    }
+
+    fn reject_credential_bearing_config(path: &Path, label: &str) -> io::Result<()> {
+        if !path.is_file() {
+            return Ok(());
+        }
+        let content = std::fs::read_to_string(path).map_err(|error| {
+            io::Error::other(format!("Read {label} {}: {error}", path.display()))
+        })?;
+        let normalized = content.to_ascii_lowercase();
+        let sensitive_markers = [
+            "token",
+            "password",
+            "secret",
+            "credential",
+            "_auth",
+            "api_key",
+            "apikey",
+        ];
+        if sensitive_markers
+            .iter()
+            .any(|marker| normalized.contains(marker))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Strict sandbox refuses credential-bearing {label}: {}",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn sanitize_strict_environment(command: &mut StdCommand, cwd: &Path) {
+        const ALLOWED_ENV: &[&str] = &[
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TZ",
+            "TERM",
+            "COLORTERM",
+            "LD_LIBRARY_PATH",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "VIRTUAL_ENV",
+            "CONDA_PREFIX",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_TERM_COLOR",
+            "BLENDER_USER_SCRIPTS",
+            "BLENDER_SYSTEM_SCRIPTS",
+            "BLENDER_SYSTEM_DATAFILES",
+            "BLENDER_SYSTEM_RESOURCES",
+            "BLENDER_USER_CONFIG",
+            "BLENDER_USER_DATAFILES",
+            "BLENDER_EXE",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "OMP_NUM_THREADS",
+            "CUDA_VISIBLE_DEVICES",
+            "NVIDIA_VISIBLE_DEVICES",
+            "VK_ICD_FILENAMES",
+            "VK_LAYER_PATH",
+            "CI",
+            "PYTHONDONTWRITEBYTECODE",
+            "CRAI_ASSET_MANIFEST",
+            "CRAI_ASSET_SANDBOX_MODE",
+            "CRAI_ASSET_SANDBOX_READ_PATHS",
+            "CRAI_ASSET_SANDBOX_WRITE_PATHS",
+            "RUST_LOG",
+            "RUST_BACKTRACE",
+            "NODE_ENV",
+        ];
+        let mut safe_environment = BTreeMap::new();
+        for name in ALLOWED_ENV {
+            if let Some(value) = command_env_value(command, name) {
+                safe_environment.insert(OsString::from(name), value);
+            }
+        }
+
+        // Do not leak ambient cloud credentials, registry tokens, SSH agents,
+        // dynamic-loader injection variables, or arbitrary host secrets.
+        command.env_clear();
+        for (name, value) in safe_environment {
+            command.env(name, value);
+        }
+        command
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("npm_config_cache", cwd.join(".npm-cache"))
+            .env("XDG_CACHE_HOME", cwd)
+            .env("TMPDIR", cwd)
+            .env("TMP", cwd)
+            .env("TEMP", cwd);
+    }
+
     fn sandbox_write_access() -> BitFlags<AccessFs> {
         AccessFs::WriteFile
             | AccessFs::RemoveDir
@@ -970,6 +1093,7 @@ mod platform {
     }
 
     fn build_landlock_ruleset(command: &StdCommand) -> io::Result<landlock::RulesetCreated> {
+        validate_strict_command(command)?;
         let cwd = command.get_current_dir().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1052,11 +1176,19 @@ mod platform {
             .map(PathBuf::from)
             .map(|path| resolve_from_worker_directory(path, &cwd))
         {
-            for relative in [
-                ".config/blender",
-                ".local/share/blender",
-            ] {
+            for relative in [".config/blender", ".local/share/blender"] {
                 add_optional_directory(&mut read_paths, home.join(relative));
+            }
+        }
+        for (environment, child) in [
+            ("XDG_CONFIG_HOME", "blender"),
+            ("XDG_DATA_HOME", "blender"),
+        ] {
+            if let Some(base) = command_env_value(command, environment)
+                .map(PathBuf::from)
+                .map(|path| resolve_from_worker_directory(path, &cwd))
+            {
+                add_optional_directory(&mut read_paths, base.join(child));
             }
         }
         let cargo_home = command_env_value(command, "CARGO_HOME")
@@ -1084,6 +1216,7 @@ mod platform {
             }
             for config in ["config", "config.toml"] {
                 let path = cargo_home.join(config);
+                reject_credential_bearing_config(&path, "Cargo configuration")?;
                 if path.is_file() {
                     let canonical_file = std::fs::canonicalize(path)?;
                     read_paths.insert(canonical_file);
@@ -1113,6 +1246,12 @@ mod platform {
         execution_paths.insert(cwd.clone());
         for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_WRITE_PATHS", &cwd) {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
+        }
+        if let Some(target_dir) = command_env_value(command, "CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .map(|path| resolve_from_worker_directory(path, &cwd))
+        {
+            write_paths.insert(writable_directory(&target_dir, "Cargo target directory")?);
         }
 
         // Merge all rights by canonical path. Landlock's read-only directory
@@ -1278,17 +1417,16 @@ mod platform {
         };
         let network_filter = if strict { Some(network_deny_filter()?) } else { None };
         if strict {
-            if let Some(cwd) = command.get_current_dir().map(Path::to_path_buf) {
-                command.env("TMPDIR", &cwd);
-                command.env("TMP", &cwd);
-                command.env("TEMP", &cwd);
-                if Path::new(command.get_program())
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"))
-                {
-                    command.env("XDG_CACHE_HOME", &cwd);
-                }
-            }
+            let cwd = command
+                .get_current_dir()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "strict Asset Agent sandbox requires an explicit worker working directory",
+                    )
+                })?;
+            sanitize_strict_environment(command, &cwd);
         }
         command.process_group(0);
         unsafe {
