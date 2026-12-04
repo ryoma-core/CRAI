@@ -1270,20 +1270,10 @@ mod platform {
                 })
             });
         if let Some(cargo_home) = cargo_home {
-            for relative in [
-                "registry/index",
-                "registry/src",
-                "registry/cache",
-                "git/checkouts",
-                "git/db",
-                "bin",
-            ] {
-                let path = cargo_home.join(relative);
-                add_optional_directory(&mut read_paths, &path);
-                if relative == "bin" {
-                    add_optional_directory(&mut execution_paths, path);
-                }
-            }
+            add_optional_directory(&mut read_paths, cargo_home.join("registry"));
+            let cargo_bin = cargo_home.join("bin");
+            add_optional_directory(&mut read_paths, &cargo_bin);
+            add_optional_directory(&mut execution_paths, cargo_bin);
             for config in ["config", "config.toml"] {
                 let path = cargo_home.join(config);
                 reject_credential_bearing_config(&path, "Cargo configuration")?;
