@@ -1997,6 +1997,12 @@ mod linux_quota_execution_tests {
             libc::SYS_io_uring_register,
             libc::SYS_pidfd_open,
             libc::SYS_pidfd_getfd,
+            libc::SYS_pidfd_send_signal,
+            libc::SYS_kill,
+            libc::SYS_tkill,
+            libc::SYS_tgkill,
+            libc::SYS_rt_sigqueueinfo,
+            libc::SYS_rt_tgsigqueueinfo,
             libc::SYS_ptrace,
             libc::SYS_process_vm_readv,
             libc::SYS_process_vm_writev,
@@ -2096,7 +2102,7 @@ mod linux_quota_execution_tests {
         };
         assert!(
             output.status.success(),
-            "socket creation was not denied with EPERM: stdout={}, stderr={}",
+            "socket and signal syscalls were not denied with EPERM: stdout={}, stderr={}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
