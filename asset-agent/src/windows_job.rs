@@ -1932,24 +1932,34 @@ mod linux_quota_execution_tests {
             .read_line(&mut descendant_line)
             .expect("read descendant PID");
         let descendant_pid = descendant_line.trim().parse::<i32>().unwrap();
-        assert_eq!(unsafe { libc::kill(descendant_pid, 0) }, 0, "descendant must be alive before termination");
+        assert_eq!(unsafe { libc::kill(descendant_pid, 0) }, 0, "descendant must exist before termination");
+        let process_state = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit_once(')').map(|(_, fields)| fields.trim().to_string()))
+                .and_then(|fields| fields.split_whitespace().next().map(str::to_owned))
+        };
+        assert!(
+            !matches!(process_state(descendant_pid).as_deref(), Some("Z" | "X")),
+            "descendant must be running before termination"
+        );
 
         let guard = attach(child.id().expect("worker PID")).unwrap().unwrap();
         guard.terminate();
         let status = child.wait().expect("wait for terminated worker");
         assert!(!status.success(), "worker should be terminated by SIGKILL");
 
-        let mut descendant_gone = false;
+        let mut descendant_terminated = false;
         for _ in 0..100 {
-            let result = unsafe { libc::kill(descendant_pid, 0) };
-            if result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                descendant_gone = true;
+            let state = process_state(descendant_pid);
+            if state.is_none() || matches!(state.as_deref(), Some("Z" | "X")) {
+                descendant_terminated = true;
                 break;
             }
             thread::sleep(Duration::from_millis(10));
         }
         assert!(
-            descendant_gone,
+            descendant_terminated,
             "worker descendant {descendant_pid} survived process-group termination"
         );
     }
