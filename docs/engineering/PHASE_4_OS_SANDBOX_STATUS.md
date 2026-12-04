@@ -15,9 +15,10 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 - The worker working directory is writable. Explicit read and write grants are canonicalized, must exist, and cannot point at the filesystem root. Writable system roots are rejected.
 - Read-only project inputs are passed to Blender background jobs through `CRAI_ASSET_SANDBOX_READ_PATHS`, preserving any operator-provided read grants.
 - Writable grants omit device-node creation, FIFO/socket creation, and device ioctl rights. Execution rights are represented separately from ordinary write access.
+- Landlock's read-only directory profile includes Execute to support directory traversal. Read-grant roots must therefore be treated as trusted input/runtime roots, not arbitrary untrusted directories.
 - Seccomp rejects socket creation and common socket I/O/control syscalls, io_uring submission, pidfd-based descriptor duplication, ptrace, and process_vm access. The filter checks the syscall architecture and rejects x32/compat ABI paths. The parent Asset Agent retains its backend connection.
 - Existing CPU, memory, file-descriptor, core-dump, and process-group controls remain in place.
-- Unit tests cover strict-mode parsing, system write-path rejection, write-right exclusions, seccomp syscall filter construction, and an actual filesystem-confidentiality child-process test when Landlock ABI v5 is available.
+- Unit tests cover strict-mode parsing, system write-path rejection, write-right exclusions, seccomp syscall filter construction, an actual socket-denial child-process test, and an actual filesystem-confidentiality child-process test when Landlock ABI v5 is available.
 
 ### Windows
 
