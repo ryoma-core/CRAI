@@ -708,7 +708,7 @@ pub fn prepare_std(_command: &mut std::process::Command) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn attach(_process_id: u32) -> Result<JobGuard, String> {
+pub fn attach(_process_id: u32) -> Result<Option<JobGuard>, String> {
     Err("Windows Job Objects are unavailable on this operating system".into())
 }
 
