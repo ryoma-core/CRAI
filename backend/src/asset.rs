@@ -3331,19 +3331,68 @@ pub async fn revoke_agent(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let changed =
-        sqlx::query("UPDATE asset_agents SET status='revoked' WHERE id=? AND status!='revoked'")
-            .bind(&agent_id)
-            .execute(&state.agent_db)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let timestamp = now();
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let changed = sqlx::query(
+        "UPDATE asset_agents SET status='revoked'
+         WHERE id=? AND status!='revoked'",
+    )
+    .bind(&agent_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if changed.rows_affected() == 0 {
         return Err(err(
             StatusCode::NOT_FOUND,
             "Agent not found or already revoked",
         ));
     }
-    Ok(Json(json!({"agent_id":agent_id,"status":"revoked"})))
+
+    // A revoked Agent can no longer upload results or complete commands.
+    // Release its running Jobs for another paired Agent and fail commands
+    // that are bound to its local machine instead of leaving them stranded.
+    let released_jobs = sqlx::query(
+        "UPDATE asset_jobs
+         SET status='queued',agent_id=NULL,updated_at_unix=?
+         WHERE agent_id=? AND status='running'",
+    )
+    .bind(timestamp)
+    .bind(&agent_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .rows_affected();
+    let failed_commands = sqlx::query(
+        "UPDATE asset_agent_commands
+         SET status='failed',
+             result_json=?,
+             completed_at_unix=?
+         WHERE agent_id=? AND status IN ('pending','running')",
+    )
+    .bind(json!({
+        "success":false,
+        "error":"Agent was revoked before command completion"
+    }).to_string())
+    .bind(timestamp)
+    .bind(&agent_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .rows_affected();
+
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "agent_id":agent_id,
+        "status":"revoked",
+        "released_jobs":released_jobs,
+        "failed_commands":failed_commands
+    })))
 }
 
 #[cfg(test)]
