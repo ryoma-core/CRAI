@@ -48,11 +48,9 @@ Category cluster identifiers are normalized and bounded, with member count and m
 | `CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB` | Windows Job Object job memory ceiling in MiB. Unset or `0` leaves the memory ceiling disabled. |
 | `CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT` | Windows Job Object hard CPU cap from 1 to 100 percent. Unset leaves the CPU cap disabled. |
 
-These settings apply to backend Toolchain process trees. The Windows Asset Agent places Cargo, Bevy, and Blender worker processes in Job Objects. Each worker is capped by default at 75% of detected physical RAM and 85% of total CPU capacity. `CRAI_ASSET_MEMORY_LIMIT_MIB` and `CRAI_ASSET_CPU_LIMIT_PERCENT` override those defaults; set either to `0` to disable that individual ceiling. Interactive Blender Review preserves its Job Object CPU/memory limits while allowing the desktop process to outlive the Agent's local handle.
+These settings apply to backend Toolchain process trees. The Windows Asset Agent places Cargo, Bevy, and Blender worker processes in Job Objects. Each worker receives a finite memory ceiling of 75% of detected physical RAM, an 85% CPU hard cap, and an active-process limit of 16 by default. `CRAI_ASSET_MEMORY_LIMIT_MIB` and `CRAI_ASSET_CPU_LIMIT_PERCENT` override the memory and CPU defaults; `CRAI_ASSET_MAX_PROCESSES` overrides the process limit (valid range: 1..=1024). Explicitly setting any of these Asset Agent limit variables to `0` is rejected as invalid. Unset variables use the finite defaults. Interactive Blender Review removes only `KILL_ON_JOB_CLOSE` so the desktop process can outlive the Agent's local handle; the implementation reapplies and retains the active-process, memory, and CPU limits before releasing that handle.
 
-Windows Job Objects contain the complete worker process tree and enforce configured CPU and memory ceilings.
-
-These controls provide process-tree containment and resource ceilings, not a restricted token/AppContainer, filesystem/network isolation, AppContainer or restricted-token filesystem/network isolation.
+Windows Job Objects contain the complete worker process tree and enforce configured CPU and memory ceilings. They do not provide filesystem or network isolation.
 
 ## Runtime failover
 
