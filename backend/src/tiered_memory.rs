@@ -57,8 +57,9 @@ impl TieredMemoryConfig {
         let system_ram_available_mib =
             ram_available.map(|available| available.saturating_sub(ram_reserve));
 
-        let model_weights_mib = env_mib("CRAI_MODEL_WEIGHTS_MIB")
+        let model_weights_mib = model_weights_override_mib
             .filter(|value| *value > 0)
+            .or_else(|| env_mib("CRAI_MODEL_WEIGHTS_MIB").filter(|value| *value > 0))
             .or_else(|| {
                 env_bytes("CRAI_MODEL_WEIGHTS_BYTES")
                     .and_then(|bytes| bytes.checked_add(1024 * 1024 - 1))
