@@ -4942,7 +4942,7 @@ async fn run_tool_followup_inner(
             // Dispatch and prompt-budget probes must use the leased endpoint,
             // not the stale primary URL selected before acquiring the lease.
             let leased_url = lease.base_url().trim_end_matches('/').to_string();
-            if leased_url != runtime_url && _runtime_pool_permit.is_some() {
+            if leased_url != runtime_url && role.runtime_pool_is_configured(request_payload) {
                 // Keep the in-flight limit attached to the actual failover
                 // endpoint when RuntimeManager redirects this dispatch.
                 let failover_pool = agent_runtime_pool_semaphore(&leased_url)?;
