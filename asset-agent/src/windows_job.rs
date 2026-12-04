@@ -950,6 +950,17 @@ mod platform {
                 ),
             ));
         }
+        if let Some(home) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .and_then(|home| std::fs::canonicalize(home).ok())
+        {
+            if canonical == home {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("Refusing to grant the entire user home as writable for {label}"),
+                ));
+            }
+        }
         Ok(canonical)
     }
 
@@ -1438,7 +1449,9 @@ mod platform {
         write_paths.insert(cwd.clone());
         execution_paths.insert(cwd.clone());
         for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_WRITE_PATHS", &cwd) {
-            write_paths.insert(writable_directory(&path, "sandbox write grant")?);
+            let canonical = writable_directory(&path, "sandbox write grant")?;
+            reject_workspace_secrets(&canonical)?;
+            write_paths.insert(canonical);
         }
         for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_DEVICE_PATHS", &cwd) {
             let device = validate_gpu_device_path(&path)?;
