@@ -124,6 +124,19 @@ if ($EnableCpuMoe) {
     throw "-MoeCacheMiB and -MoeCacheCpuShare require -EnableCpuMoe."
 }
 
+$storagePresetLines = @()
+$supportsLoadMode = $helpText -match [regex]::Escape("--load-mode")
+$supportsLazyMode = $helpText -match [regex]::Escape("--lazy-mode")
+if ($supportsLoadMode) {
+    $storagePresetLines += "load-mode = mmap"
+    if ($supportsLazyMode) {
+        $storagePresetLines += "lazy-mode = auto"
+    }
+} elseif ($supportsLazyMode) {
+    Write-Warning "--lazy-mode is available but --load-mode is not; lazy loading was not enabled because it requires mmap."
+}
+$storagePreset = $storagePresetLines -join "`n"
+
 $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 if ($listener) {
     throw "Port $Port is already listening. The existing process was not modified. Stop it deliberately or choose another port."
@@ -142,6 +155,7 @@ version = 1
 [*]
 ctx-size = 8192
 $gpuPlacementPreset
+$storagePreset
 parallel = 1
 
 [$resolvedTextModel]
@@ -253,6 +267,7 @@ try {
     Write-Host "Text model weights (GGUF): $textModelWeightsMiB MiB"
     Write-Host "Vision model weights (GGUF + mmproj): $visionModelWeightsMiB MiB"
     Write-Host "CPU MoE offload: $([bool]$EnableCpuMoe); expert GPU cache: $MoeCacheMiB MiB; CPU cache-miss share: $MoeCacheCpuShare"
+    Write-Host "File-backed loading: mmap=$supportsLoadMode; lazy tensor loading=$supportsLazyMode"
     Write-Host "Text context: $TextContextSize · Vision context: $VisionContextSize"
     Write-Host "CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID were saved to the current Windows user environment. Restart CRAI Backend to apply them."
     Write-Host "Discovered models:"
