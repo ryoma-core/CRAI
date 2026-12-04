@@ -1367,7 +1367,11 @@ mod platform {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
         for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_DEVICE_PATHS", &cwd) {
-            device_paths.insert(validate_gpu_device_path(&path)?);
+            let device = validate_gpu_device_path(&path)?;
+            if let Some(parent) = device.parent() {
+                add_optional_directory(&mut execution_paths, parent);
+            }
+            device_paths.insert(device);
         }
         if let Some(target_dir) = command_env_value(command, "CARGO_TARGET_DIR")
             .map(PathBuf::from)
