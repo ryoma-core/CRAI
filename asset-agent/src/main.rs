@@ -1460,11 +1460,10 @@ fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, Stri
                 if harnesses.len() >= MAX_GAME_E2E_HARNESSES {
                     return Err("Game E2E harness discovery exceeded the 16-file safety limit".into());
                 }
-                let mut file = File::open(&path)
+                let file = File::open(&path)
                     .map_err(|error| format!("Open Game E2E harness {}: {error}", path.display()))?;
                 let mut bytes = Vec::new();
-                file.by_ref()
-                    .take((MAX_HARNESS_BYTES + 1) as u64)
+                file.take((MAX_HARNESS_BYTES + 1) as u64)
                     .read_to_end(&mut bytes)
                     .map_err(|error| format!("Read Game E2E harness {}: {error}", path.display()))?;
                 if bytes.len() > MAX_HARNESS_BYTES {
