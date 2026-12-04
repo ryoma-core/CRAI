@@ -1909,6 +1909,49 @@ mod linux_quota_execution_tests {
     }
 
     #[test]
+    fn process_group_guard_terminates_worker_and_descendants() {
+        use super::{attach, platform::configure_with_mode};
+        use std::{
+            io::BufRead,
+            process::{Command, Stdio},
+            thread,
+            time::Duration,
+        };
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & child=$!; echo $child; wait"])
+            .stdout(Stdio::piped());
+        configure_with_mode(&mut command, false).expect("configure Linux worker quotas");
+        let mut child = command.spawn().expect("spawn worker process group");
+        let mut child_stdout = child.stdout.take().expect("capture worker stdout");
+        let mut descendant_line = String::new();
+        child_stdout
+            .read_line(&mut descendant_line)
+            .expect("read descendant PID");
+        let descendant_pid = descendant_line.trim().parse::<i32>().unwrap();
+
+        let guard = attach(child.id().expect("worker PID")).unwrap().unwrap();
+        guard.terminate();
+        let status = child.wait().expect("wait for terminated worker");
+        assert!(!status.success(), "worker should be terminated by SIGKILL");
+
+        let mut descendant_gone = false;
+        for _ in 0..100 {
+            let result = unsafe { libc::kill(descendant_pid, 0) };
+            if result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                descendant_gone = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            descendant_gone,
+            "worker descendant {descendant_pid} survived process-group termination"
+        );
+    }
+
+    #[test]
     fn spawned_child_receives_kernel_resource_limits_and_process_group_isolation() {
         let mut command = Command::new("sh");
         command.args([
