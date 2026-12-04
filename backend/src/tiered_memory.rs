@@ -21,6 +21,9 @@ pub struct TieredMemoryPlan {
     pub system_ram_backed_mib: Option<u64>,
     pub nvme_backed_mib: Option<u64>,
     pub unplaced_mib: Option<u64>,
+    pub gpu_capacity_mib: Option<u64>,
+    pub system_ram_capacity_mib: Option<u64>,
+    pub nvme_cache_budget_mib: u64,
     pub status: &'static str,
     pub execution_mode: &'static str,
 }
@@ -88,6 +91,9 @@ impl TieredMemoryPlan {
                 system_ram_backed_mib: None,
                 nvme_backed_mib: None,
                 unplaced_mib: None,
+                gpu_capacity_mib: config.gpu_available_mib,
+                system_ram_capacity_mib: config.system_ram_available_mib,
+                nvme_cache_budget_mib: config.nvme_cache_budget_mib,
                 status: "unknown",
                 execution_mode: "insufficient_telemetry",
             };
@@ -116,6 +122,9 @@ impl TieredMemoryPlan {
             system_ram_backed_mib: Some(ram),
             nvme_backed_mib: Some(nvme),
             unplaced_mib: Some(unplaced),
+            gpu_capacity_mib: Some(gpu_capacity),
+            system_ram_capacity_mib: Some(ram_capacity),
+            nvme_cache_budget_mib: config.nvme_cache_budget_mib,
             status,
             execution_mode,
         }
@@ -129,6 +138,9 @@ impl TieredMemoryPlan {
             "system_ram_backed_mib": self.system_ram_backed_mib,
             "nvme_backed_mib": self.nvme_backed_mib,
             "unplaced_mib": self.unplaced_mib,
+            "gpu_capacity_mib": self.gpu_capacity_mib,
+            "system_ram_capacity_mib": self.system_ram_capacity_mib,
+            "nvme_cache_budget_mib": self.nvme_cache_budget_mib,
             "status": self.status,
             "execution_mode": self.execution_mode,
             "limitations": [
