@@ -2274,8 +2274,6 @@ pub async fn delete_archive(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use super::project_patch_file;
 
     use super::{
         allowed_task_transitions, atomic_replace, batch_apply_preflight_all_match,
@@ -2410,24 +2408,6 @@ mod tests {
             .expect("remove test directory");
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn project_patch_rejects_symlink_escape() {
-        use std::os::unix::fs::symlink;
-        let directory = std::env::temp_dir().join(format!("crai-symlink-test-{}", Uuid::new_v4()));
-        let root = directory.join("project");
-        let outside = directory.join("outside.txt");
-        tokio::fs::create_dir_all(&root).await.unwrap();
-        tokio::fs::write(&outside, b"outside").await.unwrap();
-        symlink(&outside, root.join("escape.txt")).unwrap();
-        let result = project_patch_file(root.to_str().unwrap(), "escape.txt").await;
-        assert!(
-            result.is_err(),
-            "a symlink resolving outside the project must be rejected"
-        );
-        assert_eq!(tokio::fs::read(&outside).await.unwrap(), b"outside");
-        tokio::fs::remove_dir_all(&directory).await.unwrap();
-    }
 
     #[tokio::test]
     async fn batch_apply_preflight_is_all_or_none_when_later_file_is_stale() {

@@ -72,7 +72,7 @@ Metrics:
 ## Suite E: Domain-specific tasks
 
 Build separate fixtures for:
-- Windows/Linux internals and diagnostic reasoning.
+- Windows internals and diagnostic reasoning.
 - C++ and Rust code comprehension.
 - Python automation and Blender API usage.
 - Graphics pipeline and shader analysis.

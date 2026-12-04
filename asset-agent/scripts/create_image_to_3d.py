@@ -61,7 +61,7 @@ def main():
     center = (minimum + maximum) * 0.5
     from asset_qa import write_report
     report = write_report(manifest["output_qa"], require_rig=False, require_animation=False)
-    report["generation_provider"] = "TRELLIS.2-4B"
+    report["generation_provider"] = "stable-fast-3d"
     report["source_glb_imported_by_blender"] = True
     report["bounds_min"] = list(minimum)
     report["bounds_max"] = list(maximum)

@@ -58,7 +58,6 @@ Phase 4 should begin with **Asset Agent OS Sandbox enforcement**, not merely mor
 Required work:
 1. Define explicit per-job read/write path grants and deny-by-default filesystem access.
 2. Define network policy separately from filesystem policy.
-3. Add Linux kernel-enforced isolation only when the required kernel features are detected; fail closed when strict mode is requested but unavailable.
 4. Add Windows restricted-token/AppContainer or equivalent supported isolation, without breaking Blender's explicitly granted executable, library, project, and output paths.
 5. Keep Job Object and RLIMIT controls as resource ceilings; do not describe them as filesystem/network isolation.
 6. Add hostile-child escape tests, process-tree termination tests, and platform-specific E2E evidence.

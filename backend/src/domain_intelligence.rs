@@ -21,14 +21,6 @@ const PACKS: &[DomainPack] = &[
         instructions: "For Windows internals, identify the Windows build and edition when behavior may vary. Distinguish documented contracts from implementation observations. Explain the relevant user/kernel boundary and security implications. Prefer Microsoft documentation and protocol specifications; never invent undocumented structure offsets."
     },
     DomainPack {
-        id: "linux-systems", name: "Linux Systems",
-        description: "Linux kernel, system programming, networking, filesystems and service operations.",
-        focus: &["kernel and syscall behavior", "process, memory and scheduling", "network stack and sockets", "filesystems, systemd and observability"],
-        source_policy: &["Prefer kernel.org documentation, man-pages and distribution vendor documentation.", "Record kernel version, distribution and architecture.", "Separate POSIX guarantees from Linux-specific behavior."],
-        evaluation: &["kernel-version accuracy", "command safety", "syscall and ABI correctness", "failure diagnosis"],
-        instructions: "For Linux system work, distinguish POSIX behavior from Linux-specific implementation. Ask for or infer cautiously the kernel version, distribution and architecture. Explain privilege, namespace and capability boundaries. Mark destructive commands and provide read-only verification first."
-    },
-    DomainPack {
         id: "cpp-rust", name: "C++ and Rust Engineering",
         description: "Systems programming, language semantics, memory, concurrency, ABI and build systems.",
         focus: &["ownership, lifetimes and memory safety", "C++ object model and RAII", "concurrency and synchronization", "FFI, ABI and build tooling"],
@@ -117,7 +109,6 @@ pub async fn evaluate_routing() -> Json<Value> {
             "Win32 CreateProcess process internals",
             "windows-internals",
         ),
-        ("linux", "Linux systemd syscall scheduling", "linux-systems"),
         ("cpp-rust", "Rust ownership and C++ RAII", "cpp-rust"),
         (
             "graphics",
@@ -284,10 +275,6 @@ pub fn contexts_for_question(question: &str) -> Vec<String> {
             ],
         ),
         (
-            "linux-systems",
-            &["linux", "systemd", "syscall", "epoll", "posix"],
-        ),
-        (
             "cpp-rust",
             &[
                 "c++",
@@ -353,10 +340,9 @@ mod multi_domain_tests {
     }
 
     #[test]
-    fn all_eleven_domain_routing_golden_cases_match_expected_packs() {
+    fn all_ten_domain_routing_cases_match_expected_packs() {
         let cases = [
             ("Win32 CreateProcess process internals", "Windows Internals"),
-            ("Linux systemd syscall scheduling", "Linux Systems"),
             ("Rust ownership and C++ RAII", "C++ and Rust Engineering"),
             (
                 "GPU pipeline rendering architecture",

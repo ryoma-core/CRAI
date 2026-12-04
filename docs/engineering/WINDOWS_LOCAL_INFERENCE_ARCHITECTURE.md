@@ -15,7 +15,7 @@ The user's primary local LLM and embedding model run on the Windows workstation 
 | CRAI Backend | Windows workstation for local-first use | `http://127.0.0.1:8080` | Rust/Axum |
 | CRAI Frontend | Windows workstation or separately hosted UI | configured CRAI API | React/TypeScript |
 
-Linux, WSL, Docker, or OCI must not be required to start, load, or use the primary local generation or embedding models. Do not move the user's chat LLM to Linux because an unrelated optional model provider has Linux requirements.
+Linux, WSL, Docker, or OCI are not supported execution targets to start, load, or use the primary local generation or embedding models. Do not move the user's chat LLM to Linux because an unrelated optional model provider has Linux requirements.
 
 ## 2. Windows implementation requirements
 
@@ -43,15 +43,15 @@ The Windows Asset Agent remains the local execution worker for Blender, Bevy, an
 
 | Validation | Required environment | What it proves |
 |---|---|---|
-| Rust formatting/check/unit tests | Windows local; Linux CI may provide a secondary portability signal | Source correctness for the tested target |
+| Rust formatting/check/unit tests | Windows local | Source correctness for the tested target |
 | llama.cpp process startup and `/props` | Windows | Native generation runtime startup and model metadata |
 | CUDA device and VRAM checks | Windows with the target NVIDIA driver/GPU | Actual GPU inference availability |
 | Embedding health and fixture request | Windows | Embedding endpoint and model execution |
 | Full CRAI chat/retrieval smoke test | Windows with both local model services | End-to-end local inference |
-| OCI build/deploy | OCI Linux | Remote control-plane/preview packaging only |
+| OCI build/deploy | Windows workstation | Remote control-plane/preview packaging only |
 | Optional specialist provider | Its explicitly documented host | That provider only, not core LLM availability |
 
-A successful Linux Cargo build, container build, or CI job must never be reported as a successful Windows local LLM or CUDA E2E test.
+A successful compile or CI job must never be reported as a successful Windows local LLM or CUDA E2E test unless it ran on the target Windows workstation.
 
 ## 6. Configuration and failure policy
 
