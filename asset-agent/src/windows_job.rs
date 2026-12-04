@@ -1074,6 +1074,7 @@ mod platform {
             "CRAI_ASSET_SANDBOX_MODE",
             "CRAI_ASSET_SANDBOX_READ_PATHS",
             "CRAI_ASSET_SANDBOX_WRITE_PATHS",
+            "CRAI_ASSET_SANDBOX_DEVICE_PATHS",
             "RUST_LOG",
             "RUST_BACKTRACE",
             "NODE_ENV",
@@ -1100,6 +1101,35 @@ mod platform {
             .env("TMPDIR", cwd)
             .env("TMP", cwd)
             .env("TEMP", cwd);
+    }
+
+    pub(super) fn validate_gpu_device_path(path: &Path) -> io::Result<PathBuf> {
+        use std::os::unix::fs::FileTypeExt;
+
+        let canonical = std::fs::canonicalize(path).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("GPU device grant {} cannot be resolved: {error}", path.display()),
+            )
+        })?;
+        let file_type = std::fs::metadata(&canonical)?.file_type();
+        let name = canonical
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+        let allowed_location = canonical.starts_with(Path::new("/dev/dri"))
+            || name.starts_with("nvidia")
+            || canonical == Path::new("/dev/kfd");
+        if !allowed_location || !file_type.is_char_device() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "GPU device grant must be an existing DRM render/card, NVIDIA, or /dev/kfd character device: {}",
+                    canonical.display()
+                ),
+            ));
+        }
+        Ok(canonical)
     }
 
     pub(super) fn sandbox_write_access() -> BitFlags<AccessFs> {
@@ -1147,6 +1177,7 @@ mod platform {
         let mut read_paths = BTreeSet::new();
         let mut execution_paths = BTreeSet::new();
         let mut execution_files = BTreeSet::new();
+        let mut device_paths = BTreeSet::new();
         for system_path in [
             "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
             "/usr/share", "/usr/libexec", "/usr/local/lib",
@@ -1286,6 +1317,9 @@ mod platform {
         for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_WRITE_PATHS", &cwd) {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
+        for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_DEVICE_PATHS", &cwd) {
+            device_paths.insert(validate_gpu_device_path(&path)?);
+        }
         if let Some(target_dir) = command_env_value(command, "CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .map(|path| resolve_from_worker_directory(path, &cwd))
@@ -1322,6 +1356,13 @@ mod platform {
                 &mut grants,
                 path,
                 (AccessFs::from_read(ABI::V5) & !AccessFs::Execute) | sandbox_write_access(),
+            );
+        }
+        for path in device_paths {
+            merge_landlock_grant(
+                &mut grants,
+                path,
+                AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev,
             );
         }
 
@@ -1865,6 +1906,13 @@ mod linux_quota_execution_tests {
                 "system path {path} must not become writable"
             );
         }
+    }
+
+    #[test]
+    fn strict_sandbox_device_grants_are_limited_to_gpu_device_nodes() {
+        use super::platform::validate_gpu_device_path;
+        assert!(validate_gpu_device_path(std::path::Path::new("/etc/passwd")).is_err());
+        assert!(validate_gpu_device_path(std::path::Path::new("/dev/null")).is_err());
     }
 
     #[test]
