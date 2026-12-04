@@ -17,6 +17,9 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 - Writable grants omit device-node creation, FIFO/socket creation, and device ioctl rights. Execution rights are represented separately from ordinary write access.
 - Landlock's read-only directory profile includes Execute to support directory traversal. Read-grant roots must therefore be treated as trusted input/runtime roots, not arbitrary untrusted directories.
 - Seccomp rejects socket creation and common socket I/O/control syscalls, io_uring submission, pidfd-based descriptor duplication, ptrace, and process_vm access. The filter checks the syscall architecture and rejects x32/compat ABI paths. The parent Asset Agent retains its backend connection.
+- Strict mode clears the inherited environment and forwards an explicit allowlist; ambient cloud credentials, registry tokens, SSH-agent variables, and dynamic-loader injection variables are not inherited. Cargo is forced offline and temporary/cache writes are redirected into the job workspace.
+- Root-level workspace `.env`, `.npmrc`, `.cargo/config*`, and `.git/config` files plus user Cargo/npm config files are checked for common credential markers and URL userinfo. This is a heuristic, not a complete secret scanner; granted project roots remain trusted inputs.
+- Strict mode is headless-only. Interactive Blender review is rejected because GUI socket access is denied.
 - Existing CPU, memory, file-descriptor, core-dump, and process-group controls remain in place.
 - Unit tests cover strict-mode parsing, system write-path rejection, write-right exclusions, seccomp syscall filter construction, an actual socket-denial child-process test, and an actual filesystem-confidentiality child-process test when Landlock ABI v5 is available.
 
