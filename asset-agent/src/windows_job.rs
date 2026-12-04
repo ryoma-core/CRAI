@@ -963,7 +963,7 @@ mod platform {
         path: PathBuf,
         access: BitFlags<AccessFs>,
     ) {
-        let entry = grants.entry(path).or_insert_with(BitFlags::empty);
+        let entry = grants.entry(path).or_insert(BitFlags::EMPTY);
         *entry = *entry | access;
     }
 
@@ -1486,6 +1486,7 @@ mod linux_quota_execution_tests {
         assert!(parse_sandbox_mode(Some("best-effort")).is_err());
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn strict_sandbox_seccomp_filter_denies_socket_and_io_uring_syscalls() {
         use super::platform::{network_deny_filter, BPF_JMP_JEQ_K};
@@ -1518,6 +1519,7 @@ mod linux_quota_execution_tests {
         assert_eq!(filter.last().unwrap().k, super::platform::SECCOMP_RET_ALLOW);
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn strict_sandbox_denies_socket_creation_at_runtime() {
         use super::platform::{configure_with_mode, landlock_v5_supported};
@@ -1556,6 +1558,7 @@ mod linux_quota_execution_tests {
         fs::remove_dir_all(work).unwrap();
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn strict_sandbox_denies_reads_outside_the_granted_workspace() {
         use super::platform::{configure_with_mode, landlock_v5_supported};
