@@ -65,6 +65,28 @@ type LockOrderStatus = {
   cycle_count?: number
   potential_deadlock_cycles?: string[][]
 }
+type CausalTraceResponse = {
+  project_id: string
+  target_event_id: string
+  event_count: number
+  events: Array<{
+    id: string
+    ledger_rowid?: number
+    source: string
+    event_type: string
+    actor: string
+    occurred_at_unix: number
+    received_at_unix: number
+    correlation_id?: string | null
+    payload: unknown
+    evidence_refs: unknown
+    event_hash: string
+  }>
+  scan_truncated: boolean
+  ancestry_incomplete: boolean
+  truncated: boolean
+  policy: string
+}
 type TraceResponse = {
   project_id: string
   generated_at_unix: number
@@ -92,6 +114,8 @@ type TraceResponse = {
 
 export default function ProjectTracePanel({ projectId }: { projectId: string }) {
   const [trace, setTrace] = useState<TraceResponse | null>(null)
+  const [causalTrace, setCausalTrace] = useState<CausalTraceResponse | null>(null)
+  const [causalTraceBusy, setCausalTraceBusy] = useState(false)
   const [lockStatus, setLockStatus] = useState<LockOrderStatus | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -125,6 +149,39 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
       // Observability must never make timeline navigation unavailable.
     }
   }, [projectId])
+
+  const loadCausalTrace = useCallback(async (eventId: string) => {
+    if (!projectId || !eventId) return
+    setCausalTraceBusy(true)
+    setError('')
+    try {
+      const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
+      const headers = new Headers({ Accept: 'application/json' })
+      if (controlToken) headers.set('x-crai-control-token', controlToken)
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/events/${encodeURIComponent(eventId)}/trace`,
+        { headers, cache: 'no-store' },
+      )
+      const raw = await response.text()
+      let body: unknown
+      try { body = raw ? JSON.parse(raw) : null } catch { throw new Error('Causal trace API returned invalid JSON') }
+      if (!response.ok) {
+        const message = body && typeof body === 'object' && 'error' in body
+          ? String((body as { error: unknown }).error)
+          : `HTTP ${response.status}`
+        throw new Error(message)
+      }
+      setCausalTrace(body as CausalTraceResponse)
+      void recordUiEvent('ui.project_trace.causal_trace_opened', {
+        target_event_id: eventId,
+        event_count: (body as CausalTraceResponse).event_count,
+      })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Causal trace load failed')
+    } finally {
+      setCausalTraceBusy(false)
+    }
+  }, [projectId, recordUiEvent])
 
   const refresh = useCallback(async () => {
     if (!projectId) return
@@ -280,6 +337,23 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
               <span>이 재생은 저장된 증거 이벤트만 시간순으로 보여주며 명령 실행이나 프로젝트 변경은 수행하지 않습니다.</span>
             </div>
           )}
+          {causalTrace && <div className="project-trace-replay">
+            <div>
+              <strong>CAUSAL EVENT NEIGHBORHOOD · {causalTrace.event_count} EVENTS</strong>
+              <button type="button" onClick={() => setCausalTrace(null)}>닫기</button>
+            </div>
+            <small>Target · {causalTrace.target_event_id} · {causalTrace.policy}</small>
+            {(causalTrace.truncated || causalTrace.ancestry_incomplete) && <small>
+              일부 인과관계가 조회 한도 또는 보존된 이벤트 범위를 벗어났습니다.
+              {causalTrace.scan_truncated ? ' Scan limit reached.' : ''}
+              {causalTrace.ancestry_incomplete ? ' Parent event unavailable.' : ''}
+            </small>}
+            {causalTrace.events.map((event) => <article key={event.id}>
+              <strong>{event.event_type}</strong>
+              <span>{event.source} · {event.actor} · {new Date(event.received_at_unix * 1000).toLocaleString()}</span>
+              <small>{event.id} · {event.correlation_id ?? 'no correlation id'}</small>
+            </article>)}
+          </div>}
           {!!lockStatus?.potential_deadlock_cycles?.length && <div className="project-trace-replay">
             <strong>Potential Lock-order Cycles</strong>
             {lockStatus.potential_deadlock_cycles.map((cycle, index) => <div key={index}>{cycle.join(' → ')}</div>)}
@@ -303,6 +377,11 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                   {event.output?.arbitration && <small>
                     Arbitration · {event.output.arbitration.status ?? 'unknown'} · grounded {((event.output.arbitration.summary?.evidence_grounding_rate ?? 0) * 100).toFixed(0)}% · deferred {((event.output.arbitration.summary?.deferral_rate ?? 0) * 100).toFixed(0)}% · blocked {event.output.arbitration.automatic_actions_blocked ? 'yes' : 'no'}
                   </small>}
+                  {event.kind === 'cross_system_event' && <div className="project-trace-event-actions">
+                    <button type="button" disabled={causalTraceBusy} onClick={() => { void loadCausalTrace(event.id) }}>
+                      {causalTraceBusy ? '인과관계 조회 중…' : '인과관계 추적'}
+                    </button>
+                  </div>}
                   <div className="project-trace-event-actions">
                     <button type="button" onClick={() => { const opening = expanded !== event.id; if (opening) void recordUiEvent('ui.project_trace.event_inspected', { event_kind: event.kind, event_id: event.id }); setExpanded(opening ? event.id : null) }}>
                       {expanded === event.id ? '상세 닫기' : '상세 보기'}
