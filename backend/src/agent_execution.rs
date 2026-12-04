@@ -4687,6 +4687,95 @@ async fn probe_runtime_model_identity(
     }
 }
 
+#[derive(Clone, Copy)]
+struct RuntimeProbeHealth {
+    consecutive_failures: u8,
+    open_until: Option<std::time::Instant>,
+}
+
+fn runtime_probe_should_skip(
+    health: Option<RuntimeProbeHealth>,
+    now: std::time::Instant,
+) -> bool {
+    health
+        .and_then(|state| state.open_until)
+        .is_some_and(|open_until| open_until > now)
+}
+
+fn runtime_probe_next_health(
+    previous: Option<RuntimeProbeHealth>,
+    succeeded: bool,
+    now: std::time::Instant,
+) -> RuntimeProbeHealth {
+    if succeeded {
+        return RuntimeProbeHealth {
+            consecutive_failures: 0,
+            open_until: None,
+        };
+    }
+    let failures = previous
+        .map(|state| state.consecutive_failures.saturating_add(1))
+        .unwrap_or(1);
+    RuntimeProbeHealth {
+        consecutive_failures: failures,
+        open_until: (failures >= 3).then_some(now + Duration::from_secs(30)),
+    }
+}
+
+fn runtime_probe_circuit_state(
+    runtime_url: &str,
+) -> Result<Option<RuntimeProbeHealth>, String> {
+    static HEALTH: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, RuntimeProbeHealth>>,
+    > = std::sync::OnceLock::new();
+    let health = HEALTH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let health = health
+        .lock()
+        .map_err(|_| "Agent runtime health registry lock is poisoned".to_string())?;
+    Ok(health.get(runtime_url).copied())
+}
+
+fn record_runtime_probe_health(runtime_url: &str, succeeded: bool) -> Result<(), String> {
+    static HEALTH: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, RuntimeProbeHealth>>,
+    > = std::sync::OnceLock::new();
+    let health = HEALTH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut health = health
+        .lock()
+        .map_err(|_| "Agent runtime health registry lock is poisoned".to_string())?;
+    if !health.contains_key(runtime_url) && health.len() >= 128 {
+        // Health state is advisory. Do not grow a process-lifetime registry
+        // without bound when persisted runtime URLs are frequently rotated.
+        return Ok(());
+    }
+    let next = runtime_probe_next_health(
+        health.get(runtime_url).copied(),
+        succeeded,
+        std::time::Instant::now(),
+    );
+    health.insert(runtime_url.to_string(), next);
+    Ok(())
+}
+
+fn runtime_probe_candidates(candidates: Vec<String>) -> Result<Vec<String>, String> {
+    let now = std::time::Instant::now();
+    let mut eligible = Vec::new();
+    for candidate in &candidates {
+        let state = runtime_probe_circuit_state(candidate)?;
+        if !runtime_probe_should_skip(state, now) {
+            eligible.push(candidate.clone());
+        }
+    }
+    if eligible.is_empty() {
+        // Never permanently strand a pool when every circuit is open. Allow
+        // one bounded probe of the first configured endpoint as a recovery path.
+        if let Some(candidate) = candidates.into_iter().next() {
+            eligible.push(candidate);
+        }
+    }
+    Ok(eligible)
+}
+
 fn parse_agent_runtime_pool_capacity(value: Option<&str>) -> usize {
     value
         .and_then(|value| value.parse::<usize>().ok())
@@ -4759,6 +4848,9 @@ async fn select_agent_runtime_candidate(
         Some(requested_model)
     };
 
+    // Open circuits suppress repeated five-second timeouts for unhealthy
+    // endpoints. When every circuit is open, one bounded recovery probe remains.
+    let candidates = runtime_probe_candidates(candidates)?;
     // Probe the bounded candidate set concurrently. Sequential five-second
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
@@ -4787,6 +4879,7 @@ async fn select_agent_runtime_candidate(
         };
         let responsive = identity.get("probe_status").and_then(Value::as_str) == Some("reported")
             && identity.get("selected_model").and_then(Value::as_str).is_some();
+        record_runtime_probe_health(&candidate, responsive)?;
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
         let requested_model_matches = requested_model
@@ -10556,6 +10649,27 @@ pub async fn get_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_probe_circuit_opens_after_three_failures_and_recovers_on_success() {
+        let now = std::time::Instant::now();
+        let first = super::runtime_probe_next_health(None, false, now);
+        assert_eq!(first.consecutive_failures, 1);
+        assert!(first.open_until.is_none());
+        let second = super::runtime_probe_next_health(Some(first), false, now);
+        assert_eq!(second.consecutive_failures, 2);
+        assert!(second.open_until.is_none());
+        let third = super::runtime_probe_next_health(Some(second), false, now);
+        assert_eq!(third.consecutive_failures, 3);
+        assert!(super::runtime_probe_should_skip(Some(third), now));
+        assert!(!super::runtime_probe_should_skip(
+            Some(third),
+            now + Duration::from_secs(31)
+        ));
+        let recovered = super::runtime_probe_next_health(Some(third), true, now);
+        assert_eq!(recovered.consecutive_failures, 0);
+        assert!(recovered.open_until.is_none());
+    }
+
     #[test]
     fn isolated_runtime_candidates_reject_the_shared_endpoint() {
         assert!(!super::preserves_runtime_isolation(
