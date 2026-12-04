@@ -1866,7 +1866,7 @@ async fn run_toolchain_project_job(
         if let Some(result) = completed {
             let status = result.map_err(|e| format!("Wait for toolchain process: {e}"))?;
             windows_job::terminate(job_guard.as_ref());
-            terminate_worker_leader(&mut child, process_id);
+            terminate_worker_leader(&mut child);
             break status;
         }
         let response = api(
@@ -1882,7 +1882,7 @@ async fn run_toolchain_project_job(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-                        terminate_worker_leader(&mut child, process_id);
+                        terminate_worker_leader(&mut child);
                         break child
                             .wait()
                             .await
@@ -2112,7 +2112,7 @@ async fn run_bevy_physics_check(
         if let Some(result) = completed {
             let status = result.map_err(|error| format!("Wait for Bevy physics check: {error}"))?;
             windows_job::terminate(job_guard.as_ref());
-            terminate_worker_leader(&mut child, cargo_pid);
+            terminate_worker_leader(&mut child);
             break status;
         }
         if let Ok(response) = api(
@@ -2128,7 +2128,7 @@ async fn run_bevy_physics_check(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-                        terminate_worker_leader(&mut child, cargo_pid);
+                        terminate_worker_leader(&mut child);
                         break child.wait().await.map_err(|error| {
                             format!("Wait after physics cancellation: {error}")
                         })?;
@@ -2432,7 +2432,6 @@ async fn run_bevy_reload_check(
         .kill_on_drop(true);
     let (mut child, job_guard) =
         spawn_sandboxed_async(command, "Launch approved Bevy reload check").await?;
-    let cargo_pid = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
     let mut timed_out = false;
@@ -2440,7 +2439,7 @@ async fn run_bevy_reload_check(
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
             windows_job::terminate(job_guard.as_ref());
-            terminate_worker_leader(&mut child, cargo_pid);
+            terminate_worker_leader(&mut child);
             break child
                 .wait()
                 .await
@@ -2453,7 +2452,7 @@ async fn run_bevy_reload_check(
         if let Some(result) = completed {
             let status = result.map_err(|e| format!("Wait for Cargo: {e}"))?;
             windows_job::terminate(job_guard.as_ref());
-            terminate_worker_leader(&mut child, cargo_pid);
+            terminate_worker_leader(&mut child);
             break status;
         }
         let response = api(
@@ -2469,7 +2468,7 @@ async fn run_bevy_reload_check(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-                        terminate_worker_leader(&mut child, cargo_pid);
+                        terminate_worker_leader(&mut child);
                         break child
                             .wait()
                             .await
