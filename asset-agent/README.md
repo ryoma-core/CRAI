@@ -36,7 +36,7 @@ $env:BLENDER_EXE = 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe'
 .\asset-agent\target\release\crai-asset-agent.exe run
 ```
 
-Keep the process running while CRAI requests a directory registration or runs an approved job. The folder picker appears on the workstation, not in the browser or OCI.
+Keep the process running while CRAI requests a directory registration or runs an approved job. The folder picker appears on the Windows workstation, not in the browser.
 
 ## First smoke test
 
@@ -196,32 +196,8 @@ For facial runtime, absence of a manual expression override leaves the glTF-auth
 The Bevy reload harness conditionally compiles the facial runtime module only when the Blender QA report contains exported morph-target indices. It then loads the GLB, locates a MorphWeights component, drives one exported target to 0.75 through CraiFacialRuntimePlugin, and requires a CRAI_BEVY_FACIAL_RUNTIME_OK result before marking the facial runtime verification successful.
 
 
-## Strict worker sandbox mode (Linux)
+## Windows worker security boundary
 
-Resource quotas remain enabled by default. They are not a filesystem or network sandbox.
+Windows Job Objects provide process-tree containment, cancellation, active-process limits, and configured CPU/memory ceilings. They do not provide filesystem or network isolation. The optional `CRAI_ASSET_SANDBOX_MODE=required` therefore fails closed and refuses to launch workers until a Windows-native restricted-token/AppContainer boundary is implemented and verified.
 
-On Linux, set `CRAI_ASSET_SANDBOX_MODE=required` to require the strict worker boundary before any child process starts:
-
-- Landlock ABI v5 is required (Linux 6.10 or a kernel with the equivalent Landlock ABI backport). The worker fails closed if the kernel does not support the requested filesystem rights or any configured grant cannot be resolved.
-- Strict mode requires every spawned worker to have an explicit working directory; an implicit Agent process working directory is rejected. Only that worker working directory is writable by default. Blender's cache is redirected into that directory rather than granting access to the user's home cache. System/runtime paths and executable search paths are read-only. Writable grants omit device-node creation, FIFO/socket creation, and device ioctl rights; executable rights are added separately for the workspace, configured program, PATH, and toolchain directories. GPU ioctl access is denied by default and can be granted only to existing DRM, NVIDIA, or `/dev/kfd` character devices listed in `CRAI_ASSET_SANDBOX_DEVICE_PATHS`. Keep this opt-in and grant only the exact nodes required because ioctl access exposes the host GPU driver interface.
-- Additional project input paths can be granted read-only with `CRAI_ASSET_SANDBOX_READ_PATHS`; additional output directories can be granted read/write with `CRAI_ASSET_SANDBOX_WRITE_PATHS`. Values use the platform path-list separator. Grants are canonicalized, must exist, and filesystem root/system directories cannot be granted writable. Landlock's read-only directory profile includes the Execute right required for directory traversal, so read-grant roots must still be treated as trusted input/runtime roots.
-- Landlock denies TCP bind/connect (ABI v4 network rights), and a seccomp filter denies socket creation, common socket I/O/control operations, io_uring submission, pidfd socket-descriptor duplication, and ptrace/process-vm access for the worker and descendants. The parent Asset Agent's backend connection is unaffected. The filter is compiled for Linux x86_64/aarch64; other architectures fail closed.
-- Temporary-file environment variables and Blender's XDG cache path are redirected to the worker working directory in strict mode.
-- Strict mode clears the inherited child environment and forwards only an explicit runtime allowlist. Ambient cloud credentials, registry tokens, SSH-agent variables, `LD_PRELOAD`, and arbitrary host environment values are not forwarded. Cargo is forced offline, npm cache and temporary files are redirected into the job workspace, and Python bytecode writes are disabled.
-- Root-level workspace `.env`, `.npmrc`, `.cargo/config*`, and `.git/config` files are checked for common credential markers and URL userinfo; strict mode refuses a detected credential-bearing file. This is a heuristic, not a complete secret scanner. Do not keep secrets in a project workspace that is granted to a worker.
-- Strict mode is headless-only. Interactive Blender review is rejected because GUI socket access is intentionally blocked; use resource mode for interactive review.
-- Cargo registry source/cache and Rust toolchains are granted read-only from their dedicated subdirectories. The entire home directory and Cargo credential files are not granted.
-
-Example:
-
-```bash
-export CRAI_ASSET_SANDBOX_MODE=required
-export CRAI_ASSET_SANDBOX_READ_PATHS="/path/to/project-inputs"
-export CRAI_ASSET_SANDBOX_WRITE_PATHS="/path/to/extra-output"
-# Optional GPU access, only if these device nodes exist on the host
-export CRAI_ASSET_SANDBOX_DEVICE_PATHS="/dev/dri/renderD128:/dev/nvidiactl:/dev/nvidia0:/dev/nvidia-uvm"
-```
-
-**Windows security boundary:** Windows Job Objects enforce process-tree and resource limits, but they are not a filesystem/network sandbox. `CRAI_ASSET_SANDBOX_MODE=required` therefore fails closed. Do not run untrusted project content in `resource` mode.
-
-The Linux strict mode uses Landlock filesystem and TCP controls plus seccomp socket-syscall denial. It is not a container boundary: it does not provide a separate mount/PID/user namespace, and it does not prevent every possible kernel attack. Validate it on the deployment kernel and with the exact Blender/toolchain workload before production rollout.
+Do not treat a Job Object as a complete security sandbox. Run only explicitly approved, trusted project jobs under a dedicated Windows account. Never register folders containing credentials or unrelated sensitive files.

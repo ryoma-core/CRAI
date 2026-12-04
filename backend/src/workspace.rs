@@ -2275,6 +2275,9 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
 
+    #[cfg(windows)]
+    use super::project_patch_file;
+
     use super::{
         allowed_task_transitions, atomic_replace, batch_apply_preflight_all_match,
         batch_apply_preflight_matches, batch_rollback_preflight_matches, insert_patch_lock,
@@ -2408,6 +2411,34 @@ mod tests {
             .expect("remove test directory");
     }
 
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn project_patch_rejects_windows_symlink_escape() {
+        use std::os::windows::fs::symlink_dir;
+
+        let directory = std::env::temp_dir().join(format!("crai-windows-symlink-test-{}", Uuid::new_v4()));
+        let root = directory.join("project");
+        let outside = directory.join("outside");
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        tokio::fs::write(outside.join("secret.txt"), b"outside").await.unwrap();
+
+        let link = root.join("escape");
+        if let Err(error) = symlink_dir(&outside, &link) {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                eprintln!("SKIP: Windows symlink privilege is unavailable: {error}");
+                return;
+            }
+            panic!("failed to create Windows directory symlink: {error}");
+        }
+
+        let result = project_patch_file(root.to_str().unwrap(), "escape").await;
+        assert!(result.is_err(), "a Windows symlink resolving outside the project must be rejected");
+        assert_eq!(tokio::fs::read(outside.join("secret.txt")).await.unwrap(), b"outside");
+        tokio::fs::remove_dir_all(&directory).await.unwrap();
+    }
 
     #[tokio::test]
     async fn batch_apply_preflight_is_all_or_none_when_later_file_is_stale() {

@@ -266,7 +266,6 @@ fn legacy_is_engineering_request(request: &str) -> bool {
         "cargo",
         "c++",
         "cpp",
-        "linux",
         "windows",
         "kernel",
         "api",
@@ -1273,7 +1272,7 @@ mod prompt_policy_tests {
                 "domain.engineering@1",
             ),
             (
-                "Linux 커널 메모리 구조",
+                "Windows 커널 메모리 구조",
                 TaskIntent::TechnicalAnalysis,
                 "domain.systems-analysis@1",
             ),

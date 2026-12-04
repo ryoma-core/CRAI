@@ -46,7 +46,7 @@ These are implementation observations, not claims that the complete end-to-end w
 3. Multi-file Patch Batch supports 1-20 project-relative files, explicit approval, expected/proposed SHA-256 checks, write locks, guarded rollback and task association. Full OS-level crash recovery and cross-platform filesystem behavior still require E2E verification.
 4. Knowledge supports source discovery, explicit candidate selection, source acquisition, versioning, extraction/claim review and bounded chat-time gap search. It does not autonomously select and ingest sources without user approval.
 5. PDF and Office extraction support must be verified against representative documents and the actual deployment dependencies.
-6. Domain guidance packs cover Windows Internals, Linux, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, Shader Engineering, Identity/Directory, Networking, Security Engineering and AI/Knowledge Systems. Packs are prompt guidance, not separately trained models.
+6. Domain guidance packs cover Windows Internals, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, Shader Engineering, Identity/Directory, Networking, Security Engineering and AI/Knowledge Systems. Packs are prompt guidance, not separately trained models.
 7. Workspace read and write operations require project grants and append permission/patch events to a SHA-256 audit chain. Agent Run start, resume, cancellation, finalization and verification attachment are also recorded in that chain, with critical state changes and their audit events committed atomically. The grant-management API currently assumes a trusted local operator; there is no user authentication/identity binding yet. The audit chain is tamper-evident, not immutable against an administrator who can modify the SQLite database and recompute hashes.
 8. Process execution has two explicit paths. The backend Compiler Check endpoint invokes only `cargo check --locked --message-format=json` after a one-time project-scoped `process.execute` grant. The paired local Asset Agent executes a separate allowlist of approved Cargo, npm, Python pytest, Blender, and Bevy asset-validation jobs after an explicit per-job approval. These paths are not a general shell API and are not full OS sandboxes: Cargo build scripts/proc-macros, npm scripts, pytest code, Blender Python scripts, and approved Cargo binaries execute under their respective service/worker accounts. Resource isolation, network denial, and stronger OS sandboxing remain incomplete. The `knowledge.acquire` capability is not yet enforced by the project grant layer.
 
@@ -384,7 +384,7 @@ These are candidates, not selected dependencies or verified production integrati
 
 ## Compiler process-tree cleanup hardening
 
-- Compiler Check terminates the isolated Unix process group when the Cargo parent exits, preventing orphaned build-script/proc-macro descendants from keeping inherited output pipes open and blocking reader-thread joins. A Unix regression test covers this lifecycle; execution is pending.
+- Compiler Check terminates the assigned Windows Job Object when the Cargo parent exits, preventing orphaned build-script/proc-macro descendants from keeping inherited output pipes open and blocking reader-thread joins. A Windows regression test covers this lifecycle; execution is pending.
 
 - Agent Run cancellation is polled during model follow-up HTTP requests as well as between actions and stages; cancellation drops the pending request instead of waiting for the full model timeout.
 

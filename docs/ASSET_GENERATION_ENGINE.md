@@ -16,7 +16,7 @@ The first executable control-plane and local-worker slice is now present in the 
 - Static prop worker: fixed Blender script for crate/pillar/orb generation, preview PNG rendering, and .blend/.glb export.
 - MPFB humanoid worker: requires Blender 4.2+ with MPFB2 enabled; creates an MPFB base human, applies a bounded phenotype selection, adds MPFB's game_engine standard rig, optionally attaches user-selected MPFB .mhclo clothing and hair assets from the installed local asset library, authors initial Idle/Walk/Run NLA clips, runs structural scene QA, renders a preview PNG, and exports .blend/.glb.
 - Humanoid animation QA requires non-empty keyed CRAI_Idle, CRAI_Walk, and CRAI_Run Actions; the Blender worker assigns each Action as active while inserting keyframes before creating its NLA strip.
-- Image-to-3D providers are optional Windows-side integrations only. The currently documented Stable Fast 3D adapter is experimental on Windows and must pass local Python/PyTorch/CUDA compatibility checks before use; no Linux/WSL provider is part of CRAI.
+- Image-to-3D providers are optional Windows-side integrations only. The currently documented Stable Fast 3D adapter is experimental and must pass local Python/PyTorch/CUDA compatibility checks before use.
 - Bevy reload-check worker: creates a temporary example and temporary GLB copy, then runs the project's locked Cargo example to load the GLB through Bevy AssetServer and wait for recursive dependencies. This is a separate job and requires explicit approval because it executes project code.
 - Cargo execution jobs: support cargo build --locked --workspace, cargo test --locked --workspace, and validated cargo run --locked --bin <name> -- <args>. They require a pre-existing Cargo.lock, pass arguments without a shell, have timeout/cancellation handling, and require explicit approval.
 - General development Toolchain Jobs: support npm run build, npm run lint, npm test, and python -m pytest -q -p no:cacheprovider (without pytest's cache provider). npm jobs require an existing package-lock.json or npm-shrinkwrap.json; CRAI does not install or update dependencies. All jobs use a fixed command allowlist, a per-job approval gate, a 15-minute timeout, cancellation polling, process-tree termination, bounded log tails, and a JSON report artifact.
@@ -29,7 +29,7 @@ The first executable control-plane and local-worker slice is now present in the 
 
 **Implemented after the initial status above:** approval-gated Blender Interactive Review launches the source .blend in the paired Windows Agent's interactive desktop session. Windows backend Toolchain Jobs support optional Job Object CPU hard caps and job-memory ceilings via CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT and CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB. Asset Agent Cargo, Bevy, and Blender worker processes also use Job Objects with default ceilings of 85% CPU and 75% of detected physical RAM. CRAI_ASSET_CPU_LIMIT_PERCENT and CRAI_ASSET_MEMORY_LIMIT_MIB override these defaults (0 disables the corresponding ceiling); Job Object attachment fails closed. Interactive Blender Review preserves its Job Object resource limits after the Agent releases its handle.
 
-**Additional process isolation baseline (2026-12-01):** Windows Asset Agent workers are created suspended and assigned to a Windows Job Object before resume; CPU hard-cap and job-memory limits are configured fail-closed. These controls are resource/process restrictions, **not** a complete security sandbox: they do not yet provide filesystem/network isolation, Landlock/seccomp policy, Windows AppContainer/restricted-token isolation, or cgroup CPU bandwidth quotas. Linux CPU limit is cumulative CPU time, not a percentage hard cap.
+**Additional process isolation baseline (2026-12-01):** Windows Asset Agent workers are created suspended and assigned to a Windows Job Object before resume; CPU hard-cap and job-memory limits are configured fail-closed. These controls are resource/process restrictions, **not** a complete security sandbox: they do not yet provide filesystem/network isolation or Windows AppContainer/restricted-token isolation.
 **Still not implemented:** an embedded browser 3D viewport with annotation tools, full low-privilege Windows sandboxing/AppContainer, Blender crash recovery, deformation/animation-quality QA, facial rig generation, automated Bevy re-import validation, and visual deformation QA. The humanoid worker authors initial generic Idle/Walk/Run NLA clips, but general motion generation/retargeting and animation quality validation remain future work. Arbitrary shell/package-manager commands are intentionally not supported; only the fixed Toolchain allowlist is available. Integration tests and interactive application supervision remain pending.
 
 **Test status:** The 2026-11-25 Asset Studio feature commits explicitly use [skip ci]. No backend/frontend build, automated tests, or paired Windows Agent execution was run for these changes. The Windows Agent, Blender, MPFB runtime, Stable Fast 3D Windows adapter, animation export, structural QA, Bevy reload harness, and new Cargo/npm/Python Toolchain Jobs still require execution on the actual workstation. Bevy reload requires a root package with Bevy + bevy_gltf and an existing Cargo.lock; it runs cargo run --locked and never edits Cargo.lock. Home-PC validation is still required.
@@ -127,7 +127,7 @@ Asset production is a first-class project type in the CRAI UI. It is separate fr
 
 1. The user creates an Asset Project in the UI and gives it a name, target game project (optional), art direction, and output policy.
 2. The user selects **Register local directory**. The paired CRAI Local Asset Agent opens a native Windows folder picker and registers the selected directory. The browser must not attempt to browse arbitrary local paths or launch Blender itself.
-3. The UI shows the registered directory label, agent connection/health, Blender version, available disk space, and project status. The agent retains the canonical filesystem path locally; the cloud backend stores an opaque directory registration ID and user-visible label, not a path that the OCI host could mistakenly treat as a server path.
+3. The UI shows the registered directory label, agent connection/health, Blender version, available disk space, and project status. The agent retains the canonical filesystem path locally; the cloud backend stores an opaque directory registration ID and user-visible label, not a server-side filesystem path.
 4. The user writes a production brief or a follow-up change request in the Asset Project conversation.
 5. CRAI creates a structured asset job, plan, expected outputs, and acceptance criteria. The user reviews and approves the job before execution.
 6. The backend queues the approved job. The paired local agent receives it through an authenticated outbound connection, creates a per-job working copy, and invokes the configured local Blender executable in a separate process.
@@ -135,20 +135,15 @@ Asset production is a first-class project type in the CRAI UI. It is separate fr
 8. The user reviews the result and can approve it or submit additional instructions. A revision must branch from the selected prior .blend checkpoint and preserve the previous approved revision.
 9. Only after user approval may the agent promote outputs into the Asset Project's approved/final directory or copy an approved asset into a linked game project's asset directory.
 
-### Deployment topology: OCI control plane and Windows execution plane
+### Deployment topology: Windows-native local execution
 
-The deployed CRAI web UI and backend may run in OCI/Docker, but Blender and the target asset directory are on the user's Windows workstation. A remote OCI process cannot directly open a Windows path or launch a local Blender process. Browser JavaScript also cannot safely access arbitrary paths or start desktop applications.
+The supported CRAI product topology runs the Backend, Frontend, generation runtime, embedding runtime, Asset Agent, Blender, and Bevy validation on the Windows workstation. The local services communicate over loopback or an explicitly configured trusted Windows network endpoint.
 
-Introduce a separately installed **CRAI Local Asset Agent** on Windows:
-
-- The agent is a small Rust desktop/tray process with a native directory picker, local configuration, Blender discovery, and a supervised job runner.
-- The agent establishes an authenticated outbound TLS connection to the CRAI backend (WebSocket or a bounded polling protocol). Do not expose an inbound listener on the user's workstation as the default deployment.
-- Pairing uses a short-lived, one-time code or equivalent device enrollment flow. Persist revocable device identity and rotate credentials; never embed a shared static secret in the frontend.
-- A UI directory-registration request is delivered to the paired agent. The agent opens the native folder picker and returns an opaque directory ID plus a display label and capability metadata. The canonical path remains on the workstation.
-- Jobs reference the opaque directory ID, relative paths, and immutable job input snapshots. The backend must never send an arbitrary absolute path to the agent.
-- The agent validates every relative path against the registered root, rejects traversal/reparse-point escapes, and writes only into CRAI-managed working/output subdirectories.
-- The agent reports Blender executable/version, agent version, OS, available resources, and job status. It must not upload unrelated directory contents.
-
+- The Backend owns orchestration, local persistence, Knowledge, Agent, and Asset APIs.
+- The Frontend connects to the configured CRAI Backend endpoint.
+- llama.cpp generation and embedding processes run as native Windows processes.
+- The paired Asset Agent opens native folder pickers and supervises Blender, Cargo, Python, and Bevy jobs.
+- No remote host is expected to access a local Windows path or launch local desktop applications.
 ### Asset Project UI
 
 The Asset Project workspace should include:

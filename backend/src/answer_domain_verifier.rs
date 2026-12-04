@@ -456,8 +456,8 @@ fn run_in_sandbox(
     _execute: bool,
 ) -> Result<(i32, String, String), SandboxFailure> {
     // Never execute generated code on the backend host. The previous adapters
-    // depended on Linux Bubblewrap or Docker Linux containers, neither of which
-    // is part of CRAI's Windows-only runtime. Until a Windows Sandbox/AppContainer
+    // depended on non-native container isolation, which is not part of CRAI's
+    // Windows-only runtime. Until a Windows Sandbox/AppContainer
     // adapter is implemented and verified, report the check as unavailable.
     Err(SandboxFailure::Unavailable(
         "Windows-native isolated code execution is not configured; refusing to execute generated code on the backend host".into(),

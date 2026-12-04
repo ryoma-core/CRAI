@@ -1,67 +1,39 @@
-# CRAI Windows-First Local Inference Architecture
+# CRAI Windows-Native Runtime Architecture
 
-**Status:** Normative platform boundary  
-**Primary workstation:** Windows 11 x64  
-**Applies to:** Local chat/generation LLM, embedding inference, and the primary CRAI desktop execution path
+**Supported platform:** Windows 10/11 x64  
+**Target toolchain:** Rust MSVC, Windows SDK, NVIDIA CUDA, Node.js 26, Python 3
 
-## 1. Non-negotiable inference boundary
+## Runtime topology
 
-The user's primary local LLM and embedding model run on the Windows workstation as native Windows processes. The expected local topology is:
-
-| Service | Host | Default endpoint | Runtime |
-|---|---|---|---|
-| Generation LLM | Windows workstation | `http://127.0.0.1:8081` | Windows-native llama.cpp server with NVIDIA CUDA |
-| Embedding model | Windows workstation | `http://127.0.0.1:8082` | Windows-native embedding runtime |
-| CRAI Backend | Windows workstation for local-first use | `http://127.0.0.1:8080` | Rust/Axum |
-| CRAI Frontend | Windows workstation or separately hosted UI | configured CRAI API | React/TypeScript |
-
-Linux, WSL, Docker, or OCI are not supported execution targets to start, load, or use the primary local generation or embedding models. Do not move the user's chat LLM to Linux because an unrelated optional model provider has Linux requirements.
-
-## 2. Windows implementation requirements
-
-- Use Windows-native executable discovery and process lifecycle management for local llama.cpp.
-- Use the configured Windows CUDA build and validate the active NVIDIA device through runtime health/metadata rather than assuming GPU availability.
-- Keep generation and embedding endpoints loopback-bound by default.
-- Resolve model paths from explicit CRAI configuration and Windows paths; do not hardcode developer-specific drive letters.
-- Report model identity, quantization, context size, runtime health, and GPU/runtime errors from the live process. Never fabricate model metadata.
-- Treat generation and embedding as separate services with independent health checks, timeouts, resource budgets, and restart behavior.
-- Preserve the ability to run backend unit tests in Linux CI, but do not treat Linux CI as evidence that Windows CUDA inference works.
-
-## 3. Platform responsibilities
-
-Windows is the primary product execution and local inference platform.
-
-CRAI product runtime, local inference, Asset Agent, Blender automation, and Bevy validation target Windows only. Do not add Linux, WSL, Docker, or Linux-only providers as product execution targets.
-
-## 4. Optional specialist providers
-
-Image-to-3D, image generation, speech, or other specialist models are not the primary CRAI chat LLM. Each provider must be independently enabled, versioned, licensed, health-checked, and disableable. Only providers with a Windows execution path may be considered; Linux/WSL-only providers are excluded. Its absence must not prevent core chat, retrieval, embedding, or project engineering workflows from operating.
-
-The Windows Asset Agent remains the local execution worker for Blender, Bevy, and approved workstation toolchain jobs. A separate provider endpoint may be configured for a specific asset job, but that endpoint must not be confused with `CRAI_HOST`, `CRAI_MODEL`, the generation runtime, or the embedding runtime.
-
-## 5. Validation matrix
-
-| Validation | Required environment | What it proves |
+| Component | Execution location | Interface |
 |---|---|---|
-| Rust formatting/check/unit tests | Windows local | Source correctness for the tested target |
-| llama.cpp process startup and `/props` | Windows | Native generation runtime startup and model metadata |
-| CUDA device and VRAM checks | Windows with the target NVIDIA driver/GPU | Actual GPU inference availability |
-| Embedding health and fixture request | Windows | Embedding endpoint and model execution |
-| Full CRAI chat/retrieval smoke test | Windows with both local model services | End-to-end local inference |
-| OCI build/deploy | Windows workstation | Remote control-plane/preview packaging only |
-| Optional specialist provider | Its explicitly documented host | That provider only, not core LLM availability |
+| CRAI Backend | Windows workstation | Axum, `127.0.0.1:8080` |
+| CRAI Frontend | Windows workstation | React/TypeScript |
+| Generation LLM | Windows workstation | llama.cpp, `127.0.0.1:8081` |
+| Embedding runtime | Windows workstation | `127.0.0.1:8082` |
+| Asset Agent | Windows workstation | Native process and Windows Job Objects |
+| Blender and Bevy validation | Windows workstation | Local executable/toolchain |
 
-A successful compile or CI job must never be reported as a successful Windows local LLM or CUDA E2E test unless it ran on the target Windows workstation.
+## Platform requirements
 
-## 6. Configuration and failure policy
+- All product processes, local model inference, asset production, and validation execute natively on Windows.
+- Use Windows-native process lifecycle management and Job Objects for worker process-tree/resource controls.
+- Keep model endpoints loopback-bound by default.
+- Resolve model and workspace paths from explicit configuration; never hardcode a developer drive.
+- Report active model identity, quantization, context size, runtime health, GPU availability, and errors from live runtime metadata.
+- Keep generation and embedding independently health-checked, budgeted, and restartable.
+- Never silently redirect local inference to a remote endpoint or substitute a remote model.
 
-- Keep generation and embedding URLs explicit and independently configurable, with loopback defaults for local workstation use.
-- Fail health checks clearly when the expected local runtime is unreachable; do not silently redirect inference to an OCI or Linux host.
-- Do not silently fall back from CUDA to CPU unless the user explicitly enables and can observe that fallback.
-- Do not silently substitute a remote model/provider when a local model fails.
-- Logs and UI status must identify the actual runtime endpoint and model metadata while avoiding exposure of full local model paths or secrets.
-- Optional provider failure must be isolated to the feature using that provider.
+## CI requirements
 
-## 7. Change-control rule
+GitLab verification jobs target a Windows x64 shell runner tagged `windows`. The runner must provide Rust MSVC and Windows SDK, Python 3, and Node.js 26. A missing runner is a configuration failure to resolve, not a reason to run product checks on a different operating system.
 
-Any change that adds a Linux/WSL/Docker dependency to generation or embedding inference is an architecture change and must not be introduced as an incidental implementation detail. Keep the Windows-native inference path as the default and regression-test it on the actual workstation.
+A successful compile does not prove CUDA inference, VRAM budgeting, Blender automation, or Bevy asset reload. Those require runtime tests on the target Windows workstation.
+
+## Security boundary
+
+Windows Job Objects enforce process-tree containment and resource ceilings. They are not filesystem or network sandboxes. Any feature that executes generated or untrusted code must fail closed until a Windows-native isolation mechanism is implemented and validated. Never execute generated code directly in the CRAI backend process.
+
+## Change-control rule
+
+New runtime providers, CI jobs, scripts, deployment artifacts, and documentation must target Windows-native execution. Cross-platform source compatibility may remain only where it protects file formats, protocols, or portable data contracts; it must not introduce a second product runtime.

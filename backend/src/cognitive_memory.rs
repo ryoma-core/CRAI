@@ -1488,9 +1488,8 @@ pub(crate) fn experience_provenance_is_valid(
         && verified_at_unix.is_some_and(|value| value > 0)
 }
 
-/// Validate artifact paths consistently on Unix and Windows. Host-native
-/// Path parsing alone is insufficient: a Windows drive/UNC path can look
-/// relative when CRAI validates it on Linux, and vice versa.
+/// Validate portable artifact paths before they reach Windows filesystem APIs.
+/// Reject drive-qualified, UNC, rooted, traversal, and reserved-device paths.
 fn is_safe_relative_artifact_path(value: &str) -> bool {
     if value.is_empty()
         || value.len() > 1024

@@ -39,4 +39,4 @@ The adapter uses the authenticated `/health` and `/generate` contract, validates
 - CRAI Backend, Frontend, and Asset Agent local execution: Windows.
 - Blender and Bevy asset validation: Windows workstation.
 - Image-to-3D provider: optional Windows process, enabled only after local compatibility validation.
-- Linux, WSL, and Linux-only model services are not supported runtime targets or dependencies.
+- All provider processes must execute natively on Windows.

@@ -166,7 +166,7 @@ mod tests {
         let questions = [
             ("Windows 서비스 오류", "troubleshooting"),
             ("Rust 코드 구현해 줘", "code_engineering"),
-            ("Linux 메모리 구조", "technical_analysis"),
+            ("Windows 메모리 구조", "technical_analysis"),
             ("BM25가 무엇이야?", "knowledge_lookup"),
             ("안녕", "general_conversation"),
         ];

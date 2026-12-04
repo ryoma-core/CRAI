@@ -320,7 +320,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 
 - Verify experience memory contributes at most three lexical matches, preserves Unicode terms, and never mutates profile/experience records during chat.
 - Verify no experience match is injected for unrelated questions.
-- Verify domain routing for AD/Entra/Kerberos, TCP/DNS/TLS, security engineering, RAG, Windows, Linux, C++/Rust, Blender, Bevy/Unreal and shader queries.
+- Verify domain routing for AD/Entra/Kerberos, TCP/DNS/TLS, security engineering, RAG, Windows, C++/Rust, Blender, Bevy/Unreal and shader queries.
 - No compiler, formatter or runtime integration test was run for these changes.
 
 
@@ -462,7 +462,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 Regression coverage committed to `master`:
 
 - Path traversal: existing Rust path validation tests cover parent traversal, absolute paths, drive-qualified paths, backslashes, and non-normalized segments.
-- Symlink escape: `project_patch_rejects_symlink_escape` creates a project file symlink that resolves outside the project root and verifies it is rejected without modifying the external target (Unix only).
+- Symlink escape: `project_patch_rejects_windows_symlink_escape` creates a Windows directory symlink to an external target and verifies canonical-path containment rejects it without modifying the external target; the test reports an explicit skip only when the host account lacks symlink privilege.
 - Stale hash: `stale_hash_is_rejected_before_patch_bytes_are_produced` verifies an externally changed file cannot pass the approved patch hash check.
 - All-or-none apply preflight: `batch_apply_preflight_is_all_or_none_when_later_file_is_stale` verifies every member's current/original/proposed hashes are checked as a set before the apply handler begins its first write.
 - Rollback hash validation: `batch_rollback_refuses_changed_file_or_tampered_stored_hashes` verifies changed file bytes and tampered stored content hashes are rejected.
@@ -476,7 +476,7 @@ Regression coverage committed to `master`:
 - Patch previews now use a line-based Myers diff and emit separate unified-diff hunks with three context lines. A bounded diagonal-work budget falls back to a coarse prefix/suffix hunk to avoid unbounded diff computation.
 - Patch path validation explicitly rejects POSIX-rooted paths independent of the host platform, in addition to traversal and drive-qualified paths.
 - Agent DB initialization now creates the hash-chain audit table and rejects audit UPDATE/DELETE operations with SQLite triggers. The audit table is intentionally not cascaded away when a project row is deleted.
-- `test.sh` runs the complete Rust test suite, including the HTTP lifecycle contract test that provisions its own disposable databases.
+- `test.ps1` runs the complete Windows Rust test suite, including the HTTP lifecycle contract test that provisions its own disposable databases.
 
 ## Agent Coding Loop validation cases
 
@@ -503,16 +503,15 @@ The following cases are required for the supervised project-coding path. They ar
 - Compiler Check results cannot be attached while a Patch Batch is still awaiting approval; attached checks must start strictly after the latest Agent Run/Patch Batch state update (same-second timestamps are ambiguous and rejected) so pre-apply checks cannot be reused as post-apply evidence. Repair eligibility must use the strict pass predicate (`status=succeeded`, `exit_code=0`, no timeout, complete output), not the status label alone.
 - A Compiler Check ID can be associated with at most one Agent Run; concurrent or subsequent attempts to reuse it for another run must return a conflict, and the link must roll back if verification attachment/audit persistence fails.
 - Database startup backfills existing `controlled_verification` records into the unique check-to-run link table before enforcing single-use attachment; repeated initialization is idempotent.
-- Verify a compiler parent that exits while a spawned descendant retains inherited stdout/stderr handles cannot block output-reader joins; Unix process-group cleanup must terminate the orphaned descendant.
+- Verify a compiler parent that exits while a spawned descendant retains inherited stdout/stderr handles cannot block output-reader joins; Windows Job Object cleanup must terminate the orphaned descendant.
 - Project reconnect and deletion must return a conflict while Compiler Check owns that same project's lifecycle permit; unrelated projects remain independently mutable, and a check cannot start while its project's root is being changed or deleted.
 - Action failures and final synthesis failures remain visible in the Agent Run result history; no test is marked verified by the model. A recovered action updates its deterministic Experience Memory record rather than leaving a stale failed outcome as the latest learned result.
 
-Recommended local validation commands after pulling master:
+Recommended local validation commands after pulling master (PowerShell):
 
-    cd backend
-    cargo fmt --check
-    cargo test agent_execution
-    cargo test semantic_analysis
+    .\Check-Backend.ps1
+    cargo test --manifest-path backend/Cargo.toml agent_execution
+    cargo test --manifest-path backend/Cargo.toml semantic_analysis
     cargo test workspace_scanner
     cargo test patch_engine
     cargo check --locked

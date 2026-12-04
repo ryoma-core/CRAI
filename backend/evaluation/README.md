@@ -681,7 +681,7 @@ Example:
 }
 ~~~
 
-On Windows, generated code is never executed directly by the CRAI backend. Code compilation/execution checks return `unavailable` until a Windows-native sandbox with filesystem, network, process-tree, and resource isolation is implemented and validated. Docker Linux containers and Linux Bubblewrap are not supported runtime dependencies.
+On Windows, generated code is never executed directly by the CRAI backend. Code compilation/execution checks return `unavailable` until a Windows-native sandbox with filesystem, network, process-tree, and resource isolation is implemented and validated. Container-based runtime adapters are not supported runtime dependencies.
 
 A domain check is either `passed`, `failed`, `timeout`, or `unavailable`. Unavailable checks are excluded from the pass-rate denominator and counted separately. Timeouts count as failures.
 

@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn dynamic_reasoning_plan_uses_diagnostic_steps_for_incident_requests() {
-        let plan = CognitivePlan::from_question("Linux 장애 원인을 분석하고 검증해 줘");
+        let plan = CognitivePlan::from_question("Windows 장애 원인을 분석하고 검증해 줘");
         assert_eq!(plan.reasoning.mode, "diagnostic");
         assert!(plan
             .reasoning

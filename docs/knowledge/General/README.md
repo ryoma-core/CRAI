@@ -7,7 +7,7 @@ General LLM이 사용하는 엔지니어링 지식의 소유 영역이다. Asset
 ## 담당 범위
 
 - C/C++, Rust 및 시스템 프로그래밍
-- Linux, Windows Internals, 네트워크
+- Windows Internals, 네트워크
 - Active Directory, Microsoft Entra ID 및 보안
 - 컴파일러, 빌드 시스템, 아키텍처 및 일반 개발 지식
 
