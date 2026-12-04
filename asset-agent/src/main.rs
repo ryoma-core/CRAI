@@ -316,6 +316,7 @@ async fn post_json(
     }
     Ok(body)
 }
+#[cfg(windows)]
 fn choose_directory(title: &str) -> Result<PathBuf, String> {
     let selected = rfd::FileDialog::new()
         .set_title(title)
@@ -326,6 +327,11 @@ fn choose_directory(title: &str) -> Result<PathBuf, String> {
         return Err("Selected path is not a directory".into());
     }
     Ok(canonical)
+}
+
+#[cfg(not(windows))]
+fn choose_directory(_title: &str) -> Result<PathBuf, String> {
+    Err("Interactive directory selection is supported only by the Windows Asset Agent".into())
 }
 async fn promote_asset_command(
     client: &Client,
