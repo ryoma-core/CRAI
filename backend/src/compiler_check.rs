@@ -879,11 +879,6 @@ mod windows_job {
         }
     }
 
-    pub fn quota_configuration_requested() -> bool {
-        std::env::var_os("CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB").is_some()
-            || std::env::var_os("CRAI_TOOLCHAIN_CPU_LIMIT_PERCENT").is_some()
-    }
-
     pub struct JobGuard {
         handle: Handle,
         assigned: bool,
