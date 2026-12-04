@@ -928,6 +928,25 @@ mod platform {
             .unwrap_or_default()
     }
 
+    fn resolve_from_worker_directory(path: PathBuf, cwd: &Path) -> PathBuf {
+        if path.is_absolute() {
+            path
+        } else {
+            cwd.join(path)
+        }
+    }
+
+    fn resolved_path_environment(
+        command: &StdCommand,
+        name: &str,
+        cwd: &Path,
+    ) -> Vec<PathBuf> {
+        split_path_environment(command, name)
+            .into_iter()
+            .map(|path| resolve_from_worker_directory(path, cwd))
+            .collect()
+    }
+
     fn sandbox_write_access() -> BitFlags<AccessFs> {
         AccessFs::WriteFile
             | AccessFs::RemoveDir
@@ -984,8 +1003,9 @@ mod platform {
 
         // Resolve the executable and PATH roots before entering the child.
         // This grants executable/runtime files, not arbitrary writable access.
-        for path in split_path_environment(command, "PATH") {
-            add_optional_directory(&mut read_paths, &path);
+        let path_directories = resolved_path_environment(command, "PATH", &cwd);
+        for path in &path_directories {
+            add_optional_directory(&mut read_paths, path);
             add_optional_directory(&mut execution_paths, path);
         }
         let program = PathBuf::from(command.get_program());
@@ -994,8 +1014,8 @@ mod platform {
         } else if program.components().count() > 1 {
             std::fs::canonicalize(cwd.join(&program)).ok()
         } else {
-            split_path_environment(command, "PATH")
-                .into_iter()
+            path_directories
+                .iter()
                 .map(|directory| directory.join(&program))
                 .find_map(|candidate| std::fs::canonicalize(candidate).ok())
         };
@@ -1024,7 +1044,10 @@ mod platform {
                 add_optional_directory(&mut read_paths, path);
             }
         }
-        if let Some(home) = command_env_value(command, "HOME").map(PathBuf::from) {
+        if let Some(home) = command_env_value(command, "HOME")
+            .map(PathBuf::from)
+            .map(|path| resolve_from_worker_directory(path, &cwd))
+        {
             for relative in [
                 ".config/blender",
                 ".local/share/blender",
@@ -1034,7 +1057,12 @@ mod platform {
         }
         let cargo_home = command_env_value(command, "CARGO_HOME")
             .map(PathBuf::from)
-            .or_else(|| command_env_value(command, "HOME").map(|home| PathBuf::from(home).join(".cargo")));
+            .map(|path| resolve_from_worker_directory(path, &cwd))
+            .or_else(|| {
+                command_env_value(command, "HOME").map(|home| {
+                    resolve_from_worker_directory(PathBuf::from(home), &cwd).join(".cargo")
+                })
+            });
         if let Some(cargo_home) = cargo_home {
             for relative in [
                 "registry/index",
@@ -1058,20 +1086,28 @@ mod platform {
                 }
             }
         }
-        if let Some(rustup_home) = command_env_value(command, "RUSTUP_HOME").map(PathBuf::from) {
+        let rustup_home = command_env_value(command, "RUSTUP_HOME")
+            .map(PathBuf::from)
+            .map(|path| resolve_from_worker_directory(path, &cwd))
+            .or_else(|| {
+                command_env_value(command, "HOME").map(|home| {
+                    resolve_from_worker_directory(PathBuf::from(home), &cwd).join(".rustup")
+                })
+            });
+        if let Some(rustup_home) = rustup_home {
             let toolchains = rustup_home.join("toolchains");
             add_optional_directory(&mut read_paths, &toolchains);
             add_optional_directory(&mut execution_paths, toolchains);
         }
 
         // Explicit additional grants are path-separated and canonicalized.
-        for path in split_path_environment(command, "CRAI_ASSET_SANDBOX_READ_PATHS") {
+        for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_READ_PATHS", &cwd) {
             read_paths.insert(canonical_directory(&path, "sandbox read grant")?);
         }
         let mut write_paths = BTreeSet::new();
         write_paths.insert(cwd.clone());
         execution_paths.insert(cwd.clone());
-        for path in split_path_environment(command, "CRAI_ASSET_SANDBOX_WRITE_PATHS") {
+        for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_WRITE_PATHS", &cwd) {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
 
