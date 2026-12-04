@@ -209,7 +209,8 @@ pub async fn search_searxng(
             relevance_score: score,
         });
     }
-    // Stable    sort_candidates(&mut candidates);
+    // Stable tie-breakers make retrieval ordering reproducible across runs.
+    sort_candidates(&mut candidates);
     candidates.truncate(limit.clamp(1, 50));
     Ok(candidates)
 }
