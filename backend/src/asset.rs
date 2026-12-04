@@ -685,8 +685,26 @@ pub async fn next_command(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, _) = authenticate_agent(&state, &headers).await?;
+    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
     let timestamp = now();
+    // Serialize command recovery/claim with Agent revocation.
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_agents
+         WHERE id=? AND asset_project_id=? AND status IN ('paired','online')",
+    )
+    .bind(&device_id)
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if active != 1 {
+        return Err(err(StatusCode::UNAUTHORIZED, "Agent has been revoked"));
+    }
     // Recovery is based on the time the command was claimed, not its creation
     // time. Old queued commands must not be immediately reissued after claim.
     sqlx::query(
@@ -695,8 +713,8 @@ pub async fn next_command(
          WHERE agent_id=? AND status='running' AND claimed_at_unix < ?",
     )
     .bind(&device_id)
-    .bind(timestamp - 900)
-    .execute(&state.agent_db)
+    .bind(timestamp.saturating_sub(900))
+    .execute(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -717,9 +735,12 @@ pub async fn next_command(
     .bind(timestamp)
     .bind(&device_id)
     .bind(&device_id)
-    .fetch_optional(&state.agent_db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if let Some(row) = claimed {
         let id: String = row.get("id");
