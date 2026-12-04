@@ -1825,31 +1825,52 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 .bind(max_parallelism.max(1))
                 .execute(&state.agent_db)
                 .await;
-                if !matches!(claimed,Ok(result) if result.rows_affected()==1) {
-                    continue;
+                match claimed {
+                    Ok(result) if result.rows_affected() == 1 => {}
+                    Ok(_) => continue,
+                    Err(error) => {
+                        eprintln!("Persistent DAG worker could not claim recovery dispatch {dispatch_id}: {error}");
+                        continue;
+                    }
                 }
                 let recovery_epoch: i64 = match sqlx::query_scalar(
                     "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
                 ).bind(&dispatch_id).bind(&recovery_lease_owner).fetch_optional(&state.agent_db).await {
                     Ok(Some(epoch)) => epoch,
-                    _ => continue,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        eprintln!("Persistent DAG worker could not read recovery lease epoch for {dispatch_id}: {error}");
+                        continue;
+                    }
                 };
-                let run_id: Option<String> = sqlx::query_scalar::<_,String>(
+                let run_id: String = match sqlx::query_scalar::<_,String>(
                     "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL AND lease_owner=? AND lease_epoch=? AND status='claimed'"
                 ).bind(&dispatch_id).bind(&recovery_lease_owner).bind(recovery_epoch)
-                 .fetch_optional(&state.agent_db).await.unwrap_or(None);
-                let Some(run_id) = run_id else {
-                    let reset_now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs() as i64;
-                    let _ = sqlx::query(
-                        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                         retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
-                         WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
-                    ).bind(reset_now).bind(reset_now).bind(reset_now).bind(&dispatch_id)
-                     .bind(&recovery_lease_owner).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
-                    continue;
+                 .fetch_optional(&state.agent_db).await {
+                    Ok(Some(run_id)) => run_id,
+                    Ok(None) => {
+                        let reset_now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64;
+                        let reset = sqlx::query(
+                            "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                             retry_after_unix=? + CASE WHEN attempt<=1 THEN 30 WHEN attempt=2 THEN 60 ELSE 120 END
+                             WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
+                        ).bind(reset_now).bind(reset_now).bind(reset_now).bind(&dispatch_id)
+                         .bind(&recovery_lease_owner).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
+                        if let Err(error) = reset {
+                            eprintln!("Persistent DAG worker could not reset dispatch {dispatch_id} without a resumable run: {error}");
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        // A database read failure is not evidence that the Agent Run
+                        // is missing. Keep the recovery lease fenced and let a later
+                        // scheduler tick retry the read instead of consuming an attempt.
+                        eprintln!("Persistent DAG worker could not read Agent Run for recovery dispatch {dispatch_id}: {error}");
+                        continue;
+                    }
                 };
                 // Recovery resumes can be just as long-running as first attempts.
                 // Keep the fenced lease alive while the persisted Agent Run continues,
