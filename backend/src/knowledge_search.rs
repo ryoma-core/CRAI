@@ -4,7 +4,6 @@ use std::{
     future::Future,
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::OnceLock,
     time::Duration,
 };
 use uuid::Uuid;

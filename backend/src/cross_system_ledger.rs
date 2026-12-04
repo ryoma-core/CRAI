@@ -422,12 +422,6 @@ pub async fn verify_ledger(
     Ok(Json(report))
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct EventTracePath {
-    pub project_id: String,
-    pub event_id: String,
-}
-
 /// Returns a bounded causal neighborhood for one event. Parent edges are
 /// read from the immutable causation_id field; child expansion is breadth-first
 /// and cannot turn a trace request into an unbounded project-wide export.
@@ -503,12 +497,14 @@ pub async fn trace_event(
 
     let mut selected = BTreeSet::<String>::new();
     let mut ancestor = event_id.clone();
+    let mut ancestry_incomplete = false;
     for _ in 0..MAX_TRACE_DEPTH {
         if !selected.insert(ancestor.clone()) {
             break;
         }
         let Some(parent) = parents.get(&ancestor) else { break };
         if !events.contains_key(parent) {
+            ancestry_incomplete = true;
             break;
         }
         ancestor = parent.clone();
@@ -542,6 +538,7 @@ pub async fn trace_event(
         "event_count":selected.len(),
         "scan_limit":MAX_SCAN_EVENTS,
         "scan_truncated":scan_truncated,
+        "ancestry_incomplete":ancestry_incomplete,
         "trace_limit":MAX_TRACE_EVENTS,
         "depth_limit":MAX_TRACE_DEPTH,
         "truncated":scan_truncated || selected.len() >= MAX_TRACE_EVENTS,
