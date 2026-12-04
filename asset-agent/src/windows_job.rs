@@ -1970,7 +1970,7 @@ mod linux_quota_execution_tests {
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
-    fn strict_sandbox_denies_socket_creation_at_runtime() {
+    fn strict_sandbox_denies_socket_and_signal_syscalls_at_runtime() {
         use super::platform::{configure_with_mode, landlock_v5_supported};
         use std::fs;
 
@@ -1997,7 +1997,7 @@ mod linux_quota_execution_tests {
         command
             .arg("-c")
             .arg(
-                "import errno, socket;\ntry:\n socket.socket(socket.AF_INET, socket.SOCK_STREAM)\nexcept OSError as error:\n print(error.errno)\n raise SystemExit(0 if error.errno == errno.EPERM else 2)\nraise SystemExit(3)",
+                "import errno, os, signal, socket;\ntry:\n socket.socket(socket.AF_INET, socket.SOCK_STREAM)\nexcept OSError as error:\n if error.errno != errno.EPERM: raise SystemExit(2)\nelse:\n raise SystemExit(3)\ntry:\n os.kill(os.getpid(), signal.SIGTERM)\nexcept OSError as error:\n raise SystemExit(0 if error.errno == errno.EPERM else 4)\nraise SystemExit(5)",
             )
             .current_dir(&work)
             .env("HOME", &home)
