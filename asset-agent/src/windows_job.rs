@@ -1466,6 +1466,8 @@ mod platform {
                         "strict Asset Agent sandbox requires an explicit worker working directory",
                     )
                 })?;
+            let cwd = writable_directory(&cwd, "worker working directory")?;
+            command.current_dir(&cwd);
             sanitize_strict_environment(command, &cwd);
         }
         command.process_group(0);
