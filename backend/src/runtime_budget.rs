@@ -80,6 +80,14 @@ impl RuntimeBudget {
         }
     }
 
+    pub fn kv_cache_mib(&self) -> Option<u64> {
+        self.kv_cache_mib
+    }
+
+    pub fn compute_buffer_mib(&self) -> Option<u64> {
+        self.compute_buffer_mib
+    }
+
     pub fn as_json(&self) -> Value {
         json!({
             "source": if self.live_free_vram_mib.is_some() {
