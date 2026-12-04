@@ -1034,6 +1034,20 @@ mod platform {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
 
+        // Landlock directory traversal is a separate right from reading or
+        // writing a descendant. Grant execute-only on each ancestor so an
+        // explicitly allowed nested path remains reachable without granting
+        // directory listing or file contents on its parents.
+        for path in read_paths.iter().chain(write_paths.iter()) {
+            let mut parent = path.parent();
+            while let Some(directory) = parent {
+                execute_paths.insert(directory.to_path_buf());
+                if directory == Path::new("/") {
+                    break;
+                }
+                parent = directory.parent();
+            }
+        }
         for path in execute_paths {
             let fd = PathFd::new(&path).map_err(|error| {
                 io::Error::other(format!("Open sandbox traversal grant {}: {error}", path.display()))
