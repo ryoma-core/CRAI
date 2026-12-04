@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(budget.estimated_required_vram_mib, Some(weights + kv + compute + moe_cache));
         assert_eq!(budget.status, "over_budget");
         assert_eq!(budget.as_json()["configured_model_weights_mib"], 10_500);
+        assert_eq!(budget.as_json()["configured_moe_cache_mib"], 0);
     }
 
     #[test]
