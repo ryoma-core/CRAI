@@ -4914,7 +4914,7 @@ async fn run_tool_followup_inner(
         })
         .unwrap_or("");
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
-    let (runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
+    let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
         &state.client,
         role,
         request_payload,
@@ -4934,12 +4934,15 @@ async fn run_tool_followup_inner(
     }
     let runtime_lease =
         if runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
-            Some(
-                state
-                    .runtime_manager
-                    .lease(crate::runtime_manager::RuntimeProfile::General)
-                    .await?,
-            )
+            let lease = state
+                .runtime_manager
+                .lease(crate::runtime_manager::RuntimeProfile::General)
+                .await?;
+            // RuntimeManager may activate failover or detect primary recovery.
+            // Dispatch and prompt-budget probes must use the leased endpoint,
+            // not the stale primary URL selected before acquiring the lease.
+            runtime_url = lease.base_url().trim_end_matches('/').to_string();
+            Some(lease)
         } else {
             None
         };
