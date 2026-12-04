@@ -128,6 +128,48 @@ fn load_config() -> Result<Config, String> {
     let raw = fs::read_to_string(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
     serde_json::from_str(&raw).map_err(|e| format!("Parse agent config: {e}"))
 }
+#[cfg(windows)]
+fn restrict_config_file_acl(path: &Path) -> Result<(), String> {
+    let identity = Command::new("whoami.exe")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("Resolve current Windows identity: {error}"))?;
+    if !identity.status.success() {
+        return Err(format!(
+            "Resolve current Windows identity failed: {}",
+            String::from_utf8_lossy(&identity.stderr).trim()
+        ));
+    }
+    let identity = String::from_utf8(identity.stdout)
+        .map_err(|error| format!("Windows identity is not valid UTF-8: {error}"))?;
+    let identity = identity.trim();
+    if identity.is_empty() {
+        return Err("Current Windows identity is empty; refusing to write an unprotected credential file".into());
+    }
+    let grant = format!("{identity}:(F)");
+    let result = Command::new("icacls.exe")
+        .arg(path)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg(grant)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("Start icacls.exe for credential protection: {error}"))?;
+    if !result.status.success() {
+        return Err(format!(
+            "Could not restrict credential file ACL: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn restrict_config_file_acl(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 fn save_config(config: &Config) -> Result<(), String> {
     let path = config_path()?;
     let tmp = path.with_extension("tmp");
@@ -136,11 +178,15 @@ fn save_config(config: &Config) -> Result<(), String> {
         serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    println!("Agent configuration saved: {}", path.display());
-    println!(
-        "IMPORTANT: Restrict this file to your Windows account. It contains the device credential."
-    );
+    if let Err(error) = restrict_config_file_acl(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Publish protected agent configuration: {e}")
+    })?;
+    println!("Agent configuration saved with a restricted ACL: {}", path.display());
     Ok(())
 }
 fn normalize_backend_url(input: &str) -> Result<String, String> {
