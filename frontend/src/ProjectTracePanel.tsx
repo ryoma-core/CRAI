@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import './ProjectTracePanel.css'
 
 type ArbitrationSummary = {
@@ -124,6 +124,10 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
   const [expanded, setExpanded] = useState<string | null>(null)
   const [replayIndex, setReplayIndex] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
+  // Sequence guards prevent slower responses from an older refresh/project from
+  // overwriting newer state when requests overlap or the selected project changes.
+  const traceRequestSequence = useRef(0)
+  const causalRequestSequence = useRef(0)
 
   // Record only explicit UI actions. The ledger stores evidence, never replayable commands.
   const recordUiEvent = useCallback(async (eventType: string, payload: Record<string, unknown>) => {
@@ -152,6 +156,8 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
 
   const loadCausalTrace = useCallback(async (eventId: string) => {
     if (!projectId || !eventId) return
+    const requestSequence = ++causalRequestSequence.current
+    const requestedProjectId = projectId
     setCausalTraceBusy(true)
     setError('')
     try {
@@ -171,20 +177,29 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
           : `HTTP ${response.status}`
         throw new Error(message)
       }
-      setCausalTrace(body as CausalTraceResponse)
+      const causalBody = body as CausalTraceResponse
+      if (causalBody.project_id !== requestedProjectId || causalBody.target_event_id !== eventId) {
+        throw new Error('Causal trace response does not match the requested project/event')
+      }
+      if (requestSequence !== causalRequestSequence.current) return
+      setCausalTrace(causalBody)
       void recordUiEvent('ui.project_trace.causal_trace_opened', {
         target_event_id: eventId,
         event_count: (body as CausalTraceResponse).event_count,
       })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Causal trace load failed')
+      if (requestSequence === causalRequestSequence.current) {
+        setError(cause instanceof Error ? cause.message : 'Causal trace load failed')
+      }
     } finally {
-      setCausalTraceBusy(false)
+      if (requestSequence === causalRequestSequence.current) setCausalTraceBusy(false)
     }
   }, [projectId, recordUiEvent])
 
   const refresh = useCallback(async () => {
     if (!projectId) return
+    const requestSequence = ++traceRequestSequence.current
+    const requestedProjectId = projectId
     setBusy(true)
     setError('')
     try {
@@ -204,25 +219,44 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
           : `HTTP ${response.status}`
         throw new Error(message)
       }
-      setTrace(body as TraceResponse)
+      const traceBody = body as TraceResponse
+      if (traceBody.project_id !== requestedProjectId) {
+        throw new Error('Trace response does not match the requested project')
+      }
+      if (requestSequence !== traceRequestSequence.current) return
+      setTrace(traceBody)
       try {
         const lockResponse = await fetch('/api/runtime/locks/status', {
           headers,
           cache: 'no-store',
         })
+        if (requestSequence !== traceRequestSequence.current) return
         if (lockResponse.ok) setLockStatus(await lockResponse.json() as LockOrderStatus)
         else setLockStatus(null)
       } catch {
-        setLockStatus(null)
+        if (requestSequence === traceRequestSequence.current) setLockStatus(null)
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Trace load failed')
+      if (requestSequence === traceRequestSequence.current) {
+        setError(cause instanceof Error ? cause.message : 'Trace load failed')
+      }
     } finally {
-      setBusy(false)
+      if (requestSequence === traceRequestSequence.current) setBusy(false)
     }
   }, [projectId])
 
   useEffect(() => {
+    // Invalidate in-flight work immediately when switching projects.
+    traceRequestSequence.current += 1
+    causalRequestSequence.current += 1
+    setTrace(null)
+    setCausalTrace(null)
+    setCausalTraceBusy(false)
+    setLockStatus(null)
+    setExpanded(null)
+    setReplayIndex(null)
+    setReplayPlaying(false)
+    setError('')
     const task = window.setTimeout(() => { void refresh() }, 0)
     return () => window.clearTimeout(task)
   }, [refresh])
