@@ -2098,7 +2098,6 @@ mod linux_quota_execution_tests {
             output.status.success(),
             "socket creation was not denied with EPERM: stdout={}, stderr={}",
             String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
         fs::remove_dir_all(root).unwrap();
