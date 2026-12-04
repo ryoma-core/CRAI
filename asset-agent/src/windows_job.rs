@@ -638,12 +638,11 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use landlock::{
-        Access, AccessFs, ABI, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
+        Access, AccessFs, AccessNet, ABI, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
         RulesetAttr, RulesetCreatedAttr,
     };
     use std::{
         collections::BTreeSet,
-        ffi::OsStr,
         io,
         os::unix::process::CommandExt,
         path::{Path, PathBuf},
@@ -878,12 +877,14 @@ mod platform {
     }
 
     fn build_landlock_ruleset(command: &StdCommand) -> io::Result<landlock::RulesetCreated> {
-        // ABI v3 covers the filesystem rights through REFER and TRUNCATE.
+        // ABI v5 includes IoctlDev as well as the filesystem rights through REFER/TRUNCATE.
         // HardRequirement makes an unsupported kernel a launch failure.
         let mut ruleset = Ruleset::default()
             .set_compatibility(CompatLevel::HardRequirement)
-            .handle_access(AccessFs::from_all(ABI::V3))
+            .handle_access(AccessFs::from_all(ABI::V5))
             .map_err(|error| io::Error::other(format!("Landlock filesystem policy: {error}")))?
+            .handle_access(AccessNet::from_all(ABI::V4))
+            .map_err(|error| io::Error::other(format!("Landlock network policy: {error}")))?
             .create()
             .map_err(|error| io::Error::other(format!("Create Landlock ruleset: {error}")))?;
 
@@ -989,13 +990,17 @@ mod platform {
             write_paths.insert(canonical);
         }
 
-        let read_access = AccessFs::from_read(ABI::V3) | AccessFs::Execute;
         for path in read_paths {
             let fd = PathFd::new(&path).map_err(|error| {
                 io::Error::other(format!("Open sandbox read grant {}: {error}", path.display()))
             })?;
-            ruleset
-                .add_rule(PathBeneath::new(fd, read_access))
+            let access = if path.is_dir() {
+                AccessFs::from_read(ABI::V5) | AccessFs::Execute
+            } else {
+                AccessFs::ReadFile | AccessFs::Execute
+            };
+            ruleset = ruleset
+                .add_rule(PathBeneath::new(fd, access))
                 .map_err(|error| {
                     io::Error::other(format!("Add sandbox read grant {}: {error}", path.display()))
                 })?;
@@ -1004,8 +1009,8 @@ mod platform {
             let fd = PathFd::new(&path).map_err(|error| {
                 io::Error::other(format!("Open sandbox write grant {}: {error}", path.display()))
             })?;
-            ruleset
-                .add_rule(PathBeneath::new(fd, AccessFs::from_all(ABI::V3)))
+            ruleset = ruleset
+                .add_rule(PathBeneath::new(fd, AccessFs::from_all(ABI::V5)))
                 .map_err(|error| {
                     io::Error::other(format!("Add sandbox write grant {}: {error}", path.display()))
                 })?;
@@ -1013,7 +1018,8 @@ mod platform {
         Ok(ruleset)
     }
 
-    fn network_deny_filter() -> Vec<SockFilter> {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn network_deny_filter() -> io::Result<Vec<SockFilter>> {
         // Deny socket creation and all common socket I/O/control syscalls.
         // The parent Asset Agent retains its own backend connection; only the
         // spawned worker and its descendants inherit this filter.
@@ -1030,6 +1036,11 @@ mod platform {
             libc::SYS_sendmsg,
             libc::SYS_recvmsg,
             libc::SYS_shutdown,
+            libc::SYS_sendmmsg,
+            libc::SYS_recvmmsg,
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
         ];
         let mut filter = Vec::with_capacity(2 + denied.len() * 2);
         filter.push(SockFilter {
@@ -1058,7 +1069,15 @@ mod platform {
             jf: 0,
             k: SECCOMP_RET_ALLOW,
         });
-        filter
+        Ok(filter)
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn network_deny_filter() -> io::Result<Vec<SockFilter>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "strict Asset Agent sandbox currently supports Linux x86_64 and aarch64 only",
+        ))
     }
 
     fn configure(command: &mut StdCommand) -> io::Result<()> {
@@ -1070,7 +1089,7 @@ mod platform {
         } else {
             None
         };
-        let network_filter = strict.then(network_deny_filter);
+        let network_filter = if strict { Some(network_deny_filter()?) } else { None };
         if strict {
             if let Some(cwd) = command.get_current_dir() {
                 command.env("TMPDIR", cwd);
