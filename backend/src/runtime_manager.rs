@@ -179,6 +179,14 @@ impl RuntimeManager {
         *self.active_profile.read().await
     }
 
+    fn model_weights_mib_for_profile(&self, profile: RuntimeProfile) -> Option<u64> {
+        let key = match profile {
+            RuntimeProfile::General => "CRAI_TEXT_MODEL_WEIGHTS_MIB",
+            RuntimeProfile::Asset => "CRAI_VISION_MODEL_WEIGHTS_MIB",
+        };
+        std::env::var(key).ok()?.trim().parse::<u64>().ok().filter(|value| *value > 0)
+    }
+
     pub fn status_json(&self, profile: RuntimeProfile, live_free_vram_mib: Option<u64>) -> Value {
         let resource_budget =
             runtime_budget::RuntimeBudget::from_environment_with_live_vram(live_free_vram_mib);
