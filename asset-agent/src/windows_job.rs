@@ -1932,6 +1932,7 @@ mod linux_quota_execution_tests {
             .read_line(&mut descendant_line)
             .expect("read descendant PID");
         let descendant_pid = descendant_line.trim().parse::<i32>().unwrap();
+        assert_eq!(unsafe { libc::kill(descendant_pid, 0) }, 0, "descendant must be alive before termination");
 
         let guard = attach(child.id().expect("worker PID")).unwrap().unwrap();
         guard.terminate();
