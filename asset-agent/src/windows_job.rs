@@ -1862,7 +1862,7 @@ mod linux_quota_execution_tests {
             .get_envs()
             .filter(|(name, _)| *name == std::ffi::OsStr::new("HOME"))
             .last()
-            .and_then(|(_, value)| *value)
+            .and_then(|(_, value)| value)
             .expect("strict worker HOME must be explicit");
         assert_eq!(std::path::PathBuf::from(home), work);
         let xdg_config = command
