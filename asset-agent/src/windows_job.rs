@@ -884,6 +884,54 @@ mod platform {
         Ok(canonical)
     }
 
+    pub(super) fn readable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
+        let canonical = canonical_directory(path, label)?;
+        let forbidden_subtrees = ["/etc", "/proc", "/dev", "/sys", "/run", "/root"];
+        if forbidden_subtrees
+            .iter()
+            .any(|root| canonical.starts_with(Path::new(root)))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{label} cannot grant broad system or process-control paths: {}", canonical.display()),
+            ));
+        }
+        let forbidden_roots = [
+            "/",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/home",
+            "/tmp",
+            "/var",
+            "/opt",
+            "/mnt",
+        ];
+        if forbidden_roots
+            .iter()
+            .any(|root| canonical == Path::new(root))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{label} cannot grant an entire filesystem/runtime root: {}", canonical.display()),
+            ));
+        }
+        if let Some(home) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .and_then(|home| std::fs::canonicalize(home).ok())
+        {
+            if canonical == home {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{label} cannot grant the entire user home directory: {}", canonical.display()),
+                ));
+            }
+        }
+        Ok(canonical)
+    }
+
     pub(super) fn writable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
         let canonical = canonical_directory(path, label)?;
         let protected = [
@@ -1382,7 +1430,7 @@ mod platform {
 
         // Explicit additional grants are path-separated and canonicalized.
         for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_READ_PATHS", &cwd) {
-            let canonical = canonical_directory(&path, "sandbox read grant")?;
+            let canonical = readable_directory(&path, "sandbox read grant")?;
             reject_workspace_secrets(&canonical)?;
             read_paths.insert(canonical);
         }
@@ -2095,6 +2143,17 @@ mod linux_quota_execution_tests {
         );
         assert_eq!(fs::read_to_string(work.join("allowed.txt")).unwrap(), "allowed");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn strict_sandbox_refuses_broad_read_roots() {
+        use super::platform::readable_directory;
+        for path in ["/", "/etc", "/proc", "/dev", "/sys", "/run", "/usr", "/home", "/tmp", "/var"] {
+            assert!(
+                readable_directory(std::path::Path::new(path), "test read grant").is_err(),
+                "broad system path {path} must not become readable"
+            );
+        }
     }
 
     #[test]
