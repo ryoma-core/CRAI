@@ -2070,6 +2070,7 @@ mod linux_quota_execution_tests {
         assert!(
             output.status.success(),
             "strict worker did not complete as expected: stdout={}, stderr={}",
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(fs::read_to_string(work.join("allowed.txt")).unwrap(), "allowed");
