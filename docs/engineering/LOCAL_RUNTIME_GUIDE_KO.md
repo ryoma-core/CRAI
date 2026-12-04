@@ -155,6 +155,36 @@ $listener | ForEach-Object {
 }
 ```
 
+## 4-1. 계층형 메모리 배치 계획 확인
+
+Model Router 시작 스크립트는 선택된 GGUF 파일 크기를 계산해 다음 사용자 환경 변수를 기록한다.
+
+- `CRAI_TEXT_MODEL_WEIGHTS_MIB`: Text GGUF 전체 크기. 표준 `-00001-of-NNNNN.gguf` 분할 파일이면 모든 shard 크기를 합산한다.
+- `CRAI_VISION_MODEL_WEIGHTS_MIB`: Vision GGUF 및 같은 디렉터리의 유일한 `mmproj*.gguf` 크기 합계.
+
+Backend를 재시작한 뒤 Runtime 상태에서 계층형 배치 계획을 확인한다.
+
+```powershell
+$runtime = Invoke-RestMethod http://127.0.0.1:8080/api/runtime/profile
+$runtime.tiered_memory_plan | ConvertTo-Json -Depth 5
+```
+
+계획은 다음 순서로 모델 가중치의 용량을 계산한다.
+
+1. GPU VRAM: 실시간 free VRAM에서 reserve, KV cache, compute buffer를 제외
+2. System RAM: Windows `GlobalMemoryStatusEx` 또는 Linux `/proc/meminfo`의 사용 가능 메모리에서 reserve 제외
+3. NVMe-backed tier: `CRAI_NVME_CACHE_BUDGET_MIB`로 명시한 용량
+
+주요 설정:
+
+- `CRAI_VRAM_RESERVE_MIB` 기본 1024 MiB
+- `CRAI_COMPUTE_BUFFER_MIB` 기본 512 MiB
+- `CRAI_SYSTEM_RAM_RESERVE_MIB` 기본 4096 MiB
+- KV Cache 계산에는 `CRAI_KV_CONTEXT_TOKENS`, `CRAI_KV_LAYERS`, `CRAI_KV_HEADS`, `CRAI_KV_HEAD_DIM`이 필요하다.
+- `CRAI_NVME_CACHE_BUDGET_MIB` 기본 0 MiB
+
+**중요:** `tiered_memory_plan`은 설정된 용량에 따른 배치 추정치다. 실제 CUDA allocation, llama.cpp layer offload, page pinning, prefetch 또는 NVMe cache를 수행하지 않는다. `unknown`은 필요한 입력이 없다는 뜻이며, `insufficient_capacity`는 현재 설정된 계층 용량으로 모델 가중치를 수용하지 못한다는 뜻이다. 실제 모델 로드 성공 여부와 VRAM/Host RAM 사용량은 별도로 측정한다.
+
 ## 5. 중지 및 안전 수칙
 
 현재 저장소의 `scripts` 디렉터리에는 `Start-CraiModelRouter.ps1`는 있지만 이에 대응하는 `Stop-CraiModelRouter.ps1`는 확인되지 않았다. 따라서 이 문서에서는 자동 중지 명령을 제공하지 않는다.
