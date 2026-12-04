@@ -183,7 +183,11 @@ impl RuntimeManager {
         let resource_budget =
             runtime_budget::RuntimeBudget::from_environment_with_live_vram(live_free_vram_mib);
         let tiered_memory_plan = tiered_memory::TieredMemoryPlan::calculate(
-            tiered_memory::TieredMemoryConfig::from_environment(live_free_vram_mib),
+            tiered_memory::TieredMemoryConfig::from_environment(
+                live_free_vram_mib,
+                resource_budget.kv_cache_mib(),
+                resource_budget.compute_buffer_mib(),
+            ),
         );
         json!({
             "resource_budget": resource_budget.as_json(),
