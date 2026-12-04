@@ -114,8 +114,13 @@ impl AgentRole {
                     .pointer("/crai_agent_runtime_urls")
                     .and_then(|routes| routes.get(key))
             })
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty())
+            .is_some_and(|value| match value {
+                Value::String(url) => !url.trim().is_empty(),
+                Value::Array(urls) => urls.iter().any(|candidate| {
+                    candidate.as_str().is_some_and(|url| !url.trim().is_empty())
+                }),
+                _ => false,
+            })
     }
 
     fn runtime_route_is_configured(self, request_payload: &Value) -> bool {
@@ -127,20 +132,10 @@ impl AgentRole {
     }
 
     fn runtime_url_for_request(self, request_payload: &Value, fallback: &str) -> String {
-        let persisted = self
-            .runtime_key()
-            .and_then(|key| {
-                request_payload
-                    .pointer("/crai_agent_runtime_urls")
-                    .and_then(|routes| routes.get(key))
-            })
-            .and_then(Value::as_str)
-            .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| {
-                (value.starts_with("http://") || value.starts_with("https://"))
-                    && !value.chars().any(char::is_whitespace)
-            });
-        persisted.unwrap_or_else(|| self.runtime_url(fallback))
+        self.runtime_candidates_for_request(request_payload, fallback)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| self.runtime_url(fallback))
     }
 
     fn runtime_candidates_for_request(self, request_payload: &Value, fallback: &str) -> Vec<String> {
@@ -12299,6 +12294,36 @@ mod tests {
         assert_eq!(
             AgentRole::Tester.runtime_url_for_request(&routes, "http://127.0.0.1:8081"),
             "http://127.0.0.1:8083"
+        );
+        let multi_routes = json!({"crai_agent_runtime_urls":{
+            "reviewer":[
+                "http://127.0.0.1:8084/",
+                "http://127.0.0.1:8085",
+                "http://127.0.0.1:8084",
+                "invalid-url",
+                "http://127.0.0.1:8086",
+                "http://127.0.0.1:8087"
+            ]
+        }});
+        assert_eq!(
+            AgentRole::Reviewer.runtime_candidates_for_request(
+                &multi_routes,
+                "http://127.0.0.1:8081"
+            ),
+            vec![
+                "http://127.0.0.1:8084".to_string(),
+                "http://127.0.0.1:8085".to_string(),
+                "http://127.0.0.1:8086".to_string(),
+                "http://127.0.0.1:8087".to_string()
+            ]
+        );
+        assert!(AgentRole::Reviewer.has_persisted_runtime_route(&multi_routes));
+        assert_eq!(
+            AgentRole::Reviewer.runtime_url_for_request(
+                &multi_routes,
+                "http://127.0.0.1:8081"
+            ),
+            "http://127.0.0.1:8084"
         );
         assert!(parallel_specialist_consultation_enabled_with_fingerprints(
             &routes,
