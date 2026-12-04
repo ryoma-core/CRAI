@@ -19,7 +19,7 @@ Endpoints:
 - POST \`/api/projects/{project_id}/resource-samples\`
 - GET \`/api/projects/{project_id}/resource-status\`
 
-A local collector is included for Windows and Linux. It reads host CPU and RAM telemetry, optionally reads NVIDIA GPU memory through `nvidia-smi`, and authenticates each submission with the server's shared `CRAI_CONTROL_TOKEN` while relying on a reusable project-scoped `workspace.write` grant for project authorization. It does not store the token on disk.
+A Windows PowerShell collector is included. It reads host CPU and RAM telemetry, optionally reads NVIDIA GPU memory through `nvidia-smi`, and authenticates each submission with the server's shared `CRAI_CONTROL_TOKEN` while relying on a reusable project-scoped `workspace.write` grant for project authorization. It does not store the token on disk.
 
 Windows PowerShell:
 
@@ -36,7 +36,7 @@ chmod +x scripts/collect-crai-resource-telemetry.sh
 ./scripts/collect-crai-resource-telemetry.sh --project-id "<project-id>" --interval-seconds 15
 ```
 
-Use `-Once` (Windows) or `--once` (Linux) for a one-shot sample. GPU telemetry is `null` when `nvidia-smi` is unavailable. The collector intentionally omits active-job count because the scheduler obtains active dispatch count from its own durable database query.
+Use `-Once` for a one-shot sample for a one-shot sample. GPU telemetry is `null` when `nvidia-smi` is unavailable. The collector intentionally omits active-job count because the scheduler obtains active dispatch count from its own durable database query.
 
 Sample payload:
 

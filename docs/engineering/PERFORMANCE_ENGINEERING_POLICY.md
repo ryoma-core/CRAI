@@ -66,7 +66,7 @@ Record, where applicable:
 - result correctness and output equivalence;
 - baseline, candidate, environment and command.
 
-Use Criterion for Rust microbenchmarks and workload-level tests for end-to-end behavior. Use platform profilers such as Linux perf or Windows Performance Recorder/Analyzer for attribution. A microbenchmark alone does not prove system-level improvement.
+Use Criterion for Rust microbenchmarks and workload-level tests for end-to-end behavior. Use Windows Performance Recorder/Analyzer (WPR/WPA) for CPU, scheduling, memory, and I/O attribution. A microbenchmark alone does not prove system-level improvement.
 
 ## CRAI-specific focus
 

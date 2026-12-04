@@ -2,7 +2,7 @@
 
 Updated: 2026-12-04
 
-CRAI's supported execution platform is Windows 10/11 x64. Linux Landlock/seccomp and Linux-specific sandbox deployment are out of scope and are not supported runtime targets.
+CRAI's supported execution platform is Windows 10/11 x64. The product uses Windows-native process isolation and resource controls only.
 
 ## Current Windows boundary
 

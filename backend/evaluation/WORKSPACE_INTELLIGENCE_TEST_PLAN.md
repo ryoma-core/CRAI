@@ -469,18 +469,18 @@ Regression coverage committed to `master`:
 - Lock contention: `patch_lock_contention_allows_exactly_one_owner` concurrently attempts to acquire the same database-backed patch lock and expects exactly one winner.
 - HTTP response contract: `patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle` exercises the actual Axum handlers through HTTP requests for create, list, detail, approve, apply, rollback, task list, and the fields consumed by the frontend (`batches`, `items`, `batch_id`, `status`, `rollback_status`, `audit_recorded`, `file_count`, `allowed_transitions`).
 
-**Execution status: NOT RUN / NOT VERIFIED in this implementation session.** The GitLab repository connector can update and inspect source files but does not execute the Rust toolchain or frontend build. The HTTP lifecycle test is now included in `test.sh`; it is no longer filtered out. Run `./test.sh` on the backend host and review the Cargo, database integration, Compose, and Docker build results before treating this work as verified.
+**Execution status: NOT RUN / NOT VERIFIED in this implementation session.** The GitLab repository connector can update and inspect source files but does not execute the Rust toolchain or frontend build. The HTTP lifecycle test is included in the Windows validation suite. Run `./test.ps1` from the repository root and review the Rust, database integration, and frontend build results before treating this work as verified.
 
 ### Follow-up implementation notes (2026-11-20)
 
 - Patch previews now use a line-based Myers diff and emit separate unified-diff hunks with three context lines. A bounded diagonal-work budget falls back to a coarse prefix/suffix hunk to avoid unbounded diff computation.
-- Patch path validation explicitly rejects POSIX-rooted paths independent of the host platform, in addition to traversal and drive-qualified paths.
+- Patch path validation explicitly rejects POSIX-rooted paths independent of the host platform, in addition to traversal and drive-qualified paths; Windows reparse-point/symlink containment is covered by the Windows-only regression test.
 - Agent DB initialization now creates the hash-chain audit table and rejects audit UPDATE/DELETE operations with SQLite triggers. The audit table is intentionally not cascaded away when a project row is deleted.
 - `test.ps1` runs the complete Windows Rust test suite, including the HTTP lifecycle contract test that provisions its own disposable databases.
 
 ## Agent Coding Loop validation cases
 
-The following cases are required for the supervised project-coding path. They are written as executable acceptance scenarios; GitLab CI is intentionally not run as part of this work.
+The following cases are required for the supervised project-coding path. They are written as executable acceptance scenarios; GitLab CI uses the Windows shell runner; local runtime verification remains required.
 
 - Semantic context ranks indexed paths, qualified symbols and dependency targets with BM25, optionally adds vector similarity through the configured embedding provider, fuses ranks with RRF, falls back to BM25 after a 3-second embedding timeout, and caps injected source evidence at 48 KiB.
 - When a file hash differs from the latest workspace scan, the current file is re-analyzed in memory; stale indexed symbols must not be presented as current source facts.

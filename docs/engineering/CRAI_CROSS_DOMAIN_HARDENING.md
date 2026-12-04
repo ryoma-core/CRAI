@@ -1,64 +1,31 @@
-# CRAI Cross-Domain Hardening Status
+# CRAI 12-Area Engineering Status
 
-Baseline: `master` at the parent of this change. This document distinguishes implemented source-level foundations from capabilities that still require deeper implementation or runtime proof.
+**Platform baseline:** Windows 10/11 x64, Rust MSVC, NVIDIA CUDA, local llama.cpp, Blender, and Bevy.  
+**Evidence rule:** source implementation, automated test coverage, and successful target-machine execution are separate states. No feature is marked runtime-verified without an actual Windows run.
 
-## 1. Knowledge Intelligence
-- Existing: indexed canonical/alias entity resolution, bounded fuzzy candidate discovery, evidence-backed graph traversal, valid-time filtering, and provenance-preserving multi-hop paths.
-- Added in this cycle: a length-normalized geometric-mean path confidence signal. The minimum edge confidence remains available as the conservative bottleneck; the new score is a ranking heuristic, not a calibrated probability.
-- Remaining: calibrated confidence against labeled data, richer temporal contradiction handling, and large-graph traversal benchmarks.
+| # | Area | Implemented foundations | Remaining engineering work |
+|---:|---|---|---|
+| 1 | Knowledge Intelligence | Entity identity keys, aliases, evidence-backed graph relations, temporal validity, confidence weighting, provenance-preserving traversal | Calibrate confidence, contradiction resolution, large-graph indexing and traversal benchmarks |
+| 2 | Query & Reasoning | Query decomposition, adaptive top-K, BM25/ANN/Graph/Temporal/Symbol routing, evidence envelopes, deterministic checks | Multi-hop subgoal dependency planning, answer-level evidence completeness, retrieval/failure evaluation |
+| 3 | Project Engineering | Parser-derived CFG, local data flow, heuristic taint, call index, interprocedural backward slicing, dependency and impact APIs | Points-to/heap/field analysis, borrow-aware aliasing, macro expansion, trait dispatch, compiler-grade semantics |
+| 4 | DAG Scheduler | Persistent dispatch worker, leases, owner/epoch fencing, retries, resource-aware capacity, cycle detection, stale-run recovery | Multi-process stress, lease-expiry fault injection, fairness and starvation tests, deadlock telemetry |
+| 5 | Multi-Agent | Architect/Developer/Reviewer/Tester roles, independent runtime identity checks, evidence validation, conflict consensus and arbitration | Windows process-level isolation, adversarial arbitration evaluation, disagreement calibration, model failure recovery |
+| 6 | Cognitive Memory | Working/episodic/semantic/procedural hierarchy, provenance-gated promotion, deterministic consolidation, conflict links and retention scoring | Embedding-backed similarity, safe semantic merge, large-scale contradiction handling, longitudinal evaluation |
+| 7 | Asset MCP | Paired Windows Agent, native folder picker, Blender interactive review, approval-gated jobs and authenticated command flow | Agent reconnect/upgrade E2E, desktop-session recovery, stronger Windows identity and sandbox controls |
+| 8 | Asset Production | Job quotas, Job Objects, revisions, lineage, artifact hashes, QA/rework, promotion and GLB validation | AppContainer/restricted-token filesystem/network isolation, crash recovery, re-import verification and atomic revision rollback |
+| 9 | Runtime Optimization | Runtime profiles, health probes, failover, lease-drained switching, KV-cache estimate, live VRAM input and context budgeting | Live per-process VRAM accounting, KV metadata validation, queue-aware routing, soak/failover tests under memory pressure |
+| 10 | Game E2E | Blender structural QA, GLB validation, Bevy AssetServer load/spawn checks, animation and facial runtime harnesses | Gameplay assertions, deterministic replay, multiplayer session tests, physics validation and visual QA |
+| 11 | Unified UI | Project trace, control-token-gated operations, bounded event playback, resource monitoring and runtime controls | Unified cross-domain timeline, filters, trace correlation, reproducible read-only replay and authorized rerun workflow |
+| 12 | Cross-System Intelligence | Append-only SHA-256 event ledger, idempotent producer keys, causation links, evidence references and integrity verification | Durable projection checkpoints, incremental rebuild, producer reconciliation, global policy enforcement and evidence conflict handling |
 
-## 2. Query & Reasoning
-- Existing: explicit-list query decomposition, adaptive candidate budgets, capability-aware BM25/ANN/Graph/Temporal/Symbol routing.
-- Added in this cycle: a dedicated temporal-intent adaptive retrieval profile.
-- Remaining: learned/dynamic planning, explicit multi-hop subgoal dependency planning, and answer-level evidence verification benchmarks.
+## Windows-only execution policy
 
-## 3. Project Engineering
-- Existing: syntax-derived structured CFG, path conditions, local data flow, heuristic taint, direct-call indexing, and interprocedural backward slicing.
-- Added in this cycle: explicit local Rust reference bindings are surfaced as reference-alias dependencies and covered by a regression test.
-- Remaining: heap/field/index points-to analysis, borrow/lifetime-aware aliasing, macro expansion, trait/dynamic dispatch, and cross-crate resolution. The analysis remains conservative and syntax-based.
+- Backend, Frontend, local generation, embedding, Asset Agent, Blender, Bevy, tests, telemetry, and CI target Windows.
+- GitLab verification jobs require a Windows x64 shell runner tagged `windows`.
+- The backend never executes generated code directly. Code compilation/execution checks remain unavailable until a Windows-native isolated sandbox is implemented and tested.
+- Windows Job Objects enforce process-tree and resource limits; they are not filesystem/network isolation.
+- Historical Linux/OCI test records are not current runtime requirements or verification evidence.
 
-## 4. DAG Scheduler
-- Existing: persistent worker, durable dispatch records, lease owner/epoch fencing, retry deadlines, stale-run recovery, resource-aware parallelism, dependency-cycle detection.
-- Remaining: multi-process stress testing, worker crash injection across every dispatch transition, and scheduler fairness under large project counts.
+## Verification state
 
-## 5. Multi-Agent
-- Existing: Architect/Developer/Reviewer/Tester roles, independent runtime/model fingerprint checks, specialist evidence validation, and arbitration.
-- Remaining: measured arbitration quality on adversarial/conflicting fixtures, calibrated confidence, and process-level failure isolation under real model runtimes.
-
-## 6. Cross-System Ledger
-- Existing: append-only SHA-256 hash chain, atomic writes, idempotent producer keys, concurrency tests, and tamper detection.
-- Added in this cycle: successful integrity verification returns a deterministic read-only event-count projection with source/type counts and a rowid resume cursor. It does not execute events or mutate external systems.
-- Remaining: persisted projection checkpoints, atomic projection materialization, incremental rebuild from a verified cursor, and reconciliation against producer-side state.
-
-## 7. Cognitive Memory
-- Existing: hierarchical memory, provenance-gated promotion, deterministic consolidation, lexical/context-action similarity links, conflict detection, and retention weighting.
-- Remaining: embedding-backed semantic similarity, safe semantic merge policies, contradiction resolution at scale, and longitudinal experience-learning evaluation. Source experiences must remain independently auditable.
-
-## 8. Self-Repair
-- Existing: failure classification, bounded/deduplicated repair attempts, strategy history, cancellation/policy guards, and audit lineage.
-- Remaining: verified patch execution/rollback coverage, policy-learning evaluation, and fault-injection E2E across interrupted repair stages.
-
-## 9. Asset Agent
-- Existing: Windows Job Object CPU hard cap, job-memory ceiling, active-process cap (default 16, configurable from 1 to 1024), suspended-process assignment, fail-closed quota attachment, and Linux resource-limit/cgroup support.
-- Remaining: filesystem and network isolation, restricted-token/AppContainer policy, process-tree crash recovery, and hostile-child escape testing. Resource quotas alone are not a complete security sandbox.
-
-## 10. Game Development
-- Existing: Blender generation/QA scripts, GLB validation, Bevy runtime/import checks, and asset-promotion gates.
-- Remaining: repeatable Blender-to-Bevy E2E on the target Windows environment, representative animation/physics fixtures, and gameplay/multiplayer regression harnesses.
-
-## 11. Runtime
-- Existing: primary/failover model routing, health probes, lease-drained profile switching, rollback on target-load failure, and recovery detection.
-- Remaining: long-running failover soak tests, resource accounting across concurrent model profiles, and recovery behavior during process/host termination.
-
-## 12. UI & Observability
-- Existing: bounded cross-system trace aggregation, audit/ledger integrity, and a ProjectTracePanel with read-only event playback controls under an explicit evidence-only replay contract.
-- Remaining: richer cross-domain filtering and correlation, deterministic read-model reconstruction, and separately authorized user-triggered reruns. Trace inspection must never imply permission to replay side effects.
-
-## OCI validation checklist
-Run the repository's existing test harness on the target OCI checkout after pulling this commit. At minimum, capture:
-- Backend formatting, locked dependency check, and complete Rust unit/integration test results.
-- Asset Agent Rust tests on the supported OCI/Linux target; Windows Job Object CPU, memory, and active-process limits require Windows validation.
-- Frontend production build.
-- Blender/Bevy E2E only on a host with the required Windows/Blender/Bevy runtime installed.
-
-A CI pipeline skipped by `[skip ci]` is not test evidence. A pipeline rejected for quota exhaustion is also not a code test result. Record the exact command, exit code, commit SHA, and artifact/log path for each executed suite.
+The repository has received source changes, but the latest commits use `[skip ci]`. Therefore the Windows CI pipeline, Rust tests, frontend build, CUDA inference, Blender workflows, and Bevy E2E are **not yet verified at the current HEAD**. Run `.\test.ps1` on the Windows workstation and require a successful Windows GitLab Runner pipeline before closing the remaining work.

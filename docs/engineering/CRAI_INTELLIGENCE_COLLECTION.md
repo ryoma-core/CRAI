@@ -2,7 +2,7 @@
 
 ## Scope
 
-The collector adds version-controlled, text-oriented references for Assembly, reverse engineering, compiler internals, operating systems, concurrency, security, identity, and LLM retrieval/evaluation. Existing Engineering collection remains the owner of Rust Performance Book, Rust Reference, Rustonomicon, Criterion, Blender Manual, and glTF sources.
+The collector adds version-controlled, text-oriented references for Assembly, reverse engineering, compiler internals, Windows internals, concurrency, security, identity, and LLM retrieval/evaluation. Existing Engineering collection remains the owner of Rust Performance Book, Rust Reference, Rustonomicon, Criterion, Blender Manual, and glTF sources.
 
 The new collector places checkouts under:
 
@@ -23,7 +23,7 @@ Sources/Engineering/
     └── Tokio/
 ```
 
-It also generates `00-CRAI-INTELLIGENCE-SOURCE-CATALOG.md` and `CRAI_INTELLIGENCE_SOURCE_MANIFEST.json`. The catalog includes authoritative reference links for x86/x64, AMD64 ABI, Windows PE/COFF, ELF, DWARF, GDB/WinDbg/LLDB, QEMU, formal analysis, AD/Entra, and LLM evaluation.
+It also generates `00-CRAI-INTELLIGENCE-SOURCE-CATALOG.md` and `CRAI_INTELLIGENCE_SOURCE_MANIFEST.json`. The catalog includes authoritative reference links for x86/x64, AMD64 ABI, Windows PE/COFF, PDB, DWARF, GDB/WinDbg/LLDB, QEMU, formal analysis, AD/Entra, and LLM evaluation.
 
 ## Run
 

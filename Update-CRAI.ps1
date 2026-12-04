@@ -199,7 +199,7 @@ function Publish-RunLogs {
         return $false
     }
 
-    # The OCI workflow maintains exactly one rolling log at repository root.
+    # The Windows workstation workflow maintains one rolling Windows test log at repository root.
     # Combine this run's transcript and diagnostics, then replace that file
     # in-place with one Repository Files API PUT and one commit.
     $sections = @()
@@ -227,7 +227,7 @@ function Publish-RunLogs {
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $encodedProject = [Uri]::EscapeDataString($project)
-    $filePath = 'OCI-TEST-LATEST.log'
+    $filePath = 'WINDOWS-TEST-LATEST.log'
     $encodedFilePath = [Uri]::EscapeDataString($filePath)
     $uri = $apiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/files/' + $encodedFilePath
     $payload = @{
@@ -239,10 +239,14 @@ function Publish-RunLogs {
     $json = $payload | ConvertTo-Json -Depth 5 -Compress
     $response = $null
 
-    # PUT updates the existing file. This is deliberately one file and one commit.
+    # PUT replaces an existing rolling log; POST creates it on the first run. Each successful update is one file and one commit.
     foreach ($mode in @('PrivateToken', 'Bearer')) {
         $candidate = Invoke-GitLabRequest -Uri $uri -Method 'PUT' -Token $token -Body $json -AuthMode $mode
         Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, {1} 전체 덮어쓰기: HTTP {2}" -f $mode, $filePath, $candidate.StatusCode)
+        if ($candidate.StatusCode -eq 404) {
+            $candidate = Invoke-GitLabRequest -Uri $uri -Method 'POST' -Token $token -Body $json -AuthMode $mode
+            Add-Diagnostic ("[UPLOAD-CREATE] {0} 신규 파일 생성: HTTP {1}" -f $filePath, $candidate.StatusCode)
+        }
         $response = $candidate
         if ($candidate.StatusCode -in @(200, 201)) { break }
         if ($candidate.StatusCode -notin @(401, 403)) { break }
