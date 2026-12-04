@@ -978,15 +978,29 @@ mod platform {
         let sensitive_markers = [
             "token",
             "password",
+            "passwd",
+            "_pass",
             "secret",
             "credential",
             "_auth",
             "api_key",
+            "api-key",
             "apikey",
+            "private_key",
+            "access_key",
+            "client_secret",
+            "refresh_token",
+            "database_url",
         ];
-        if sensitive_markers
-            .iter()
-            .any(|marker| normalized.contains(marker))
+        let embedded_url_credentials = content.lines().any(|line| {
+            line.split_once("://")
+                .and_then(|(_, rest)| rest.split_once('@'))
+                .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+        });
+        if embedded_url_credentials
+            || sensitive_markers
+                .iter()
+                .any(|marker| normalized.contains(marker))
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -995,6 +1009,22 @@ mod platform {
                     path.display()
                 ),
             ));
+        }
+        Ok(())
+    }
+
+    fn reject_workspace_secrets(root: &Path) -> io::Result<()> {
+        for (relative, label) in [
+            (".env", "workspace environment file"),
+            (".env.local", "workspace environment file"),
+            (".env.production", "workspace environment file"),
+            (".env.development", "workspace environment file"),
+            (".npmrc", "workspace npm configuration"),
+            (".cargo/config", "workspace Cargo configuration"),
+            (".cargo/config.toml", "workspace Cargo configuration"),
+            (".git/config", "workspace Git configuration"),
+        ] {
+            reject_credential_bearing_config(&root.join(relative), label)?;
         }
         Ok(())
     }
@@ -1101,6 +1131,7 @@ mod platform {
             )
         })?;
         let cwd = writable_directory(cwd, "worker working directory")?;
+        reject_workspace_secrets(&cwd)?;
 
         // ABI v5 includes IoctlDev as well as the filesystem rights through REFER/TRUNCATE.
         // HardRequirement makes an unsupported kernel a launch failure.
@@ -1179,6 +1210,11 @@ mod platform {
             for relative in [".config/blender", ".local/share/blender"] {
                 add_optional_directory(&mut read_paths, home.join(relative));
             }
+            let npmrc = home.join(".npmrc");
+            reject_credential_bearing_config(&npmrc, "user npm configuration")?;
+            if npmrc.is_file() {
+                read_paths.insert(std::fs::canonicalize(npmrc)?);
+            }
         }
         for (environment, child) in [
             ("XDG_CONFIG_HOME", "blender"),
@@ -1239,7 +1275,9 @@ mod platform {
 
         // Explicit additional grants are path-separated and canonicalized.
         for path in resolved_path_environment(command, "CRAI_ASSET_SANDBOX_READ_PATHS", &cwd) {
-            read_paths.insert(canonical_directory(&path, "sandbox read grant")?);
+            let canonical = canonical_directory(&path, "sandbox read grant")?;
+            reject_workspace_secrets(&canonical)?;
+            read_paths.insert(canonical);
         }
         let mut write_paths = BTreeSet::new();
         write_paths.insert(cwd.clone());
@@ -1621,6 +1659,59 @@ mod linux_quota_execution_tests {
         let command = Command::new("sh");
         let error = build_landlock_ruleset(&command).unwrap_err();
         assert!(error.to_string().contains("explicit worker working directory"));
+    }
+
+    #[test]
+    fn strict_sandbox_rejects_interactive_blender_and_allows_background_mode() {
+        use super::platform::validate_strict_command;
+        let interactive = Command::new("blender");
+        assert!(validate_strict_command(&interactive).is_err());
+
+        let mut background = Command::new("blender");
+        background.arg("--background");
+        assert!(validate_strict_command(&background).is_ok());
+    }
+
+    #[test]
+    fn strict_sandbox_environment_drops_unapproved_host_secrets() {
+        use super::platform::sanitize_strict_environment;
+        use std::collections::BTreeSet;
+
+        let work = std::env::temp_dir().join(format!("crai-env-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work).unwrap();
+        let mut command = Command::new("sh");
+        command
+            .env("AWS_SECRET_ACCESS_KEY", "do-not-forward")
+            .env("LD_PRELOAD", "/tmp/evil.so")
+            .env("CRAI_TEST_SECRET", "do-not-forward")
+            .env("CARGO_TERM_COLOR", "never")
+            .env("CRAI_ASSET_MANIFEST", "manifest.json");
+        sanitize_strict_environment(&mut command, &work);
+
+        let names = command
+            .get_envs()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect::<BTreeSet<_>>();
+        assert!(!names.contains("AWS_SECRET_ACCESS_KEY"));
+        assert!(!names.contains("LD_PRELOAD"));
+        assert!(!names.contains("CRAI_TEST_SECRET"));
+        assert!(names.contains("CARGO_TERM_COLOR"));
+        assert!(names.contains("CRAI_ASSET_MANIFEST"));
+        assert!(names.contains("CARGO_NET_OFFLINE"));
+        assert!(names.contains("npm_config_cache"));
+        assert!(names.contains("TMPDIR"));
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn strict_sandbox_rejects_credential_bearing_config_files() {
+        use super::platform::reject_credential_bearing_config;
+        let path = std::env::temp_dir().join(format!("crai-config-test-{}.toml", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "[registries.private]\ntoken = \"secret\"\n").unwrap();
+        assert!(reject_credential_bearing_config(&path, "test Cargo config").is_err());
+        std::fs::write(&path, "[net]\noffline = true\n").unwrap();
+        assert!(reject_credential_bearing_config(&path, "test Cargo config").is_ok());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
