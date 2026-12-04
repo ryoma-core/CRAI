@@ -210,7 +210,11 @@ fn find_blender() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let Ok(output) = Command::new("where.exe").arg("blender").output() {
+    if let Ok(output) = Command::new("where.exe")
+        .arg("blender")
+        .stdin(Stdio::null())
+        .output()
+    {
         if output.status.success() {
             let line = String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -271,6 +275,7 @@ fn blender_version() -> Option<String> {
         .env_remove("CRAI_ASSET_SANDBOX_READ_PATHS")
         .env_remove("CRAI_ASSET_SANDBOX_WRITE_PATHS")
         .env_remove("CRAI_ASSET_SANDBOX_DEVICE_PATHS")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
