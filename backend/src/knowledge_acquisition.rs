@@ -75,6 +75,9 @@ fn is_non_public_address(address: IpAddr) -> bool {
                 || ip.octets()[0] == 0
                 || ip.octets()[0] >= 224
                 || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+                // 192.0.0.0/24 is an IETF protocol-assignment block, not a
+                // general-purpose public destination. Reject the whole block
+                // rather than maintaining exceptions for individual anycast IPs.
                 || (ip.octets()[0] == 192
                     && ((ip.octets()[1] == 0 && (ip.octets()[2] == 0 || ip.octets()[2] == 2))
                         || (ip.octets()[1] == 88 && ip.octets()[2] == 99)))
@@ -91,7 +94,8 @@ fn is_non_public_address(address: IpAddr) -> bool {
                 || ip.is_multicast()
                 || (ip.segments()[0] & 0xe000) != 0x2000
                 || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0db8)
-                || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0002)
+                || (ip.segments()[0] == 0x2001
+                    && matches!(ip.segments()[1], 0x0002 | 0x0010 | 0x0020))
                 || (ip.segments()[0] == 0x0064 && ip.segments()[1] == 0xff9b)
                 || ip
                     .to_ipv4_mapped()
@@ -305,8 +309,11 @@ mod tests {
             "https://127.0.0.1/doc",
             "https://10.0.0.5/doc",
             "https://169.254.169.254/latest/meta-data",
+            "https://192.0.0.1/doc",
             "https://192.0.2.10/doc",
             "https://198.51.100.10/doc",
+            "https://[2001:10::1]/doc",
+            "https://[2001:20::1]/doc",
             "https://203.0.113.10/doc",
             "https://[::1]/doc",
             "https://[2001:db8::1]/doc",
