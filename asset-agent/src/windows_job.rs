@@ -1329,7 +1329,7 @@ mod platform {
             .map(|path| resolve_from_worker_directory(path, &cwd))
             .or_else(|| {
                 command_env_value(command, "HOME").map(|home| {
-                    resolve_from_worker_directory(PathBuf::from(home), &cwd).join(".cargo")
+                    resolve_from_worker_directory(std::path::PathBuf::from(home), &cwd).join(".cargo")
                 })
             });
         if let Some(cargo_home) = cargo_home {
@@ -1351,7 +1351,7 @@ mod platform {
             .map(|path| resolve_from_worker_directory(path, &cwd))
             .or_else(|| {
                 command_env_value(command, "HOME").map(|home| {
-                    resolve_from_worker_directory(PathBuf::from(home), &cwd).join(".rustup")
+                    resolve_from_worker_directory(std::path::PathBuf::from(home), &cwd).join(".rustup")
                 })
             });
         if let Some(rustup_home) = rustup_home {
@@ -1864,14 +1864,14 @@ mod linux_quota_execution_tests {
             .last()
             .and_then(|(_, value)| *value)
             .expect("strict worker HOME must be explicit");
-        assert_eq!(PathBuf::from(home), work);
+        assert_eq!(std::path::PathBuf::from(home), work);
         let xdg_config = command
             .get_envs()
             .filter(|(name, _)| *name == std::ffi::OsStr::new("XDG_CONFIG_HOME"))
             .last()
             .and_then(|(_, value)| *value)
             .expect("strict worker XDG_CONFIG_HOME must be explicit");
-        assert_eq!(PathBuf::from(xdg_config), work.join(".config"));
+        assert_eq!(std::path::PathBuf::from(xdg_config), work.join(".config"));
         std::fs::remove_dir_all(work).unwrap();
     }
 
