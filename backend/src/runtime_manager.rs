@@ -200,6 +200,7 @@ impl RuntimeManager {
         let resource_budget = runtime_budget::RuntimeBudget::from_environment_with_live_vram_and_weights(
             live_free_vram_mib,
             model_weights_mib,
+            Some(self.moe_cache_mib_for_profile(profile)),
         );
         let tiered_memory_plan = tiered_memory::TieredMemoryPlan::calculate(
             tiered_memory::TieredMemoryConfig::from_environment(
