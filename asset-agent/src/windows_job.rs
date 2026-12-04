@@ -1776,7 +1776,10 @@ mod linux_quota_execution_tests {
             .arg(
                 "import errno, socket;\ntry:\n socket.socket(socket.AF_INET, socket.SOCK_STREAM)\nexcept OSError as error:\n print(error.errno)\n raise SystemExit(0 if error.errno == errno.EPERM else 2)\nraise SystemExit(3)",
             )
-            .current_dir(&work);
+            .current_dir(&work)
+            .env("HOME", &home)
+            .env("CARGO_HOME", &cargo_home)
+            .env("RUSTUP_HOME", &rustup_home);
         configure_with_mode(&mut command, true).expect("configure strict network policy");
         let output = match command.output() {
             Ok(output) => output,
@@ -1809,14 +1812,23 @@ mod linux_quota_execution_tests {
 
         let root = std::env::temp_dir().join(format!("crai-landlock-test-{}", uuid::Uuid::new_v4()));
         let work = root.join("work");
+        let home = root.join("home");
+        let cargo_home = root.join("cargo-home");
+        let rustup_home = root.join("rustup-home");
         fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&cargo_home).unwrap();
+        fs::create_dir_all(&rustup_home).unwrap();
         fs::write(root.join("secret.txt"), "outside-secret").unwrap();
 
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
             .arg("command -v cat >/dev/null || exit 18; if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; printf allowed > allowed.txt")
-            .current_dir(&work);
+            .current_dir(&work)
+            .env("HOME", &home)
+            .env("CARGO_HOME", &cargo_home)
+            .env("RUSTUP_HOME", &rustup_home);
         configure_with_mode(&mut command, true).expect("configure strict Landlock/seccomp policy");
         let output = match command.output() {
             Ok(output) => output,
