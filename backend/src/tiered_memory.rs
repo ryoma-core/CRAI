@@ -325,6 +325,8 @@ mod tests {
         assert_eq!(plan.status, "unknown");
         assert_eq!(plan.gpu_resident_mib, None);
         assert_eq!(plan.unplaced_mib, None);
+        assert_eq!(plan.gpu_capacity_mib, Some(100));
+        assert_eq!(plan.system_ram_capacity_mib, None);
     }
 
     #[test]
