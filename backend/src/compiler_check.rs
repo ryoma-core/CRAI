@@ -117,17 +117,58 @@ pub struct CreateCheckRequest {
     pub command: Option<String>,
 }
 
-fn requested_command_spec(
-    command: Option<&str>,
-) -> Option<(&'static str, &'static [&'static str], bool)> {
-    match command {
-        None => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
-        Some(value) if value == COMMAND_DISPLAY => Some((COMMAND_DISPLAY, COMMAND_ARGS, false)),
-        Some(value) if value == CARGO_TEST_DISPLAY => {
-            Some((CARGO_TEST_DISPLAY, CARGO_TEST_ARGS, true))
-        }
-        _ => None,
+fn integration_test_target(command: &str) -> Option<&str> {
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    if parts.len() != 6
+        || parts[0] != "cargo"
+        || parts[1] != "test"
+        || parts[2] != "--locked"
+        || parts[3] != "--test"
+        || parts[5] != "--no-fail-fast"
+    {
+        return None;
     }
+    let target = parts[4];
+    let valid = !target.is_empty()
+        && target.len() <= 64
+        && target.as_bytes()[0].is_ascii_alphanumeric()
+        && target
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    valid.then_some(target)
+}
+
+fn requested_command_spec(command: Option<&str>) -> Option<(String, Vec<String>, bool)> {
+    let value = command.unwrap_or(COMMAND_DISPLAY);
+    if value == COMMAND_DISPLAY {
+        return Some((
+            COMMAND_DISPLAY.to_string(),
+            COMMAND_ARGS.iter().map(|part| (*part).to_string()).collect(),
+            false,
+        ));
+    }
+    if value == CARGO_TEST_DISPLAY {
+        return Some((
+            CARGO_TEST_DISPLAY.to_string(),
+            CARGO_TEST_ARGS.iter().map(|part| (*part).to_string()).collect(),
+            true,
+        ));
+    }
+    integration_test_target(value).map(|target| {
+        (
+            value.to_string(),
+            ["test", "--locked", "--test", target, "--no-fail-fast"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            true,
+        )
+    })
+}
+
+#[cfg(test)]
+fn requested_command_is_allowed(command: Option<&str>) -> bool {
+    requested_command_spec(command).is_some()
 }
 
 #[cfg(test)]
@@ -512,7 +553,7 @@ async fn authorize_and_record_start(
         },
         Some(check_id),
         json!({
-            "command": command_display,
+            "command": command_display.clone(),
             "working_directory": canonical_root.to_string_lossy(),
             "grant_id": grant.id,
             "warning": CODE_EXECUTION_WARNING
@@ -790,7 +831,7 @@ fn sandbox_prepare_error(command: &Command) -> Option<String> {
     })
 }
 
-fn build_cargo_command(project_root: &Path, command_args: &[&str]) -> Command {
+fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
     let mut command = Command::new("cargo");
     command
         .args(command_args)
@@ -1268,13 +1309,16 @@ async fn auto_attach_acceptance_evidence(
     let rows = sqlx::query(
         "SELECT id,task_id,test_kind FROM acceptance_test_links
          WHERE project_id=? AND test_ref=?
-           AND ((?=1 AND test_kind IN ('cargo_test','integration_test'))
+           AND ((?=1 AND test_kind=CASE
+                    WHEN instr(?, ' --test ') > 0 THEN 'integration_test'
+                    ELSE 'cargo_test' END)
              OR (?=0 AND test_kind='compiler_check'))
          ORDER BY task_id,criterion_id,id",
     )
     .bind(project_id)
     .bind(command_display)
     .bind(if is_test { 1_i64 } else { 0_i64 })
+    .bind(command_display)
     .bind(if is_test { 1_i64 } else { 0_i64 })
     .fetch_all(&mut **tx)
     .await?;
@@ -1436,7 +1480,9 @@ async fn persist_check_result(
     append_audit_in_transaction(
         &mut tx,
         project_id,
-        if is_test {
+        if command_display.contains(" --test ") {
+            "integration_test.completed"
+        } else if is_test {
             "cargo_test.completed"
         } else {
             "compiler_check.completed"
@@ -1534,11 +1580,11 @@ pub async fn create_check(
 
     let check_id = Uuid::new_v4().to_string();
     let project_root =
-        authorize_and_record_start(&state, &project_id, &check_id, command_display).await?;
+        authorize_and_record_start(&state, &project_id, &check_id, &command_display).await?;
     let started_at_unix = now_unix();
     let started = Instant::now();
 
-    let command = build_cargo_command(&project_root, command_args);
+    let command = build_cargo_command(&project_root, &command_args);
     let timeout = if is_test { TEST_TIMEOUT } else { CHECK_TIMEOUT };
     let process_result = tokio::task::spawn_blocking(move || {
         run_bounded_command(command, timeout, STDOUT_LIMIT, STDERR_LIMIT)
@@ -1591,7 +1637,7 @@ pub async fn create_check(
         &state.agent_db,
         &project_id,
         &check_id,
-        command_display,
+        &command_display,
         is_test,
         &output,
         &parsed,
@@ -1618,7 +1664,7 @@ pub async fn create_check(
         "check_id": check_id,
         "project_id": project_id,
         "command": command_display,
-        "execution_kind": if is_test { "cargo_test" } else { "compiler_check" },
+        "execution_kind": if !is_test { "compiler_check" } else if command_display.contains(" --test ") { "integration_test" } else { "cargo_test" },
         "status": output.status,
         "exit_code": output.exit_code,
         "timed_out": output.timed_out,
@@ -1849,6 +1895,27 @@ mod tests {
         assert!(!requested_command_is_allowed(Some("cargo test --all")));
         assert!(!requested_command_is_allowed(Some("cargo check")));
         assert!(!requested_command_is_allowed(Some("sh -c cargo check")));
+        assert!(requested_command_is_allowed(Some(
+            "cargo test --locked --test fault_recovery --no-fail-fast"
+        )));
+        assert!(!requested_command_is_allowed(Some(
+            "cargo test --locked --test ../fault_recovery --no-fail-fast"
+        )));
+        assert!(!requested_command_is_allowed(Some(
+            "cargo test --locked --test fault_recovery --no-fail-fast -- --ignored"
+        )));
+        let (display, args, is_test) = requested_command_spec(Some(
+            "cargo test --locked --test fault_recovery --no-fail-fast"
+        )).unwrap();
+        assert_eq!(display, "cargo test --locked --test fault_recovery --no-fail-fast");
+        assert_eq!(args, vec![
+            "test".to_string(),
+            "--locked".to_string(),
+            "--test".to_string(),
+            "fault_recovery".to_string(),
+            "--no-fail-fast".to_string(),
+        ]);
+        assert!(is_test);
         assert_eq!(
             requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,
             true

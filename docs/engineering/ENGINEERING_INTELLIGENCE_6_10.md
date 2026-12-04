@@ -60,7 +60,7 @@ Task acceptance criteria can now be linked to explicit test references.
 - Every mapping is task- and project-scoped.
 - \`pending\`, \`passed\`, \`failed\`, and \`stale\` are explicit states.
 - Compiler-check evidence is produced by the bounded \`cargo check --locked --message-format=json\` runner.
-- \`cargo_test\` and \`integration_test\` evidence is produced by the bounded, allowlisted \`cargo test --locked --all-targets --no-fail-fast\` runner. The integration mapping verifies the full test suite, not an individual test binary.
+- \`cargo_test\` evidence is produced by the bounded full-suite runner \`cargo test --locked --all-targets --no-fail-fast\`. \`integration_test\` mappings may select one Cargo integration-test target using the exact form \`cargo test --locked --test <target> --no-fail-fast\`; target names are restricted to 1-64 ASCII letters, digits, underscores, or hyphens and are passed as discrete process arguments.
 - Both runners require a one-time, project-scoped \`process.execute\` grant and enforce process-tree termination, timeout, output caps, and audit persistence.
 - A run only passes when its terminal status is \`succeeded\`, exit code is zero, it was neither timed out nor output-limited, and it started after the latest applied patch.
 - Completed Cargo check/test executions are automatically attached to every matching task-scoped non-manual acceptance mapping. Freshness is evaluated independently per task; stale mappings remain `stale`, and failed executions remain `failed`.
@@ -156,7 +156,7 @@ Both collectors submit CPU, RAM, free-memory, and optional NVIDIA GPU-memory sam
 
 ## Remaining verification and scope boundaries
 
-- The `integration_test` mapping currently represents the complete `cargo test --all-targets --no-fail-fast` suite; per-integration-binary selection is not yet available.
+- Integration-test mappings support per-binary target selection through the bounded Cargo allowlist. The runner still executes project build scripts, proc-macros, and selected test code under the configured process limits; use only trusted project workspaces and explicit one-time execution grants.
 - Manual evidence is an explicit, control-token-gated operator attestation. It is audited and freshness-checked, but it is not machine-verifiable test output.
 - Experience lifecycle evaluation is a deterministic, explainable policy baseline, not a learned quality model. Experience records are evaluated in bounded batches at startup and before memory retrieval, with per-record 24-hour reevaluation cursors; unevaluated records default to quarantine.
 - API fault-injection scenarios use isolated fixtures and assert database-backed invariants. The process-level regression test verifies SQLite rollback after abrupt worker termination, but scheduler lease recovery and full CRAI worker restart still require end-to-end verification. Agent runtime observability now covers model-request start, success, HTTP failure, and transport failure paths; failures writing telemetry are logged and do not fail the model request.

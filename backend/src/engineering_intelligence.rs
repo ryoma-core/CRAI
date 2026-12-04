@@ -29,6 +29,26 @@ fn bounded_text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max
 }
 
+fn is_allowlisted_integration_test_ref(command: &str) -> bool {
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    if parts.len() != 6
+        || parts[0] != "cargo"
+        || parts[1] != "test"
+        || parts[2] != "--locked"
+        || parts[3] != "--test"
+        || parts[5] != "--no-fail-fast"
+    {
+        return false;
+    }
+    let target = parts[4];
+    !target.is_empty()
+        && target.len() <= 64
+        && target.as_bytes()[0].is_ascii_alphanumeric()
+        && target
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 /// Idempotent schema initialization for the five engineering-intelligence subsystems.
 pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
@@ -476,16 +496,15 @@ pub async fn create_acceptance_link(
         ));
     }
     let required_test_ref = match p.test_kind.as_str() {
-        "compiler_check" => Some("cargo check --locked --message-format=json"),
-        "cargo_test" | "integration_test" => {
-            Some("cargo test --locked --all-targets --no-fail-fast")
-        }
+        "compiler_check" => Some(p.test_ref.trim() == "cargo check --locked --message-format=json"),
+        "cargo_test" => Some(p.test_ref.trim() == "cargo test --locked --all-targets --no-fail-fast"),
+        "integration_test" => Some(is_allowlisted_integration_test_ref(p.test_ref.trim())),
         _ => None,
     };
-    if required_test_ref.is_some_and(|expected| p.test_ref.trim() != expected) {
+    if required_test_ref == Some(false) {
         return Err(err(
             StatusCode::BAD_REQUEST,
-            "Compiler and Cargo test mappings must use their exact allowlisted command as test_ref",
+            "Compiler and Cargo test mappings must use an exact allowlisted command; integration tests may select one safe Cargo test target",
         ));
     }
     let exists: i64 =
@@ -2429,5 +2448,29 @@ mod agent_runtime_observability_tests {
         )
         .await
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod integration_test_target_tests {
+    use super::is_allowlisted_integration_test_ref;
+
+    #[test]
+    fn accepts_only_one_bounded_cargo_integration_test_target() {
+        assert!(is_allowlisted_integration_test_ref(
+            "cargo test --locked --test fault_recovery --no-fail-fast"
+        ));
+        assert!(!is_allowlisted_integration_test_ref(
+            "cargo test --locked --test ../fault_recovery --no-fail-fast"
+        ));
+        assert!(!is_allowlisted_integration_test_ref(
+            "cargo test --locked --test fault_recovery --no-fail-fast -- --ignored"
+        ));
+        assert!(!is_allowlisted_integration_test_ref(
+            "cargo test --test fault_recovery --no-fail-fast"
+        ));
+        assert!(!is_allowlisted_integration_test_ref(
+            "sh -c cargo test --locked --test fault_recovery --no-fail-fast"
+        ));
     }
 }
