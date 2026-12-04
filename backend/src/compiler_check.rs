@@ -996,6 +996,46 @@ mod windows_job {
     }
 }
 
+#[cfg(not(windows))]
+mod windows_job {
+    use std::{
+        io,
+        process::{Child, Command, Stdio},
+    };
+
+    pub struct JobGuard;
+
+    impl JobGuard {
+        pub fn attach(_child: &Child) -> io::Result<Self> {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Windows Job Objects are unavailable on this platform",
+            ))
+        }
+
+        pub fn terminate(&self) {}
+    }
+
+    // Unix workers are not created suspended. This compatibility hook keeps
+    // the shared attach path platform-neutral without changing process state.
+    pub fn resume_process(_child: &Child) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn fallback_kill_tree(child: &Child) {
+        #[cfg(unix)]
+        {
+            let process_group = format!("-{}", child.id());
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", process_group.as_str()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 type ProcessTreeGuard = windows_job::JobGuard;
 
 fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
@@ -1029,6 +1069,12 @@ fn run_bounded_command(
 ) -> io::Result<ExecutionOutput> {
     #[cfg(windows)]
     windows_job::create_suspended(&mut command);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Keep build scripts and proc-macro descendants in one killable group.
+        command.process_group(0);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Err(error),
