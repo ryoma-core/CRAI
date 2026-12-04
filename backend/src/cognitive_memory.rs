@@ -6,6 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1835,25 +1836,37 @@ fn memory_similarity(left: &Value, right: &Value) -> f64 {
 }
 
 fn memory_category_key(category: &str) -> String {
+    // The readable slug is intentionally not an identity: punctuation removal
+    // and truncation can make distinct categories collide. Include a stable
+    // digest of the normalized source so persisted category nodes never alias.
     let normalized = category
         .trim()
         .to_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join("-");
-    let mut key = normalized
+        .join(" ");
+    let mut slug = normalized
         .chars()
-        .filter(|character| character.is_alphanumeric() || *character == '-')
-        .take(48)
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
         .collect::<String>();
-    while key.ends_with('-') {
-        key.pop();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
     }
-    if key.is_empty() {
-        "uncategorized".to_string()
+    let slug = slug.trim_matches('-');
+    let readable = if slug.is_empty() {
+        "uncategorized"
     } else {
-        key
-    }
+        slug
+    };
+    let digest = hex::encode(Sha256::digest(normalized.as_bytes()));
+    let prefix = readable.chars().take(35).collect::<String>();
+    format!("{prefix}-{}", &digest[..12])
 }
 
 fn memory_tier_weight(tier: &str) -> f64 {
@@ -2126,10 +2139,22 @@ mod memory_category_tests {
     }
 
     #[test]
-    fn category_keys_are_stable_bounded_and_non_empty() {
-        assert_eq!(super::memory_category_key("Rust Systems"), "rust-systems");
-        assert_eq!(super::memory_category_key("  "), "uncategorized");
+    fn category_keys_are_stable_bounded_and_collision_resistant() {
+        let rust = super::memory_category_key("Rust Systems");
+        assert_eq!(rust, super::memory_category_key(" rust   systems "));
+        assert!(rust.starts_with("rust-systems-"));
+        assert!(super::memory_category_key("  ").starts_with("uncategorized-"));
         assert!(super::memory_category_key(&"A".repeat(100)).len() <= 48);
+        assert_ne!(
+            super::memory_category_key(&format!("{}alpha", "x".repeat(80))),
+            super::memory_category_key(&format!("{}beta", "x".repeat(80))),
+            "long category names with the same visible prefix must not alias"
+        );
+        assert_ne!(
+            super::memory_category_key("network/security"),
+            super::memory_category_key("network security"),
+            "normalization collisions must be disambiguated by the digest"
+        );
     }
 }
 
