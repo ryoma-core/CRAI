@@ -934,7 +934,6 @@ mod platform {
         let cwd = writable_directory(&cwd, "worker working directory")?;
 
         let mut read_paths = BTreeSet::new();
-        let mut execute_paths = BTreeSet::new();
         for system_path in [
             "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
         ] {
@@ -1007,9 +1006,6 @@ mod platform {
                 let path = cargo_home.join(config);
                 if path.is_file() {
                     let canonical_file = std::fs::canonicalize(path)?;
-                    if let Some(parent) = canonical_file.parent() {
-                        add_optional_directory(&mut execute_paths, parent);
-                    }
                     read_paths.insert(canonical_file);
                 }
             }
@@ -1057,22 +1053,6 @@ mod platform {
         }
         for path in write_paths {
             merge_landlock_grant(&mut grants, path, AccessFs::from_all(ABI::V5));
-        }
-
-        // Landlock directory traversal is a separate right from reading or
-        // writing a descendant. Grant execute-only on each ancestor so an
-        // explicitly allowed nested path remains reachable without granting
-        // directory listing or file contents on its parents.
-        let granted_paths = grants.keys().cloned().collect::<Vec<_>>();
-        for path in granted_paths {
-            let mut parent = path.parent();
-            while let Some(directory) = parent {
-                merge_landlock_grant(&mut grants, directory.to_path_buf(), AccessFs::Execute.into());
-                if directory == Path::new("/") {
-                    break;
-                }
-                parent = directory.parent();
-            }
         }
 
         for (path, access) in grants {
