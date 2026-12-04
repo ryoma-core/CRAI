@@ -36,7 +36,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 - Linux strict mode requires Landlock ABI v5 (Linux 6.10 or an equivalent backport) and seccomp filter installation permission.
 - Filesystem read grants for system/runtime directories necessarily include directory traversal rights; those roots are intentionally kept narrower than the entire filesystem.
 - Strict mode denies socket syscalls rather than providing a configurable network allowlist. A future policy layer can introduce narrowly scoped destinations only after threat-model review.
-- Toolchain jobs may require dependencies to be pre-cached because network access is denied. Cargo credential files are not granted to worker processes.
+- Toolchain jobs may require dependencies to be pre-cached because network access is denied. Cargo credential files and Cargo Git dependency caches are not granted to worker processes by default; use vendored/local dependencies or an explicitly reviewed read grant.
 - Windows strict mode remains unavailable until an AppContainer or equivalent restricted process launcher is implemented and tested on Windows.
 
 ## Validation status
