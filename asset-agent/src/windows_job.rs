@@ -1869,7 +1869,7 @@ mod linux_quota_execution_tests {
             .get_envs()
             .filter(|(name, _)| *name == std::ffi::OsStr::new("XDG_CONFIG_HOME"))
             .last()
-            .and_then(|(_, value)| *value)
+            .and_then(|(_, value)| value)
             .expect("strict worker XDG_CONFIG_HOME must be explicit");
         assert_eq!(std::path::PathBuf::from(xdg_config), work.join(".config"));
         std::fs::remove_dir_all(work).unwrap();
@@ -2017,6 +2017,7 @@ mod linux_quota_execution_tests {
             output.status.success(),
             "socket creation was not denied with EPERM: stdout={}, stderr={}",
             String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
         fs::remove_dir_all(root).unwrap();
@@ -2028,6 +2029,10 @@ mod linux_quota_execution_tests {
         use super::platform::{configure_with_mode, landlock_v5_supported};
         use std::fs;
 
+        if libc::geteuid() == 0 {
+            eprintln!("skipping filesystem confinement test: strict mode intentionally refuses root");
+            return;
+        }
         if !landlock_v5_supported() {
             eprintln!("skipping Landlock ABI v5 execution test: kernel does not support required ABI");
             return;
@@ -2064,7 +2069,7 @@ mod linux_quota_execution_tests {
         };
         assert!(
             output.status.success(),
-            "strict worker did not complete as expected: {}",
+            "strict worker did not complete as expected: stdout={}, stderr={}",
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(fs::read_to_string(work.join("allowed.txt")).unwrap(), "allowed");
