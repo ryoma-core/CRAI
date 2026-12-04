@@ -962,16 +962,7 @@ fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
         }));
     }
 
-    #[cfg(unix)]
-    {
-        return Ok(Path::new("/proc").join(pid.to_string()).exists());
-    }
-
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = pid;
-        Err("Knowledge build lock recovery is unsupported on this operating system; refusing to steal the lock".into())
-    }
+    Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2304,13 +2295,6 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
         )
     })?;
 
-    #[cfg(unix)]
-    if let Some(parent) = target.parent() {
-        if let Err(error) = File::open(parent).and_then(|directory| directory.sync_all()) {
-            // The rename already committed. Do not report a rollback.
-            eprintln!("Atomic file published but parent directory flush failed: {error}");
-        }
-    }
 
     Ok(())
 }

@@ -119,7 +119,7 @@ fn query_available_ram_mib() -> Option<u64> {
         return output.trim().parse::<u64>().ok();
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(target_os = "windows"))]
     {
         None
     }

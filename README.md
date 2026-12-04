@@ -372,7 +372,7 @@ Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
 
 현재 Source 분류는 다음과 같다.
 
-- **General:** Assembly, Cpp, Engineering, General, Linux, Network, Rust, Security, SystemSoftware, Windows
+- **General:** Assembly, Cpp, Engineering, General, Network, Rust, Security, SystemSoftware, Windows
 - **Asset:** Asset, Bevy, Blender, Character-Creation, Fyrox, Game-Development
 - **Shared:** Graphics, Shared
 
@@ -389,7 +389,6 @@ Invoke-RestMethod http://127.0.0.1:8080/api/knowledge/pipeline/status |
 | General | C++ Core Guidelines | `Sources/Cpp/CppCoreGuidelines` |
 | General | The Rust Book | `Sources/Rust/Rust-Book` |
 | General | Windows Driver Samples | `Sources/Windows/Windows-Driver-Samples` |
-| General | Linux Kernel Documentation | `Sources/Linux/Linux-Kernel-Documentation` |
 
 위 결과는 Source 다운로드/배치 및 Inventory 완료를 의미한다. Knowledge Pipeline의 Incremental Sync, Extraction, Chunking, Embedding 및 Retrieval 반영은 별도 검증이 필요하며 아직 완료로 간주하지 않는다.
 
@@ -479,7 +478,7 @@ CRAI의 Knowledge Base와 Answer Engine을 단순한 RAG + LLM 조합에서 **Ev
 
 ### A. Assembly Language 및 Computer Architecture: 최우선
 
-Assembly는 x86-64만 모으는 것으로 끝내지 않는다. CRAI의 Windows/Linux 시스템 분석과 향후 ARM64/RISC-V 코드 분석을 위해 ISA, ABI, calling convention, object format, compiler output, debugging information을 함께 수집한다.
+Assembly는 x86-64만 모으는 것으로 끝내지 않는다. CRAI의 Windows 시스템 분석과 향후 ARM64/RISC-V 코드 분석을 위해 ISA, ABI, calling convention, object format, compiler output, debugging information을 함께 수집한다.
 
 | 우선순위 | 주제 | 수집 대상 및 공식 자료 | 권장 Source 경로 |
 |---|---|---|---|
@@ -549,15 +548,12 @@ CRAI가 C++/Rust 소스와 바이너리 사이를 오가며 분석하려면 Asse
 
 ### D. OS Internals, Kernel, Driver 및 Hardware Interface
 
-CRAI가 실제 운영체제 장애와 시스템 코드를 분석할 수 있도록 Windows와 Linux를 동일한 개념 축으로 비교한다.
+CRAI는 Windows 운영체제 장애와 시스템 코드를 중심으로 분석한다.
 
 | 우선순위 | Source | 수집 범위 | 권장 경로 |
 |---|---|---|---|
 | P0 | [Windows Driver Documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/) | WDM, KMDF, UMDF, IRP, I/O Manager, Object Manager, Memory Manager, synchronization, IRQL, Driver Verifier | `Sources/Windows/Driver-Internals` |
 | P0 | [Windows Internals / Sysinternals](https://learn.microsoft.com/en-us/sysinternals/) | Process/Thread, Handle, Token, Virtual Memory, Object, Registry, ETW, Debugging. 공개 공식 문서와 도구 사용 문서 중심 | `Sources/Windows/Internals-Advanced` |
-| P0 | [Linux Kernel Documentation](https://docs.kernel.org/) | Scheduler, Memory Management, VFS, Networking, Locking, RCU, DMA, Driver Model, tracing, BPF | `Sources/Linux/Kernel-Advanced` |
-| P1 | [Linux man-pages](https://man7.org/linux/man-pages/) | syscall, libc interface, process, signals, memory mapping, IPC, sockets, namespaces | `Sources/Linux/Man-Pages` |
-| P1 | [eBPF Documentation](https://docs.ebpf.io/) | verifier, maps, helpers, tracing, observability, security constraints | `Sources/Linux/eBPF` |
 | P1 | CPU architecture manuals | MMU, cache, TLB, interrupt controller, IOMMU, PCIe, DMA, memory ordering | `Sources/SystemSoftware/Hardware-Interfaces` |
 
 ### E. Program Analysis, Static Analysis 및 Formal Methods
@@ -582,7 +578,6 @@ DAG Scheduler, Worker Lease, Retry/Recovery, Idempotency, Multi-Agent arbitratio
 
 - [Tokio Documentation](https://tokio.rs/tokio/tutorial), [Tokio API](https://docs.rs/tokio/latest/tokio/): async scheduler, task cancellation, synchronization, channels, runtime.
 - [Rust Atomics and Locks](https://marabos.nl/atomics/): atomic ordering, lock-free primitives, memory model.
-- [The Linux Kernel Memory Barriers](https://docs.kernel.org/core-api/wrappers/memory-barriers.html): acquire/release, ordering, architecture constraints.
 - [PostgreSQL Documentation](https://www.postgresql.org/docs/): MVCC, transaction isolation, WAL, indexes, query planner, recovery.
 - [SQLite Documentation](https://www.sqlite.org/docs.html): WAL, locking, transactions, B-tree, query planner, crash recovery.
 - [etcd Documentation](https://etcd.io/docs/): Raft, lease, watch, consistency, distributed coordination.
@@ -629,14 +624,14 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 | 단계 | 수집 묶음 | 이유 | 완료 조건 |
 |---|---|---|---|
 | 1 | x86/x64 Assembly + Windows x64 ABI + PE/COFF + PDB + Ghidra | Windows 바이너리/장애 분석과 C++/Rust 시스템 분석에 즉시 활용 | 공식 문서와 Ghidra source 확보, format/ABI/ISA 핵심 문서 Extraction 성공 |
-| 2 | ELF + System V ABI + DWARF + GDB/LLDB + Linux kernel internals | Linux binary, symbol, syscall, kernel 분석 연결 | ELF/Debug info/ABI를 하나의 분석 주제로 cross-retrieval 가능 |
+| 2 | Windows PE/COFF + PDB + WinDbg + Windows kernel internals | Windows binary, symbol, syscall, kernel 분석 연결 | PE/Debug info/ABI를 하나의 분석 주제로 cross-retrieval 가능 |
 | 3 | LLVM IR + rustc MIR + GCC + linker/loader | Source → IR → Assembly → Binary 설명 연결 | C++/Rust 예제의 단계별 compiler output을 평가 데이터로 확보 |
 | 4 | Clang Static Analyzer + CodeQL + SVF + Z3/CBMC | CRAI Program Analysis와 Taint/Slicing/Verification 강화 | 동일한 취약 예제에서 CFG/Data Flow/Taint 결과 비교 |
 | 5 | ARM64 + RISC-V + QEMU + Capstone + angr | Multi-architecture reverse engineering 확장 | 동일한 분석 질문을 x86-64와 ARM64/RISC-V 자료에서 평가 |
 | 6 | Concurrency + Database + Distributed Systems + TLA+ | DAG recovery, lease, deadlock, replay, idempotency 강화 | failure scenario와 invariant 기반 테스트 데이터 확보 |
 | 7 | LLM Runtime + GPU + Retrieval Evaluation + Agent Systems | CRAI의 실제 모델/검색/에이전트 성능 개선 | latency, recall, answer faithfulness, memory provenance 평가 데이터 확보 |
 
-**먼저 수집할 최소 P0 묶음:** Intel SDM, AMD64 APM, System V AMD64 ABI, Windows x64 ABI, Arm ARM, PE/COFF, ELF, DWARF 5, Ghidra, LLVM LangRef, rustc-dev-guide, Clang Static Analyzer, CodeQL, Linux Kernel Documentation, Windows Driver Documentation.
+**먼저 수집할 최소 P0 묶음:** Intel SDM, AMD64 APM, System V AMD64 ABI, Windows x64 ABI, Arm ARM, PE/COFF, ELF, DWARF 5, Ghidra, LLVM LangRef, rustc-dev-guide, Clang Static Analyzer, CodeQL, Windows Driver Documentation.
 
 ### J. 수집·인덱싱 품질 규칙
 
@@ -656,7 +651,7 @@ CRAI 자체 지능의 병목을 줄이기 위해 모델 추론, retrieval, 평�
 수집한 문서가 실제 지능 향상에 기여하는지 아래와 같은 질문으로 확인한다.
 
 - C++/Rust 함수 하나가 x86-64에서 어떤 calling convention과 register allocation으로 변환되었는가? 근거가 되는 ABI/ISA/Compiler 문서는 무엇인가?
-- Windows PE와 Linux ELF에서 동일한 동적 심볼 해석 문제가 어떻게 다르게 동작하는가?
+- Windows PE에서 동적 심볼과 import resolution은 어떤 근거로 분석하는가?
 - Stripped binary에서 function boundary와 call graph를 어떤 근거로 추정했으며 confidence는 얼마인가?
 - Decompiler 결과와 원본 assembly가 불일치할 때 어떤 정보를 우선해야 하는가?
 - 특정 memory write의 source부터 sink까지 interprocedural path와 alias를 추적할 수 있는가?

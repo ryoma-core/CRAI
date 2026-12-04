@@ -1,11 +1,11 @@
-# CRAI Local Asset Agent (Windows/Linux)
+# CRAI Local Asset Agent (Windows only)
 
 This is the first executable local-agent slice. The backend creates Asset Projects, pairs this agent, requests a native directory selection, and queues user-approved static-prop jobs. The agent polls over outbound HTTPS and invokes a reviewed, fixed Blender Python script. The LLM never supplies executable Python.
 
 ## Prerequisites
 
-- Windows 10/11 x64 or Linux x86_64/aarch64
-- Rust stable toolchain (MSVC target on Windows; native target on Linux)
+- Windows 10/11 x64
+- Rust stable toolchain with the `x86_64-pc-windows-msvc` target
 - Blender 4.2+ installed
 - Access to the deployed CRAI HTTPS backend
 
@@ -56,28 +56,6 @@ Supported initial jobs:
 - `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It generates seven separate baseline animation clips: `Idle`, `Walk`, `Run`, `Jump`, `Attack`, `Hit`, and `Death`. These are procedural blocking clips for controller integration and pipeline validation, not polished hand-authored animation. Hair and clothing can be selected from the installed MPFB asset library through `hair_asset` and `clothing_asset`. Humanoid base skin supports `skin_base_color` (linear RGB triplet), `skin_roughness`, and `skin_metallic` PBR parameters. Facial rig, blend shapes, final art direction, and polished authored motion remain future work.
 - `image_to_3d`: supports either the TRELLIS.2-4B provider (24 GiB-class VRAM) or Stable Fast 3D (upstream default approximately 6 GiB VRAM). Set `CRAI_3D_PROVIDER_MODEL` to the matching approved model ID; see [provider setup](./providers/README.md).
 
-## Linux strict sandbox
-
-Linux x86_64/aarch64 supports an opt-in strict mode when the host provides Landlock ABI v5 (Linux 6.10 or an equivalent backport), permits seccomp filter installation, and runs the Asset Agent as a non-root user. Strict mode refuses EUID 0.
-
-```bash
-cargo build --release --manifest-path asset-agent/Cargo.toml
-export BLENDER_EXE=/usr/bin/blender
-export CRAI_ASSET_SANDBOX_MODE=required
-./asset-agent/target/release/crai-asset-agent pair https://YOUR-CRAI-HOST
-./asset-agent/target/release/crai-asset-agent run
-```
-
-Strict mode denies worker socket creation and TCP access, forces Cargo offline, and refuses to launch if the kernel policy cannot be installed. The parent Asset Agent retains its outbound backend connection. Worker signal syscalls are denied and cancellation is owned by the parent Job Object/process-group guard; workloads that require `kill`/`tgkill`-based internal process management may be incompatible. Interactive Blender review is unavailable in strict mode; use the default `resource` mode when GUI review is required.
-
-Optional GPU device access must be explicitly granted to existing device nodes only:
-
-```bash
-export CRAI_ASSET_SANDBOX_DEVICE_PATHS="/dev/dri/renderD128:/dev/nvidiactl:/dev/nvidia0"
-```
-
-Only list nodes that exist on the host. This grants read/write/ioctl access to those devices and increases the GPU driver attack surface.
-
 ## Safety notes
 
 - Asset Project creation, pairing-code issuance, job creation, and approval currently follow CRAI's existing API access boundary. This slice does not add a separate user-authentication layer. Keep the CRAI API behind your trusted private access/reverse-proxy authentication boundary; do not expose these management routes to an untrusted public network.
@@ -92,12 +70,8 @@ Only list nodes that exist on the host. This grants read/write/ioctl access to t
 - Outputs are isolated under `.crai\jobs\`. No existing project files are overwritten.
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
 - The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
-- Worker process-tree termination and finite OS resource quotas are implemented: Windows uses Job Objects with a CPU hard cap, job-memory ceiling, and active-process limit (default 16, configurable with `CRAI_ASSET_MAX_PROCESSES` from 1 to 1024); Linux uses isolated process groups plus inherited RLIMIT_AS/RLIMIT_CPU/RLIMIT_CORE/RLIMIT_NOFILE and PR_SET_NO_NEW_PRIVS. Unsupported operating systems fail closed rather than launching unbounded workers.
-- Linux also has an opt-in strict worker sandbox: set `CRAI_ASSET_SANDBOX_MODE=required` (or `strict`) to require Landlock ABI v5 filesystem policy plus seccomp network/syscall restrictions. Strict mode clears the inherited environment to a reviewed allowlist, re-roots `HOME` and XDG config/data/cache directories inside the job workspace, forces Cargo offline, redirects caches/temp files into the job workspace, and refuses unsupported kernels or policy setup failures. It is headless-only; interactive Blender review is rejected.
-- Strict mode requires an explicit worker working directory. It refuses root execution, denies namespace/mount and other privileged escape syscalls, and does not expose broad `/etc`, `/proc`, or `/dev` trees. Only a small set of non-secret system files and harmless device nodes is granted. Credential-store directories such as `.ssh`, `.aws`, `.azure`, `.gnupg`, `.kube`, `.docker`, `.pki`, `.password-store`, gcloud credentials, and desktop keyrings are rejected as explicit read/write grants. The job workspace is writable; project read roots are trusted inputs. Landlock's read-only directory profile includes Execute for traversal, so do not grant arbitrary untrusted roots. Common root-level `.env*`, `.npmrc`, `.yarnrc.yml`, `.netrc`, `.git-credentials`, `.pypirc`, `.cargo/config*`/credentials, `.git/config`, `.docker/config.json`, `.aws/credentials`, and `.azure/credentials` markers are checked, but this is not a complete secret scanner. Do not store secrets in granted project workspaces.
-- GPU ioctl access is denied by default. Linux GPU rendering can be enabled only by explicitly listing existing DRM/NVIDIA/`/dev/kfd` character devices in `CRAI_ASSET_SANDBOX_DEVICE_PATHS`; this expands the host GPU driver attack surface.
-- Windows strict mode currently fails closed because AppContainer/restricted-token filesystem and network isolation is not yet implemented. Windows Job Objects remain resource/process-tree controls only. Landlock+seccomp is not a container boundary and does not create separate mount, user, PID, or network namespaces.
-- Strict-mode source tests are present but have not been executed on the current HEAD because the manual GitLab pipeline was rejected by CI quota exhaustion. See [Phase 4 OS Sandbox status](../docs/engineering/PHASE_4_OS_SANDBOX_STATUS.md).
+- Worker process-tree termination and finite OS resource quotas use Windows Job Objects with a CPU hard cap, job-memory ceiling, and active-process limit (default 16, configurable with `CRAI_ASSET_MAX_PROCESSES` from 1 to 1024). The Agent is Windows-only.
+- Windows Job Objects provide process-tree and resource controls; they are not a filesystem/network security sandbox. AppContainer or restricted-token isolation remains future work.
 
 ## Artifact storage
 

@@ -2216,7 +2216,7 @@ ${fileContext}`
                         required
                         value={projectRootPath}
                         onChange={(event) => setProjectRootPath(event.target.value)}
-                        placeholder="/home/ubuntu/projects/crai"
+                        placeholder="D:\\Projects\\CRAI"
                         spellCheck={false}
                         autoCapitalize="off"
                       />
