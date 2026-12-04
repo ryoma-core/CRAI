@@ -1832,7 +1832,7 @@ mod linux_quota_execution_tests {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg("command -v cat >/dev/null || exit 18; if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; printf allowed > allowed.txt")
+            .arg("command -v cat >/dev/null || exit 18; printf readable > readable.txt; cat readable.txt >/dev/null || exit 19; if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; printf allowed > allowed.txt")
             .current_dir(&work)
             .env("HOME", &home)
             .env("CARGO_HOME", &cargo_home)
