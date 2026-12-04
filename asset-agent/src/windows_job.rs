@@ -1477,9 +1477,31 @@ mod linux_quota_execution_tests {
     }
 
     #[test]
-    fn strict_sandbox_refuses_filesystem_root_as_a_grant() {
-        use super::platform::canonical_directory;
-        assert!(canonical_directory(std::path::Path::new("/"), "test grant").is_err());
+    fn strict_sandbox_refuses_filesystem_root_and_system_write_grants() {
+        use super::platform::writable_directory;
+        for path in ["/", "/etc", "/usr", "/bin", "/lib", "/dev", "/proc", "/sys", "/run"] {
+            assert!(
+                writable_directory(std::path::Path::new(path), "test grant").is_err(),
+                "system path {path} must not become writable"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_sandbox_write_rights_exclude_device_and_socket_creation() {
+        use super::platform::sandbox_write_access;
+        for forbidden in [
+            super::platform::AccessFs::MakeChar,
+            super::platform::AccessFs::MakeBlock,
+            super::platform::AccessFs::MakeSock,
+            super::platform::AccessFs::MakeFifo,
+            super::platform::AccessFs::IoctlDev,
+        ] {
+            assert!(
+                (sandbox_write_access() & forbidden).is_empty(),
+                "writable job paths must not grant {forbidden:?}"
+            );
+        }
     }
 
     #[test]

@@ -203,9 +203,9 @@ Resource quotas remain enabled by default. They are not a filesystem or network 
 On Linux, set `CRAI_ASSET_SANDBOX_MODE=required` to require the strict worker boundary before any child process starts:
 
 - Landlock ABI v5 is required (Linux 6.10 or a kernel with the equivalent Landlock ABI backport). The worker fails closed if the kernel does not support the requested filesystem rights or any configured grant cannot be resolved.
-- Only the worker working directory is writable by default. System/runtime paths and executable search paths are read-only.
+- Only the worker working directory is writable by default. System/runtime paths and executable search paths are read-only. Writable grants omit device-node creation, FIFO/socket creation, and device ioctl rights; executable rights are added separately for the workspace, configured program, PATH, and toolchain directories.
 - Additional project input paths can be granted read-only with `CRAI_ASSET_SANDBOX_READ_PATHS`; additional output directories can be granted read/write with `CRAI_ASSET_SANDBOX_WRITE_PATHS`. Values use the platform path-list separator. Grants are canonicalized, must exist, and filesystem root/system directories cannot be granted writable.
-- Landlock denies TCP bind/connect (ABI v4 network rights), and a seccomp filter denies socket creation, common socket I/O/control operations, and io_uring submission for the worker and descendants. The parent Asset Agent's backend connection is unaffected. The filter is compiled for Linux x86_64/aarch64; other architectures fail closed.
+- Landlock denies TCP bind/connect (ABI v4 network rights), and a seccomp filter denies socket creation, common socket I/O/control operations, io_uring submission, pidfd socket-descriptor duplication, and ptrace/process-vm access for the worker and descendants. The parent Asset Agent's backend connection is unaffected. The filter is compiled for Linux x86_64/aarch64; other architectures fail closed.
 - Temporary-file environment variables are redirected to the worker working directory in strict mode.
 - Cargo registry source/cache and Rust toolchains are granted read-only from their dedicated subdirectories. The entire home directory and Cargo credential files are not granted.
 

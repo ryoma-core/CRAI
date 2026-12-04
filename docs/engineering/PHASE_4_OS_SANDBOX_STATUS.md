@@ -1,0 +1,49 @@
+# Phase 4: Asset Agent OS Sandbox Status
+
+Updated: 2026-12-04
+
+## Objective
+
+Introduce a deny-by-default worker boundary for Blender and approved toolchain processes. Resource ceilings (Windows Job Objects and Linux RLIMIT/cgroup discovery) remain separate from filesystem and network policy.
+
+## Implemented source slice
+
+### Linux x86_64 and aarch64
+
+- Strict mode is opt-in through `CRAI_ASSET_SANDBOX_MODE=required` (alias: `strict`). Default `resource` mode preserves the existing quota-only behavior.
+- Landlock ABI v5 is a hard requirement. The ruleset handles filesystem rights through `IoctlDev` and TCP bind/connect rights. Unsupported kernels or policy-construction failures prevent worker launch.
+- The worker working directory is writable. Explicit read and write grants are canonicalized, must exist, and cannot point at the filesystem root. Writable system roots are rejected.
+- Read-only project inputs are passed to Blender background jobs through `CRAI_ASSET_SANDBOX_READ_PATHS`, preserving any operator-provided read grants.
+- Writable grants omit device-node creation, FIFO/socket creation, and device ioctl rights. Execution rights are represented separately from ordinary write access.
+- Seccomp rejects socket creation and common socket I/O/control syscalls, io_uring submission, pidfd-based descriptor duplication, ptrace, and process_vm access. The filter checks the syscall architecture and rejects x32/compat ABI paths. The parent Asset Agent retains its backend connection.
+- Existing CPU, memory, file-descriptor, core-dump, and process-group controls remain in place.
+- Unit tests cover strict-mode parsing, system write-path rejection, write-right exclusions, seccomp syscall filter construction, and an actual filesystem-confidentiality child-process test when Landlock ABI v5 is available.
+
+### Windows
+
+- Existing Job Object CPU, memory, active-process and process-tree controls remain enabled.
+- `CRAI_ASSET_SANDBOX_MODE=required` fails closed. It does not launch a worker while Windows filesystem/network isolation is unavailable.
+- AppContainer/restricted-token process creation and its runtime validation remain open work. Job Objects are not represented as a filesystem/network sandbox.
+
+## Security boundary and known limitations
+
+- Landlock plus seccomp is not a container boundary. It does not provide separate mount, user, PID, or network namespaces.
+- Linux strict mode requires Landlock ABI v5 (Linux 6.10 or an equivalent backport) and seccomp filter installation permission.
+- Filesystem read grants for system/runtime directories necessarily include directory traversal rights; those roots are intentionally kept narrower than the entire filesystem.
+- Strict mode denies socket syscalls rather than providing a configurable network allowlist. A future policy layer can introduce narrowly scoped destinations only after threat-model review.
+- Toolchain jobs may require dependencies to be pre-cached because network access is denied. Cargo credential files are not granted to worker processes.
+- Windows strict mode remains unavailable until an AppContainer or equivalent restricted process launcher is implemented and tested on Windows.
+
+## Validation status
+
+Source-level tests have been added, but they have **not yet been executed against the current HEAD**. The current GitLab commits use `[skip ci]`; skipped pipelines are not validation evidence.
+
+Required validation:
+1. Linux: `cargo fmt --manifest-path asset-agent/Cargo.toml -- --check`
+2. Linux: `cargo test --manifest-path asset-agent/Cargo.toml`
+3. Linux: `cargo check --manifest-path asset-agent/Cargo.toml`
+4. Windows GNU target compile: `cargo check --manifest-path asset-agent/Cargo.toml --tests --target x86_64-pc-windows-gnu`
+5. Windows workstation runtime tests for Job Object behavior and, after implementation, AppContainer filesystem/network isolation.
+6. Target Linux host strict-mode Blender → GLB → Bevy E2E, plus a toolchain job with network denied.
+
+Record exact commit SHA, command, exit code, and log artifact. Do not treat an unsupported-kernel skip as proof of Landlock enforcement.
