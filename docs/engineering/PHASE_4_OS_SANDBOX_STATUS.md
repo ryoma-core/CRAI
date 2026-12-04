@@ -21,7 +21,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 - Root-level workspace `.env`, `.npmrc`, `.cargo/config*`, and `.git/config` files plus user Cargo/npm config files are checked for common credential markers and URL userinfo. This is a heuristic, not a complete secret scanner; granted project roots remain trusted inputs.
 - Strict mode is headless-only. Interactive Blender review is rejected because GUI socket access is denied.
 - Existing CPU, memory, file-descriptor, core-dump, and process-group controls remain in place.
-- Unit tests cover strict-mode parsing, system write-path rejection, write-right exclusions, seccomp syscall filter construction, an actual socket-denial child-process test, and an actual filesystem-confidentiality child-process test when Landlock ABI v5 is available.
+- Unit tests cover strict-mode parsing, explicit working-directory enforcement, interactive-Blender rejection, environment/credential filtering, system write-path rejection, write-right exclusions, seccomp syscall filter construction, actual socket-denial and filesystem-confidentiality child-process tests when supported, and Linux process-tree termination.
 
 ### Windows
 
