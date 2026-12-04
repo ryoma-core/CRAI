@@ -441,7 +441,7 @@ pub async fn trace_event(
     const MAX_TRACE_EVENTS: usize = 200;
     const MAX_TRACE_DEPTH: usize = 32;
     let rows = sqlx::query(
-        "SELECT id,source,event_type,external_event_id,correlation_id,actor,
+        "SELECT rowid AS ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
                 occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,
                 received_at_unix
          FROM cross_system_events
@@ -461,10 +461,12 @@ pub async fn trace_event(
 
     let scan_truncated = rows.len() as i64 > MAX_SCAN_EVENTS;
     let mut events = BTreeMap::<String, Value>::new();
+    let mut event_order = BTreeMap::<String, i64>::new();
     let mut parents = BTreeMap::<String, String>::new();
     let mut children = BTreeMap::<String, Vec<String>>::new();
     for row in rows.into_iter().take(MAX_SCAN_EVENTS as usize) {
         let id: String = row.get("id");
+        event_order.insert(id.clone(), row.get("ledger_rowid"));
         let payload_json: String = row.get("payload_json");
         let evidence_json: String = row.get("evidence_refs_json");
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
@@ -475,6 +477,7 @@ pub async fn trace_event(
         }
         events.insert(id.clone(), json!({
             "id":id,
+            "ledger_rowid":row.get::<i64,_>("ledger_rowid"),
             "source":row.get::<String,_>("source"),
             "event_type":row.get::<String,_>("event_type"),
             "external_event_id":row.get::<String,_>("external_event_id"),
@@ -527,7 +530,11 @@ pub async fn trace_event(
         }
     }
 
-    let trace_events = selected
+    // A BTreeSet gives deterministic membership, not event chronology.
+    // Restore the ledger's insertion order before presenting the causal trace.
+    let mut ordered_ids = selected.into_iter().collect::<Vec<_>>();
+    ordered_ids.sort_by_key(|id| event_order.get(id).copied().unwrap_or(i64::MAX));
+    let trace_events = ordered_ids
         .iter()
         .filter_map(|id| events.get(id).cloned())
         .collect::<Vec<_>>();
