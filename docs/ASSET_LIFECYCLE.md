@@ -34,7 +34,7 @@ Promotion remains explicit and requires a succeeded Job, a linked Game Project, 
 
 Jobs retain an operator-selected priority from 0 to 100. Queue ordering adds one aging point per five minutes, capped at 100, then uses creation time and ID as deterministic tie-breakers. The claim itself is one conditional SQLite UPDATE, so only one Agent can transition a queued row to running.
 
-The Agent heartbeat refreshes the running Job lease timestamp. If heartbeats stop, the existing 30-minute stale-lease recovery can return the Job to the queue. The UI exposes both configured and effective priority.
+The Agent sends its normal heartbeat while polling and runs an independent 60-second heartbeat task while a Job is executing. This keeps long Blender/Bevy and Game E2E work from being reclaimed by the 30-minute stale-lease recovery solely because the worker is busy. If the Agent process or its heartbeat task stops, the stale-lease recovery can return the Job to the queue. The UI exposes both configured and effective priority.
 
 ## Verification boundaries
 
