@@ -4671,12 +4671,19 @@ async fn probe_runtime_model_identity(
     }
 }
 
-fn agent_runtime_pool_capacity() -> usize {
-    std::env::var("CRAI_AGENT_RUNTIME_POOL_CAPACITY")
-        .ok()
+fn parse_agent_runtime_pool_capacity(value: Option<&str>) -> usize {
+    value
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| (1..=64).contains(value))
         .unwrap_or(2)
+}
+
+fn agent_runtime_pool_capacity() -> usize {
+    parse_agent_runtime_pool_capacity(
+        std::env::var("CRAI_AGENT_RUNTIME_POOL_CAPACITY")
+            .ok()
+            .as_deref(),
+    )
 }
 
 fn agent_runtime_pool_semaphore(
@@ -10503,6 +10510,16 @@ pub async fn get_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_runtime_pool_capacity_is_bounded_and_defaults_safely() {
+        assert_eq!(super::parse_agent_runtime_pool_capacity(None), 2);
+        assert_eq!(super::parse_agent_runtime_pool_capacity(Some("1")), 1);
+        assert_eq!(super::parse_agent_runtime_pool_capacity(Some("64")), 64);
+        assert_eq!(super::parse_agent_runtime_pool_capacity(Some("0")), 2);
+        assert_eq!(super::parse_agent_runtime_pool_capacity(Some("65")), 2);
+        assert_eq!(super::parse_agent_runtime_pool_capacity(Some("invalid")), 2);
+    }
+
     #[test]
     fn agent_policy_stage_tracks_consultation_post_change_and_synthesis_lifecycle() {
         let empty: Vec<Value> = Vec::new();
