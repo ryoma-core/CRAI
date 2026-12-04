@@ -501,8 +501,11 @@ pub async fn trace_event(
     let mut selected = BTreeSet::<String>::new();
     let mut ancestor = event_id.clone();
     let mut ancestry_incomplete = false;
-    for _ in 0..MAX_TRACE_DEPTH {
+    for depth in 0..MAX_TRACE_DEPTH {
         if !selected.insert(ancestor.clone()) {
+            // A cycle in persisted causation edges is corruption. It should be
+            // impossible through validated ingestion, but must not look complete.
+            ancestry_incomplete = true;
             break;
         }
         let Some(parent) = parents.get(&ancestor) else { break };
@@ -510,22 +513,35 @@ pub async fn trace_event(
             ancestry_incomplete = true;
             break;
         }
+        if depth + 1 == MAX_TRACE_DEPTH {
+            // A parent exists, but the configured depth ceiling prevented us
+            // from including it. Report partial ancestry instead of success.
+            ancestry_incomplete = true;
+            break;
+        }
         ancestor = parent.clone();
     }
 
+    let mut descendants_incomplete = false;
     let mut queue = VecDeque::from([(event_id.clone(), 0usize)]);
     while let Some((current, depth)) = queue.pop_front() {
-        if depth >= MAX_TRACE_DEPTH || selected.len() >= MAX_TRACE_EVENTS {
+        let Some(descendants) = children.get(&current) else {
+            continue;
+        };
+        if depth >= MAX_TRACE_DEPTH {
+            descendants_incomplete |= !descendants.is_empty();
             continue;
         }
-        if let Some(descendants) = children.get(&current) {
-            for child in descendants {
-                if selected.len() >= MAX_TRACE_EVENTS {
-                    break;
-                }
-                if selected.insert(child.clone()) {
-                    queue.push_back((child.clone(), depth + 1));
-                }
+        for child in descendants {
+            if selected.contains(child) {
+                continue;
+            }
+            if selected.len() >= MAX_TRACE_EVENTS {
+                descendants_incomplete = true;
+                break;
+            }
+            if selected.insert(child.clone()) {
+                queue.push_back((child.clone(), depth + 1));
             }
         }
     }
@@ -547,9 +563,10 @@ pub async fn trace_event(
         "scan_limit":MAX_SCAN_EVENTS,
         "scan_truncated":scan_truncated,
         "ancestry_incomplete":ancestry_incomplete,
+        "descendants_incomplete":descendants_incomplete,
         "trace_limit":MAX_TRACE_EVENTS,
         "depth_limit":MAX_TRACE_DEPTH,
-        "truncated":scan_truncated || selected_count >= MAX_TRACE_EVENTS,
+        "truncated":scan_truncated || ancestry_incomplete || descendants_incomplete || selected_count >= MAX_TRACE_EVENTS,
         "policy":"read_only_bounded_causal_neighborhood"
     })))
 }
