@@ -845,6 +845,7 @@ mod platform {
             .set_compatibility(CompatLevel::HardRequirement)
             .handle_access(AccessFs::from_all(ABI::V5))
             .and_then(|ruleset| ruleset.handle_access(AccessNet::from_all(ABI::V4)))
+            .and_then(|ruleset| ruleset.create())
             .is_ok()
     }
 
@@ -865,6 +866,27 @@ mod platform {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("{label} cannot grant access to the filesystem root"),
+            ));
+        }
+        Ok(canonical)
+    }
+
+    fn writable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
+        let canonical = canonical_directory(path, label)?;
+        let protected = [
+            "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys",
+            "/boot", "/run",
+        ];
+        if protected
+            .iter()
+            .any(|root| canonical.starts_with(Path::new(root)))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Refusing writable system path for {label}: {}",
+                    canonical.display()
+                ),
             ));
         }
         Ok(canonical)
@@ -900,9 +922,10 @@ mod platform {
             .get_current_dir()
             .map(Path::to_path_buf)
             .unwrap_or(std::env::current_dir()?);
-        let cwd = canonical_directory(&cwd, "worker working directory")?;
+        let cwd = writable_directory(&cwd, "worker working directory")?;
 
         let mut read_paths = BTreeSet::new();
+        let mut execute_paths = BTreeSet::new();
         for system_path in [
             "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
         ] {
@@ -974,7 +997,11 @@ mod platform {
             for config in ["config", "config.toml"] {
                 let path = cargo_home.join(config);
                 if path.is_file() {
-                    read_paths.insert(std::fs::canonicalize(path)?);
+                    let canonical_file = std::fs::canonicalize(path)?;
+                    if let Some(parent) = canonical_file.parent() {
+                        add_optional_directory(&mut execute_paths, parent);
+                    }
+                    read_paths.insert(canonical_file);
                 }
             }
         }
@@ -988,30 +1015,35 @@ mod platform {
         }
         let mut write_paths = BTreeSet::new();
         write_paths.insert(cwd.clone());
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let blender_cache = home.join(".cache/blender");
-            std::fs::create_dir_all(&blender_cache).map_err(|error| {
-                io::Error::other(format!(
-                    "Create Blender sandbox cache {}: {error}",
-                    blender_cache.display()
-                ))
-            })?;
-            write_paths.insert(canonical_directory(&blender_cache, "Blender cache grant")?);
+        let is_blender = program
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"));
+        if is_blender {
+            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                let blender_cache = home.join(".cache/blender");
+                std::fs::create_dir_all(&blender_cache).map_err(|error| {
+                    io::Error::other(format!(
+                        "Create Blender sandbox cache {}: {error}",
+                        blender_cache.display()
+                    ))
+                })?;
+                write_paths.insert(writable_directory(&blender_cache, "Blender cache grant")?);
+            }
         }
         for path in split_path_environment("CRAI_ASSET_SANDBOX_WRITE_PATHS") {
-            let canonical = canonical_directory(&path, "sandbox write grant")?;
-            if ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys"]
-                .iter()
-                .any(|protected| canonical.starts_with(protected))
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("Refusing writable system path grant: {}", canonical.display()),
-                ));
-            }
-            write_paths.insert(canonical);
+            write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
 
+        for path in execute_paths {
+            let fd = PathFd::new(&path).map_err(|error| {
+                io::Error::other(format!("Open sandbox traversal grant {}: {error}", path.display()))
+            })?;
+            ruleset = ruleset
+                .add_rule(PathBeneath::new(fd, AccessFs::Execute))
+                .map_err(|error| {
+                    io::Error::other(format!("Add sandbox traversal grant {}: {error}", path.display()))
+                })?;
+        }
         for path in read_paths {
             let fd = PathFd::new(&path).map_err(|error| {
                 io::Error::other(format!("Open sandbox read grant {}: {error}", path.display()))
