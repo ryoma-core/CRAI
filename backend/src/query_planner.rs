@@ -12,7 +12,7 @@ pub struct QueryPlan {
 
 impl QueryPlan {
     pub fn from_question(question: &str) -> Self {
-        const MAX_SUBQUERIES: usize = 3;
+        const MAX_SUBQUERIES: usize = 12;
 
         let primary = question.trim();
         if primary.is_empty() {
@@ -463,30 +463,32 @@ mod tests {
     }
 
     #[test]
-    fn limits_subqueries_to_three() {
-        let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목\n4. D 항목";
+    fn limits_subqueries_to_twelve() {
+        let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목\n4. D 항목\n5. E 항목\n6. F 항목\n7. G 항목\n8. H 항목\n9. I 항목\n10. J 항목\n11. K 항목\n12. L 항목";
         let plan = QueryPlan::from_question(question);
 
-        assert_eq!(plan.queries.len(), 4);
-        assert!(!plan.queries.iter().any(|query| query == "D 항목"));
+        assert_eq!(plan.queries.len(), 13);
+        assert!(plan.queries.iter().any(|query| query == "L 항목"));
+        assert!(!plan.truncated);
     }
 
     #[test]
     fn exact_subquery_budget_is_not_reported_as_truncated() {
-        let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목";
+        let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목\n4. D 항목\n5. E 항목\n6. F 항목\n7. G 항목\n8. H 항목\n9. I 항목\n10. J 항목\n11. K 항목\n12. L 항목";
         let plan = QueryPlan::from_question(question);
-        assert_eq!(plan.queries.len(), 4);
+        assert_eq!(plan.queries.len(), 13);
         assert!(!plan.truncated);
     }
 
     #[test]
     fn reports_when_explicit_subqueries_are_truncated_by_the_budget() {
-        let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목\n4. D 항목";
+        let question = "분석해 줘.\n1. A 항목\n2. B 항목\n3. C 항목\n4. D 항목\n5. E 항목\n6. F 항목\n7. G 항목\n8. H 항목\n9. I 항목\n10. J 항목\n11. K 항목\n12. L 항목\n13. M 항목";
         let plan = QueryPlan::from_question(question);
         assert!(plan.decomposed);
         assert!(plan.truncated);
-        assert_eq!(plan.queries.len(), 4);
-        assert!(!plan.queries.iter().any(|query| query == "D 항목"));
+        assert_eq!(plan.queries.len(), 13);
+        assert!(plan.queries.iter().any(|query| query == "L 항목"));
+        assert!(!plan.queries.iter().any(|query| query == "M 항목"));
     }
 
     #[test]
