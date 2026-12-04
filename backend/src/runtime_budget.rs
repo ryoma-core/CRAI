@@ -135,13 +135,16 @@ fn estimate_kv_cache_mib(
     if [context_tokens, layers, kv_heads, head_dim, element_bytes].contains(&0) {
         return None;
     }
+    // Saturation would turn arithmetic overflow into a plausible-looking
+    // u64::MAX estimate. Treat an unrepresentable estimate as unknown instead.
     let bytes = 2u128
-        .saturating_mul(context_tokens as u128)
-        .saturating_mul(layers as u128)
-        .saturating_mul(kv_heads as u128)
-        .saturating_mul(head_dim as u128)
-        .saturating_mul(element_bytes as u128);
-    Some((bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024)).min(u64::MAX as u128) as u64)
+        .checked_mul(context_tokens as u128)?
+        .checked_mul(layers as u128)?
+        .checked_mul(kv_heads as u128)?
+        .checked_mul(head_dim as u128)?
+        .checked_mul(element_bytes as u128)?;
+    let rounded_bytes = bytes.checked_add(1024 * 1024 - 1)?;
+    u64::try_from(rounded_bytes / (1024 * 1024)).ok()
 }
 
 fn env_u64(key: &str) -> Option<u64> {
@@ -163,6 +166,15 @@ mod tests {
     #[test]
     fn kv_cache_estimate_rejects_zero_dimensions() {
         assert_eq!(estimate_kv_cache_mib(4096, 0, 8, 128, 2), None);
+    }
+
+    #[test]
+    fn kv_cache_estimate_returns_unknown_when_arithmetic_or_result_overflows() {
+        assert_eq!(
+            estimate_kv_cache_mib(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX),
+            None
+        );
+        assert_eq!(estimate_kv_cache_mib(u64::MAX, 1024, 1, 1, 1), None);
     }
 
     #[test]
