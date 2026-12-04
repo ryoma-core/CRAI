@@ -183,7 +183,7 @@ Backend를 재시작한 뒤 Runtime 상태에서 계층형 배치 계획을 확�
 $runtime = Invoke-RestMethod http://127.0.0.1:8080/api/runtime/profile
 $runtime.tiered_memory_plan | ConvertTo-Json -Depth 5
 
-$status = Invoke-RestMethod http://127.0.0.1:8080/api/runtime
+$status = Invoke-RestMethod http://127.0.0.1:8080/api/runtime/status
 $status.model_memory | ConvertTo-Json -Depth 8
 ```
 
