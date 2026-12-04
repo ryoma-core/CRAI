@@ -649,6 +649,41 @@ mod platform {
 #[cfg(windows)]
 pub use platform::{attach, prepare_async, prepare_std, quota_requested, terminate, JobGuard};
 
+#[cfg(not(windows))]
+pub struct JobGuard;
+
+#[cfg(not(windows))]
+pub fn quota_requested() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn prepare_async(_command: &mut tokio::process::Command) -> Result<(), String> {
+    Err("Asset Agent process quotas are available only on Windows".into())
+}
+
+#[cfg(not(windows))]
+pub fn prepare_std(_command: &mut std::process::Command) -> Result<(), String> {
+    Err("Asset Agent process quotas are available only on Windows".into())
+}
+
+#[cfg(not(windows))]
+pub fn attach(_process_id: u32) -> Result<JobGuard, String> {
+    Err("Windows Job Objects are unavailable on this operating system".into())
+}
+
+#[cfg(not(windows))]
+pub fn terminate(_guard: Option<&JobGuard>) {}
+
+#[cfg(not(windows))]
+impl JobGuard {
+    fn preserve_process(&self) -> Result<(), std::io::Error> {
+        Err(std::io::Error::other(
+            "Interactive process preservation requires Windows Job Objects",
+        ))
+    }
+}
+
 pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
     match guard {
         Some(guard) => guard.preserve_process().map_err(|error| error.to_string()),
