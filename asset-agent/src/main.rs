@@ -3485,7 +3485,35 @@ async fn run() -> Result<(), String> {
                 if let Ok(envelope) = r.json::<JobEnvelope>().await {
                     if let Some(job) = envelope.job {
                         let job_id = job.id.clone();
-                        if let Err(e) = run_job(&client, &config, job).await {
+                        // Job execution can exceed the Backend's 30-minute stale-lease
+                        // window. Keep the lease alive independently of the worker future.
+                        let heartbeat_client = client.clone();
+                        let heartbeat_config = config.clone();
+                        let heartbeat = tokio::spawn(async move {
+                            loop {
+                                sleep(Duration::from_secs(60)).await;
+                                match api(
+                                    &heartbeat_client,
+                                    &heartbeat_config,
+                                    "/api/asset-agent/heartbeat",
+                                )
+                                .send()
+                                .await
+                                {
+                                    Ok(response) if response.status().is_success() => {}
+                                    Ok(response) => eprintln!(
+                                        "Active-job heartbeat rejected: HTTP {}",
+                                        response.status()
+                                    ),
+                                    Err(error) => {
+                                        eprintln!("Active-job heartbeat failed: {error}")
+                                    }
+                                }
+                            }
+                        });
+                        let job_result = run_job(&client, &config, job).await;
+                        heartbeat.abort();
+                        if let Err(e) = job_result {
                             eprintln!("Asset job error: {e}");
                             let _=post_json(&client,&config,&format!("/api/asset-agent/jobs/{job_id}/result"),json!({
                             "success":false,"output_files":[],"blender_version":blender_version(),
