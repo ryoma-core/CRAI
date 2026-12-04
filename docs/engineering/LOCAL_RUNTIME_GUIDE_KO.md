@@ -93,6 +93,14 @@ $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 | CPU MoE Offload | 기본 비활성화, `-EnableCpuMoe`로 Text 모델에 선택 적용 |
 | MoE GPU Cache | `-MoeCacheMiB`로 명시, 기본 `0 MiB` |
 | MoE Cache Miss CPU Share | `-MoeCacheCpuShare`로 설정, 기본 `0.0` |
+
+Text 모델이 실제 MoE 아키텍처이고 설치된 llama.cpp가 해당 옵션을 지원할 때만 다음처럼 명시적으로 활성화한다.
+
+```powershell
+.\scripts\Start-CraiModelRouter.ps1 -EnableCpuMoe -MoeCacheMiB 4096 -MoeCacheCpuShare 0.15
+```
+
+이 설정은 MoE expert weight를 CPU에 두고, 지정한 크기의 expert cache를 GPU에 유지한다. Cache miss 중 `MoeCacheCpuShare` 비율은 CPU에서 계산한다. Dense 모델에는 적용 효과가 없으며 기본값은 비활성화다. 실행 스크립트는 `llama-server --help`에서 필요한 옵션을 확인하고, 지원되지 않으면 시작 전에 오류를 반환한다. CPU expert weight는 Host RAM을 사용하며 처리량이 낮아질 수 있다.
 | 최대 로드 모델 수 | `1` |
 | Startup Timeout | `90`초 |
 
