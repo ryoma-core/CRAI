@@ -4713,6 +4713,65 @@ async fn switch_runtime_profile(
     Ok(Json(result))
 }
 
+fn runtime_model_memory_from_response(body: &Value, model_id: &str) -> Value {
+    let Some(entries) = body.get("data").and_then(Value::as_array) else {
+        return json!({ "status": "unsupported_response_shape" });
+    };
+    let Some(model) = entries.iter().find(|entry| {
+        entry.get("id").and_then(Value::as_str) == Some(model_id)
+    }) else {
+        return json!({ "status": "model_not_found", "model_id": model_id });
+    };
+    match model.get("memory") {
+        Some(memory) if !memory.is_null() => json!({
+            "status": "reported",
+            "source": "llama.cpp GET /models memory field",
+            "model_id": model_id,
+            "memory": memory
+        }),
+        _ => json!({
+            "status": "not_reported",
+            "source": "llama.cpp GET /models",
+            "model_id": model_id
+        }),
+    }
+}
+
+#[cfg(test)]
+mod runtime_model_memory_tests {
+    use super::*;
+
+    #[test]
+    fn exposes_memory_only_for_the_exact_model_id() {
+        let body = json!({
+            "data": [{ "id": "qwen.gguf", "memory": { "min": 100, "max": 200, "effective": 150 } }]
+        });
+        let result = runtime_model_memory_from_response(&body, "qwen.gguf");
+        assert_eq!(result["status"], "reported");
+        assert_eq!(result["memory"]["effective"], 150);
+    }
+
+    #[test]
+    fn reports_unsupported_memory_field_without_fabricating_usage() {
+        let body = json!({ "data": [{ "id": "qwen.gguf" }] });
+        let result = runtime_model_memory_from_response(&body, "qwen.gguf");
+        assert_eq!(result["status"], "not_reported");
+        assert!(result.get("memory").is_none());
+    }
+
+    #[test]
+    fn rejects_missing_model_and_invalid_response_shapes() {
+        assert_eq!(
+            runtime_model_memory_from_response(&json!({ "data": [] }), "qwen.gguf")["status"],
+            "model_not_found"
+        );
+        assert_eq!(
+            runtime_model_memory_from_response(&json!({ "models": [] }), "qwen.gguf")["status"],
+            "unsupported_response_shape"
+        );
+    }
+}
+
 async fn runtime_model_memory_telemetry(
     client: &reqwest::Client,
     runtime_url: &str,
@@ -4741,27 +4800,7 @@ async fn runtime_model_memory_telemetry(
         Ok(body) => body,
         Err(_) => return json!({ "status": "invalid_response" }),
     };
-    let Some(entries) = body.get("data").and_then(Value::as_array) else {
-        return json!({ "status": "unsupported_response_shape" });
-    };
-    let Some(model) = entries.iter().find(|entry| {
-        entry.get("id").and_then(Value::as_str) == Some(model_id)
-    }) else {
-        return json!({ "status": "model_not_found", "model_id": model_id });
-    };
-    match model.get("memory") {
-        Some(memory) if !memory.is_null() => json!({
-            "status": "reported",
-            "source": "llama.cpp GET /models memory field",
-            "model_id": model_id,
-            "memory": memory
-        }),
-        _ => json!({
-            "status": "not_reported",
-            "source": "llama.cpp GET /models",
-            "model_id": model_id
-        }),
-    }
+    runtime_model_memory_from_response(&body, model_id)
 }
 
 // Runtime Status
