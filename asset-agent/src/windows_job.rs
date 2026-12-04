@@ -1071,9 +1071,6 @@ mod platform {
         let mut write_paths = BTreeSet::new();
         write_paths.insert(cwd.clone());
         execution_paths.insert(cwd.clone());
-        let is_blender = program
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"));
         for path in split_path_environment(command, "CRAI_ASSET_SANDBOX_WRITE_PATHS") {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
