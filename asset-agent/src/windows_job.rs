@@ -1052,7 +1052,6 @@ mod platform {
     pub(super) fn sanitize_strict_environment(command: &mut StdCommand, cwd: &Path) {
         const ALLOWED_ENV: &[&str] = &[
             "PATH",
-            "HOME",
             "USER",
             "LOGNAME",
             "LANG",
@@ -1081,8 +1080,6 @@ mod platform {
             "BLENDER_USER_CONFIG",
             "BLENDER_USER_DATAFILES",
             "BLENDER_EXE",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
             "OMP_NUM_THREADS",
             "CUDA_VISIBLE_DEVICES",
             "NVIDIA_VISIBLE_DEVICES",
@@ -1099,25 +1096,47 @@ mod platform {
             "RUST_BACKTRACE",
             "NODE_ENV",
         ];
+        let inherited_home = command_env_value(command, "HOME")
+            .map(PathBuf::from)
+            .map(|path| resolve_from_worker_directory(path, cwd));
+        let cargo_home = command_env_value(command, "CARGO_HOME")
+            .map(PathBuf::from)
+            .map(|path| resolve_from_worker_directory(path, cwd))
+            .or_else(|| inherited_home.as_ref().map(|home| home.join(".cargo")));
+        let rustup_home = command_env_value(command, "RUSTUP_HOME")
+            .map(PathBuf::from)
+            .map(|path| resolve_from_worker_directory(path, cwd))
+            .or_else(|| inherited_home.as_ref().map(|home| home.join(".rustup")));
+
         let mut safe_environment = BTreeMap::new();
         for name in ALLOWED_ENV {
             if let Some(value) = command_env_value(command, name) {
                 safe_environment.insert(OsString::from(*name), value);
             }
         }
+        if let Some(path) = cargo_home {
+            safe_environment.insert(OsString::from("CARGO_HOME"), path.into_os_string());
+        }
+        if let Some(path) = rustup_home {
+            safe_environment.insert(OsString::from("RUSTUP_HOME"), path.into_os_string());
+        }
 
         // Do not leak ambient cloud credentials, registry tokens, SSH agents,
         // dynamic-loader injection variables, or arbitrary host secrets.
+        // HOME and XDG directories are moved into the writable job workspace.
         command.env_clear();
         for (name, value) in safe_environment {
             command.env(name, value);
         }
         command
+            .env("HOME", cwd)
             .env("CARGO_NET_OFFLINE", "true")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("npm_config_cache", cwd.join(".npm-cache"))
-            .env("XDG_CACHE_HOME", cwd)
+            .env("XDG_CONFIG_HOME", cwd.join(".config"))
+            .env("XDG_DATA_HOME", cwd.join(".local/share"))
+            .env("XDG_CACHE_HOME", cwd.join(".cache"))
             .env("TMPDIR", cwd)
             .env("TMP", cwd)
             .env("TEMP", cwd);
@@ -1292,30 +1311,6 @@ mod platform {
         ] {
             for path in resolved_path_environment(command, name, &cwd) {
                 add_optional_directory(&mut read_paths, path);
-            }
-        }
-        if let Some(home) = command_env_value(command, "HOME")
-            .map(PathBuf::from)
-            .map(|path| resolve_from_worker_directory(path, &cwd))
-        {
-            for relative in [".config/blender", ".local/share/blender"] {
-                add_optional_directory(&mut read_paths, home.join(relative));
-            }
-            let npmrc = home.join(".npmrc");
-            reject_credential_bearing_config(&npmrc, "user npm configuration")?;
-            if npmrc.is_file() {
-                read_paths.insert(std::fs::canonicalize(npmrc)?);
-            }
-        }
-        for (environment, child) in [
-            ("XDG_CONFIG_HOME", "blender"),
-            ("XDG_DATA_HOME", "blender"),
-        ] {
-            if let Some(base) = command_env_value(command, environment)
-                .map(PathBuf::from)
-                .map(|path| resolve_from_worker_directory(path, &cwd))
-            {
-                add_optional_directory(&mut read_paths, base.join(child));
             }
         }
         let cargo_home = command_env_value(command, "CARGO_HOME")
