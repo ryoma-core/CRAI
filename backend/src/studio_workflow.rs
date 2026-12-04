@@ -1089,13 +1089,13 @@ async fn renew_dispatch_lease(
 ) -> Result<bool, sqlx::Error> {
     let renewed = sqlx::query(
         "UPDATE agent_task_dispatches
-         SET lease_expires_at_unix=?,updated_at_unix=?
+         SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
          WHERE id=? AND project_id=?
            AND status IN ('claimed','running')
            AND lease_owner=?
            AND lease_epoch=?
            AND lease_expires_at_unix>=?
-            AND lease_expires_at_unix<9223372036854775807",
+           AND lease_expires_at_unix<9223372036854775807",
     )
     .bind(renewed_until)
     .bind(now)
@@ -2102,6 +2102,62 @@ mod tests {
             details: json!({"depends_on":depends_on,"priority":priority}),
             details_parse_error: false,
         }
+    }
+
+    #[tokio::test]
+    async fn dispatch_lease_renewal_is_fenced_and_never_shortens_a_lease() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('valid','p','running','owner-a',7,500,10),
+                ('stale-owner','p','running','owner-b',7,500,10),
+                ('stale-epoch','p','running','owner-a',8,500,10),
+                ('expired','p','running','owner-a',7,99,10),
+                ('terminal','p','completed','owner-a',7,500,10),
+                ('longer','p','running','owner-a',7,9000,10);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        assert!(renew_dispatch_lease(&db, "valid", "p", "owner-a", 7, 100, 300)
+            .await.unwrap());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='valid'",
+            )
+            .fetch_one(&db).await.unwrap(),
+            500,
+            "renewal must never shorten an existing lease"
+        );
+        assert!(!renew_dispatch_lease(&db, "stale-owner", "p", "owner-a", 7, 100, 300)
+            .await.unwrap());
+        assert!(!renew_dispatch_lease(&db, "stale-epoch", "p", "owner-a", 7, 100, 300)
+            .await.unwrap());
+        assert!(!renew_dispatch_lease(&db, "expired", "p", "owner-a", 7, 100, 300)
+            .await.unwrap());
+        assert!(!renew_dispatch_lease(&db, "terminal", "p", "owner-a", 7, 100, 300)
+            .await.unwrap());
+        assert!(renew_dispatch_lease(&db, "longer", "p", "owner-a", 7, 100, 300)
+            .await.unwrap());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='longer'",
+            )
+            .fetch_one(&db).await.unwrap(),
+            9000
+        );
     }
 
     #[test]
