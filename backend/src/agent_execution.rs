@@ -4730,15 +4730,6 @@ fn runtime_probe_health_registry(
     HEALTH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn runtime_probe_circuit_state(
-    runtime_url: &str,
-) -> Result<Option<RuntimeProbeHealth>, String> {
-    let health = runtime_probe_health_registry()
-        .lock()
-        .map_err(|_| "Agent runtime health registry lock is poisoned".to_string())?;
-    Ok(health.get(runtime_url).copied())
-}
-
 fn record_runtime_probe_health(runtime_url: &str, succeeded: bool) -> Result<(), String> {
     let mut health = runtime_probe_health_registry()
         .lock()
