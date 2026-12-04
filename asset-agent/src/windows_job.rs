@@ -187,12 +187,29 @@ mod platform {
         true
     }
 
+    fn reject_unsupported_strict_mode() -> Result<(), String> {
+        match std::env::var("CRAI_ASSET_SANDBOX_MODE")
+            .unwrap_or_else(|_| "resource".to_string())
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "resource" | "quotas" => Ok(()),
+            "required" | "strict" => Err(
+                "CRAI_ASSET_SANDBOX_MODE=required cannot run on Windows yet: filesystem/network isolation is not implemented; refusing to launch an unsandboxed worker".into()
+            ),
+            _ => Err("CRAI_ASSET_SANDBOX_MODE must be resource or required".into()),
+        }
+    }
+
     pub fn prepare_async(command: &mut Command) -> Result<(), String> {
+        reject_unsupported_strict_mode()?;
         command.as_std_mut().creation_flags(0x00000004);
         Ok(())
     }
 
     pub fn prepare_std(command: &mut StdCommand) -> Result<(), String> {
+        reject_unsupported_strict_mode()?;
         command.creation_flags(0x00000004);
         Ok(())
     }
@@ -620,7 +637,18 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::{io, os::unix::process::CommandExt, process::Command as StdCommand};
+    use landlock::{
+        Access, AccessFs, ABI, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
+        RulesetAttr, RulesetCreatedAttr,
+    };
+    use std::{
+        collections::BTreeSet,
+        ffi::OsStr,
+        io,
+        os::unix::process::CommandExt,
+        path::{Path, PathBuf},
+        process::Command as StdCommand,
+    };
     use tokio::process::Command;
 
     type Rlim = u64;
@@ -634,8 +662,30 @@ mod platform {
     const RLIMIT_CORE: i32 = 4;
     const RLIMIT_NOFILE: i32 = 7;
     const RLIMIT_AS: i32 = 9;
+    const PR_SET_SECCOMP: i32 = 22;
+    const SECCOMP_MODE_FILTER: i32 = 2;
     const PR_SET_NO_NEW_PRIVS: i32 = 38;
     const SIGKILL: i32 = 9;
+    const BPF_LD_W_ABS: u16 = 0x20;
+    const BPF_JMP_JEQ_K: u16 = 0x15;
+    const BPF_RET_K: u16 = 0x06;
+    const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+    const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SockFilter {
+        code: u16,
+        jt: u8,
+        jf: u8,
+        k: u32,
+    }
+
+    #[repr(C)]
+    struct SockFprog {
+        len: u16,
+        filter: *const SockFilter,
+    }
 
     unsafe extern "C" {
         fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
@@ -683,8 +733,8 @@ mod platform {
     }
 
     pub(super) fn read_cgroup_hierarchy_limit(
-        leaf: &std::path::Path,
-        hierarchy_root: &std::path::Path,
+        leaf: &Path,
+        hierarchy_root: &Path,
         limit_file: &str,
         ignore_at_or_above: Option<u64>,
     ) -> Option<u64> {
@@ -731,16 +781,9 @@ mod platform {
             let controllers = fields.next().unwrap_or_default();
             let relative = fields.next().unwrap_or_default().trim_start_matches('/');
             if controllers.is_empty() {
-                v2_path = Some(
-                    std::path::Path::new("/sys/fs/cgroup").join(relative),
-                );
-            } else if controllers
-                .split(',')
-                .any(|controller| controller == "memory")
-            {
-                v1_memory_path = Some(
-                    std::path::Path::new("/sys/fs/cgroup/memory").join(relative),
-                );
+                v2_path = Some(Path::new("/sys/fs/cgroup").join(relative));
+            } else if controllers.split(',').any(|controller| controller == "memory") {
+                v1_memory_path = Some(Path::new("/sys/fs/cgroup/memory").join(relative));
             }
         }
 
@@ -748,18 +791,16 @@ mod platform {
             .and_then(|leaf| {
                 read_cgroup_hierarchy_limit(
                     &leaf,
-                    std::path::Path::new("/sys/fs/cgroup"),
+                    Path::new("/sys/fs/cgroup"),
                     "memory.max",
                     None,
                 )
             })
             .or_else(|| {
                 v1_memory_path.and_then(|leaf| {
-                    // cgroup v1 commonly represents "unlimited" with a very
-                    // large sentinel rather than a textual "max" value.
                     read_cgroup_hierarchy_limit(
                         &leaf,
-                        std::path::Path::new("/sys/fs/cgroup/memory"),
+                        Path::new("/sys/fs/cgroup/memory"),
                         "memory.limit_in_bytes",
                         Some(1u64 << 60),
                     )
@@ -784,9 +825,259 @@ mod platform {
         Ok(seconds)
     }
 
+    fn strict_sandbox_requested() -> io::Result<bool> {
+        match std::env::var("CRAI_ASSET_SANDBOX_MODE")
+            .unwrap_or_else(|_| "resource".to_string())
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "resource" | "quotas" => Ok(false),
+            "required" | "strict" => Ok(true),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_ASSET_SANDBOX_MODE must be resource or required",
+            )),
+        }
+    }
+
+    fn canonical_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
+        let canonical = std::fs::canonicalize(path).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{label} {} cannot be resolved: {error}", path.display()),
+            )
+        })?;
+        if !canonical.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{label} {} is not a directory", canonical.display()),
+            ));
+        }
+        if canonical == Path::new("/") {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{label} cannot grant access to the filesystem root"),
+            ));
+        }
+        Ok(canonical)
+    }
+
+    fn add_optional_directory(paths: &mut BTreeSet<PathBuf>, path: impl AsRef<Path>) {
+        if let Ok(canonical) = std::fs::canonicalize(path.as_ref()) {
+            if canonical.is_dir() && canonical != Path::new("/") {
+                paths.insert(canonical);
+            }
+        }
+    }
+
+    fn split_path_environment(name: &str) -> Vec<PathBuf> {
+        std::env::var_os(name)
+            .map(|value| std::env::split_paths(&value).collect())
+            .unwrap_or_default()
+    }
+
+    fn build_landlock_ruleset(command: &StdCommand) -> io::Result<landlock::RulesetCreated> {
+        // ABI v3 covers the filesystem rights through REFER and TRUNCATE.
+        // HardRequirement makes an unsupported kernel a launch failure.
+        let mut ruleset = Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessFs::from_all(ABI::V3))
+            .map_err(|error| io::Error::other(format!("Landlock filesystem policy: {error}")))?
+            .create()
+            .map_err(|error| io::Error::other(format!("Create Landlock ruleset: {error}")))?;
+
+        let cwd = command
+            .get_current_dir()
+            .map(Path::to_path_buf)
+            .unwrap_or(std::env::current_dir()?);
+        let cwd = canonical_directory(&cwd, "worker working directory")?;
+
+        let mut read_paths = BTreeSet::new();
+        for system_path in [
+            "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
+        ] {
+            add_optional_directory(&mut read_paths, system_path);
+        }
+
+        // Resolve the executable and PATH roots before entering the child.
+        // This grants executable/runtime files, not arbitrary writable access.
+        for path in split_path_environment("PATH") {
+            add_optional_directory(&mut read_paths, path);
+        }
+        let program = PathBuf::from(command.get_program());
+        let resolved_program = if program.is_absolute() {
+            std::fs::canonicalize(&program).ok()
+        } else if program.components().count() > 1 {
+            std::fs::canonicalize(cwd.join(&program)).ok()
+        } else {
+            split_path_environment("PATH")
+                .into_iter()
+                .map(|directory| directory.join(&program))
+                .find_map(|candidate| std::fs::canonicalize(candidate).ok())
+        };
+        if let Some(executable) = resolved_program {
+            if let Some(parent) = executable.parent() {
+                add_optional_directory(&mut read_paths, parent);
+            }
+        }
+
+        // Runtime libraries and language toolchains are explicit read-only
+        // grants. Do not grant the entire home directory or Cargo credentials.
+        for name in [
+            "LD_LIBRARY_PATH",
+            "PYTHONPATH",
+            "BLENDER_USER_SCRIPTS",
+            "BLENDER_SYSTEM_SCRIPTS",
+            "BLENDER_SYSTEM_DATAFILES",
+            "BLENDER_SYSTEM_RESOURCES",
+        ] {
+            for path in split_path_environment(name) {
+                add_optional_directory(&mut read_paths, path);
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for relative in [
+                ".config/blender",
+                ".local/share/blender",
+            ] {
+                add_optional_directory(&mut read_paths, home.join(relative));
+            }
+        }
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+        if let Some(cargo_home) = cargo_home {
+            for relative in [
+                "registry/index",
+                "registry/src",
+                "registry/cache",
+                "git/checkouts",
+                "git/db",
+                "bin",
+            ] {
+                add_optional_directory(&mut read_paths, cargo_home.join(relative));
+            }
+            for config in ["config", "config.toml"] {
+                let path = cargo_home.join(config);
+                if path.is_file() {
+                    read_paths.insert(std::fs::canonicalize(path)?);
+                }
+            }
+        }
+        if let Some(rustup_home) = std::env::var_os("RUSTUP_HOME").map(PathBuf::from) {
+            add_optional_directory(&mut read_paths, rustup_home.join("toolchains"));
+        }
+
+        // Explicit additional grants are path-separated and canonicalized.
+        for path in split_path_environment("CRAI_ASSET_SANDBOX_READ_PATHS") {
+            read_paths.insert(canonical_directory(&path, "sandbox read grant")?);
+        }
+        let mut write_paths = BTreeSet::new();
+        write_paths.insert(cwd);
+        for path in split_path_environment("CRAI_ASSET_SANDBOX_WRITE_PATHS") {
+            let canonical = canonical_directory(&path, "sandbox write grant")?;
+            if ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys"]
+                .iter()
+                .any(|protected| canonical.starts_with(protected))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("Refusing writable system path grant: {}", canonical.display()),
+                ));
+            }
+            write_paths.insert(canonical);
+        }
+
+        let read_access = AccessFs::from_read(ABI::V3) | AccessFs::Execute;
+        for path in read_paths {
+            let fd = PathFd::new(&path).map_err(|error| {
+                io::Error::other(format!("Open sandbox read grant {}: {error}", path.display()))
+            })?;
+            ruleset
+                .add_rule(PathBeneath::new(fd, read_access))
+                .map_err(|error| {
+                    io::Error::other(format!("Add sandbox read grant {}: {error}", path.display()))
+                })?;
+        }
+        for path in write_paths {
+            let fd = PathFd::new(&path).map_err(|error| {
+                io::Error::other(format!("Open sandbox write grant {}: {error}", path.display()))
+            })?;
+            ruleset
+                .add_rule(PathBeneath::new(fd, AccessFs::from_all(ABI::V3)))
+                .map_err(|error| {
+                    io::Error::other(format!("Add sandbox write grant {}: {error}", path.display()))
+                })?;
+        }
+        Ok(ruleset)
+    }
+
+    fn network_deny_filter() -> Vec<SockFilter> {
+        // Deny socket creation and all common socket I/O/control syscalls.
+        // The parent Asset Agent retains its own backend connection; only the
+        // spawned worker and its descendants inherit this filter.
+        let denied = [
+            libc::SYS_socket,
+            libc::SYS_socketpair,
+            libc::SYS_connect,
+            libc::SYS_bind,
+            libc::SYS_listen,
+            libc::SYS_accept,
+            libc::SYS_accept4,
+            libc::SYS_sendto,
+            libc::SYS_recvfrom,
+            libc::SYS_sendmsg,
+            libc::SYS_recvmsg,
+            libc::SYS_shutdown,
+        ];
+        let mut filter = Vec::with_capacity(2 + denied.len() * 2);
+        filter.push(SockFilter {
+            code: BPF_LD_W_ABS,
+            jt: 0,
+            jf: 0,
+            k: 0, // seccomp_data.nr
+        });
+        for syscall in denied {
+            filter.push(SockFilter {
+                code: BPF_JMP_JEQ_K,
+                jt: 0,
+                jf: 1,
+                k: syscall as u32,
+            });
+            filter.push(SockFilter {
+                code: BPF_RET_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            });
+        }
+        filter.push(SockFilter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_ALLOW,
+        });
+        filter
+    }
+
     fn configure(command: &mut StdCommand) -> io::Result<()> {
         let memory = memory_limit_bytes()?;
         let cpu = cpu_limit_seconds()?;
+        let strict = strict_sandbox_requested()?;
+        let landlock = if strict {
+            Some(build_landlock_ruleset(command)?)
+        } else {
+            None
+        };
+        let network_filter = strict.then(network_deny_filter);
+        if strict {
+            if let Some(cwd) = command.get_current_dir() {
+                command.env("TMPDIR", cwd);
+                command.env("TMP", cwd);
+                command.env("TEMP", cwd);
+            }
+        }
         command.process_group(0);
         unsafe {
             command.pre_exec(move || {
@@ -818,6 +1109,22 @@ mod platform {
                 }
                 if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                     return Err(io::Error::last_os_error());
+                }
+                if let Some(filter) = network_filter.as_ref() {
+                    let program = SockFprog {
+                        len: filter.len() as u16,
+                        filter: filter.as_ptr(),
+                    };
+                    if prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program as *const SockFprog)
+                        != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                if let Some(ruleset) = landlock.take() {
+                    ruleset
+                        .restrict_self()
+                        .map_err(|_| io::Error::from_raw_os_error(libc::EPERM))?;
                 }
                 Ok(())
             });

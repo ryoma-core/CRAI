@@ -194,3 +194,29 @@ For facial runtime, absence of a manual expression override leaves the glTF-auth
 
 
 The Bevy reload harness conditionally compiles the facial runtime module only when the Blender QA report contains exported morph-target indices. It then loads the GLB, locates a MorphWeights component, drives one exported target to 0.75 through CraiFacialRuntimePlugin, and requires a CRAI_BEVY_FACIAL_RUNTIME_OK result before marking the facial runtime verification successful.
+
+
+## Strict worker sandbox mode (Linux)
+
+Resource quotas remain enabled by default. They are not a filesystem or network sandbox.
+
+On Linux, set `CRAI_ASSET_SANDBOX_MODE=required` to require the strict worker boundary before any child process starts:
+
+- Landlock ABI v3 is required. The worker fails closed if the kernel does not support the requested filesystem rights or any configured grant cannot be resolved.
+- Only the worker working directory is writable by default. System/runtime paths and executable search paths are read-only.
+- Additional project input paths can be granted read-only with `CRAI_ASSET_SANDBOX_READ_PATHS`; additional output directories can be granted read/write with `CRAI_ASSET_SANDBOX_WRITE_PATHS`. Values use the platform path-list separator. Grants are canonicalized, must exist, and filesystem root/system directories cannot be granted writable.
+- The worker receives a seccomp filter denying socket creation and common socket operations. This blocks TCP/UDP and Unix-domain socket use through those syscalls for the worker and descendants; the parent Asset Agent's backend connection is unaffected.
+- Temporary-file environment variables are redirected to the worker working directory in strict mode.
+- Cargo registry source/cache and Rust toolchains are granted read-only from their dedicated subdirectories. The entire home directory and Cargo credential files are not granted.
+
+Example:
+
+```bash
+export CRAI_ASSET_SANDBOX_MODE=required
+export CRAI_ASSET_SANDBOX_READ_PATHS="/path/to/project-inputs"
+export CRAI_ASSET_SANDBOX_WRITE_PATHS="/path/to/extra-output"
+```
+
+**Platform boundary:** Windows currently enforces Job Object resource limits but does not yet implement filesystem/network isolation. Setting `CRAI_ASSET_SANDBOX_MODE=required` on Windows therefore fails closed and refuses to launch a worker. Do not use `resource` mode for hostile or untrusted project content when filesystem/network isolation is a requirement.
+
+The Linux strict mode uses Landlock filesystem controls plus seccomp socket-syscall denial. It is not a container boundary: it does not provide a separate mount/PID/user namespace, and it does not prevent every possible kernel attack. Validate it on the deployment kernel and with the exact Blender/toolchain workload before production rollout.

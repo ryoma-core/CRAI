@@ -3121,6 +3121,7 @@ async fn run_job_internal(
         .arg("--manifest")
         .arg(&manifest)
         .env("CRAI_ASSET_MANIFEST", &manifest)
+        .env("CRAI_ASSET_SANDBOX_READ_PATHS", &root)
         .current_dir(&work)
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
