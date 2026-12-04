@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn classifies_technical_analysis_requests() {
-        let plan = CognitivePlan::from_question("Linux 커널 메모리 구조를 분석해 줘");
+        let plan = CognitivePlan::from_question("Windows 커널 메모리 구조를 분석해 줘");
         assert_eq!(plan.intent, TaskIntent::TechnicalAnalysis);
     }
 

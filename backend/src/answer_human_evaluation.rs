@@ -370,7 +370,6 @@ mod tests {
             "cases":[
                 {"id":"cpp-001","question":"Explain the C++ rule.","expected_claims":[{"id":"c1","text":"A required fact.","required_sources":["cpp.md"]}],"evidence":[{"id":"E1","source_path":"cpp.md","text":"The C++ source fact."}]},
                 {"id":"rust-001","question":"Explain the Rust rule.","expected_claims":[{"id":"c1","text":"A required fact.","required_sources":["rust.md"]}],"evidence":[{"id":"E1","source_path":"rust.md","text":"The Rust source fact."}]},
-                {"id":"linux-001","question":"Explain the Linux rule.","expected_claims":[{"id":"c1","text":"A required fact.","required_sources":["linux.md"]}],"evidence":[{"id":"E1","source_path":"linux.md","text":"The Linux source fact."}]}
             ]
         })).unwrap();
         let fingerprint = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&dataset).unwrap()));
@@ -380,10 +379,8 @@ mod tests {
             "responses": [
                 {"case_id":"cpp-001","model_id":"model-a"},
                 {"case_id":"rust-001","model_id":"model-a"},
-                {"case_id":"linux-001","model_id":"model-a"},
                 {"case_id":"cpp-001","model_id":"model-b"},
                 {"case_id":"rust-001","model_id":"model-b"},
-                {"case_id":"linux-001","model_id":"model-b"}
             ]
         });
         let reviews = vec![
@@ -401,13 +398,7 @@ mod tests {
                 reviewer_id: "human-1".into(),
                 rationale: "A required caveat is missing.".into(),
             },
-            HumanAnswerReview {
-                case_id: "linux-001".into(),
-                model_id: "model-a".into(),
-                verdict: HumanAnswerVerdict::Incorrect,
-                reviewer_id: "human-1".into(),
-                rationale: "The central behavior is incorrect.".into(),
-            },
+
             HumanAnswerReview {
                 case_id: "cpp-001".into(),
                 model_id: "model-b".into(),
@@ -422,13 +413,7 @@ mod tests {
                 reviewer_id: "human-1".into(),
                 rationale: "The response cannot be graded.".into(),
             },
-            HumanAnswerReview {
-                case_id: "linux-001".into(),
-                model_id: "model-b".into(),
-                verdict: HumanAnswerVerdict::Ungradable,
-                reviewer_id: "human-1".into(),
-                rationale: "The response cannot be graded.".into(),
-            },
+
         ];
         (
             benchmark,

@@ -222,6 +222,6 @@ export CRAI_ASSET_SANDBOX_WRITE_PATHS="/path/to/extra-output"
 export CRAI_ASSET_SANDBOX_DEVICE_PATHS="/dev/dri/renderD128:/dev/nvidiactl:/dev/nvidia0:/dev/nvidia-uvm"
 ```
 
-**Platform boundary:** Windows currently enforces Job Object resource limits but does not yet implement filesystem/network isolation. Setting `CRAI_ASSET_SANDBOX_MODE=required` on Windows therefore fails closed and refuses to launch a worker. Do not use `resource` mode for hostile or untrusted project content when filesystem/network isolation is a requirement.
+**Windows security boundary:** Windows Job Objects enforce process-tree and resource limits, but they are not a filesystem/network sandbox. `CRAI_ASSET_SANDBOX_MODE=required` therefore fails closed. Do not run untrusted project content in `resource` mode.
 
 The Linux strict mode uses Landlock filesystem and TCP controls plus seccomp socket-syscall denial. It is not a container boundary: it does not provide a separate mount/PID/user namespace, and it does not prevent every possible kernel attack. Validate it on the deployment kernel and with the exact Blender/toolchain workload before production rollout.

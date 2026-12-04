@@ -134,7 +134,7 @@ instantiation, dynamic dispatch, Python runtime imports, and platform-specific
 include search paths remain outside the current static resolver's guarantees.
 
 Patch lifecycle tests verify database audit triggers and exclusive operation
-locks. End-to-end filesystem tests on both Windows and Linux are still required
+locks. End-to-end filesystem tests on Windows are still required
 before treating the Patch API as production-ready.
 
 
@@ -666,7 +666,7 @@ Each Answer Evaluation case may include a `domain_checks` array. These checks ar
 - `unit_conversion`: independently converts supported length, mass, time, and temperature units and requires both the expected numeric result and target unit in the answer. The optional `tolerance` is an absolute numeric tolerance; otherwise unit conversions allow 0.1% relative rounding error.
 - `configuration`: parses key/value assertions from answer lines using `=` or `:` and compares normalized keys and values.
 - `code_compilation`: syntax-only compilation of fenced Rust, C++, Python, or JavaScript snippets.
-- `code_execution`: compiles/runs a fenced Rust or C++ snippet, or runs Python/JavaScript, inside a Linux Bubblewrap namespace sandbox. The dataset must supply `expected_output`; `expected_exit_code` defaults to zero.
+- `code_execution`: compiles/runs a fenced Rust or C++ snippet, or runs Python/JavaScript, inside a Windows-native isolated sandbox (currently unavailable until the Windows sandbox adapter is implemented). The dataset must supply `expected_output`; `expected_exit_code` defaults to zero.
 
 Example:
 
@@ -681,7 +681,7 @@ Example:
 }
 ~~~
 
-On Linux, CRAI prefers Bubblewrap (`bwrap`) with `prlimit` and the language toolchain. If Bubblewrap is unavailable or cannot create its namespaces, it falls back to Docker. On Windows, the Docker Desktop Linux-container backend is required. The Docker adapter uses `--pull=never`, `--network none`, a read-only root filesystem, an unprivileged UID, dropped capabilities, no-new-privileges, bounded tmpfs mounts, memory/CPU/process/file limits, and a wall-clock timeout. Default preloaded images are `rust:1.88-bookworm`, `gcc:14-bookworm`, `python:3.13-slim`, and `node:26-slim`; images are never pulled automatically. Environment overrides are `CRAI_ANSWER_DOCKER`, `CRAI_ANSWER_DOCKER_IMAGE_RUST`, `CRAI_ANSWER_DOCKER_IMAGE_CPP`, `CRAI_ANSWER_DOCKER_IMAGE_PYTHON`, and `CRAI_ANSWER_DOCKER_IMAGE_JAVASCRIPT`, in addition to the Bubblewrap settings `CRAI_ANSWER_BWRAP`, `CRAI_ANSWER_PRLIMIT`, and `CRAI_ANSWER_TOOLCHAIN_DIR`. Both adapters expose only a temporary workspace and required runtime/toolchain directories; host home directories and the rest of the host filesystem are not mounted. Code is never executed in the CRAI API process. If neither sandbox is available or the required image is not preloaded, execution is reported as `unavailable`, never as a pass. Syntax-only compilation does not prove runtime correctness.
+On Windows, generated code is never executed directly by the CRAI backend. Code compilation/execution checks return `unavailable` until a Windows-native sandbox with filesystem, network, process-tree, and resource isolation is implemented and validated. Docker Linux containers and Linux Bubblewrap are not supported runtime dependencies.
 
 A domain check is either `passed`, `failed`, `timeout`, or `unavailable`. Unavailable checks are excluded from the pass-rate denominator and counted separately. Timeouts count as failures.
 

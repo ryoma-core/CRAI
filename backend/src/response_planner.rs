@@ -68,7 +68,6 @@ impl ResponsePlan {
         let technical_keywords = [
             "rust",
             "c++",
-            "linux",
             "windows internals",
             "borrow checker",
             "ownership",
