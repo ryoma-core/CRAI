@@ -968,6 +968,14 @@ mod platform {
     }
 
     fn build_landlock_ruleset(command: &StdCommand) -> io::Result<landlock::RulesetCreated> {
+        let cwd = command.get_current_dir().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "strict Asset Agent sandbox requires an explicit worker working directory",
+            )
+        })?;
+        let cwd = writable_directory(cwd, "worker working directory")?;
+
         // ABI v5 includes IoctlDev as well as the filesystem rights through REFER/TRUNCATE.
         // HardRequirement makes an unsupported kernel a launch failure.
         let mut ruleset = Ruleset::default()
@@ -978,12 +986,6 @@ mod platform {
             .map_err(|error| io::Error::other(format!("Landlock network policy: {error}")))?
             .create()
             .map_err(|error| io::Error::other(format!("Create Landlock ruleset: {error}")))?;
-
-        let cwd = command
-            .get_current_dir()
-            .map(Path::to_path_buf)
-            .unwrap_or(std::env::current_dir()?);
-        let cwd = writable_directory(&cwd, "worker working directory")?;
 
         let mut read_paths = BTreeSet::new();
         let mut execution_paths = BTreeSet::new();
@@ -1463,6 +1465,14 @@ mod linux_quota_execution_tests {
             vec![grant.clone()]
         );
         std::fs::remove_dir_all(grant).unwrap();
+    }
+
+    #[test]
+    fn strict_sandbox_requires_an_explicit_worker_working_directory() {
+        use super::platform::build_landlock_ruleset;
+        let command = Command::new("sh");
+        let error = build_landlock_ruleset(&command).unwrap_err();
+        assert!(error.to_string().contains("explicit worker working directory"));
     }
 
     #[test]
