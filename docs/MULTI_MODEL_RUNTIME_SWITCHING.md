@@ -76,6 +76,8 @@ Inputs:
 - Host RAM: available memory is queried through Windows `GlobalMemoryStatusEx` or Linux `/proc/meminfo` (`MemAvailable`). `CRAI_SYSTEM_RAM_AVAILABLE_MIB` can override the sample. `CRAI_SYSTEM_RAM_RESERVE_MIB` defaults to 4096 MiB.
 - `CRAI_NVME_CACHE_BUDGET_MIB`: optional configured file-backed capacity; defaults to 0 MiB.
 
+Live free VRAM is device-wide, includes current process allocations, and may change before model loading. The planner does not estimate memory that would be reclaimed by unloading the currently active model, so a plan taken while another model is resident can be conservative.
+
 The planner places the estimated model weight footprint in order: GPU VRAM, host RAM, then the configured NVMe-backed tier. If required inputs are missing or the configured tiers cannot contain the model, the plan reports `unknown` or `insufficient_capacity`. It does not launch a model, alter `--n-gpu-layers`, pin pages, prefetch blocks, or guarantee runtime performance. llama.cpp remains responsible for actual layer placement and file-backed loading.
 
 ## Model IDs and Backend configuration
