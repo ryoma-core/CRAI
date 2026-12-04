@@ -941,6 +941,12 @@ mod platform {
         ] {
             add_optional_directory(&mut read_paths, system_path);
         }
+        // ELF interpreters commonly live in /lib or /lib64. These are
+        // trusted system-owned runtime directories, separate from data roots.
+        for runtime_path in ["/lib", "/lib64"] {
+            add_optional_directory(&mut read_paths, runtime_path);
+            add_optional_directory(&mut execution_paths, runtime_path);
+        }
 
         // Resolve the executable and PATH roots before entering the child.
         // This grants executable/runtime files, not arbitrary writable access.
@@ -960,6 +966,9 @@ mod platform {
                 .find_map(|candidate| std::fs::canonicalize(candidate).ok())
         };
         if let Some(executable) = resolved_program {
+            if let Some(parent) = executable.parent() {
+                add_optional_directory(&mut read_paths, parent);
+            }
             execution_files.insert(executable);
         }
 
