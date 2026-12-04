@@ -142,7 +142,6 @@ Then verify the new runtime flows against a disposable project:
 
 Windows PowerShell: `scripts/Collect-CRAIResourceTelemetry.ps1 -ProjectId <id> -ApiBaseUrl http://127.0.0.1:8080`.
 
-Linux: `scripts/collect-crai-resource-telemetry.sh --project-id <id> --api-base-url http://127.0.0.1:8080`.
 
 The collector submits CPU, RAM, free-memory, and optional NVIDIA GPU-memory samples. Each request must include the `x-crai-control-token` header matching the server's `CRAI_CONTROL_TOKEN`. The project must also have a reusable (not one-time) project-scoped `workspace.write` grant. The control token is a shared secret: keep it out of source control and process logs, and keep the CRAI API bound to a trusted interface.
 

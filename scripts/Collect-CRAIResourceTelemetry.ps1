@@ -9,8 +9,9 @@ $ErrorActionPreference = 'Stop'
 $token = [Environment]::GetEnvironmentVariable('CRAI_CONTROL_TOKEN')
 if ([string]::IsNullOrWhiteSpace($token) -or $token.Length -lt 32 -or $token.Length -gt 256) { throw 'CRAI_CONTROL_TOKEN must contain 32-256 characters.' }
 function Get-CraiResourceSample {
-    $cpuSamples = Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 2
-    $cpu = [Math]::Round([Math]::Max(0,[Math]::Min(100,$cpuSamples.CounterSamples[-1].CookedValue)),2)
+    $processors = Get-CimInstance -ClassName Win32_Processor
+    $cpuLoad = ($processors | Measure-Object -Property LoadPercentage -Average).Average
+    $cpu = [Math]::Round([Math]::Max(0,[Math]::Min(100,[double]$cpuLoad)),2)
     $os = Get-CimInstance -ClassName Win32_OperatingSystem
     $totalMb = [double]$os.TotalVisibleMemorySize / 1024
     $freeMb = [double]$os.FreePhysicalMemory / 1024
@@ -19,11 +20,14 @@ function Get-CraiResourceSample {
     $gpu = $null
     $nvidia = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
     if ($nvidia) {
-        $line = & $nvidia.Source '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' 2>$null | Select-Object -First 1
-        if ($line -match '^\s*(\d+)\s*,\s*(\d+)\s*$') {
-            $used = [double]$Matches[1]; $total = [double]$Matches[2]
-            if ($total -gt 0) { $gpu = [Math]::Round(($used / $total) * 100,2) }
+        $lines = @(& $nvidia.Source '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' 2>$null)
+        $gpuLoads = foreach ($line in $lines) {
+            if ($line -match '^\s*(\d+)\s*,\s*(\d+)\s*$') {
+                $used = [double]$Matches[1]; $total = [double]$Matches[2]
+                if ($total -gt 0) { [Math]::Round(($used / $total) * 100,2) }
+            }
         }
+        if (@($gpuLoads).Count -gt 0) { $gpu = [double](($gpuLoads | Measure-Object -Maximum).Maximum) }
     }
     return [ordered]@{ cpu_percent=$cpu; memory_percent=$memory; free_memory_mb=[Math]::Floor($freeMb); gpu_memory_percent=$gpu; source='windows-local-collector' }
 }
