@@ -12,7 +12,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 
 - Strict mode is opt-in through `CRAI_ASSET_SANDBOX_MODE=required` (alias: `strict`). Default `resource` mode preserves the existing quota-only behavior.
 - Landlock ABI v5 is a hard requirement. The ruleset handles filesystem rights through `IoctlDev` and TCP bind/connect rights. Unsupported kernels or policy-construction failures prevent worker launch.
-- The worker working directory is writable. Explicit read and write grants are canonicalized, must exist, and cannot point at the filesystem root. Writable system roots are rejected.
+- Strict mode requires an explicit worker working directory and refuses to fall back to the Asset Agent's own current directory. The worker working directory is writable. Explicit read and write grants are canonicalized, must exist, and cannot point at the filesystem root. Writable system roots are rejected.
 - Read-only project inputs are passed to Blender background jobs through `CRAI_ASSET_SANDBOX_READ_PATHS`, preserving any operator-provided read grants.
 - Writable grants omit device-node creation, FIFO/socket creation, and device ioctl rights. Execution rights are represented separately from ordinary write access.
 - Landlock's read-only directory profile includes Execute to support directory traversal. Read-grant roots must therefore be treated as trusted input/runtime roots, not arbitrary untrusted directories.
