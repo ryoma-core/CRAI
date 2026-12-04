@@ -1768,8 +1768,16 @@ mod linux_quota_execution_tests {
             return;
         }
 
-        let work = std::env::temp_dir().join(format!("crai-seccomp-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("crai-seccomp-test-{}", uuid::Uuid::new_v4()));
+        let work = root.join("work");
+        let home = root.join("home");
+        let cargo_home = root.join("cargo-home");
+        let rustup_home = root.join("rustup-home");
         fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&cargo_home).unwrap();
+        fs::create_dir_all(&rustup_home).unwrap();
+
         let mut command = Command::new("python3");
         command
             .arg("-c")
@@ -1785,7 +1793,7 @@ mod linux_quota_execution_tests {
             Ok(output) => output,
             Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
                 eprintln!("skipping seccomp execution test: host policy blocks seccomp filter installation");
-                fs::remove_dir_all(work).unwrap();
+                fs::remove_dir_all(root).unwrap();
                 return;
             }
             Err(error) => panic!("spawn strict network test child: {error}"),
@@ -1796,7 +1804,7 @@ mod linux_quota_execution_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        fs::remove_dir_all(work).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
