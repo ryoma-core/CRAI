@@ -934,6 +934,8 @@ mod platform {
         let cwd = writable_directory(&cwd, "worker working directory")?;
 
         let mut read_paths = BTreeSet::new();
+        let mut execution_paths = BTreeSet::new();
+        let mut execution_files = BTreeSet::new();
         for system_path in [
             "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
         ] {
@@ -943,7 +945,8 @@ mod platform {
         // Resolve the executable and PATH roots before entering the child.
         // This grants executable/runtime files, not arbitrary writable access.
         for path in split_path_environment("PATH") {
-            add_optional_directory(&mut read_paths, path);
+            add_optional_directory(&mut read_paths, &path);
+            add_optional_directory(&mut execution_paths, path);
         }
         let program = PathBuf::from(command.get_program());
         let resolved_program = if program.is_absolute() {
@@ -957,9 +960,7 @@ mod platform {
                 .find_map(|candidate| std::fs::canonicalize(candidate).ok())
         };
         if let Some(executable) = resolved_program {
-            if let Some(parent) = executable.parent() {
-                add_optional_directory(&mut read_paths, parent);
-            }
+            execution_files.insert(executable);
         }
 
         // Runtime libraries and language toolchains are explicit read-only
@@ -1000,7 +1001,11 @@ mod platform {
                 "git/db",
                 "bin",
             ] {
-                add_optional_directory(&mut read_paths, cargo_home.join(relative));
+                let path = cargo_home.join(relative);
+                add_optional_directory(&mut read_paths, &path);
+                if relative == "bin" {
+                    add_optional_directory(&mut execution_paths, path);
+                }
             }
             for config in ["config", "config.toml"] {
                 let path = cargo_home.join(config);
@@ -1011,7 +1016,9 @@ mod platform {
             }
         }
         if let Some(rustup_home) = std::env::var_os("RUSTUP_HOME").map(PathBuf::from) {
-            add_optional_directory(&mut read_paths, rustup_home.join("toolchains"));
+            let toolchains = rustup_home.join("toolchains");
+            add_optional_directory(&mut read_paths, &toolchains);
+            add_optional_directory(&mut execution_paths, toolchains);
         }
 
         // Explicit additional grants are path-separated and canonicalized.
@@ -1020,6 +1027,7 @@ mod platform {
         }
         let mut write_paths = BTreeSet::new();
         write_paths.insert(cwd.clone());
+        execution_paths.insert(cwd.clone());
         let is_blender = program
             .file_name()
             .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"));
@@ -1039,20 +1047,34 @@ mod platform {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
 
-        // Merge all rights by canonical path. Landlock rules are additive,
-        // and a duplicate path rule is unnecessary and may be rejected.
+        // Merge all rights by canonical path. Read-only roots do not receive
+        // Execute; execution is limited to PATH/toolchain directories, the
+        // configured program, and the writable job workspace.
         let mut grants: BTreeMap<PathBuf, BitFlags<AccessFs>> = BTreeMap::new();
         for path in read_paths {
-            let fd_is_directory = path.is_dir();
-            let access = if fd_is_directory {
-                AccessFs::from_read(ABI::V5) | AccessFs::Execute
+            let access = if path.is_dir() {
+                AccessFs::from_read(ABI::V5)
             } else {
-                AccessFs::ReadFile | AccessFs::Execute
+                AccessFs::ReadFile.into()
             };
             merge_landlock_grant(&mut grants, path, access);
         }
+        for path in execution_paths {
+            merge_landlock_grant(&mut grants, path, AccessFs::Execute.into());
+        }
+        for path in execution_files {
+            merge_landlock_grant(
+                &mut grants,
+                path,
+                (AccessFs::ReadFile | AccessFs::Execute).into(),
+            );
+        }
         for path in write_paths {
-            merge_landlock_grant(&mut grants, path, AccessFs::from_all(ABI::V5));
+            merge_landlock_grant(
+                &mut grants,
+                path,
+                AccessFs::from_read(ABI::V5) | AccessFs::from_write(ABI::V5),
+            );
         }
 
         for (path, access) in grants {
