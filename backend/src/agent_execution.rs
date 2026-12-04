@@ -4727,6 +4727,10 @@ fn agent_runtime_pool_semaphore(
     Ok(pool)
 }
 
+fn preserves_runtime_isolation(candidate: &str, shared_runtime: &str) -> bool {
+    candidate.trim_end_matches('/') != shared_runtime.trim_end_matches('/')
+}
+
 async fn select_agent_runtime_candidate(
     client: &reqwest::Client,
     role: AgentRole,
@@ -4760,8 +4764,7 @@ async fn select_agent_runtime_candidate(
     let mut probes = tokio::task::JoinSet::new();
     for candidate in candidates {
         if isolation_required
-            && candidate.trim_end_matches('/')
-                == fallback_runtime_url.trim_end_matches('/')
+            && !preserves_runtime_isolation(&candidate, fallback_runtime_url)
         {
             // Do not let a fast shared endpoint win selection and cause a later
             // isolation failure while a valid specialist candidate is available.
@@ -10534,6 +10537,18 @@ pub async fn get_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn isolated_runtime_candidates_reject_the_shared_endpoint() {
+        assert!(!super::preserves_runtime_isolation(
+            "http://127.0.0.1:8081/",
+            "http://127.0.0.1:8081"
+        ));
+        assert!(super::preserves_runtime_isolation(
+            "http://127.0.0.1:8082/",
+            "http://127.0.0.1:8081"
+        ));
+    }
+
     #[test]
     fn agent_runtime_pool_capacity_is_bounded_and_defaults_safely() {
         assert_eq!(super::parse_agent_runtime_pool_capacity(None), 2);
