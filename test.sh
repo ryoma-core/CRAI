@@ -312,7 +312,6 @@ fi
 missing=0
 required_commands=()
 if [ "$CRAI_TEST_GROUP" = "all" ] || [[ "$CRAI_TEST_GROUP" == backend-* ]]; then required_commands+=(cargo rustc); fi
-if [ "$CRAI_TEST_GROUP" = "all" ] || [ "$CRAI_TEST_GROUP" = "docker-config" ] || [ "$CRAI_TEST_GROUP" = "frontend-docker" ]; then required_commands+=(docker); fi
 for command_name in "${required_commands[@]}"; do
     if command -v "$command_name" >/dev/null 2>&1; then
         log "[OK] $command_name: $(command -v "$command_name")"
@@ -328,7 +327,11 @@ fi
 
 log "[INFO] Cargo: $(cargo --version 2>&1)"
 log "[INFO] Rustc: $(rustc --version 2>&1)"
-log "[INFO] Docker: $(docker --version 2>&1)"
+if command -v docker >/dev/null 2>&1; then
+    log "[INFO] Docker: $(docker --version 2>&1)"
+else
+    log "[INFO] Docker unavailable; container validation steps will be recorded as skipped."
+fi
 
 # Keep Rust compilation within the memory budget of the OCI instance.
 # Development validation is fast by default. Use full for release validation.
@@ -472,8 +475,24 @@ if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
     fi
 fi
 
-if run_group docker-config; then run_step "OCI Docker Compose Configuration" docker compose -f compose.oci.yaml config --quiet; else record_skip "OCI Docker Compose Configuration" "group $CRAI_TEST_GROUP selected"; fi
-if run_group frontend-docker; then run_step "OCI Frontend Docker Image Build" docker compose -f compose.oci.yaml build crai-ui; else record_skip "OCI Frontend Docker Image Build" "group $CRAI_TEST_GROUP selected"; fi
+if run_group docker-config; then
+    if command -v docker >/dev/null 2>&1; then
+        run_step "OCI Docker Compose Configuration" docker compose -f compose.oci.yaml config --quiet
+    else
+        record_skip "OCI Docker Compose Configuration" "docker is not installed on this host"
+    fi
+else
+    record_skip "OCI Docker Compose Configuration" "group $CRAI_TEST_GROUP selected"
+fi
+if run_group frontend-docker; then
+    if command -v docker >/dev/null 2>&1; then
+        run_step "OCI Frontend Docker Image Build" docker compose -f compose.oci.yaml build crai-ui
+    else
+        record_skip "OCI Frontend Docker Image Build" "docker is not installed on this host"
+    fi
+else
+    record_skip "OCI Frontend Docker Image Build" "group $CRAI_TEST_GROUP selected"
+fi
 
 log ""
 log "=================================================="
