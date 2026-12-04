@@ -1019,7 +1019,13 @@ mod platform {
             "private_key",
             "access_key",
             "client_secret",
+            "clientsecret",
             "refresh_token",
+            "authtoken",
+            "identitytoken",
+            "credsstore",
+            "credhelper",
+            "\"auth\"",
             "database_url",
         ];
         let embedded_url_credentials = content.lines().any(|line| {
@@ -1049,10 +1055,24 @@ mod platform {
             (".env.local", "workspace environment file"),
             (".env.production", "workspace environment file"),
             (".env.development", "workspace environment file"),
+            (".env.test", "workspace environment file"),
+            (".env.staging", "workspace environment file"),
+            (".env.production.local", "workspace environment file"),
+            (".env.development.local", "workspace environment file"),
             (".npmrc", "workspace npm configuration"),
+            (".yarnrc.yml", "workspace Yarn configuration"),
+            (".netrc", "workspace network credentials"),
+            (".git-credentials", "workspace Git credentials"),
+            (".pypirc", "workspace Python package credentials"),
             (".cargo/config", "workspace Cargo configuration"),
             (".cargo/config.toml", "workspace Cargo configuration"),
+            (".cargo/credentials", "workspace Cargo credentials"),
+            (".cargo/credentials.toml", "workspace Cargo credentials"),
             (".git/config", "workspace Git configuration"),
+            (".docker/config.json", "workspace Docker credentials"),
+            (".aws/credentials", "workspace cloud credentials"),
+            (".azure/credentials", "workspace cloud credentials"),
+            (".config/gcloud/application_default_credentials.json", "workspace cloud credentials"),
         ] {
             reject_credential_bearing_config(&root.join(relative), label)?;
         }
