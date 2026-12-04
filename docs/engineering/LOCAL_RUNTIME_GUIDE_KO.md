@@ -29,7 +29,7 @@ Embedding Runtime은 별도 프로세스이며 기존 구성의 포트는 `8082`
 사용한 실행 명령:
 
 ```powershell
-$env:HF_HOME = "C:\\RYOMA-AI\\Models\\HuggingFace"
+$env:HF_HOME = "D:\\RYOMA-AI\\Models\\HuggingFace"
 New-Item -ItemType Directory -Force $env:HF_HOME | Out-Null
 
 llama-server.exe --version
@@ -65,7 +65,7 @@ llama-server.exe `
 기본 저장 위치:
 
 ```text
-C:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M
+D:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M
 ```
 
 필수 파일:
@@ -94,9 +94,9 @@ $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 |---|---|
 | Host | `127.0.0.1` |
 | Port | `8081` |
-| Models Directory | `C:\\RYOMA-AI\\Models` 또는 `CRAI_MODELS_DIR` |
-| Qwen 경로 | `C:\\RYOMA-AI\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` |
-| Gemma 경로 | `C:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M\\gemma-3-4b-it-Q4_K_M.gguf` |
+| Models Directory | `D:\\RYOMA-AI\\Models` 또는 `CRAI_MODELS_DIR` |
+| Qwen 경로 | `D:\\RYOMA-AI\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` |
+| Gemma 경로 | `D:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M\\gemma-3-4b-it-Q4_K_M.gguf` |
 | Qwen Context | `32768` |
 | Gemma Context | `8192` |
 | GPU Layers | `99` (AutoFit 미지원 빌드의 fallback) |

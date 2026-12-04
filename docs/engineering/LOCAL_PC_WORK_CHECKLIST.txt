@@ -97,7 +97,7 @@ Intended local behavior:
 
 Required local checks:
 [ ] Confirm all three Qwen4 Q4_K_M shard files exist and the first shard is configured. The current helper default is
-    C:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf;
+    D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf;
     override it if the workstation currently uses a different Qwen model.
 [ ] Confirm the installed llama.cpp build supports Qwen4 architecture and exposes router options required by the helper:
     --models-dir, --models-preset, --models-max, --no-models-autoload.

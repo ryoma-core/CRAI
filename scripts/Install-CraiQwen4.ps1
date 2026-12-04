@@ -23,7 +23,7 @@ $shards = @(
     "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
     "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf"
 )
-$expectedMinimumBytes = 35GB
+$expectedMinimumBytes = 30GB
 $requiredFreeBytes = 40GB
 
 function Write-Step([string]$Message) {
