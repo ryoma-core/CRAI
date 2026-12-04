@@ -68,7 +68,7 @@ export CRAI_ASSET_SANDBOX_MODE=required
 ./asset-agent/target/release/crai-asset-agent run
 ```
 
-Strict mode denies worker socket creation and TCP access, forces Cargo offline, and refuses to launch if the kernel policy cannot be installed. The parent Asset Agent retains its outbound backend connection. Interactive Blender review is unavailable in strict mode; use the default `resource` mode when GUI review is required.
+Strict mode denies worker socket creation and TCP access, forces Cargo offline, and refuses to launch if the kernel policy cannot be installed. The parent Asset Agent retains its outbound backend connection. Worker signal syscalls are denied and cancellation is owned by the parent Job Object/process-group guard; workloads that require `kill`/`tgkill`-based internal process management may be incompatible. Interactive Blender review is unavailable in strict mode; use the default `resource` mode when GUI review is required.
 
 Optional GPU device access must be explicitly granted to existing device nodes only:
 
