@@ -95,7 +95,9 @@ fn is_non_public_address(address: IpAddr) -> bool {
                 || (ip.segments()[0] & 0xe000) != 0x2000
                 || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0db8)
                 || (ip.segments()[0] == 0x2001
-                    && matches!(ip.segments()[1], 0x0002 | 0x0010 | 0x0020))
+                    && (ip.segments()[1] == 0x0002
+                        || (matches!(ip.segments()[1], 0x0010 | 0x0020)
+                            && ip.segments()[2] & 0xfff0 == 0)))
                 || (ip.segments()[0] == 0x0064 && ip.segments()[1] == 0xff9b)
                 || ip
                     .to_ipv4_mapped()
