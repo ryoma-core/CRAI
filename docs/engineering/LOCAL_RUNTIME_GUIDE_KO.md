@@ -93,6 +93,8 @@ $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 | CPU MoE Offload | 기본 비활성화, `-EnableCpuMoe`로 Text 모델에 선택 적용 |
 | MoE GPU Cache | `-MoeCacheMiB`로 명시, 기본 `0 MiB` |
 | MoE Cache Miss CPU Share | `-MoeCacheCpuShare`로 설정, 기본 `0.0` |
+| File-backed Model Loading | 지원 빌드에서 `load-mode = mmap` |
+| Lazy Tensor Loading | 지원 빌드에서 `lazy-mode = auto` |
 
 Text 모델이 실제 MoE 아키텍처이고 설치된 llama.cpp가 해당 옵션을 지원할 때만 다음처럼 명시적으로 활성화한다.
 
