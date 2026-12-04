@@ -1960,7 +1960,7 @@ mod linux_quota_execution_tests {
         use super::platform::{configure_with_mode, landlock_v5_supported};
         use std::fs;
 
-        if unsafe { libc::geteuid() } == 0 {
+        if libc::geteuid() == 0 {
             eprintln!("skipping seccomp execution test: strict mode intentionally refuses root");
             return;
         }
