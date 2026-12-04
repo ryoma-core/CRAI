@@ -210,20 +210,13 @@ fn find_blender() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let Ok(output) = Command::new("where.exe")
-        .arg("blender")
-        .stdin(Stdio::null())
-        .output()
-    {
-        if output.status.success() {
-            let line = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .next()?
-                .trim()
-                .to_string();
-            let p = PathBuf::from(line);
-            if p.is_file() {
-                return Some(p);
+    if let Some(path) = env::var_os("PATH") {
+        for directory in env::split_paths(&path) {
+            for executable in ["blender.exe", "blender"] {
+                let candidate = directory.join(executable);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
