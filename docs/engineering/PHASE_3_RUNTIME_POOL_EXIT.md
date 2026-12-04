@@ -1,0 +1,67 @@
+# Phase 3 Exit Record: Agent Runtime Pool Reliability
+
+## Scope
+
+This exit record closes the third implementation slice focused on multi-endpoint Agent Runtime Pool reliability. It does not claim that all CRAI domains or all production acceptance criteria are complete.
+
+## Implemented on master
+
+- Role-specific runtime candidate lists support persisted URL arrays and role-specific environment variables.
+- Candidate probes run concurrently with a bounded timeout.
+- Runtime model identity is checked independently from transport responsiveness.
+- Reviewer and Tester isolation excludes the shared runtime before candidate selection.
+- Per-endpoint concurrency is bounded by a Semaphore.
+- Runtime probe health uses a process-local circuit breaker: three consecutive unsuccessful/non-responsive probes open the circuit for 30 seconds.
+- A responsive endpoint resets transport-health failures even if its model identity does not match the requested model. Identity mismatch still prevents selection where identity verification is required.
+- Candidate and health registries are bounded to 128 endpoint URLs.
+- If every candidate circuit is open, one configured endpoint is eligible for a recovery probe.
+- Runtime Pool behavior and process-local lifecycle are documented in `AGENT_RUNTIME_POOLS.md`.
+
+## Source-level regression coverage
+
+The Agent execution unit tests include coverage for:
+- circuit opening after three failures and recovery after a successful probe;
+- filtering open candidates and retaining one recovery candidate;
+- shared-runtime exclusion for isolated specialist roles;
+- bounded/default pool capacity.
+
+These are source-level tests only until executed against the current commit.
+
+## Validation status
+
+**Not yet runtime-verified.** The latest master commit at the time of this record is `d02cc9b4c56039b17a8f6448e79180a612e1da7e`. Its GitLab pipeline was skipped because the commit message contains `[skip ci]`. A skipped pipeline is not evidence of compilation or test success.
+
+Before treating this slice as production-accepted, run from a clean checkout:
+
+```powershell
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+cargo check --manifest-path backend/Cargo.toml --locked
+cargo test --manifest-path backend/Cargo.toml --locked
+cargo check --manifest-path asset-agent/Cargo.toml --locked
+cargo test --manifest-path asset-agent/Cargo.toml --locked
+```
+
+Also run the runtime-pool integration checks against independent Architect, Developer, Reviewer, and Tester model endpoints. Verify timeout, wrong-model response, all-circuits-open recovery, concurrent recovery attempts, endpoint rotation, and backend restart behavior. Record command, exit code, commit SHA, and log artifact. Do not mark a suite passed if it was not executed.
+
+## Explicit limitations carried forward
+
+- Circuit health and semaphore permits are process-local; they are not shared across multiple backend processes and are reset on restart.
+- The all-circuits-open fallback is a bounded candidate selection policy, not a distributed half-open lease. Concurrent backend requests may probe the same recovery endpoint.
+- Transport health is advisory and distinct from requested-model identity.
+- A model endpoint that responds but reports an unexpected model remains transport-responsive; identity policy still controls whether it can be selected.
+- The pool does not replace RuntimeManager's primary/failover lifecycle.
+
+## Phase 4 entry
+
+Phase 4 should begin with **Asset Agent OS Sandbox enforcement**, not merely more resource quotas.
+
+Required work:
+1. Define explicit per-job read/write path grants and deny-by-default filesystem access.
+2. Define network policy separately from filesystem policy.
+3. Add Linux kernel-enforced isolation only when the required kernel features are detected; fail closed when strict mode is requested but unavailable.
+4. Add Windows restricted-token/AppContainer or equivalent supported isolation, without breaking Blender's explicitly granted executable, library, project, and output paths.
+5. Keep Job Object and RLIMIT controls as resource ceilings; do not describe them as filesystem/network isolation.
+6. Add hostile-child escape tests, process-tree termination tests, and platform-specific E2E evidence.
+7. Preserve a compatibility mode only when explicitly configured and visibly report its weaker security boundary.
+
+Phase 3 Runtime Pool source implementation is closed as a development slice. Production acceptance remains gated on the validation above. This record intentionally carries those validation items into the next engineering pass rather than claiming unexecuted tests passed.
