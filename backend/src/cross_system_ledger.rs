@@ -532,6 +532,7 @@ pub async fn trace_event(
 
     // A BTreeSet gives deterministic membership, not event chronology.
     // Restore the ledger's insertion order before presenting the causal trace.
+    let selected_count = selected.len();
     let mut ordered_ids = selected.into_iter().collect::<Vec<_>>();
     ordered_ids.sort_by_key(|id| event_order.get(id).copied().unwrap_or(i64::MAX));
     let trace_events = ordered_ids
@@ -542,13 +543,13 @@ pub async fn trace_event(
         "project_id":project_id,
         "target_event_id":event_id,
         "events":trace_events,
-        "event_count":selected.len(),
+        "event_count":selected_count,
         "scan_limit":MAX_SCAN_EVENTS,
         "scan_truncated":scan_truncated,
         "ancestry_incomplete":ancestry_incomplete,
         "trace_limit":MAX_TRACE_EVENTS,
         "depth_limit":MAX_TRACE_DEPTH,
-        "truncated":scan_truncated || selected.len() >= MAX_TRACE_EVENTS,
+        "truncated":scan_truncated || selected_count >= MAX_TRACE_EVENTS,
         "policy":"read_only_bounded_causal_neighborhood"
     })))
 }
