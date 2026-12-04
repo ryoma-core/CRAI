@@ -171,10 +171,7 @@ fn requested_command_is_allowed(command: Option<&str>) -> bool {
     requested_command_spec(command).is_some()
 }
 
-#[cfg(test)]
-fn requested_command_is_allowed(command: Option<&str>) -> bool {
-    requested_command_spec(command).is_some()
-}
+
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct GrantCandidate {
