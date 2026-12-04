@@ -180,18 +180,12 @@ pub async fn search_searxng(
     let mut seen = std::collections::HashSet::new();
     for result in payload.results {
         let Some(raw_url) = result.url else { continue };
-        let Ok(mut parsed) = Url::parse(&raw_url) else {
+        let Some((canonical, domain)) = canonical_search_result_url(&raw_url) else {
             continue;
         };
-        if parsed.scheme() != "https" || parsed.host_str().is_none() {
-            continue;
-        }
-        parsed.set_fragment(None);
-        let canonical = parsed.to_string();
         if !seen.insert(canonical.clone()) {
             continue;
         }
-        let domain = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
         let title = result.title.unwrap_or_default().trim().to_string();
         if title.is_empty() {
             continue;
@@ -213,6 +207,20 @@ pub async fn search_searxng(
     sort_candidates(&mut candidates);
     candidates.truncate(limit.clamp(1, 50));
     Ok(candidates)
+}
+
+fn canonical_search_result_url(raw_url: &str) -> Option<(String, String)> {
+    let mut parsed = Url::parse(raw_url).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    parsed.set_fragment(None);
+    let domain = parsed.host_str()?.to_ascii_lowercase();
+    Some((parsed.to_string(), domain))
 }
 
 fn sort_candidates(candidates: &mut [SearchCandidate]) {
@@ -297,6 +305,17 @@ fn candidate_score_with_terms(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_result_urls_reject_credentials_and_non_https_schemes() {
+        assert!(canonical_search_result_url("http://example.com/docs").is_none());
+        assert!(canonical_search_result_url("https://user@example.com/docs").is_none());
+        assert!(canonical_search_result_url("https://user:secret@example.com/docs").is_none());
+        let (url, domain) =
+            canonical_search_result_url("https://Example.com/docs#section").unwrap();
+        assert_eq!(url, "https://example.com/docs");
+        assert_eq!(domain, "example.com");
+    }
 
     #[test]
     fn equal_scoring_candidates_have_a_stable_tie_break_order() {
