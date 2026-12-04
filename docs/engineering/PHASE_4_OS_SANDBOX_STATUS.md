@@ -37,7 +37,16 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 
 ## Validation status
 
-Source-level tests have been added, but they have **not yet been executed against the current HEAD**. The current GitLab commits use `[skip ci]`; skipped pipelines are not validation evidence.
+Source-level tests have been added, but they have **not yet been executed against the current HEAD**.
+
+A manual API pipeline was attempted on 2026-12-04:
+- Pipeline: [3151687072](https://gitlab.com/jim186918/CRAI/-/pipelines/3151687072)
+- Tested SHA: `954b59a7daf06838b30169f5a8a9ec74b85e6061`
+- Result: `failed` before any runner started.
+- Backend, Asset Agent, and Frontend jobs all report `ci_quota_exceeded`; no test artifacts or runner logs were produced.
+- This is a CI quota rejection, not a code-test failure. The current HEAD is newer than this attempted pipeline and remains unverified.
+
+Push pipelines for subsequent `[skip ci]` commits are skipped and are not validation evidence.
 
 Required validation:
 1. Linux: `cargo fmt --manifest-path asset-agent/Cargo.toml -- --check`
