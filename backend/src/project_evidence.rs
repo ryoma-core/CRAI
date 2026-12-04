@@ -167,6 +167,14 @@ fn is_src_path(relative: &str) -> bool {
         || relative.contains("\\src\\")
 }
 
+fn truncate_utf8_bytes(value: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
 pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     let canonical_root = fs::canonicalize(root)
         .map_err(|error| format!("Project root cannot be canonicalized: {error}"))?;
@@ -340,7 +348,15 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
                 report.complete = false;
                 break;
             }
-            let bounded_line: String = line.chars().take(500).collect();
+            let candidate_line: String = line.chars().take(500).collect();
+            let remaining_bytes = MAX_EVIDENCE_CHARS.saturating_sub(evidence_chars);
+            let bounded_line = truncate_utf8_bytes(&candidate_line, remaining_bytes).to_string();
+            if bounded_line.len() < candidate_line.len() {
+                report.complete = false;
+            }
+            if bounded_line.is_empty() && !candidate_line.is_empty() {
+                break;
+            }
             evidence_chars += bounded_line.len();
             report.matches.push(EvidenceMatch {
                 path: relative_text.clone(),
@@ -1512,6 +1528,14 @@ mod tests {
             response["crai_project_grounding"]["status"],
             "no_project_citations"
         );
+    }
+
+    #[test]
+    fn truncates_evidence_without_splitting_utf8_or_exceeding_byte_budget() {
+        assert_eq!(truncate_utf8_bytes("가나다", 4), "가");
+        assert_eq!(truncate_utf8_bytes("가나다", 3), "가");
+        assert_eq!(truncate_utf8_bytes("abc", 2), "ab");
+        assert_eq!(truncate_utf8_bytes("가", 2), "");
     }
 
     #[test]
