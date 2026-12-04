@@ -184,7 +184,7 @@ $runtime = Invoke-RestMethod http://127.0.0.1:8080/api/runtime/profile
 $runtime.tiered_memory_plan | ConvertTo-Json -Depth 5
 ```
 
-계획은 다음 순서로 모델 가중치의 용량을 계산한다.
+계획은 현재 관측 가능한 용량을 기준으로 다음 순서로 모델 가중치의 배치를 추정한다. Live free VRAM에는 현재 프로세스의 할당도 반영되며, 현재 모델을 unload했을 때 회수될 VRAM은 추정하지 않는다. 따라서 현재 모델이 로드된 상태에서는 보수적으로 계산될 수 있다.
 
 1. GPU VRAM: 실시간 free VRAM에서 reserve, KV cache, compute buffer를 제외
 2. System RAM: Windows `GlobalMemoryStatusEx` 또는 Linux `/proc/meminfo`의 사용 가능 메모리에서 reserve 제외
