@@ -87,7 +87,9 @@ $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 | Gemma 경로 | `C:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M\\gemma-3-4b-it-Q4_K_M.gguf` |
 | Qwen Context | `32768` |
 | Gemma Context | `8192` |
-| GPU Layers | `99` |
+| GPU Layers | `99` (AutoFit 미지원 빌드의 fallback) |
+| AutoFit | `true` (지원 빌드에서 자동 GPU layer fitting) |
+| Fit Target | `1024 MiB` |
 | 최대 로드 모델 수 | `1` |
 | Startup Timeout | `90`초 |
 
