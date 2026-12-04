@@ -41,7 +41,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 
 ## Validation status
 
-Source-level tests have been added, but they have **not yet been executed against the current HEAD** (`f07a998764be9963f07c268a01f3f28d60a622bb` at this record update).
+Source-level tests have been added, but they have **not yet been executed against the current HEAD** (`93d68e86d180d2c964588bd974b7ca1df3459dba` at this record update).
 
 A manual API pipeline was attempted on 2026-12-04:
 - Pipeline: [3151687072](https://gitlab.com/jim186918/CRAI/-/pipelines/3151687072)
