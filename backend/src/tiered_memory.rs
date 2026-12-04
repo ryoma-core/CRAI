@@ -49,9 +49,12 @@ impl TieredMemoryConfig {
             });
 
         let ram_total = env_mib("CRAI_SYSTEM_RAM_TOTAL_MIB");
+        let ram_available = env_mib("CRAI_SYSTEM_RAM_AVAILABLE_MIB")
+            .or_else(query_available_system_ram_mib)
+            .or(ram_total);
         let ram_reserve = env_mib("CRAI_SYSTEM_RAM_RESERVE_MIB").unwrap_or(4096);
         let system_ram_available_mib =
-            ram_total.map(|total| total.saturating_sub(ram_reserve));
+            ram_available.map(|available| available.saturating_sub(ram_reserve));
 
         let model_weights_mib = env_mib("CRAI_MODEL_WEIGHTS_MIB")
             .filter(|value| *value > 0)
@@ -137,6 +140,69 @@ impl TieredMemoryPlan {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn query_available_system_ram_mib() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_physical: u64,
+        available_physical: u64,
+        total_page_file: u64,
+        available_page_file: u64,
+        total_virtual: u64,
+        available_virtual: u64,
+        available_extended_virtual: u64,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+    }
+
+    let mut status = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_physical: 0,
+        available_physical: 0,
+        total_page_file: 0,
+        available_page_file: 0,
+        total_virtual: 0,
+        available_virtual: 0,
+        available_extended_virtual: 0,
+    };
+    // GlobalMemoryStatusEx writes into the caller-owned, correctly sized
+    // structure and does not retain the pointer.
+    let succeeded = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if succeeded == 0 {
+        return None;
+    }
+    Some(status.available_physical / (1024 * 1024))
+}
+
+#[cfg(target_os = "linux")]
+fn query_available_system_ram_mib() -> Option<u64> {
+    let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
+    parse_mem_available_mib(&contents)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn query_available_system_ram_mib() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn parse_mem_available_mib(contents: &str) -> Option<u64> {
+    let kib = contents.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if key.trim() != "MemAvailable" {
+            return None;
+        }
+        value.split_whitespace().next()?.parse::<u64>().ok()
+    })?;
+    Some(kib / 1024)
+}
+
 fn env_mib(key: &str) -> Option<u64> {
     std::env::var(key).ok()?.trim().parse::<u64>().ok()
 }
@@ -156,6 +222,14 @@ mod tests {
             system_ram_available_mib: Some(ram),
             nvme_cache_budget_mib: nvme,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_linux_mem_available_without_assuming_total_ram_is_free() {
+        let contents = "MemTotal: 65536000 kB\nMemFree: 1024000 kB\nMemAvailable: 32768000 kB\n";
+        assert_eq!(parse_mem_available_mib(contents), Some(32_000));
+        assert_eq!(parse_mem_available_mib("MemTotal: 65536000 kB\n"), None);
     }
 
     #[test]
