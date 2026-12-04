@@ -4636,18 +4636,54 @@ async fn probe_runtime_model_identity(
     }
 }
 
+fn agent_runtime_pool_capacity() -> usize {
+    std::env::var("CRAI_AGENT_RUNTIME_POOL_CAPACITY")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| (1..=64).contains(value))
+        .unwrap_or(2)
+}
+
+fn agent_runtime_pool_semaphore(
+    runtime_url: &str,
+) -> Result<std::sync::Arc<tokio::sync::Semaphore>, String> {
+    static POOLS: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>,
+        >,
+    > = std::sync::OnceLock::new();
+    let pools = POOLS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut pools = pools
+        .lock()
+        .map_err(|_| "Agent runtime pool registry lock is poisoned".to_string())?;
+    if let Some(pool) = pools.get(runtime_url) {
+        return Ok(pool.clone());
+    }
+    // Bound process-lifetime registry growth because route URLs originate in
+    // persisted configuration and may be changed without restarting CRAI.
+    if pools.len() >= 128 {
+        return Err("Agent runtime pool registry reached its 128-endpoint limit".into());
+    }
+    let pool = std::sync::Arc::new(tokio::sync::Semaphore::new(agent_runtime_pool_capacity()));
+    pools.insert(runtime_url.to_string(), pool.clone());
+    Ok(pool)
+}
+
 async fn select_agent_runtime_candidate(
     client: &reqwest::Client,
     role: AgentRole,
     request_payload: &Value,
     fallback_runtime_url: &str,
     isolation_required: bool,
-) -> Result<String, String> {
+) -> Result<(String, Option<tokio::sync::OwnedSemaphorePermit>), String> {
     let candidates = role.runtime_candidates_for_request(request_payload, fallback_runtime_url);
     if candidates.len() <= 1 {
-        return Ok(candidates.into_iter().next().unwrap_or_else(|| {
-            role.runtime_url_for_request(request_payload, fallback_runtime_url)
-        }));
+        return Ok((
+            candidates.into_iter().next().unwrap_or_else(|| {
+                role.runtime_url_for_request(request_payload, fallback_runtime_url)
+            }),
+            None,
+        ));
     }
 
     let fallback_model = request_payload
@@ -4658,32 +4694,53 @@ async fn select_agent_runtime_candidate(
     let requested_model = if requested_model.is_empty() {
         None
     } else {
-        Some(requested_model.as_str())
+        Some(requested_model)
     };
 
-    let mut healthy = Vec::new();
+    // Probe the bounded candidate set concurrently. Sequential five-second
+    // probes would add up to twenty seconds to one Agent dispatch.
+    let mut probes = tokio::task::JoinSet::new();
     for candidate in candidates {
-        let started = std::time::Instant::now();
-        let identity = probe_runtime_model_identity(client, &candidate, requested_model).await;
+        let client = client.clone();
+        let requested_model = requested_model.clone();
+        probes.spawn(async move {
+            let started = std::time::Instant::now();
+            let identity =
+                probe_runtime_model_identity(&client, &candidate, requested_model.as_deref()).await;
+            (started.elapsed(), candidate, identity)
+        });
+    }
+
+    let mut healthy = Vec::new();
+    while let Some(result) = probes.join_next().await {
+        let Ok((latency, candidate, identity)) = result else {
+            continue;
+        };
         let responsive = identity.get("probe_status").and_then(Value::as_str) == Some("reported")
             && identity.get("selected_model").and_then(Value::as_str).is_some();
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
         if responsive && (!isolation_required || identity_verified) {
-            healthy.push((started.elapsed(), candidate));
+            healthy.push((latency, candidate));
         }
     }
 
     healthy.sort_by_key(|(latency, _)| *latency);
-    if let Some((_, selected)) = healthy.into_iter().next() {
-        return Ok(selected);
+    for (_, candidate) in healthy {
+        let pool = agent_runtime_pool_semaphore(&candidate)?;
+        if let Ok(permit) = pool.try_acquire_owned() {
+            return Ok((candidate, Some(permit)));
+        }
     }
 
     if !isolation_required {
-        return Ok(fallback_runtime_url.trim_end_matches('/').to_string());
+        return Ok((
+            fallback_runtime_url.trim_end_matches('/').to_string(),
+            None,
+        ));
     }
     Err(format!(
-        "{} has no healthy isolated runtime candidate with a verifiable model identity",
+        "{} has no healthy isolated runtime candidate with available capacity and a verifiable model identity",
         role.as_str()
     ))
 }
@@ -4781,7 +4838,7 @@ async fn run_tool_followup_inner(
         })
         .unwrap_or("");
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
-    let runtime_url = select_agent_runtime_candidate(
+    let (runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
         &state.client,
         role,
         request_payload,
