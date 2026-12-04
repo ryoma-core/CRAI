@@ -143,9 +143,12 @@ pub async fn send_message(
     validate_evidence_refs(&input.evidence_refs)
         .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
 
+    // Acquire SQLite's writer reservation before validating the lease. This
+    // prevents a concurrent lease reassignment from racing the read-to-write
+    // transition and makes message publication linearizable with lease updates.
     let mut tx = state
         .agent_db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let lease = sqlx::query(
