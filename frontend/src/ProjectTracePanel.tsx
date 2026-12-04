@@ -84,6 +84,7 @@ type CausalTraceResponse = {
   }>
   scan_truncated: boolean
   ancestry_incomplete: boolean
+  descendants_incomplete?: boolean
   truncated: boolean
   policy: string
 }
@@ -380,7 +381,8 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
             {(causalTrace.truncated || causalTrace.ancestry_incomplete) && <small>
               일부 인과관계가 조회 한도 또는 보존된 이벤트 범위를 벗어났습니다.
               {causalTrace.scan_truncated ? ' Scan limit reached.' : ''}
-              {causalTrace.ancestry_incomplete ? ' Parent event unavailable.' : ''}
+              {causalTrace.ancestry_incomplete ? ' Parent chain is incomplete, unavailable, cyclic, or beyond the depth limit.' : ''}
+              {causalTrace.descendants_incomplete ? ' Descendant expansion reached its depth or event limit.' : ''}
             </small>}
             {causalTrace.events.map((event) => <article key={event.id}>
               <strong>{event.event_type}</strong>
