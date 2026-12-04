@@ -884,8 +884,45 @@ mod platform {
         Ok(canonical)
     }
 
+    pub(super) fn contains_sensitive_directory(path: &Path) -> bool {
+        let components = path
+            .components()
+            .filter_map(|component| match component {
+                std::path::Component::Normal(name) => {
+                    Some(name.to_string_lossy().to_ascii_lowercase())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let sensitive = [
+            ".ssh",
+            ".aws",
+            ".azure",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".pki",
+            ".password-store",
+        ];
+        components
+            .iter()
+            .any(|component| sensitive.contains(&component.as_str()))
+            || components
+                .windows(2)
+                .any(|pair| pair[0] == ".config" && pair[1] == "gcloud")
+            || components.windows(3).any(|triple| {
+                triple[0] == ".local" && triple[1] == "share" && triple[2] == "keyrings"
+            })
+    }
+
     pub(super) fn readable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
         let canonical = canonical_directory(path, label)?;
+        if contains_sensitive_directory(&canonical) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{label} cannot grant credential-store directories: {}", canonical.display()),
+            ));
+        }
         let forbidden_subtrees = ["/etc", "/proc", "/dev", "/sys", "/run", "/root"];
         if forbidden_subtrees
             .iter()
@@ -943,6 +980,12 @@ mod platform {
 
     pub(super) fn writable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
         let canonical = canonical_directory(path, label)?;
+        if contains_sensitive_directory(&canonical) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{label} cannot grant credential-store directories: {}", canonical.display()),
+            ));
+        }
         let protected = [
             "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys",
             "/boot", "/run", "/root",
@@ -2176,6 +2219,23 @@ mod linux_quota_execution_tests {
         );
         assert_eq!(fs::read_to_string(work.join("allowed.txt")).unwrap(), "allowed");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn strict_sandbox_rejects_sensitive_credential_store_paths() {
+        use super::platform::contains_sensitive_directory;
+        for path in [
+            "/home/user/.ssh",
+            "/home/user/.aws/credentials",
+            "/workspace/.docker",
+            "/workspace/.config/gcloud",
+            "/workspace/.local/share/keyrings",
+        ] {
+            assert!(
+                contains_sensitive_directory(std::path::Path::new(path)),
+                "credential store path {path} must not be granted"
+            );
+        }
     }
 
     #[test]
