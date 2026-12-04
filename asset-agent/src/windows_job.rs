@@ -1173,7 +1173,7 @@ mod platform {
         Ok(())
     }
 
-    fn reject_workspace_secrets(root: &Path) -> io::Result<()> {
+    pub(super) fn reject_workspace_secrets(root: &Path) -> io::Result<()> {
         for relative in [
             ".ssh",
             ".aws",
@@ -2065,6 +2065,15 @@ mod linux_quota_execution_tests {
             .expect("strict worker XDG_CONFIG_HOME must be explicit");
         assert_eq!(std::path::PathBuf::from(xdg_config), work.join(".config"));
         std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn strict_sandbox_rejects_workspace_credential_store_directories() {
+        use super::platform::reject_workspace_secrets;
+        let root = std::env::temp_dir().join(format!("crai-credential-dir-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".ssh")).unwrap();
+        assert!(reject_workspace_secrets(&root).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
