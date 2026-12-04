@@ -65,7 +65,7 @@ The --models-dir option discovers local GGUF models. A multimodal model director
 
 ## Tiered memory placement planning
 
-The Backend Runtime status response now includes `tiered_memory_plan`. It is a conservative capacity plan, not a live allocator map and not a weight migration engine.
+The Backend Runtime status response now includes `tiered_memory_plan`. It is a conservative capacity plan, not a live allocator map and not a weight migration engine. The Runtime status endpoint also exposes `model_memory` from llama.cpp `GET /models` when the installed server reports that field; older builds return `not_reported` rather than fabricating usage.
 
 Inputs:
 
