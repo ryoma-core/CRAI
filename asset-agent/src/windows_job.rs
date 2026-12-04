@@ -913,6 +913,25 @@ mod platform {
         }
     }
 
+    fn add_optional_file(paths: &mut BTreeSet<PathBuf>, path: impl AsRef<Path>) {
+        if let Ok(canonical) = std::fs::canonicalize(path.as_ref()) {
+            if canonical.is_file() {
+                paths.insert(canonical);
+            }
+        }
+    }
+
+    fn add_optional_char_device(paths: &mut BTreeSet<PathBuf>, path: impl AsRef<Path>) {
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(canonical) = std::fs::canonicalize(path.as_ref()) {
+            if std::fs::metadata(&canonical)
+                .is_ok_and(|metadata| metadata.file_type().is_char_device())
+            {
+                paths.insert(canonical);
+            }
+        }
+    }
+
     fn command_env_value(command: &StdCommand, name: &str) -> Option<OsString> {
         match command
             .get_envs()
@@ -1181,12 +1200,49 @@ mod platform {
         let mut execution_paths = BTreeSet::new();
         let mut execution_files = BTreeSet::new();
         let mut device_paths = BTreeSet::new();
+        let mut special_device_paths = BTreeSet::new();
         for system_path in [
-            "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
-            "/usr/share", "/usr/libexec", "/usr/local/lib",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/share",
+            "/usr/libexec",
+            "/usr/local/lib",
         ] {
             add_optional_directory(&mut read_paths, system_path);
         }
+        // Do not expose broad /etc, /proc, or /dev trees to same-UID workers.
+        // Grant only common non-secret runtime configuration and harmless device nodes.
+        for config_directory in [
+            "/etc/fonts",
+            "/etc/ld.so.conf.d",
+            "/etc/ssl/certs",
+            "/etc/vulkan",
+        ] {
+            add_optional_directory(&mut read_paths, config_directory);
+        }
+        for config_file in [
+            "/etc/ld.so.cache",
+            "/etc/ld.so.conf",
+            "/etc/localtime",
+            "/etc/locale.conf",
+            "/etc/locale.alias",
+            "/etc/nsswitch.conf",
+            "/etc/passwd",
+            "/etc/group",
+            "/etc/hosts",
+            "/etc/os-release",
+        ] {
+            add_optional_file(&mut read_paths, config_file);
+        }
+        for device in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"] {
+            add_optional_char_device(&mut special_device_paths, device);
+        }
+        add_optional_directory(&mut execution_paths, "/dev");
+        add_optional_directory(&mut execution_paths, "/dev/dri");
         // ELF interpreters commonly live in /lib or /lib64. These are
         // trusted system-owned runtime directories, separate from data roots.
         for runtime_path in ["/lib", "/lib64"] {
@@ -1350,6 +1406,14 @@ mod platform {
                 path,
                 (AccessFs::from_read(ABI::V5) & !AccessFs::Execute) | sandbox_write_access(),
             );
+        }
+        for path in special_device_paths {
+            let access = if path.file_name() == Some(OsStr::new("null")) {
+                AccessFs::ReadFile | AccessFs::WriteFile
+            } else {
+                AccessFs::ReadFile.into()
+            };
+            merge_landlock_grant(&mut grants, path, access);
         }
         for path in device_paths {
             merge_landlock_grant(
@@ -1866,7 +1930,7 @@ mod linux_quota_execution_tests {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg("command -v cat >/dev/null || exit 18; printf readable > readable.txt; cat readable.txt >/dev/null || exit 19; if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; printf allowed > allowed.txt")
+            .arg("command -v cat >/dev/null || exit 18; printf readable > readable.txt; cat readable.txt >/dev/null || exit 19; if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; if cat /proc/self/environ >/dev/null 2>&1; then exit 16; fi; printf allowed > allowed.txt")
             .current_dir(&work)
             .env("HOME", &home)
             .env("CARGO_HOME", &cargo_home)
