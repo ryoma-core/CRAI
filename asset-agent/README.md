@@ -56,6 +56,28 @@ Supported initial jobs:
 - `humanoid_character`: requires Blender 4.2+ and the MPFB2 Extension enabled. It creates an MPFB base human, applies a phenotype preset, adds the MPFB `game_engine` standard rig, and exports `.blend` + `.glb`. It generates seven separate baseline animation clips: `Idle`, `Walk`, `Run`, `Jump`, `Attack`, `Hit`, and `Death`. These are procedural blocking clips for controller integration and pipeline validation, not polished hand-authored animation. Hair and clothing can be selected from the installed MPFB asset library through `hair_asset` and `clothing_asset`. Humanoid base skin supports `skin_base_color` (linear RGB triplet), `skin_roughness`, and `skin_metallic` PBR parameters. Facial rig, blend shapes, final art direction, and polished authored motion remain future work.
 - `image_to_3d`: supports either the TRELLIS.2-4B provider (24 GiB-class VRAM) or Stable Fast 3D (upstream default approximately 6 GiB VRAM). Set `CRAI_3D_PROVIDER_MODEL` to the matching approved model ID; see [provider setup](./providers/README.md).
 
+## Linux strict sandbox
+
+Linux x86_64/aarch64 supports an opt-in strict mode when the host provides Landlock ABI v5 (Linux 6.10 or an equivalent backport) and permits seccomp filter installation.
+
+```bash
+cargo build --release --manifest-path asset-agent/Cargo.toml
+export BLENDER_EXE=/usr/bin/blender
+export CRAI_ASSET_SANDBOX_MODE=required
+./asset-agent/target/release/crai-asset-agent pair https://YOUR-CRAI-HOST
+./asset-agent/target/release/crai-asset-agent run
+```
+
+Strict mode denies worker socket creation and TCP access, forces Cargo offline, and refuses to launch if the kernel policy cannot be installed. The parent Asset Agent retains its outbound backend connection. Interactive Blender review is unavailable in strict mode; use the default `resource` mode when GUI review is required.
+
+Optional GPU device access must be explicitly granted to existing device nodes only:
+
+```bash
+export CRAI_ASSET_SANDBOX_DEVICE_PATHS="/dev/dri/renderD128:/dev/nvidiactl:/dev/nvidia0"
+```
+
+Only list nodes that exist on the host. This grants read/write/ioctl access to those devices and increases the GPU driver attack surface.
+
 ## Safety notes
 
 - Asset Project creation, pairing-code issuance, job creation, and approval currently follow CRAI's existing API access boundary. This slice does not add a separate user-authentication layer. Keep the CRAI API behind your trusted private access/reverse-proxy authentication boundary; do not expose these management routes to an untrusted public network.
