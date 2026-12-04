@@ -63,7 +63,7 @@ pub fn validate_source_url(input: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn is_non_public_address(address: IpAddr) -> bool {
+pub(crate) fn is_non_public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(ip) => {
             ip.is_private()

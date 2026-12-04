@@ -1,6 +1,12 @@
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::{future::Future, pin::Pin, sync::OnceLock, time::Duration};
+use std::{
+    future::Future,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    sync::OnceLock,
+    time::Duration,
+};
 use uuid::Uuid;
 
 const MAX_SEARCH_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -76,33 +82,67 @@ pub async fn search_searxng(
 ) -> Result<Vec<SearchCandidate>, String> {
     let mut url =
         Url::parse(endpoint).map_err(|error| format!("Search endpoint URL is invalid: {error}"))?;
-    if url.scheme() != "https"
-        && !(url.scheme() == "http"
-            && url.host_str().is_some_and(|host| {
-                host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
-            }))
-    {
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Search endpoint must contain a hostname".to_string())?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let local_endpoint = host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case("::1")
+        || host == "127.0.0.1";
+    if url.scheme() != "https" && !(url.scheme() == "http" && local_endpoint) {
         return Err(
             "Search endpoint must use HTTPS (HTTP is allowed only for localhost)".to_string(),
         );
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Search endpoint must not contain embedded credentials".to_string());
+    }
+
+    // A remote HTTPS endpoint is still an SSRF boundary: HTTPS alone does not
+    // prevent access to loopback, private networks, link-local metadata services,
+    // or DNS-rebinding targets. Resolve once, reject mixed public/private answers,
+    // then pin the validated addresses into reqwest.
+    let pinned_addresses: Option<Vec<SocketAddr>> = if local_endpoint {
+        None
+    } else {
+        let port = url.port().unwrap_or(443);
+        let addresses: Vec<SocketAddr> = if let Ok(address) = host.parse::<IpAddr>() {
+            vec![SocketAddr::new(address, port)]
+        } else {
+            tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|error| format!("Search endpoint DNS resolution failed: {error}"))?
+                .collect()
+        };
+        if addresses.is_empty() {
+            return Err("Search endpoint resolved to no addresses".to_string());
+        }
+        if addresses.iter().any(|address| {
+            crate::knowledge_acquisition::is_non_public_address(address.ip())
+        }) {
+            return Err(
+                "Search endpoint resolves to a private, loopback, link-local, or reserved address"
+                    .to_string(),
+            );
+        }
+        Some(addresses)
+    };
     url.query_pairs_mut()
         .append_pair("q", query)
         .append_pair("format", "json");
 
-    static SEARCH_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    let client = SEARCH_HTTP_CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(12))
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .map_err(|error| format!("Search client could not be initialized: {error}"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(5));
+    if let Some(addresses) = pinned_addresses.as_ref() {
+        builder = builder.resolve_to_addrs(host, addresses);
+    }
+    let client = builder
+        .build()
+        .map_err(|error| format!("Search client could not be initialized: {error}"))?;
     let response = client
         .get(url)
         .send()
