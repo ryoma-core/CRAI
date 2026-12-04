@@ -47,11 +47,26 @@ Router mode starts llama-server without a default -m or -hf model and exposes mo
 
 The launcher creates a model preset with a 32K context for the existing Text model and an 8K context for Gemma 3 Vision, while retaining the existing 99 GPU-layer target. The exact Text model path can be overridden with CRAI_TEXT_MODEL_PATH or the TextModelPath parameter. The default path reflects the current workstation model path recorded for CRAI. The Gemma model path can be overridden with CRAI_VISION_MODEL_PATH or VisionModelPath.
 
-The router's memory estimator does not currently include multimodal projector (mmproj) memory. Keep the first Vision load at 8K context, verify actual VRAM with nvidia-smi, and do not treat the router's estimated model memory as the complete Gemma runtime footprint. The separate Embedding Runtime may also retain its own GPU allocation.
+The router launcher records the selected GGUF file sizes per profile. For the Vision profile it includes the single matching mmproj GGUF, and it accounts for split GGUF shards when the selected model uses the standard -00001-of-NNNNN naming pattern. The estimate still does not include additional runtime allocations for the vision encoder, graph buffers, allocator fragmentation, or concurrent Embedding Runtime allocations. Keep the first Vision load at 8K context and verify actual VRAM with nvidia-smi.
 
 The router's --models-max 1 setting constrains the system to one loaded model at a time. --no-models-autoload prevents a request from silently loading an unapproved model. CRAI's Runtime Manager must explicitly load the selected model, verify its state, route requests with the exact model ID, and recover to the previous profile if loading fails.
 
 The --models-dir option discovers local GGUF models. A multimodal model directory should contain the text GGUF and its matching mmproj GGUF.
+
+## Tiered memory placement planning
+
+The Backend Runtime status response now includes `tiered_memory_plan`. It is a conservative capacity plan, not a live allocator map and not a weight migration engine.
+
+Inputs:
+
+- `CRAI_TEXT_MODEL_WEIGHTS_MIB` and `CRAI_VISION_MODEL_WEIGHTS_MIB`: written by the router launcher from the selected GGUF files. The Vision value includes the unique `mmproj*.gguf` file.
+- `CRAI_VRAM_RESERVE_MIB`: VRAM headroom to preserve; defaults to 1024 MiB.
+- KV cache: derived from `CRAI_KV_CONTEXT_TOKENS`, `CRAI_KV_LAYERS`, `CRAI_KV_HEADS`, `CRAI_KV_HEAD_DIM`, and `CRAI_KV_ELEMENT_BYTES`. If the estimate is unknown, the planner reports `unknown` rather than assuming zero.
+- `CRAI_COMPUTE_BUFFER_MIB`: compute-buffer reserve; defaults to 512 MiB.
+- Host RAM: available memory is queried through Windows `GlobalMemoryStatusEx` or Linux `/proc/meminfo` (`MemAvailable`). `CRAI_SYSTEM_RAM_AVAILABLE_MIB` can override the sample. `CRAI_SYSTEM_RAM_RESERVE_MIB` defaults to 4096 MiB.
+- `CRAI_NVME_CACHE_BUDGET_MIB`: optional configured file-backed capacity; defaults to 0 MiB.
+
+The planner places the estimated model weight footprint in order: GPU VRAM, host RAM, then the configured NVMe-backed tier. If required inputs are missing or the configured tiers cannot contain the model, the plan reports `unknown` or `insufficient_capacity`. It does not launch a model, alter `--n-gpu-layers`, pin pages, prefetch blocks, or guarantee runtime performance. llama.cpp remains responsible for actual layer placement and file-backed loading.
 
 ## Model IDs and Backend configuration
 
