@@ -1473,6 +1473,44 @@ mod linux_quota_execution_tests {
     }
 
     #[test]
+    fn strict_sandbox_denies_socket_creation_at_runtime() {
+        use super::platform::{configure_with_mode, landlock_v5_supported};
+        use std::fs;
+
+        if !landlock_v5_supported() {
+            eprintln!("skipping seccomp execution test: required Landlock ABI is unavailable");
+            return;
+        }
+
+        let work = std::env::temp_dir().join(format!("crai-seccomp-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&work).unwrap();
+        let mut command = Command::new("python3");
+        command
+            .arg("-c")
+            .arg(
+                "import errno, socket;\ntry:\n socket.socket(socket.AF_INET, socket.SOCK_STREAM)\nexcept OSError as error:\n print(error.errno)\n raise SystemExit(0 if error.errno == errno.EPERM else 2)\nraise SystemExit(3)",
+            )
+            .current_dir(&work);
+        configure_with_mode(&mut command, true).expect("configure strict network policy");
+        let output = match command.output() {
+            Ok(output) => output,
+            Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                eprintln!("skipping seccomp execution test: host policy blocks seccomp filter installation");
+                fs::remove_dir_all(work).unwrap();
+                return;
+            }
+            Err(error) => panic!("spawn strict network test child: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "socket creation was not denied with EPERM: stdout={}, stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
     fn strict_sandbox_denies_reads_outside_the_granted_workspace() {
         use super::platform::{configure_with_mode, landlock_v5_supported};
         use std::fs;
