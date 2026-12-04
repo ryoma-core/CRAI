@@ -3531,7 +3531,8 @@ async fn main() {
 #[cfg(test)]
 mod toolchain_policy_tests {
     use super::{
-        is_toolchain_job_type, store_content_addressed_glb, validate_glb_bytes, validate_glb_file,
+        collect_game_e2e_harnesses, is_toolchain_job_type, store_content_addressed_glb,
+        validate_glb_bytes, validate_glb_file,
     };
     use uuid::Uuid;
 
@@ -3560,6 +3561,20 @@ mod toolchain_policy_tests {
         assert_eq!(paths, vec!["crates/game/tests/crai_e2e.rs"]);
         assert_eq!(coverage.len(), 9);
         assert!(coverage.contains(&"crai_e2e_visual_qa"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn game_e2e_harness_discovery_rejects_oversized_sources() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-game-e2e-oversized-{}",
+            Uuid::new_v4()
+        ));
+        let tests = root.join("crates/game/tests");
+        std::fs::create_dir_all(&tests).unwrap();
+        std::fs::write(tests.join("crai_e2e.rs"), vec![b' '; 1024 * 1024 + 1]).unwrap();
+        let error = collect_game_e2e_harnesses(&root).unwrap_err();
+        assert!(error.contains("1 MiB per-file limit"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
