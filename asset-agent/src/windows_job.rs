@@ -840,6 +840,14 @@ mod platform {
         parse_sandbox_mode(std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref())
     }
 
+    fn landlock_v5_supported() -> bool {
+        Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessFs::from_all(ABI::V5))
+            .and_then(|ruleset| ruleset.handle_access(AccessNet::from_all(ABI::V4)))
+            .is_ok()
+    }
+
     fn canonical_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
         let canonical = std::fs::canonicalize(path).map_err(|error| {
             io::Error::new(
@@ -1134,9 +1142,12 @@ mod platform {
     }
 
     fn configure(command: &mut StdCommand) -> io::Result<()> {
+        configure_with_mode(command, strict_sandbox_requested()?)
+    }
+
+    fn configure_with_mode(command: &mut StdCommand, strict: bool) -> io::Result<()> {
         let memory = memory_limit_bytes()?;
         let cpu = cpu_limit_seconds()?;
-        let strict = strict_sandbox_requested()?;
         let landlock = if strict {
             Some(build_landlock_ruleset(command)?)
         } else {
@@ -1324,6 +1335,64 @@ mod linux_quota_execution_tests {
         assert_eq!(parse_sandbox_mode(Some("required")).unwrap(), true);
         assert_eq!(parse_sandbox_mode(Some("strict")).unwrap(), true);
         assert!(parse_sandbox_mode(Some("best-effort")).is_err());
+    }
+
+    #[test]
+    fn strict_sandbox_seccomp_filter_denies_socket_and_io_uring_syscalls() {
+        use super::platform::{network_deny_filter, BPF_JMP_JEQ_K};
+        let filter = network_deny_filter().expect("build strict network filter");
+        for syscall in [
+            libc::SYS_socket,
+            libc::SYS_socketpair,
+            libc::SYS_connect,
+            libc::SYS_bind,
+            libc::SYS_sendto,
+            libc::SYS_recvfrom,
+            libc::SYS_sendmsg,
+            libc::SYS_recvmsg,
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+        ] {
+            assert!(
+                filter.iter().any(|instruction| {
+                    instruction.code == BPF_JMP_JEQ_K && instruction.k == syscall as u32
+                }),
+                "missing seccomp denial for syscall {syscall}"
+            );
+        }
+        assert_eq!(filter.last().unwrap().k, super::platform::SECCOMP_RET_ALLOW);
+    }
+
+    #[test]
+    fn strict_sandbox_denies_reads_outside_the_granted_workspace() {
+        use super::platform::{configure_with_mode, landlock_v5_supported};
+        use std::fs;
+
+        if !landlock_v5_supported() {
+            eprintln!("skipping Landlock ABI v5 execution test: kernel does not support required ABI");
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!("crai-landlock-test-{}", uuid::Uuid::new_v4()));
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(root.join("secret.txt"), "outside-secret").unwrap();
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; printf allowed > allowed.txt")
+            .current_dir(&work);
+        configure_with_mode(&mut command, true).expect("configure strict Landlock/seccomp policy");
+        let output = command.output().expect("spawn strict sandbox child");
+        assert!(
+            output.status.success(),
+            "strict worker did not complete as expected: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read_to_string(work.join("allowed.txt")).unwrap(), "allowed");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

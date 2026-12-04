@@ -3110,6 +3110,12 @@ async fn run_job_internal(
     let stderr_path = work.join("blender.stderr.log");
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
+    let mut sandbox_read_paths = env::var_os("CRAI_ASSET_SANDBOX_READ_PATHS")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    sandbox_read_paths.push(root.clone());
+    let sandbox_read_paths = env::join_paths(sandbox_read_paths)
+        .map_err(|error| format!("Build Blender sandbox read grants: {error}"))?;
     let mut command = AsyncCommand::new(&blender);
     // Load the dedicated Windows account's enabled Blender extensions, including
     // the glTF exporter and MPFB for humanoid jobs.
@@ -3121,7 +3127,7 @@ async fn run_job_internal(
         .arg("--manifest")
         .arg(&manifest)
         .env("CRAI_ASSET_MANIFEST", &manifest)
-        .env("CRAI_ASSET_SANDBOX_READ_PATHS", &root)
+        .env("CRAI_ASSET_SANDBOX_READ_PATHS", &sandbox_read_paths)
         .current_dir(&work)
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))
