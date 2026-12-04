@@ -142,55 +142,38 @@ Acceptance:
 - Start/stop/status are repeatable and do not leave orphaned listeners.
 - Starting CRAI does not unexpectedly scan, rebuild, or sync Knowledge.
 
-4. Engineering and Bevy source collection
------------------------------------------
-Status: SOURCE DOWNLOAD DONE / SYNC VERIFY
+4. Existing Knowledge source inventory
+--------------------------------------
+Status: LOCAL FILE INVENTORY PROVIDED / SYNC VERIFY
 
-User-reported completed collection:
-- Rust Performance Book
-- Rust Reference
-- Rustonomicon
-- Criterion
-- Blender Manual
-- glTF Specification
-- Bevy v0.20.1 source and official learning/docs: 147 files total
-  (107 source files + 40 docs/examples)
-- Bevy PowerShell collector syntax validation passed after the URL interpolation
-  fix. The Bevy standalone download completed successfully.
+The user supplied CRAI-FileHashes.txt and CRAI-Directories.txt on 2026-12-04.
+The file inventory confirms the following local collections:
+- Engineering: Rust Performance Book, Rust Reference, Rustonomicon, Criterion,
+  Blender Manual, glTF Specification, Engineering index, policy documents and
+  Engineering source manifest.
+- Bevy v0.20.1 source/docs and CRAI_SOURCE_MANIFEST.json.
+- MPFB2 source under Sources\Character-Creation\mpfb2-source.
+- Blender Python API archive and extracted reference under
+  Sources\Asset\Blender.
+- Existing Rustc-Dev-Guide and Tokio under Sources\Rust.
 
-Local root:
-- D:\RYOMA-AI\Knowledge\Sources
-- Engineering sources: Sources\Engineering
-- Bevy sources: Sources\Bevy\0.20.1
+The inventory also shows that the following Intelligence repositories are not
+present at their intended collector destinations:
+- LLVM-IR, Capstone full source, angr-doc, Ghidra, Rust-Atomics-and-Locks.
 
-Required local checks:
-[ ] Confirm all expected source directories and generated manifests exist.
-[ ] Confirm the Bevy source index/manifest records v0.20.1 and expected file count.
-[ ] Confirm the full Engineering collector has completed after the Bevy fix;
-    do not infer this solely from the successful standalone Bevy download.
-[ ] Confirm CRAI is running before requesting Sync.
-[ ] Run incremental crai sync only. Do NOT run FullRebuild for this collection.
-[ ] Save the complete Sync response and backend logs.
-[ ] Compare scanned, added, modified, unchanged, and deleted document counts.
-[ ] Confirm the new Bevy/Blender/glTF/Rust sources appear in the active generation.
-[ ] Run a keyword search using a unique phrase from a newly collected document.
-[ ] Run a second identical incremental Sync and confirm unchanged files are
-    reused rather than reprocessed.
+The inventory does not show the MakeHuman/MPFB binary asset-pack ZIPs. These
+remain optional downloads and are handled by Download-AssetKnowledge.ps1.
+This inventory proves file/directory presence only, not successful extraction,
+chunking, embedding or retrieval.
 
-Deduplication boundary:
-- Current pipeline identity is normalized relative path + source SHA-256.
-- Same path + same hash should be unchanged/reused.
-- Same path + changed hash should be modified/reprocessed.
-- A new path is a new document, even if another path has identical contents.
-- This is not global semantic or cross-path content deduplication.
-- Embedding reuse/checkpoint is documented as keyed by chunk ID + model ID.
-- Verify actual counters; do not assume no duplicate embeddings merely because
-  the Sync endpoint returned success.
-
-Acceptance:
-- Existing documents are not needlessly reprocessed.
-- New documents are added once and searchable.
-- A second unchanged Sync creates no unnecessary document/chunk/embedding work.
+Operating rules:
+- Do not rerun Engineering or Bevy source downloaders; their outputs are present.
+- Do not create alternate duplicate checkouts for Blender Manual, Bevy,
+  Rustc-Dev-Guide or Tokio.
+- Download only a missing source group after checking the current inventory.
+- Run Knowledge Sync separately using scripts\Sync-CRAIKnowledge.ps1.
+- Sync is incremental only. Never run FullRebuild for ordinary collection.
+- Preserve existing Generations, Checkpoints, legacy indexes and source trees.
 
 5. Active Generation, Manifest, and existing Knowledge preservation
 --------------------------------------------------------------------
@@ -327,12 +310,13 @@ Execution order / dependencies
    port 8081. Restart Backend only after router configuration is verified.
 4. Verify crai status and safe start/stop behavior.
 5. Inspect active Manifest and preserve existing Generations/Checkpoints.
-6. Confirm all Engineering + Bevy source files and manifests.
-7. Run explicit incremental crai sync (never FullRebuild for this workflow).
-8. Verify embedding generation/reuse and keyword/vector/hybrid retrieval.
-9. Run Blender -> Gemma Vision -> GLB -> Bevy E2E.
-10. Run DAG, Multi-Agent, Self-Repair, and Experience Memory acceptance tests.
-11. Run Evaluation Harness and record measurable results.
+6. Verify the local source inventory and identify only missing collections.
+7. Run optional missing-source collectors only when required.
+8. Run explicit incremental crai sync (never FullRebuild for this workflow).
+9. Verify embedding generation/reuse and keyword/vector/hybrid retrieval.
+10. Run Blender -> Gemma Vision -> GLB -> Bevy E2E.
+11. Run DAG, Multi-Agent, Self-Repair, and Experience Memory acceptance tests.
+12. Run Evaluation Harness and record measurable results.
 
 Operating rules
 ---------------
@@ -344,4 +328,4 @@ Operating rules
 - Keep this file updated with date, command, result, and evidence after each
   user-side work session.
 
-Last updated: 2026-11-25
+Last updated: 2026-12-04
