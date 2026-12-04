@@ -7,7 +7,7 @@
 |---:|---|---|---|
 | 1 | Knowledge Intelligence | Entity identity keys, aliases, evidence-backed graph relations, temporal validity, confidence weighting, provenance-preserving traversal | Calibrate confidence, contradiction resolution, large-graph indexing and traversal benchmarks |
 | 2 | Query & Reasoning | Query decomposition, adaptive top-K, BM25/ANN/Graph/Temporal/Symbol routing, evidence envelopes, deterministic checks | Multi-hop subgoal dependency planning, answer-level evidence completeness, retrieval/failure evaluation |
-| 3 | Project Engineering | Parser-derived CFG, local data flow, heuristic taint, call index, interprocedural backward slicing, dependency and impact APIs | Points-to/heap/field analysis, borrow-aware aliasing, macro expansion, trait dispatch, compiler-grade semantics |
+| 3 | Project Engineering | Parser-derived CFG, local data flow, heuristic taint, call index, interprocedural backward slicing, dependency and impact APIs, Rust unsafe-block/unsafe-function/FFI inventory | Points-to/heap/field analysis, borrow-aware aliasing, macro expansion, trait dispatch, compiler-grade semantics, Miri integration |
 | 4 | DAG Scheduler | Persistent dispatch worker, leases, owner/epoch fencing, retries, resource-aware capacity, cycle detection, stale-run recovery | Multi-process stress, lease-expiry fault injection, fairness and starvation tests, deadlock telemetry |
 | 5 | Multi-Agent | Architect/Developer/Reviewer/Tester roles, independent runtime identity checks, evidence validation, conflict consensus and arbitration | Windows process-level isolation, adversarial arbitration evaluation, disagreement calibration, model failure recovery |
 | 6 | Cognitive Memory | Working/episodic/semantic/procedural hierarchy, provenance-gated promotion, deterministic consolidation, conflict links and retention scoring | Embedding-backed similarity, safe semantic merge, large-scale contradiction handling, longitudinal evaluation |
@@ -15,8 +15,20 @@
 | 8 | Asset Production | Job quotas, Job Objects, revisions, lineage, artifact hashes, QA/rework, promotion and GLB validation | AppContainer/restricted-token filesystem/network isolation, crash recovery, re-import verification and atomic revision rollback |
 | 9 | Runtime Optimization | Runtime profiles, health probes, failover, lease-drained switching, KV-cache estimate, live VRAM input and context budgeting | Live per-process VRAM accounting, KV metadata validation, queue-aware routing, soak/failover tests under memory pressure |
 | 10 | Game E2E | Blender structural QA, GLB validation, Bevy AssetServer load/spawn checks, animation and facial runtime harnesses | Gameplay assertions, deterministic replay, multiplayer session tests, physics validation and visual QA |
-| 11 | Unified UI | Project trace, control-token-gated operations, bounded event playback, resource monitoring and runtime controls | Unified cross-domain timeline, filters, trace correlation, reproducible read-only replay and authorized rerun workflow |
-| 12 | Cross-System Intelligence | Append-only SHA-256 event ledger, idempotent producer keys, causation links, evidence references and integrity verification | Durable projection checkpoints, incremental rebuild, producer reconciliation, global policy enforcement and evidence conflict handling |
+| 11 | Unified UI | Project trace, control-token-gated operations, bounded event playback, resource monitoring and runtime controls, UI navigation of backend causal-event neighborhoods | Unified cross-domain timeline, richer trace correlation, reproducible read-only replay and authorized rerun workflow |
+| 12 | Cross-System Intelligence | Append-only SHA-256 event ledger, idempotent producer keys, causation links, evidence references, integrity verification API, bounded causal-neighborhood API | Durable projection checkpoints, incremental rebuild, producer reconciliation, global policy enforcement and evidence conflict handling |
+
+## Recent additive implementation notes (2026-12-04)
+
+The following source changes extend existing modules rather than creating parallel subsystems:
+
+- Knowledge Acquisition and Searxng remote search share the same special-purpose IP rejection policy. Remote Searxng DNS answers are resolved once, rejected if any answer is non-public, and pinned into the HTTP client to reduce DNS-rebinding/SSRF exposure. Explicit localhost development endpoints remain supported.
+- Workspace permission scope matching rejects non-normalized paths, traversal segments, drive-qualified paths, and backslash variants before applying path-prefix grants.
+- Rust Project Engineering analysis now inventories syntactic unsafe blocks, unsafe function contracts, and foreign-function declarations. Findings are review candidates only; they do not claim compiler-grade proof of memory unsafety.
+- Cross-System Intelligence exposes read-only ledger verification and bounded causal-neighborhood APIs. Trace output is bounded by scan size, event count, and depth, and reports incomplete ancestry when a parent falls outside the scanned window.
+- Unified Execution Trace can request and display the causal neighborhood for a selected cross-system event. Playback remains read-only and does not execute recorded actions.
+
+These are implementation additions, not evidence of target-machine verification. Build, test, Windows runtime, and Blender/Bevy E2E status must be recorded separately.
 
 ## Windows-only execution policy
 
