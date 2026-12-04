@@ -915,9 +915,11 @@ mod platform {
     fn command_env_value(command: &StdCommand, name: &str) -> Option<OsString> {
         match command
             .get_envs()
-            .find(|(key, _)| *key == OsStr::new(name))
+            .filter(|(key, _)| *key == OsStr::new(name))
+            .last()
         {
-            Some((_, value)) => value.map(OsStr::to_os_string),
+            Some((_, Some(value))) => Some(value.to_os_string()),
+            Some((_, None)) => None,
             None => std::env::var_os(name),
         }
     }
