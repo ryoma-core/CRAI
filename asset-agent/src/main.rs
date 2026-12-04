@@ -1300,16 +1300,9 @@ fn locked_bevy_version(lockfile: &str) -> Option<String> {
     })
 }
 
-fn terminate_cargo_tree(child: &mut tokio::process::Child, process_id: Option<u32>) {
-    if let Some(pid) = process_id {
-        let pid = pid.to_string();
-        let _ = Command::new("taskkill.exe")
-            .args(["/PID", &pid, "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+fn terminate_cargo_tree(child: &mut tokio::process::Child) {
+    // The Job Object/process-group guard has already terminated the complete
+    // worker tree. This final child kill is a bounded fallback for the leader.
     let _ = child.start_kill();
 }
 
@@ -1834,7 +1827,6 @@ async fn run_toolchain_project_job(
         .kill_on_drop(true);
     let (mut child, job_guard) =
         spawn_sandboxed_async(command, "Launch approved toolchain command").await?;
-    let process_id = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
     let mut timed_out = false;
@@ -1842,7 +1834,7 @@ async fn run_toolchain_project_job(
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, process_id);
+            terminate_cargo_tree(&mut child);
             break child
                 .wait()
                 .await
@@ -2081,7 +2073,6 @@ async fn run_bevy_physics_check(
         .kill_on_drop(true);
     let (mut child, job_guard) =
         spawn_sandboxed_async(command, "Launch Bevy physics entity check").await?;
-    let cargo_pid = child.id();
     let started = tokio::time::Instant::now();
     let mut cancelled = false;
     let mut timed_out = false;
@@ -2089,7 +2080,7 @@ async fn run_bevy_physics_check(
         if started.elapsed() >= Duration::from_secs(300) {
             timed_out = true;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, cargo_pid);
+            terminate_cargo_tree(&mut child);
             break child
                 .wait()
                 .await
