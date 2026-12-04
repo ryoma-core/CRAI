@@ -1,10 +1,10 @@
 [CmdletBinding()]
 param(
-    [string]$LlamaServerPath = "llama-server.exe",
+    [string]$LlamaServerPath = $(if ($env:CRAI_LLAMA_SERVER_PATH) { $env:CRAI_LLAMA_SERVER_PATH } else { "llama-server.exe" }),
     [string]$ModelsDirectory = $(if ($env:CRAI_MODELS_DIR) { $env:CRAI_MODELS_DIR } else { "C:\RYOMA-AI\Models" }),
     [ValidateRange(1024, 65535)]
     [int]$Port = 8081,
-    [string]$TextModelPath = $(if ($env:CRAI_TEXT_MODEL_PATH) { $env:CRAI_TEXT_MODEL_PATH } else { "C:\RYOMA-AI\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf" }),
+    [string]$TextModelPath = $(if ($env:CRAI_TEXT_MODEL_PATH) { $env:CRAI_TEXT_MODEL_PATH } else { "D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" }),
     [string]$VisionModelPath = $(if ($env:CRAI_VISION_MODEL_PATH) { $env:CRAI_VISION_MODEL_PATH } else { "C:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M\gemma-3-4b-it-Q4_K_M.gguf" }),
     [ValidateRange(1024, 131072)]
     [int]$TextContextSize = 32768,

@@ -75,9 +75,16 @@ Acceptance:
 - Text and image requests both return valid responses.
 - VRAM usage is measured, not guessed.
 
-2. Qwen / Gemma local Runtime and model switching
+2. Qwen4 / Gemma local Runtime and model switching
 -------------------------------------------------
-Status: PENDING / VERIFY
+Status: MODEL DOWNLOAD / RUNTIME MIGRATION PENDING
+
+Qwen4 migration requirements:
+- Target: Qwen4-35B-A3B Q4_K_M GGUF, 3 shards (~36 GB total).
+- Required llama.cpp: a build containing Qwen4-35B-A3B support; the previously recorded 0.9.0-dev build 12144 is too old and must not be assumed compatible.
+- Installer: scripts\\Install-CraiQwen4.ps1. It stages the official Windows Vulkan build, preserves the previous llama.cpp directory as a backup, downloads the three GGUF shards, and updates user model-path environment variables.
+- Keep Qwen3.6 Q3 files until Qwen4 loads and completes a real inference test. Remove only after acceptance.
+- RTX 4070 SUPER 12 GB cannot hold the full model; host RAM is 64 GB. Measure real VRAM/RAM use and decode speed. Do not infer that 3B active parameters means only 3B weights need storage.
 
 Intended local behavior:
 - Qwen = General Runtime.
@@ -89,10 +96,10 @@ Intended local behavior:
   resident in VRAM.
 
 Required local checks:
-[ ] Confirm the configured Qwen GGUF path exists. The current helper default is
-    C:\RYOMA-AI\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf;
+[ ] Confirm all three Qwen4 Q4_K_M shard files exist and the first shard is configured. The current helper default is
+    C:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf;
     override it if the workstation currently uses a different Qwen model.
-[ ] Confirm llama-server --help exposes router options required by the helper:
+[ ] Confirm the installed llama.cpp build supports Qwen4 architecture and exposes router options required by the helper:
     --models-dir, --models-preset, --models-max, --no-models-autoload.
 [ ] Inspect port 8081 before changing anything. Do not terminate an unknown
     listener or disrupt a working CRAI Runtime without identifying its PID.
@@ -304,19 +311,20 @@ Acceptance:
 
 Execution order / dependencies
 ------------------------------
-1. Finish Gemma download; locate both files and validate the isolated 8083 run.
-2. Configure the model files in the expected CRAI model directory.
-3. Validate the model-router capability and configure Qwen/Gemma routing on
+1. Install Qwen4 GGUF and a Qwen4-compatible llama.cpp build; keep Qwen3.6 until Qwen4 inference is accepted.
+2. Finish Gemma download; locate both files and validate the isolated 8083 run.
+3. Configure the model files in the expected CRAI model directory.
+4. Validate the model-router capability and configure Qwen4/Gemma routing on
    port 8081. Restart Backend only after router configuration is verified.
-4. Verify crai status and safe start/stop behavior.
-5. Inspect active Manifest and preserve existing Generations/Checkpoints.
-6. Verify the local source inventory and identify only missing collections.
-7. Run optional missing-source collectors only when required.
-8. Run explicit incremental crai sync (never FullRebuild for this workflow).
-9. Verify embedding generation/reuse and keyword/vector/hybrid retrieval.
-10. Run Blender -> Gemma Vision -> GLB -> Bevy E2E.
-11. Run DAG, Multi-Agent, Self-Repair, and Experience Memory acceptance tests.
-12. Run Evaluation Harness and record measurable results.
+5. Verify crai status and safe start/stop behavior.
+6. Inspect active Manifest and preserve existing Generations/Checkpoints.
+7. Verify the local source inventory and identify only missing collections.
+8. Run optional missing-source collectors only when required.
+9. Run explicit incremental crai sync (never FullRebuild for this workflow).
+10. Verify embedding generation/reuse and keyword/vector/hybrid retrieval.
+11. Run Blender -> Gemma Vision -> GLB -> Bevy E2E.
+12. Run DAG, Multi-Agent, Self-Repair, and Experience Memory acceptance tests.
+13. Run Evaluation Harness and record measurable results.
 
 Operating rules
 ---------------

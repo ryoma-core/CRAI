@@ -44,7 +44,19 @@ llama-server.exe `
 
 **중요:** 이 실행은 Hugging Face 캐시를 이용한 Gemma 단독 기동 확인이다. CRAI Model Router에 등록되었거나 Backend가 Gemma를 호출한다는 증거는 아니다. 또한 시작 로그의 Vulkan 장치 및 CPU fallback 경고가 있었으므로 NVIDIA CUDA 가속이 정상 동작한다고 단정하지 않는다. 실제 가속 여부는 별도로 측정해야 한다.
 
-## 3. 저장소에 포함된 관련 스크립트
+## 3. Qwen4-35B-A3B 설치 및 llama.cpp 호환성
+
+기본 Text 모델은 `Qwen4-35B-A3B Q4_K_M`이다. 공식 GGUF는 `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`부터 `00003-of-00003.gguf`까지 3개 shard로 구성된다. Router에는 첫 번째 shard를 지정하고, 나머지 shard는 같은 디렉터리에 둔다.
+
+```powershell
+.\\scripts\\Install-CraiQwen4.ps1
+```
+
+이 스크립트는 `D:\\RYOMA-AI\\Models\\Qwen4-35B-A3B`에 모델을 내려받고, 공식 GitHub 최신 안정판의 Windows Vulkan llama.cpp를 `D:\\RYOMA-AI\\bin\\llama.cpp`에 설치한다. 기존 llama.cpp 디렉터리는 timestamp 백업으로 보존한다. `llama-server.exe`가 실행 중이면 교체하지 않는다. Qwen4 다운로드는 약 36GB이므로 최소 40GiB 이상의 여유 공간을 확보한다.
+
+설치 스크립트는 `CRAI_MODEL`, `CRAI_TEXT_MODEL_PATH`, `CRAI_LLAMA_SERVER_PATH` 사용자 환경 변수를 갱신한다. 새 모델의 실제 로드/추론이 검증되기 전에는 Qwen3.6 모델을 삭제하지 않는다. 검증 후 필요하면 `-RemoveLegacyModel` 옵션으로 Q3 모델을 제거한다. Qwen4는 기존 Qwen3.6과 다른 아키텍처이므로 이전 `llama.cpp 0.9.0-dev build 12144`로 실행하지 않는다.
+
+## 4. 저장소에 포함된 관련 스크립트
 
 ### Gemma 파일 설치
 
@@ -83,7 +95,7 @@ $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 | Host | `127.0.0.1` |
 | Port | `8081` |
 | Models Directory | `C:\\RYOMA-AI\\Models` 또는 `CRAI_MODELS_DIR` |
-| Qwen 경로 | `C:\\RYOMA-AI\\Models\\Qwen3.6-35B-A3B\\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf` |
+| Qwen 경로 | `C:\\RYOMA-AI\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` |
 | Gemma 경로 | `C:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M\\gemma-3-4b-it-Q4_K_M.gguf` |
 | Qwen Context | `32768` |
 | Gemma Context | `8192` |
@@ -123,7 +135,7 @@ Router는 다음 llama.cpp 옵션이 `llama-server.exe --help`에 존재하는�
 
 ```powershell
 $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
-$env:CRAI_TEXT_MODEL_PATH = "D:\\RYOMA-AI\\Models\\Qwen3.6-35B-A3B\\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf"
+$env:CRAI_TEXT_MODEL_PATH = "D:\\RYOMA-AI\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
 $env:CRAI_VISION_MODEL_PATH = "D:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M\\gemma-3-4b-it-Q4_K_M.gguf"
 
 .\\scripts\\Start-CraiModelRouter.ps1
@@ -147,7 +159,7 @@ Router 시작에 성공하면 다음 작업을 수행한다.
 
 Router는 `--no-models-autoload`로 시작한다. 즉, 시작만으로 모델이 자동 로드되는 구성이 아니다. CRAI Backend가 요청에 맞는 모델을 명시적으로 로드하는 동작까지 확인해야 한다.
 
-## 4. 상태 확인
+## 5. 상태 확인
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8081/health
@@ -170,7 +182,7 @@ $listener | ForEach-Object {
 }
 ```
 
-## 4-1. 계층형 메모리 배치 계획 확인
+## 5-1. 계층형 메모리 배치 계획 확인
 
 Model Router 시작 스크립트는 선택된 GGUF 파일 크기를 계산해 다음 사용자 환경 변수를 기록한다.
 
@@ -205,7 +217,7 @@ $status.model_memory | ConvertTo-Json -Depth 8
 
 **중요:** `tiered_memory_plan`은 설정된 용량에 따른 배치 추정치다. 실제 CUDA allocation, llama.cpp layer offload, page pinning, prefetch 또는 NVMe cache를 수행하지 않는다. `unknown`은 필요한 입력이 없다는 뜻이며, `insufficient_capacity`는 현재 설정된 계층 용량으로 모델 가중치를 수용하지 못한다는 뜻이다. 실제 모델 로드 성공 여부와 VRAM/Host RAM 사용량은 별도로 측정한다.
 
-## 5. 중지 및 안전 수칙
+## 6. 중지 및 안전 수칙
 
 현재 저장소의 `scripts` 디렉터리에는 `Start-CraiModelRouter.ps1`는 있지만 이에 대응하는 `Stop-CraiModelRouter.ps1`는 확인되지 않았다. 따라서 이 문서에서는 자동 중지 명령을 제공하지 않는다.
 
@@ -224,7 +236,7 @@ Router 로그 및 설정 파일 위치:
 %LOCALAPPDATA%\\CRAI\\runtime-router\\router.pid
 ```
 
-## 6. 아직 완료로 판단할 수 없는 검증
+## 7. 아직 완료로 판단할 수 없는 검증
 
 아래 항목은 실제 PC에서 결과를 수집하기 전까지 미완료다.
 
@@ -240,7 +252,7 @@ Router 로그 및 설정 파일 위치:
 - [ ] `nvidia-smi`로 VRAM, GPU 사용률, 프로세스 및 CPU fallback 여부 측정
 - [ ] Router 중지 및 재시작 절차 검증
 
-## 7. 다음 작업 범위
+## 8. 다음 작업 범위
 
 이번 문서는 Runtime 운영 경로와 검증 절차를 기록한다. Knowledge Base 문서를 General/Qwen용과 Asset/Gemma용으로 분류하는 작업은 포함하지 않는다. Runtime 전환이 실제로 검증된 다음 별도 작업으로 진행한다.
 

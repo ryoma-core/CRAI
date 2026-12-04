@@ -37,6 +37,16 @@ npm --version
 
 일반적인 `master` Push와 Merge Request는 GitLab CI Pipeline을 생성해야 합니다. 일반 개발 Push에는 `[skip ci]`를 사용하지 마세요. 검증 실패의 근본 원인을 수정하고 Pipeline 결과를 기다리세요. Push로 Pipeline이 생성되었다는 사실만으로 성공이 입증되는 것은 아닙니다. 모든 Job이 성공적으로 완료되어야 합니다.
 
+## Qwen4-35B-A3B 모델 전환
+
+기본 Generation 모델은 `Qwen4-35B-A3B Q4_K_M`이다. GGUF는 3개 shard로 구성되며 Router에는 첫 번째 shard 경로를 전달한다.
+
+```powershell
+.\\scripts\\Install-CraiQwen4.ps1
+```
+
+설치 스크립트는 공식 `ggml-org/Qwen4-35B-A3B-GGUF` 저장소에서 세 shard를 내려받고, Qwen4 아키텍처가 포함된 최신 안정판 Windows Vulkan llama.cpp를 기존 Runtime 디렉터리의 백업을 보존하며 교체한다. 설치 후 Qwen4 smoke test와 CRAI Runtime 전환을 수행하기 전까지 기존 Qwen3.6 모델은 삭제하지 않는다. 구형 llama.cpp `0.9.0-dev build 12144`는 Qwen4 지원 빌드로 간주하지 않는다.
+
 ## 로컬 Runtime 구성
 
 현재까지 확인된 로컬 경로입니다.
@@ -44,7 +54,7 @@ npm --version
 - Repository: `D:\SaveProject\AI\CRAI`
 - Runtime Home: `D:\RYOMA-AI`
 - llama.cpp 실행 파일: `D:\RYOMA-AI\bin\llama.cpp`
-- Model: `%CRAI_HOME%\Models\Qwen3.6-35B-A3B\Qwen3.6-35B-A3B-Q4_K_M-verified.gguf`
+- Model: `%CRAI_HOME%\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`
 - Embedding Model: `D:\RYOMA-AI\Models\Qwen3-Embedding-0.6B\Qwen3-Embedding-0.6B-Q8_0.gguf`
 - Runtime Log 및 PID 파일: `D:\RYOMA-AI\runtime`
 - Asset Agent 인증 정보: `%LOCALAPPDATA%\CRAI\asset-agent.json`
@@ -53,7 +63,7 @@ npm --version
 
 | Service | 로컬 Endpoint | 용도 |
 |---|---|---|
-| Generation Runtime | `http://127.0.0.1:8081` | llama.cpp를 통한 Qwen3.6-35B-A3B (현재 워크스테이션 선택 모델) |
+| Generation Runtime | `http://127.0.0.1:8081` | llama.cpp를 통한 Qwen4-35B-A3B (현재 워크스테이션 선택 모델) |
 | Embedding Runtime | `http://127.0.0.1:8082` | Qwen3-Embedding-0.6B |
 | Backend | `http://127.0.0.1:8080` | CRAI API |
 | Frontend Dev Server | `http://127.0.0.1:5173` | Vite 개발 UI |
@@ -85,7 +95,7 @@ $env:CRAI_HOST
 $env:CRAI_PORT
 ```
 
-확인된 값은 `CRAI_HOME=D:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, `CRAI_PORT=8081`입니다. `CRAI_MODEL`은 위에 표시된 Qwen3.6-35B-A3B GGUF 파일을 가리켜야 합니다.
+확인된 값은 `CRAI_HOME=D:\RYOMA-AI`, `CRAI_HOST=127.0.0.1`, `CRAI_PORT=8081`입니다. `CRAI_MODEL`은 위에 표시된 Qwen4-35B-A3B GGUF 파일을 가리켜야 합니다.
 
 Frontend의 Active Model Panel은 Backend Runtime Status API에서 Model Name, Quantization, File Format, Context Size를 읽습니다. Backend는 llama.cpp의 `GET /props`에서 해당 값을 가져옵니다. 값을 확인할 수 없는 경우 임의의 Model 정보로 대체하지 않고 unknown으로 표시합니다. 전체 Model 경로는 UI에 노출하지 않습니다.
 

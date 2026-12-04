@@ -40,7 +40,7 @@ The current agent runs as the signed-in Windows user and loads that account's Bl
 
 ## Product boundary
 
-Use CRAI's configured local Generation model as the reasoning and orchestration model (currently Qwen3.6-35B-A3B on the primary workstation). Do not force it to generate geometry or animation directly. Add specialist providers behind independent adapters:
+Use CRAI's configured local Generation model as the reasoning and orchestration model (currently Qwen4-35B-A3B on the primary workstation). Do not force it to generate geometry or animation directly. Add specialist providers behind independent adapters:
 
 - Image generation: concept art, reference views, turnarounds, texture references.
 - Image-to-3D: initial shape and material generation.
