@@ -1866,7 +1866,7 @@ fn memory_category_key(category: &str) -> String {
     };
     let digest = hex::encode(Sha256::digest(normalized.as_bytes()));
     let prefix = readable.chars().take(35).collect::<String>();
-    format!("{prefix}-{}", &digest[..12])
+    format!("{prefix}-{}", &digest[..24])
 }
 
 fn memory_tier_weight(tier: &str) -> f64 {
@@ -2144,7 +2144,7 @@ mod memory_category_tests {
         assert_eq!(rust, super::memory_category_key(" rust   systems "));
         assert!(rust.starts_with("rust-systems-"));
         assert!(super::memory_category_key("  ").starts_with("uncategorized-"));
-        assert!(super::memory_category_key(&"A".repeat(100)).len() <= 48);
+        assert!(super::memory_category_key(&"A".repeat(100)).len() <= 60);
         assert_ne!(
             super::memory_category_key(&format!("{}alpha", "x".repeat(80))),
             super::memory_category_key(&format!("{}beta", "x".repeat(80))),
