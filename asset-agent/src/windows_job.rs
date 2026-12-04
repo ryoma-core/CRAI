@@ -937,7 +937,8 @@ mod platform {
         let mut execution_paths = BTreeSet::new();
         let mut execution_files = BTreeSet::new();
         for system_path in [
-            "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
+            "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc",
+            "/usr/share", "/usr/libexec", "/usr/local/lib",
         ] {
             add_optional_directory(&mut read_paths, system_path);
         }
@@ -1441,7 +1442,7 @@ mod linux_quota_execution_tests {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg("if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; printf allowed > allowed.txt")
+            .arg("command -v cat >/dev/null || exit 18; if cat ../secret.txt >/dev/null 2>&1; then exit 17; fi; printf allowed > allowed.txt")
             .current_dir(&work);
         configure_with_mode(&mut command, true).expect("configure strict Landlock/seccomp policy");
         let output = command.output().expect("spawn strict sandbox child");
