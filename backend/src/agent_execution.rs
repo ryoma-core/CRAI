@@ -4941,7 +4941,18 @@ async fn run_tool_followup_inner(
             // RuntimeManager may activate failover or detect primary recovery.
             // Dispatch and prompt-budget probes must use the leased endpoint,
             // not the stale primary URL selected before acquiring the lease.
-            runtime_url = lease.base_url().trim_end_matches('/').to_string();
+            let leased_url = lease.base_url().trim_end_matches('/').to_string();
+            if leased_url != runtime_url && _runtime_pool_permit.is_some() {
+                // Keep the in-flight limit attached to the actual failover
+                // endpoint when RuntimeManager redirects this dispatch.
+                let failover_pool = agent_runtime_pool_semaphore(&leased_url)?;
+                _runtime_pool_permit = Some(
+                    failover_pool
+                        .try_acquire_owned()
+                        .map_err(|_| "Runtime failover endpoint is at Agent pool capacity".to_string())?,
+                );
+            }
+            runtime_url = leased_url;
             Some(lease)
         } else {
             None
