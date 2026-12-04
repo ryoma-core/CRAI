@@ -26,7 +26,7 @@ Each candidate must expose `GET /v1/models` and `POST /v1/chat/completions`. If 
 
 - At most four candidate URLs are considered per role.
 - Duplicate URLs are removed after trimming trailing slashes. Invalid/non-HTTP(S) entries are ignored.
-- Candidate `/v1/models` probes run concurrently with a five-second per-request timeout. An endpoint circuit opens after three consecutive unreachable, invalid, or non-successful identity probes and is suppressed for 30 seconds; successful probes reset the failure streak. If every candidate circuit is open, one configured candidate is still probed as a bounded recovery attempt.
+- Candidate `/v1/models` probes run concurrently with a five-second per-request timeout. An endpoint circuit opens after three consecutive unreachable, invalid, or non-successful `/v1/models` probes and is suppressed for 30 seconds; a responsive endpoint resets the transport-health failure streak even if its reported model does not match the requested model. If every candidate circuit is open, one configured candidate is still probed as a bounded recovery attempt.
 - Healthy candidates are ordered by observed probe latency. The first candidate with an available in-flight permit is selected.
 - `CRAI_AGENT_RUNTIME_POOL_CAPACITY` controls concurrent Agent requests per pooled endpoint. Valid range: 1 through 64. Default: 2. A JSON-array pool uses this limit even when only one valid endpoint remains; legacy single-URL settings retain their existing behavior.
 - The selected endpoint's permit is held for the full Agent follow-up invocation. If every isolated candidate is unhealthy, has the wrong model, or is at capacity, Reviewer/Tester fail closed.
