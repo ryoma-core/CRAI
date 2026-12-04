@@ -187,6 +187,7 @@ impl RuntimeManager {
                 live_free_vram_mib,
                 resource_budget.kv_cache_mib(),
                 resource_budget.compute_buffer_mib(),
+                self.model_weights_mib_for_profile(profile),
             ),
         );
         json!({
