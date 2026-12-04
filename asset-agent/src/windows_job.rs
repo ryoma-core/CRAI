@@ -1238,15 +1238,15 @@ mod platform {
         };
         let network_filter = if strict { Some(network_deny_filter()?) } else { None };
         if strict {
-            if let Some(cwd) = command.get_current_dir() {
-                command.env("TMPDIR", cwd);
-                command.env("TMP", cwd);
-                command.env("TEMP", cwd);
+            if let Some(cwd) = command.get_current_dir().map(Path::to_path_buf) {
+                command.env("TMPDIR", &cwd);
+                command.env("TMP", &cwd);
+                command.env("TEMP", &cwd);
                 if Path::new(command.get_program())
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"))
                 {
-                    command.env("XDG_CACHE_HOME", cwd);
+                    command.env("XDG_CACHE_HOME", &cwd);
                 }
             }
         }
