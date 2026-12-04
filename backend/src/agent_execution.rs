@@ -143,6 +143,36 @@ impl AgentRole {
         persisted.unwrap_or_else(|| self.runtime_url(fallback))
     }
 
+    fn runtime_candidates_for_request(self, request_payload: &Value, fallback: &str) -> Vec<String> {
+        let configured = self.runtime_key().and_then(|key| {
+            request_payload
+                .pointer("/crai_agent_runtime_urls")
+                .and_then(|routes| routes.get(key))
+        });
+        let mut candidates = Vec::new();
+        let values: Vec<&Value> = match configured {
+            Some(Value::String(_)) => vec![configured.expect("matched value")],
+            Some(Value::Array(values)) => values.iter().take(4).collect(),
+            _ => Vec::new(),
+        };
+        for value in values {
+            let Some(url) = value.as_str().map(str::trim) else {
+                continue;
+            };
+            let normalized = url.trim_end_matches('/');
+            if (normalized.starts_with("http://") || normalized.starts_with("https://"))
+                && !normalized.chars().any(char::is_whitespace)
+                && !candidates.iter().any(|candidate| candidate == normalized)
+            {
+                candidates.push(normalized.to_string());
+            }
+        }
+        if candidates.is_empty() {
+            candidates.push(self.runtime_url(fallback));
+        }
+        candidates
+    }
+
     fn runtime_url(self, fallback: &str) -> String {
         let configured = self
             .runtime_env_key()
@@ -4611,6 +4641,58 @@ async fn probe_runtime_model_identity(
     }
 }
 
+async fn select_agent_runtime_candidate(
+    client: &reqwest::Client,
+    role: AgentRole,
+    request_payload: &Value,
+    fallback_runtime_url: &str,
+    isolation_required: bool,
+) -> Result<String, String> {
+    let candidates = role.runtime_candidates_for_request(request_payload, fallback_runtime_url);
+    if candidates.len() <= 1 {
+        return Ok(candidates.into_iter().next().unwrap_or_else(|| {
+            role.runtime_url_for_request(request_payload, fallback_runtime_url)
+        }));
+    }
+
+    let fallback_model = request_payload
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let requested_model = role.model_for_request(request_payload, fallback_model);
+    let requested_model = if requested_model.is_empty() {
+        None
+    } else {
+        Some(requested_model.as_str())
+    };
+
+    let mut healthy = Vec::new();
+    for candidate in candidates {
+        let started = std::time::Instant::now();
+        let identity = probe_runtime_model_identity(client, &candidate, requested_model).await;
+        let responsive = identity.get("probe_status").and_then(Value::as_str) == Some("reported")
+            && identity.get("selected_model").and_then(Value::as_str).is_some();
+        let identity_verified =
+            identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
+        if responsive && (!isolation_required || identity_verified) {
+            healthy.push((started.elapsed(), candidate));
+        }
+    }
+
+    healthy.sort_by_key(|(latency, _)| *latency);
+    if let Some((_, selected)) = healthy.into_iter().next() {
+        return Ok(selected);
+    }
+
+    if !isolation_required {
+        return Ok(fallback_runtime_url.trim_end_matches('/').to_string());
+    }
+    Err(format!(
+        "{} has no healthy isolated runtime candidate with a verifiable model identity",
+        role.as_str()
+    ))
+}
+
 fn resolve_prompt_policy_stage<'a>(
     role: AgentRole,
     allow_one_more_action_round: bool,
@@ -4704,7 +4786,14 @@ async fn run_tool_followup_inner(
         })
         .unwrap_or("");
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
-    let runtime_url = role.runtime_url_for_request(request_payload, &state.runtime_url);
+    let runtime_url = select_agent_runtime_candidate(
+        &state.client,
+        role,
+        request_payload,
+        &state.runtime_url,
+        route_plan.isolation_required,
+    )
+    .await?;
     if route_plan.isolation_required
         && route_plan.runtime_key.is_some()
         && role.runtime_route_is_configured(request_payload)
