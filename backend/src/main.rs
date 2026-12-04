@@ -4713,6 +4713,57 @@ async fn switch_runtime_profile(
     Ok(Json(result))
 }
 
+async fn runtime_model_memory_telemetry(
+    client: &reqwest::Client,
+    runtime_url: &str,
+    model_id: Option<&str>,
+) -> Value {
+    let Some(model_id) = model_id else {
+        return json!({ "status": "model_not_configured" });
+    };
+    let url = format!("{}/models", runtime_url.trim_end_matches('/'));
+    let response = match client
+        .get(&url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            return json!({
+                "status": "unavailable",
+                "http_status": response.status().as_u16()
+            });
+        }
+        Err(_) => return json!({ "status": "unavailable" }),
+    };
+    let body = match response.json::<Value>().await {
+        Ok(body) => body,
+        Err(_) => return json!({ "status": "invalid_response" }),
+    };
+    let Some(entries) = body.get("data").and_then(Value::as_array) else {
+        return json!({ "status": "unsupported_response_shape" });
+    };
+    let Some(model) = entries.iter().find(|entry| {
+        entry.get("id").and_then(Value::as_str) == Some(model_id)
+    }) else {
+        return json!({ "status": "model_not_found", "model_id": model_id });
+    };
+    match model.get("memory") {
+        Some(memory) if !memory.is_null() => json!({
+            "status": "reported",
+            "source": "llama.cpp GET /models memory field",
+            "model_id": model_id,
+            "memory": memory
+        }),
+        _ => json!({
+            "status": "not_reported",
+            "source": "llama.cpp GET /models",
+            "model_id": model_id
+        }),
+    }
+}
+
 // Runtime Status
 async fn runtime_status(
     State(state): State<Arc<AppState>>,
@@ -4762,12 +4813,15 @@ async fn runtime_status(
                     .map(|props| runtime_model_metadata(&props)),
                 _ => None,
             };
+            let model_memory =
+                runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id).await;
 
             Ok(Json(json!({
                 "status": "connected",
                 "runtime_url": effective_url,
                 "primary_runtime_url": state.runtime_url,
                 "model": model,
+                "model_memory": model_memory,
                 "runtime_profile": runtime_profile
             })))
         }
