@@ -1494,6 +1494,17 @@ mod platform {
             libc::SYS_request_key,
             libc::SYS_open_by_handle_at,
             libc::SYS_name_to_handle_at,
+            libc::SYS_capset,
+            libc::SYS_setuid,
+            libc::SYS_setgid,
+            libc::SYS_setreuid,
+            libc::SYS_setregid,
+            libc::SYS_setresuid,
+            libc::SYS_setresgid,
+            libc::SYS_setgroups,
+            libc::SYS_setfsuid,
+            libc::SYS_setfsgid,
+            libc::SYS_chroot,
         ];
         let mut filter = Vec::with_capacity(6 + denied.len() * 2);
         #[cfg(target_arch = "x86_64")]
