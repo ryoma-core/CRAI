@@ -978,6 +978,19 @@ mod platform {
         Ok(canonical)
     }
 
+    fn add_optional_read_directory(
+        paths: &mut BTreeSet<PathBuf>,
+        path: impl AsRef<Path>,
+        label: &str,
+    ) -> io::Result<()> {
+        if let Ok(canonical) = std::fs::canonicalize(path.as_ref()) {
+            if canonical.is_dir() {
+                paths.insert(readable_directory(&canonical, label)?);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn writable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
         let canonical = canonical_directory(path, label)?;
         if contains_sensitive_directory(&canonical) {
@@ -1415,8 +1428,8 @@ mod platform {
         // This grants executable/runtime files, not arbitrary writable access.
         let path_directories = resolved_path_environment(command, "PATH", &cwd);
         for path in &path_directories {
-            add_optional_directory(&mut read_paths, path);
-            add_optional_directory(&mut execution_paths, path);
+            add_optional_read_directory(&mut read_paths, path, "PATH directory")?;
+            add_optional_read_directory(&mut execution_paths, path, "PATH execution directory")?;
         }
         let program = PathBuf::from(command.get_program());
         let resolved_program = if program.is_absolute() {
@@ -1431,7 +1444,7 @@ mod platform {
         };
         if let Some(executable) = resolved_program {
             if let Some(parent) = executable.parent() {
-                add_optional_directory(&mut read_paths, parent);
+                add_optional_read_directory(&mut read_paths, parent, "program runtime directory")?;
             }
             execution_files.insert(executable);
         }
@@ -1452,7 +1465,7 @@ mod platform {
             "CONDA_PREFIX",
         ] {
             for path in resolved_path_environment(command, name, &cwd) {
-                add_optional_directory(&mut read_paths, path);
+                add_optional_read_directory(&mut read_paths, path, name)?;
             }
         }
         let cargo_home = command_env_value(command, "CARGO_HOME")
@@ -1464,10 +1477,13 @@ mod platform {
                 })
             });
         if let Some(cargo_home) = cargo_home {
-            add_optional_directory(&mut read_paths, cargo_home.join("registry"));
+            if cargo_home.is_dir() {
+                let _ = readable_directory(&cargo_home, "Cargo home")?;
+            }
+            add_optional_read_directory(&mut read_paths, cargo_home.join("registry"), "Cargo registry")?;
             let cargo_bin = cargo_home.join("bin");
-            add_optional_directory(&mut read_paths, &cargo_bin);
-            add_optional_directory(&mut execution_paths, cargo_bin);
+            add_optional_read_directory(&mut read_paths, &cargo_bin, "Cargo binary directory")?;
+            add_optional_read_directory(&mut execution_paths, cargo_bin, "Cargo executable directory")?;
             for config in ["config", "config.toml"] {
                 let path = cargo_home.join(config);
                 reject_credential_bearing_config(&path, "Cargo configuration")?;
@@ -1486,9 +1502,12 @@ mod platform {
                 })
             });
         if let Some(rustup_home) = rustup_home {
+            if rustup_home.is_dir() {
+                let _ = readable_directory(&rustup_home, "Rustup home")?;
+            }
             let toolchains = rustup_home.join("toolchains");
-            add_optional_directory(&mut read_paths, &toolchains);
-            add_optional_directory(&mut execution_paths, toolchains);
+            add_optional_read_directory(&mut read_paths, &toolchains, "Rust toolchain directory")?;
+            add_optional_read_directory(&mut execution_paths, toolchains, "Rust toolchain executable directory")?;
         }
 
         // Explicit additional grants are path-separated and canonicalized.
