@@ -22,7 +22,7 @@ Introduce a deny-by-default worker boundary for Blender and approved toolchain p
 - Strict mode is headless-only. Interactive Blender review is rejected because GUI socket access is denied.
 - Existing CPU, memory, file-descriptor, core-dump, and process-group controls remain in place.
 - Blender version discovery now uses the same sandboxed spawn wrapper. Toolchain/Bevy cancellation and timeout terminate the attached Job Object/process group instead of launching an unsandboxed `taskkill.exe` helper.
-- Unit tests cover strict-mode parsing, non-root enforcement, explicit working-directory enforcement, interactive-Blender rejection, environment/credential filtering and HOME/XDG relocation, system write-path rejection, GPU device-path validation, write-right exclusions, seccomp network/signal/privileged-syscall filter construction, actual socket/signal denial and filesystem/procfs confidentiality child-process tests when supported, and Linux process-tree termination.
+- Unit tests cover strict-mode parsing, non-root enforcement, explicit working-directory enforcement, interactive-Blender rejection, environment/credential filtering and HOME/XDG relocation, system write-path rejection, GPU device-path validation, write-right exclusions, seccomp network/signal/privileged-syscall filter construction, actual socket/signal denial and filesystem/procfs confidentiality child-process tests when supported, and Linux process-tree termination. Runtime child-process tests intentionally skip under EUID 0 because strict mode refuses root.
 
 ### Windows
 
