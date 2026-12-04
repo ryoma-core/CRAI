@@ -209,9 +209,20 @@ pub async fn search_searxng(
             relevance_score: score,
         });
     }
-    candidates.sort_by(|left, right| right.relevance_score.cmp(&left.relevance_score));
+    // Stable    sort_candidates(&mut candidates);
     candidates.truncate(limit.clamp(1, 50));
     Ok(candidates)
+}
+
+fn sort_candidates(candidates: &mut [SearchCandidate]) {
+    candidates.sort_by(|left, right| {
+        right
+            .relevance_score
+            .cmp(&left.relevance_score)
+            .then_with(|| left.domain.cmp(&right.domain))
+            .then_with(|| left.title.cmp(&right.title))
+            .then_with(|| left.url.cmp(&right.url))
+    });
 }
 
 const OFFICIAL_DOCUMENTATION_DOMAINS: &[&str] = &[
@@ -285,6 +296,36 @@ fn candidate_score_with_terms(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_scoring_candidates_have_a_stable_tie_break_order() {
+        let candidate = |domain: &str, title: &str, url: &str| SearchCandidate {
+            candidate_id: "test-id".into(),
+            title: title.into(),
+            url: url.into(),
+            snippet: String::new(),
+            engine: None,
+            published_at: None,
+            domain: domain.into(),
+            relevance_score: 10,
+        };
+        let mut values = vec![
+            candidate("z.example", "Alpha", "https://z.example/a"),
+            candidate("a.example", "Zulu", "https://a.example/z"),
+            candidate("a.example", "Alpha", "https://a.example/z"),
+            candidate("a.example", "Alpha", "https://a.example/a"),
+        ];
+        sort_candidates(&mut values);
+        assert_eq!(
+            values.iter().map(|item| item.url.as_str()).collect::<Vec<_>>(),
+            vec![
+                "https://a.example/a",
+                "https://a.example/z",
+                "https://a.example/z",
+                "https://z.example/a"
+            ]
+        );
+    }
 
     #[test]
     fn candidate_scoring_rewards_query_matches() {
