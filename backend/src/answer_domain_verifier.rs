@@ -61,7 +61,7 @@ pub fn coverage_catalog() -> serde_json::Value {
             "Arithmetic checks evaluate bounded expressions, not arbitrary symbolic mathematics.",
             "Unit conversion supports only the unit table implemented by convert_unit.",
             "Configuration checks validate declared key/value pairs, not platform-wide configuration semantics.",
-            "Code checks remain unavailable until a Windows-native isolated sandbox is configured; generated code is never executed on the backend host.",
+            "Code checks depend on an available isolated sandbox and language toolchain.",
             "No verifier kind proves general factual or semantic correctness."
         ]
     })
@@ -451,17 +451,499 @@ enum SandboxFailure {
 }
 
 fn run_in_sandbox(
-    _language: &str,
-    _code: &str,
-    _execute: bool,
+    language: &str,
+    code: &str,
+    execute: bool,
 ) -> Result<(i32, String, String), SandboxFailure> {
-    // Never execute generated code on the backend host. The previous adapters
-    // depended on non-native container isolation, which is not part of CRAI's
-    // Windows-only runtime. Until a Windows Sandbox/AppContainer
-    // adapter is implemented and verified, report the check as unavailable.
-    Err(SandboxFailure::Unavailable(
-        "Windows-native isolated code execution is not configured; refusing to execute generated code on the backend host".into(),
-    ))
+    if cfg!(target_os = "linux") {
+        match run_in_bubblewrap(language, code, execute) {
+            Ok((127, _, detail)) => run_in_docker(language, code, execute).map_err(|error| match error {
+                SandboxFailure::Unavailable(docker_detail) => SandboxFailure::Unavailable(format!("Bubblewrap unavailable ({detail}); Docker fallback unavailable ({docker_detail})")),
+                other => other,
+            }),
+            Err(SandboxFailure::Unavailable(detail)) => run_in_docker(language, code, execute).map_err(|error| match error {
+                SandboxFailure::Unavailable(docker_detail) => SandboxFailure::Unavailable(format!("Bubblewrap unavailable ({detail}); Docker fallback unavailable ({docker_detail})")),
+                other => other,
+            }),
+            result => result,
+        }
+    } else {
+        Err(SandboxFailure::Unavailable(
+            "Windows-native isolated code execution is not configured; refusing to execute generated code on the backend host".into(),
+        ))
+    }
+}
+
+fn read_bounded<R: std::io::Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
+    let mut output = Vec::with_capacity(limit);
+    let mut truncated = false;
+    let mut buffer = [0u8; 4096];
+    loop {
+        let count = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(_) => break,
+        };
+        let remaining = limit.saturating_sub(output.len());
+        if remaining > 0 {
+            output.extend_from_slice(&buffer[..count.min(remaining)]);
+        }
+        if count > remaining {
+            truncated = true;
+        }
+    }
+    (output, truncated)
+}
+
+fn run_bounded_command(
+    command: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Result<Option<std::process::ExitStatus>, SandboxFailure> {
+    use std::thread;
+    use std::time::Instant;
+    let started = Instant::now();
+    loop {
+        match command.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) if started.elapsed() < timeout => {
+                thread::sleep(std::time::Duration::from_millis(25))
+            }
+            Ok(None) => {
+                let _ = command.kill();
+                let _ = command.wait();
+                return Ok(None);
+            }
+            Err(error) => {
+                let _ = command.kill();
+                let _ = command.wait();
+                return Err(SandboxFailure::Unavailable(format!(
+                    "Sandbox process wait failed: {error}"
+                )));
+            }
+        }
+    }
+}
+
+fn best_effort_docker_cleanup(docker: &str, container_name: &str) {
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    if let Ok(mut child) = Command::new(docker)
+        .args(["kill", container_name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            if child.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn run_in_docker(
+    language: &str,
+    code: &str,
+    execute: bool,
+) -> Result<(i32, String, String), SandboxFailure> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::Duration;
+    let (extension, default_image, script): (&str, &str, &str) = match language
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "rust" | "rs" => (
+            "rs",
+            "rust:1.88-bookworm",
+            if execute {
+                "cat > /work/snippet.rs && rustc --crate-type bin --edition=2021 /work/snippet.rs -o /work/program && /work/program"
+            } else {
+                "cat > /work/snippet.rs && rustc --crate-type lib --emit metadata --edition=2021 /work/snippet.rs -o /work/snippet.rmeta"
+            },
+        ),
+        "cpp" | "c++" | "cxx" => (
+            "cpp",
+            "gcc:14-bookworm",
+            if execute {
+                "cat > /work/snippet.cpp && c++ -std=c++20 /work/snippet.cpp -o /work/program && /work/program"
+            } else {
+                "cat > /work/snippet.cpp && c++ -std=c++20 -fsyntax-only /work/snippet.cpp"
+            },
+        ),
+        "python" | "py" => (
+            "py",
+            "python:3.13-slim",
+            if execute {
+                "cat > /work/snippet.py && python3 /work/snippet.py"
+            } else {
+                "cat > /work/snippet.py && python3 -m py_compile /work/snippet.py"
+            },
+        ),
+        "javascript" | "js" => (
+            "js",
+            "node:26-slim",
+            if execute {
+                "cat > /work/snippet.js && node /work/snippet.js"
+            } else {
+                "cat > /work/snippet.js && node --check /work/snippet.js"
+            },
+        ),
+        _ => {
+            return Err(SandboxFailure::Unavailable(format!(
+                "No Docker sandbox adapter exists for {language}."
+            )))
+        }
+    };
+    let image_variable = format!(
+        "CRAI_ANSWER_DOCKER_IMAGE_{}",
+        match extension {
+            "rs" => "RUST",
+            "cpp" => "CPP",
+            "py" => "PYTHON",
+            "js" => "JAVASCRIPT",
+            _ => "UNKNOWN",
+        }
+    );
+    let image = std::env::var(&image_variable).unwrap_or_else(|_| default_image.to_string());
+    let docker = std::env::var("CRAI_ANSWER_DOCKER").unwrap_or_else(|_| "docker".into());
+    let container_name = format!("crai-answer-{}", uuid::Uuid::new_v4().simple());
+    let mut command = Command::new(&docker);
+    command
+        .args(["run", "--rm", "--pull=never", "--name"])
+        .arg(&container_name)
+        .args([
+            "--network",
+            "none",
+            "--read-only",
+            "--memory",
+            "512m",
+            "--cpus",
+            "1",
+            "--pids-limit",
+            "32",
+            "--user",
+            "65534:65534",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+            "--tmpfs",
+            "/work:rw,nosuid,nodev,exec,size=16m,mode=1777",
+            "--workdir",
+            "/work",
+            "--env",
+            "HOME=/tmp",
+            "--env",
+            "TMPDIR=/tmp",
+            "--ulimit",
+            "cpu=5:5",
+            "--ulimit",
+            "fsize=10485760:10485760",
+            "--ulimit",
+            "nofile=64:64",
+            "--ulimit",
+            "nproc=32:32",
+            "--ulimit",
+            "stack=16777216:16777216",
+            "--ulimit",
+            "core=0:0",
+            "--entrypoint",
+            "/bin/sh",
+        ])
+        .arg(&image)
+        .args(["-c", script]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            SandboxFailure::Unavailable(format!("Docker CLI could not start: {error}"))
+        })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| SandboxFailure::Unavailable("Docker stdout pipe unavailable".into()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| SandboxFailure::Unavailable("Docker stderr pipe unavailable".into()))?;
+    let stdout_reader = thread::spawn(move || read_bounded(stdout, 16 * 1024));
+    let stderr_reader = thread::spawn(move || read_bounded(stderr, 4 * 1024));
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(error) = stdin.write_all(code.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            best_effort_docker_cleanup(&docker, &container_name);
+            return Err(SandboxFailure::Unavailable(format!(
+                "Docker sandbox input transfer failed: {error}"
+            )));
+        }
+    }
+    let status = match run_bounded_command(&mut child, Duration::from_secs(20)) {
+        Ok(status) => status,
+        Err(error) => {
+            best_effort_docker_cleanup(&docker, &container_name);
+            return Err(error);
+        }
+    };
+    if status.is_none() {
+        best_effort_docker_cleanup(&docker, &container_name);
+    }
+    let (stdout, stdout_truncated) = stdout_reader.join().unwrap_or_default();
+    let (stderr, stderr_truncated) = stderr_reader.join().unwrap_or_default();
+    let mut stdout = String::from_utf8_lossy(&stdout).into_owned();
+    let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
+    if stdout_truncated {
+        stdout.push('\0');
+    }
+    if stderr_truncated {
+        stderr.push_str(" [stderr truncated]");
+    }
+    let Some(status) = status else {
+        return Err(SandboxFailure::TimedOut);
+    };
+    let exit_code = status.code().unwrap_or(-1);
+    if exit_code == 125
+        && (stderr.contains("No such image")
+            || stderr.contains("pull access denied")
+            || stderr.contains("Cannot connect to the Docker daemon")
+            || stderr.contains("error during connect")
+            || stderr.contains("Docker daemon"))
+    {
+        return Err(SandboxFailure::Unavailable(format!(
+            "Docker sandbox image/runtime unavailable: {}",
+            stderr.trim()
+        )));
+    }
+    Ok((exit_code, stdout, stderr))
+}
+
+fn run_in_bubblewrap(
+    language: &str,
+    code: &str,
+    execute: bool,
+) -> Result<(i32, String, String), SandboxFailure> {
+    use std::fs::{self, File};
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    let (extension, script): (&str, &str) = match language.to_ascii_lowercase().as_str() {
+        "rust" | "rs" => (
+            "rs",
+            if execute {
+                "rustc --crate-type bin --edition=2021 /work/snippet.rs -o /work/program && /work/program"
+            } else {
+                "rustc --crate-type lib --emit metadata --edition=2021 /work/snippet.rs -o /work/snippet.rmeta"
+            },
+        ),
+        "cpp" | "c++" | "cxx" => (
+            "cpp",
+            if execute {
+                "c++ -std=c++20 /work/snippet.cpp -o /work/program && /work/program"
+            } else {
+                "c++ -std=c++20 -fsyntax-only /work/snippet.cpp"
+            },
+        ),
+        "python" | "py" => (
+            "py",
+            if execute {
+                "python3 /work/snippet.py"
+            } else {
+                "python3 -m py_compile /work/snippet.py"
+            },
+        ),
+        "javascript" | "js" => (
+            "js",
+            if execute {
+                "node /work/snippet.js"
+            } else {
+                "node --check /work/snippet.js"
+            },
+        ),
+        _ => {
+            return Err(SandboxFailure::Unavailable(format!(
+                "No sandbox command adapter exists for {language}."
+            )))
+        }
+    };
+    if !cfg!(target_os = "linux") {
+        return Err(SandboxFailure::Unavailable("Bubblewrap code sandbox is available only on Linux; no platform sandbox is configured.".into()));
+    }
+    let bwrap = std::env::var("CRAI_ANSWER_BWRAP").unwrap_or_else(|_| "bwrap".into());
+    let prlimit =
+        std::env::var("CRAI_ANSWER_PRLIMIT").unwrap_or_else(|_| "/usr/bin/prlimit".into());
+    if !Path::new(&prlimit).exists() {
+        return Err(SandboxFailure::Unavailable(format!(
+            "Resource limiter {prlimit} is not installed."
+        )));
+    }
+    let toolchain = std::env::var("CRAI_ANSWER_TOOLCHAIN_DIR")
+        .ok()
+        .filter(|path| Path::new(path).is_dir());
+    let root = std::env::temp_dir().join(format!("crai-answer-sandbox-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).map_err(|error| {
+        SandboxFailure::Unavailable(format!("Cannot create sandbox workspace: {error}"))
+    })?;
+    let source = root.join(format!("snippet.{extension}"));
+    let stdout_path = root.join("stdout.log");
+    let stderr_path = root.join("stderr.log");
+    if let Err(error) = fs::write(&source, code) {
+        let _ = fs::remove_dir_all(&root);
+        return Err(SandboxFailure::Unavailable(format!(
+            "Cannot write sandbox input: {error}"
+        )));
+    }
+    let stdout = match File::create(&stdout_path) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&root);
+            return Err(SandboxFailure::Unavailable(error.to_string()));
+        }
+    };
+    let stderr = match File::create(&stderr_path) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&root);
+            return Err(SandboxFailure::Unavailable(error.to_string()));
+        }
+    };
+    let mut command = Command::new(&bwrap);
+    command.args([
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+    ]);
+    for path in ["/bin", "/lib", "/lib64"] {
+        if Path::new(path).exists() {
+            command.args(["--ro-bind", path, path]);
+        }
+    }
+    command.args([
+        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/work",
+    ]);
+    if let Some(path) = toolchain.as_deref() {
+        command.args(["--ro-bind", path, "/toolchain"]);
+    }
+    command.args(["--bind"]).arg(&root).args([
+        "/work",
+        "--chdir",
+        "/work",
+        "--clearenv",
+        "--setenv",
+        "PATH",
+        if toolchain.is_some() {
+            "/toolchain/bin:/usr/local/bin:/usr/bin:/bin"
+        } else {
+            "/usr/local/bin:/usr/bin:/bin"
+        },
+        "--setenv",
+        "HOME",
+        "/tmp",
+        "--setenv",
+        "TMPDIR",
+        "/tmp",
+        "--",
+    ]);
+    command
+        .arg(&prlimit)
+        .args([
+            "--as=536870912",
+            "--cpu=5",
+            "--nproc=32",
+            "--nofile=64",
+            "--fsize=10485760",
+            "--stack=16777216",
+            "--core=0",
+            "--",
+        ])
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg(script);
+    let spawn = command
+        .current_dir(&root)
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn();
+    let mut child = match spawn {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&root);
+            return Err(SandboxFailure::Unavailable(format!(
+                "Could not start isolated sandbox {bwrap}: {error}"
+            )));
+        }
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < Duration::from_secs(12) => {
+                thread::sleep(Duration::from_millis(25))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_dir_all(&root);
+                return Err(SandboxFailure::Unavailable(format!(
+                    "Sandbox process wait failed: {error}"
+                )));
+            }
+        }
+    };
+    let stdout_truncated = fs::metadata(&stdout_path)
+        .map(|metadata| metadata.len() > 16 * 1024)
+        .unwrap_or(false);
+    let stderr_truncated = fs::metadata(&stderr_path)
+        .map(|metadata| metadata.len() > 4 * 1024)
+        .unwrap_or(false);
+    let stdout_bytes = fs::read(&stdout_path).unwrap_or_default();
+    let stderr_bytes = fs::read(&stderr_path).unwrap_or_default();
+    let mut stdout_text =
+        String::from_utf8_lossy(&stdout_bytes[..stdout_bytes.len().min(16 * 1024)]).into_owned();
+    let mut stderr_text =
+        String::from_utf8_lossy(&stderr_bytes[..stderr_bytes.len().min(4 * 1024)]).into_owned();
+    if stdout_truncated {
+        stdout_text.push('\0');
+    }
+    if stderr_truncated {
+        stderr_text.push_str(" [stderr truncated]");
+    }
+    let _ = fs::remove_dir_all(&root);
+    let Some(status) = status else {
+        return Err(SandboxFailure::TimedOut);
+    };
+    let exit_code = status.code().unwrap_or(-1);
+    if !status.success()
+        && (stderr_text.contains("No permissions to create a new namespace")
+            || stderr_text.contains("setting up uid map")
+            || stderr_text.trim_start().starts_with("bwrap:"))
+    {
+        return Err(SandboxFailure::Unavailable(format!(
+            "Bubblewrap cannot initialize user namespaces: {stderr_text}"
+        )));
+    }
+    Ok((exit_code, stdout_text, stderr_text))
 }
 
 fn find_numeric_answer(answer: &str, expected: f64, tolerance: f64) -> Option<f64> {
@@ -791,7 +1273,7 @@ mod tests {
         );
     }
     #[test]
-    fn code_execution_fails_closed_without_windows_sandbox() {
+    fn sandboxed_execution_uses_oci_adapter_and_windows_fails_closed() {
         let mut c = check("code_execution");
         c.language = Some("rust".into());
         c.expected_output = Some("42".into());
@@ -801,11 +1283,16 @@ mod tests {
         );
         let status = evaluate(&[c], &answer).unwrap().remove(0);
         assert!(
-            status.status == "unavailable",
-            "code must never run without a Windows-native sandbox: {}",
+            status.status == "passed" || status.status == "unavailable",
+            "unexpected sandbox result: {}",
             status.detail
         );
-        assert!(status.detail.contains("Windows-native isolated code execution is not configured"));
+        if cfg!(target_os = "windows") {
+            assert_eq!(status.status, "unavailable");
+            assert!(status.detail.contains("Windows-native isolated code execution is not configured"));
+        } else if status.status == "passed" {
+            assert!(status.detail.contains("stdout_matches_expected=true"));
+        }
     }
 
     #[test]
