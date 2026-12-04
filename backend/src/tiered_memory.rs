@@ -48,6 +48,7 @@ impl TieredMemoryConfig {
                     .saturating_sub(gpu_reserve)
                     .saturating_sub(kv)
                     .saturating_sub(compute)
+                    .saturating_sub(moe_cache_mib)
             });
 
         let ram_total = env_mib("CRAI_SYSTEM_RAM_TOTAL_MIB");
