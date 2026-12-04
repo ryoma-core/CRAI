@@ -405,6 +405,150 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
     }))
 }
 
+/// Read-only integrity verification endpoint for the project's append-only ledger.
+pub async fn verify_ledger(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let report = verify_project_ledger(&state.agent_db, &project_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error})),
+            )
+        })?;
+    Ok(Json(report))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EventTracePath {
+    pub project_id: String,
+    pub event_id: String,
+}
+
+/// Returns a bounded causal neighborhood for one event. Parent edges are
+/// read from the immutable causation_id field; child expansion is breadth-first
+/// and cannot turn a trace request into an unbounded project-wide export.
+pub async fn trace_event(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, event_id)): Path<(String, String)>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if !bounded_identifier(&event_id, 128) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"event_id must contain 1..=128 printable bytes"})),
+        ));
+    }
+
+    const MAX_SCAN_EVENTS: i64 = 5000;
+    const MAX_TRACE_EVENTS: usize = 200;
+    const MAX_TRACE_DEPTH: usize = 32;
+    let rows = sqlx::query(
+        "SELECT id,source,event_type,external_event_id,correlation_id,actor,
+                occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,
+                received_at_unix
+         FROM cross_system_events
+         WHERE project_id=?
+         ORDER BY rowid DESC LIMIT ?",
+    )
+    .bind(&project_id)
+    .bind(MAX_SCAN_EVENTS + 1)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+
+    let scan_truncated = rows.len() as i64 > MAX_SCAN_EVENTS;
+    let mut events = BTreeMap::<String, Value>::new();
+    let mut parents = BTreeMap::<String, String>::new();
+    let mut children = BTreeMap::<String, Vec<String>>::new();
+    for row in rows.into_iter().take(MAX_SCAN_EVENTS as usize) {
+        let id: String = row.get("id");
+        let payload_json: String = row.get("payload_json");
+        let evidence_json: String = row.get("evidence_refs_json");
+        let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+        let evidence_refs: Value = serde_json::from_str(&evidence_json).unwrap_or(Value::Array(vec![]));
+        if let Some(parent_id) = causation_id_from_payload(&payload).ok().flatten() {
+            parents.insert(id.clone(), parent_id.clone());
+            children.entry(parent_id).or_default().push(id.clone());
+        }
+        events.insert(id.clone(), json!({
+            "id":id,
+            "source":row.get::<String,_>("source"),
+            "event_type":row.get::<String,_>("event_type"),
+            "external_event_id":row.get::<String,_>("external_event_id"),
+            "correlation_id":row.get::<Option<String>,_>("correlation_id"),
+            "actor":row.get::<String,_>("actor"),
+            "occurred_at_unix":row.get::<i64,_>("occurred_at_unix"),
+            "received_at_unix":row.get::<i64,_>("received_at_unix"),
+            "payload":payload,
+            "evidence_refs":evidence_refs,
+            "previous_hash":row.get::<Option<String>,_>("previous_hash"),
+            "event_hash":row.get::<String,_>("event_hash")
+        }));
+    }
+    if !events.contains_key(&event_id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Cross-system event not found in this project"})),
+        ));
+    }
+
+    let mut selected = BTreeSet::<String>::new();
+    let mut ancestor = event_id.clone();
+    for _ in 0..MAX_TRACE_DEPTH {
+        if !selected.insert(ancestor.clone()) {
+            break;
+        }
+        let Some(parent) = parents.get(&ancestor) else { break };
+        if !events.contains_key(parent) {
+            break;
+        }
+        ancestor = parent.clone();
+    }
+
+    let mut queue = VecDeque::from([(event_id.clone(), 0usize)]);
+    while let Some((current, depth)) = queue.pop_front() {
+        if depth >= MAX_TRACE_DEPTH || selected.len() >= MAX_TRACE_EVENTS {
+            continue;
+        }
+        if let Some(descendants) = children.get(&current) {
+            for child in descendants {
+                if selected.len() >= MAX_TRACE_EVENTS {
+                    break;
+                }
+                if selected.insert(child.clone()) {
+                    queue.push_back((child.clone(), depth + 1));
+                }
+            }
+        }
+    }
+
+    let trace_events = selected
+        .iter()
+        .filter_map(|id| events.get(id).cloned())
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "project_id":project_id,
+        "target_event_id":event_id,
+        "events":trace_events,
+        "event_count":selected.len(),
+        "scan_limit":MAX_SCAN_EVENTS,
+        "scan_truncated":scan_truncated,
+        "trace_limit":MAX_TRACE_EVENTS,
+        "depth_limit":MAX_TRACE_DEPTH,
+        "truncated":scan_truncated || selected.len() >= MAX_TRACE_EVENTS,
+        "policy":"read_only_bounded_causal_neighborhood"
+    })))
+}
+
 /// Authenticated append-only event ingestion for Blender, Game, UI, Runtime and
 /// other CRAI subsystems. Events are evidence records, never executable actions.
 pub async fn ingest_event(

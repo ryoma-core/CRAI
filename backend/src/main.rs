@@ -508,6 +508,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(cross_system_ledger::ingest_event).layer(DefaultBodyLimit::max(96 * 1024)),
         )
         .route(
+            "/api/projects/{project_id}/events/verify",
+            get(cross_system_ledger::verify_ledger),
+        )
+        .route(
+            "/api/projects/{project_id}/events/{event_id}/trace",
+            get(cross_system_ledger::trace_event),
+        )
+        .route(
             "/api/runtime/profile",
             get(runtime_profile_status).post(switch_runtime_profile),
         )
