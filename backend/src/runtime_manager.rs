@@ -1,5 +1,7 @@
 #[path = "runtime_budget.rs"]
 mod runtime_budget;
+#[path = "tiered_memory.rs"]
+mod tiered_memory;
 
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -180,8 +182,12 @@ impl RuntimeManager {
     pub fn status_json(&self, profile: RuntimeProfile, live_free_vram_mib: Option<u64>) -> Value {
         let resource_budget =
             runtime_budget::RuntimeBudget::from_environment_with_live_vram(live_free_vram_mib);
+        let tiered_memory_plan = tiered_memory::TieredMemoryPlan::calculate(
+            tiered_memory::TieredMemoryConfig::from_environment(live_free_vram_mib),
+        );
         json!({
             "resource_budget": resource_budget.as_json(),
+            "tiered_memory_plan": tiered_memory_plan.as_json(),
             "active_profile": profile.as_str(),
             "router_url": self.base_url,
             "failover_configured": self.failover_url.is_some() && self.failover_text_model_id.is_some(),
