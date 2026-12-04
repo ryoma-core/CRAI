@@ -33,6 +33,12 @@ fn canonical_key(value: &str) -> String {
         .to_lowercase()
 }
 
+fn bounded_graph_text(value: &str, max_bytes: usize) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= max_bytes
+        && !value.chars().any(char::is_control)
+}
+
 /// Character-level normalized similarity for candidate discovery only.
 /// Fuzzy matches are never promoted to canonical identity automatically.
 fn normalized_similarity(left: &str, right: &str) -> f64 {
@@ -244,18 +250,12 @@ async fn ensure_entity(
     let entity_type = input.entity_type.trim().to_lowercase();
     let key = canonical_key(name);
     let identity_key = input.identity_key.trim();
-    if name.is_empty()
-        || name.len() > 256
+    if !bounded_graph_text(name, 256)
         || key.is_empty()
-        || identity_key.is_empty()
-        || identity_key.len() > 512
-        || entity_type.is_empty()
-        || entity_type.len() > 64
+        || !bounded_graph_text(identity_key, 512)
+        || !bounded_graph_text(&entity_type, 64)
         || input.aliases.len() > 32
-        || input
-            .aliases
-            .iter()
-            .any(|v| v.trim().is_empty() || v.len() > 256)
+        || input.aliases.iter().any(|value| !bounded_graph_text(value, 256))
     {
         return Err("Entity name, type, or aliases exceed validation bounds".into());
     }
@@ -397,8 +397,7 @@ pub async fn ingest(
                 )
             })?;
         let predicate = relation.predicate.trim().to_lowercase();
-        if predicate.is_empty()
-            || predicate.len() > 128
+        if !bounded_graph_text(&predicate, 128)
             || relation.source_claim_id.trim().is_empty()
             || relation.source_claim_id.len() > 256
             || relation.source_claim_id.chars().any(char::is_control)
@@ -1266,6 +1265,14 @@ pub async fn list_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_text_validation_rejects_control_characters_and_unbounded_values() {
+        assert!(bounded_graph_text("Active Directory", 32));
+        assert!(!bounded_graph_text("  ", 32));
+        assert!(!bounded_graph_text("entity\\nname", 32));
+        assert!(!bounded_graph_text("identity", 4));
+    }
     #[test]
     fn graph_traversal_returns_bounded_shortest_paths_with_entity_names() {
         let edges = vec![
