@@ -1,0 +1,35 @@
+# Agent Runtime Pools
+
+CRAI Agent roles can use a bounded pool of llama.cpp-compatible endpoints instead of one fixed endpoint.
+
+## Configuration
+
+Use either the persisted request field `crai_agent_runtime_urls` with a JSON array per role, or the role-specific environment variable below. Existing single-URL configuration remains supported.
+
+| Role | Single endpoint | Endpoint pool |
+|---|---|---|
+| Architect | `CRAI_AGENT_ARCHITECT_URL` | `CRAI_AGENT_ARCHITECT_URLS` |
+| Developer | `CRAI_AGENT_DEVELOPER_URL` | `CRAI_AGENT_DEVELOPER_URLS` |
+| Reviewer | `CRAI_AGENT_REVIEWER_URL` | `CRAI_AGENT_REVIEWER_URLS` |
+| Tester | `CRAI_AGENT_TESTER_URL` | `CRAI_AGENT_TESTER_URLS` |
+
+Pool environment variables must contain a JSON array of HTTP(S) base URLs:
+
+```powershell
+$env:CRAI_AGENT_REVIEWER_URLS = '["http://127.0.0.1:8082","http://127.0.0.1:8084"]'
+$env:CRAI_AGENT_TESTER_URLS = '["http://127.0.0.1:8083","http://127.0.0.1:8085"]'
+```
+
+Each candidate must expose `GET /v1/models` and `POST /v1/chat/completions`. If a role model is configured, every selected candidate must report that exact model ID. Reviewer and Tester remain fail-closed: they require a distinct isolated endpoint and verified model identity; they never silently fall back to the shared runtime.
+
+## Selection and capacity
+
+- At most four candidate URLs are considered per role.
+- Duplicate URLs are removed after trimming trailing slashes. Invalid/non-HTTP(S) entries are ignored.
+- Candidate `/v1/models` probes run concurrently with a five-second per-request timeout.
+- Healthy candidates are ordered by observed probe latency. The first candidate with an available in-flight permit is selected.
+- `CRAI_AGENT_RUNTIME_POOL_CAPACITY` controls concurrent Agent requests per pooled endpoint. Valid range: 1 through 64. Default: 2.
+- The selected endpoint's permit is held for the full Agent follow-up invocation. If every isolated candidate is unhealthy, has the wrong model, or is at capacity, Reviewer/Tester fail closed.
+- Non-isolated roles may fall back to the shared runtime when no pool candidate is usable.
+
+The pool registry is process-local and bounded to 128 distinct endpoint URLs. These controls apply to Agent follow-up dispatch; they do not replace RuntimeManager's primary/failover lifecycle for the shared runtime.
