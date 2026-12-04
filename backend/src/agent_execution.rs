@@ -4757,15 +4757,18 @@ fn record_runtime_probe_health(runtime_url: &str, succeeded: bool) -> Result<(),
     Ok(())
 }
 
-fn runtime_probe_candidates(candidates: Vec<String>) -> Result<Vec<String>, String> {
-    let now = std::time::Instant::now();
-    let mut eligible = Vec::new();
-    for candidate in &candidates {
-        let state = runtime_probe_circuit_state(candidate)?;
-        if !runtime_probe_should_skip(state, now) {
-            eligible.push(candidate.clone());
-        }
-    }
+fn filter_runtime_probe_candidates(
+    candidates: Vec<String>,
+    health: &std::collections::HashMap<String, RuntimeProbeHealth>,
+    now: std::time::Instant,
+) -> Vec<String> {
+    let mut eligible = candidates
+        .iter()
+        .filter(|candidate| {
+            !runtime_probe_should_skip(health.get(*candidate).copied(), now)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     if eligible.is_empty() {
         // Never permanently strand a pool when every circuit is open. Allow
         // one bounded probe of the first configured endpoint as a recovery path.
@@ -4773,7 +4776,18 @@ fn runtime_probe_candidates(candidates: Vec<String>) -> Result<Vec<String>, Stri
             eligible.push(candidate);
         }
     }
-    Ok(eligible)
+    eligible
+}
+
+fn runtime_probe_candidates(candidates: Vec<String>) -> Result<Vec<String>, String> {
+    let health = runtime_probe_health_registry()
+        .lock()
+        .map_err(|_| "Agent runtime health registry lock is poisoned".to_string())?;
+    Ok(filter_runtime_probe_candidates(
+        candidates,
+        &health,
+        std::time::Instant::now(),
+    ))
 }
 
 fn parse_agent_runtime_pool_capacity(value: Option<&str>) -> usize {
@@ -10651,6 +10665,41 @@ pub async fn get_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_probe_filter_skips_open_candidates_but_keeps_one_recovery_probe() {
+        let now = std::time::Instant::now();
+        let open = super::RuntimeProbeHealth {
+            consecutive_failures: 3,
+            open_until: Some(now + Duration::from_secs(30)),
+        };
+        let mut health = std::collections::HashMap::new();
+        health.insert("http://runtime-a".to_string(), open);
+        health.insert("http://runtime-b".to_string(), open);
+        assert_eq!(
+            super::filter_runtime_probe_candidates(
+                vec![
+                    "http://runtime-a".to_string(),
+                    "http://runtime-b".to_string(),
+                    "http://runtime-c".to_string()
+                ],
+                &health,
+                now
+            ),
+            vec!["http://runtime-c".to_string()]
+        );
+        assert_eq!(
+            super::filter_runtime_probe_candidates(
+                vec![
+                    "http://runtime-a".to_string(),
+                    "http://runtime-b".to_string()
+                ],
+                &health,
+                now
+            ),
+            vec!["http://runtime-a".to_string()]
+        );
+    }
+
     #[test]
     fn runtime_probe_circuit_opens_after_three_failures_and_recovers_on_success() {
         let now = std::time::Instant::now();
