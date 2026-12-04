@@ -25,9 +25,18 @@ impl RuntimeBudget {
     }
 
     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
+        Self::from_environment_with_live_vram_and_weights(live_free_vram_mib, None)
+    }
+
+    pub fn from_environment_with_live_vram_and_weights(
+        live_free_vram_mib: Option<u64>,
+        model_weights_override_mib: Option<u64>,
+    ) -> Self {
         let total_vram_mib = env_u64("CRAI_VRAM_TOTAL_MIB");
         let reserve_vram_mib = env_u64("CRAI_VRAM_RESERVE_MIB").unwrap_or(1024);
-        let model_weights_mib = env_u64("CRAI_MODEL_WEIGHTS_MIB").filter(|value| *value > 0);
+        let model_weights_mib = model_weights_override_mib
+            .filter(|value| *value > 0)
+            .or_else(|| env_u64("CRAI_MODEL_WEIGHTS_MIB").filter(|value| *value > 0));
         let compute_buffer_mib = Some(env_u64("CRAI_COMPUTE_BUFFER_MIB").unwrap_or(512));
         let context = env_u64("CRAI_KV_CONTEXT_TOKENS");
         let layers = env_u64("CRAI_KV_LAYERS");
