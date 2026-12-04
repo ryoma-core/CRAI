@@ -129,7 +129,11 @@ impl AdaptiveRetrievalProfile {
         } else {
             ("general", "balanced_hybrid_candidates", 1.0)
         };
-        let recommended_top_k = ((base_top_k.clamp(8, 32) as f64) * factor)
+        // Intent chooses the retrieval strategy; independent complexity
+        // signals increase candidate breadth without changing the strategy.
+        // Cap the adjustment so a long/multi-part prompt cannot explode work.
+        let complexity_factor = 1.0 + (complexity.saturating_sub(1).min(4) as f64 * 0.05);
+        let recommended_top_k = ((base_top_k.clamp(8, 32) as f64) * factor * complexity_factor)
             .round()
             .clamp(8.0, 40.0) as usize;
         Self {
@@ -419,6 +423,19 @@ mod tests {
         assert_eq!(profile.intent, "temporal");
         assert_eq!(profile.strategy, "temporally_expanded_hybrid_candidates");
         assert!(profile.recommended_top_k > 16);
+    }
+
+    #[test]
+    fn independent_complexity_signals_expand_candidate_budget() {
+        let simple = AdaptiveRetrievalProfile::for_question("비교해 줘.\n- A\n- B", 20);
+        let complex = AdaptiveRetrievalProfile::for_question(
+            "비교해 줘. 장애 원인을 진단하고 이전 이후 변경 이력을 확인해.\n- A\n- B",
+            20,
+        );
+        assert_eq!(simple.intent, "multi_part");
+        assert_eq!(complex.intent, "diagnostic");
+        assert!(complex.complexity > simple.complexity);
+        assert!(complex.recommended_top_k > simple.recommended_top_k);
     }
 
     #[test]
