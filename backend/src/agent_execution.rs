@@ -71,6 +71,16 @@ impl AgentRole {
         }
     }
 
+    fn runtime_pool_env_key(self) -> Option<&'static str> {
+        match self {
+            Self::Architect => Some("CRAI_AGENT_ARCHITECT_URLS"),
+            Self::Developer => Some("CRAI_AGENT_DEVELOPER_URLS"),
+            Self::Reviewer => Some("CRAI_AGENT_REVIEWER_URLS"),
+            Self::Tester => Some("CRAI_AGENT_TESTER_URLS"),
+            Self::AssetAgent => None,
+        }
+    }
+
     fn model_env_key(self) -> Option<&'static str> {
         match self {
             Self::Architect => Some("CRAI_AGENT_ARCHITECT_MODEL"),
@@ -160,6 +170,27 @@ impl AgentRole {
                 && !candidates.iter().any(|candidate| candidate == normalized)
             {
                 candidates.push(normalized.to_string());
+            }
+        }
+        if candidates.is_empty() {
+            if let Some(key) = self.runtime_pool_env_key() {
+                if let Ok(raw) = std::env::var(key) {
+                    if let Ok(Value::Array(urls)) = serde_json::from_str::<Value>(&raw) {
+                        for value in urls.iter().take(4) {
+                            let Some(url) = value.as_str().map(str::trim) else {
+                                continue;
+                            };
+                            let normalized = url.trim_end_matches('/');
+                            if (normalized.starts_with("http://")
+                                || normalized.starts_with("https://"))
+                                && !normalized.chars().any(char::is_whitespace)
+                                && !candidates.iter().any(|candidate| candidate == normalized)
+                            {
+                                candidates.push(normalized.to_string());
+                            }
+                        }
+                    }
+                }
             }
         }
         if candidates.is_empty() {
