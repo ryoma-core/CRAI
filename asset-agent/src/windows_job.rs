@@ -1117,9 +1117,11 @@ mod platform {
             .file_name()
             .and_then(OsStr::to_str)
             .unwrap_or_default();
-        let allowed_location = canonical.starts_with(Path::new("/dev/dri"))
-            || name.starts_with("nvidia")
-            || canonical == Path::new("/dev/kfd");
+        let in_device_tree = canonical.starts_with(Path::new("/dev"));
+        let allowed_location = in_device_tree
+            && (canonical.starts_with(Path::new("/dev/dri"))
+                || name.starts_with("nvidia")
+                || canonical == Path::new("/dev/kfd"));
         if !allowed_location || !file_type.is_char_device() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
