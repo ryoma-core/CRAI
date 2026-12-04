@@ -1300,7 +1300,7 @@ fn locked_bevy_version(lockfile: &str) -> Option<String> {
     })
 }
 
-fn terminate_cargo_tree(child: &mut tokio::process::Child) {
+fn terminate_worker_leader(child: &mut tokio::process::Child) {
     // The Job Object/process-group guard has already terminated the complete
     // worker tree. This final child kill is a bounded fallback for the leader.
     let _ = child.start_kill();
@@ -1834,7 +1834,7 @@ async fn run_toolchain_project_job(
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child);
+            terminate_worker_leader(&mut child);
             break child
                 .wait()
                 .await
@@ -1847,7 +1847,7 @@ async fn run_toolchain_project_job(
         if let Some(result) = completed {
             let status = result.map_err(|e| format!("Wait for toolchain process: {e}"))?;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, process_id);
+            terminate_worker_leader(&mut child, process_id);
             break status;
         }
         let response = api(
@@ -1863,7 +1863,7 @@ async fn run_toolchain_project_job(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-                        terminate_cargo_tree(&mut child, process_id);
+                        terminate_worker_leader(&mut child, process_id);
                         break child
                             .wait()
                             .await
@@ -2080,7 +2080,7 @@ async fn run_bevy_physics_check(
         if started.elapsed() >= Duration::from_secs(300) {
             timed_out = true;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child);
+            terminate_worker_leader(&mut child);
             break child
                 .wait()
                 .await
@@ -2093,7 +2093,7 @@ async fn run_bevy_physics_check(
         if let Some(result) = completed {
             let status = result.map_err(|error| format!("Wait for Bevy physics check: {error}"))?;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, cargo_pid);
+            terminate_worker_leader(&mut child, cargo_pid);
             break status;
         }
         if let Ok(response) = api(
@@ -2109,7 +2109,7 @@ async fn run_bevy_physics_check(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-                        terminate_cargo_tree(&mut child, cargo_pid);
+                        terminate_worker_leader(&mut child, cargo_pid);
                         break child.wait().await.map_err(|error| {
                             format!("Wait after physics cancellation: {error}")
                         })?;
@@ -2421,7 +2421,7 @@ async fn run_bevy_reload_check(
         if started.elapsed() >= Duration::from_secs(900) {
             timed_out = true;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, cargo_pid);
+            terminate_worker_leader(&mut child, cargo_pid);
             break child
                 .wait()
                 .await
@@ -2434,7 +2434,7 @@ async fn run_bevy_reload_check(
         if let Some(result) = completed {
             let status = result.map_err(|e| format!("Wait for Cargo: {e}"))?;
             windows_job::terminate(job_guard.as_ref());
-            terminate_cargo_tree(&mut child, cargo_pid);
+            terminate_worker_leader(&mut child, cargo_pid);
             break status;
         }
         let response = api(
@@ -2450,7 +2450,7 @@ async fn run_bevy_reload_check(
                     if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
                         cancelled = true;
                         windows_job::terminate(job_guard.as_ref());
-                        terminate_cargo_tree(&mut child, cargo_pid);
+                        terminate_worker_leader(&mut child, cargo_pid);
                         break child
                             .wait()
                             .await
