@@ -559,11 +559,18 @@ pub async fn trace_event(
         ));
     }
 
+    // The scan is newest-first. Restore oldest-first child order before
+    // applying the event budget so a busy parent does not hide its earliest
+    // causal descendants merely because newer children were encountered first.
+    let mut ordered_children = children;
+    for descendants in ordered_children.values_mut() {
+        descendants.sort_by_key(|id| event_order.get(id).copied().unwrap_or(i64::MAX));
+    }
     let (mut selected, ancestry_incomplete) =
         collect_causal_ancestors(&event_id, &parents, &events, MAX_TRACE_DEPTH);
     let descendants_incomplete = collect_causal_descendants(
         &event_id,
-        &children,
+        &ordered_children,
         &mut selected,
         MAX_TRACE_EVENTS,
         MAX_TRACE_DEPTH,
