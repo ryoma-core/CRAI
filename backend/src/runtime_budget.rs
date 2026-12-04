@@ -48,16 +48,8 @@ impl RuntimeBudget {
             .map(|free| free.saturating_sub(reserve_vram_mib))
             .or_else(|| total_vram_mib.map(|total| total.saturating_sub(reserve_vram_mib)));
 
-        let estimated_required_vram_mib = match (
-            model_weights_mib,
-            kv_cache_mib,
-            compute_buffer_mib,
-        ) {
-            (Some(weights), Some(kv), Some(compute)) => weights
-                .checked_add(kv)
-                .and_then(|value| value.checked_add(compute)),
-            _ => None,
-        };
+        let estimated_required_vram_mib =
+            estimate_required_vram_mib(model_weights_mib, kv_cache_mib, compute_buffer_mib);
 
         let (status, recommendation) =
             match (available_vram_mib, estimated_required_vram_mib) {
@@ -114,6 +106,16 @@ impl RuntimeBudget {
             ]
         })
     }
+}
+
+fn estimate_required_vram_mib(
+    model_weights_mib: Option<u64>,
+    kv_cache_mib: Option<u64>,
+    compute_buffer_mib: Option<u64>,
+) -> Option<u64> {
+    model_weights_mib?
+        .checked_add(kv_cache_mib?)?
+        .checked_add(compute_buffer_mib?)
 }
 
 fn is_constrained(required_mib: u64, available_mib: u64) -> bool {
@@ -194,7 +196,7 @@ mod tests {
 
     #[test]
     fn complete_budget_includes_weights_kv_and_compute_buffers() {
-        let weights = 7_000u64;
+        let weights = 10_500u64;
         let kv = estimate_kv_cache_mib(8192, 32, 8, 128, 2).unwrap();
         let compute = 1_024u64;
         let required = weights + kv + compute;
@@ -218,12 +220,14 @@ mod tests {
         };
         assert_eq!(budget.estimated_required_vram_mib, Some(weights + kv + compute));
         assert_eq!(budget.status, "over_budget");
-        assert_eq!(budget.as_json()["configured_model_weights_mib"], 7_000);
+        assert_eq!(budget.as_json()["configured_model_weights_mib"], 10_500);
     }
 
     #[test]
     fn vram_estimate_overflow_is_unknown_not_a_false_fit() {
-        let total = u64::MAX.checked_add(1);
-        assert_eq!(total, None);
+        assert_eq!(
+            estimate_required_vram_mib(Some(u64::MAX), Some(1), Some(1)),
+            None
+        );
     }
 }
