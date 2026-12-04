@@ -422,6 +422,67 @@ pub async fn verify_ledger(
     Ok(Json(report))
 }
 
+fn collect_causal_ancestors(
+    event_id: &str,
+    parents: &BTreeMap<String, String>,
+    events: &BTreeMap<String, Value>,
+    max_depth: usize,
+) -> (BTreeSet<String>, bool) {
+    let mut selected = BTreeSet::<String>::new();
+    let mut ancestor = event_id.to_string();
+    let mut incomplete = false;
+    for depth in 0..max_depth {
+        if !selected.insert(ancestor.clone()) {
+            incomplete = true;
+            break;
+        }
+        let Some(parent) = parents.get(&ancestor) else { break };
+        if !events.contains_key(parent) {
+            incomplete = true;
+            break;
+        }
+        if depth + 1 == max_depth {
+            incomplete = true;
+            break;
+        }
+        ancestor = parent.clone();
+    }
+    (selected, incomplete)
+}
+
+fn collect_causal_descendants(
+    event_id: &str,
+    children: &BTreeMap<String, Vec<String>>,
+    selected: &mut BTreeSet<String>,
+    max_events: usize,
+    max_depth: usize,
+) -> bool {
+    let mut incomplete = false;
+    let mut queue = VecDeque::from([(event_id.to_string(), 0usize)]);
+    while let Some((current, depth)) = queue.pop_front() {
+        let Some(descendants) = children.get(&current) else {
+            continue;
+        };
+        if depth >= max_depth {
+            incomplete |= !descendants.is_empty();
+            continue;
+        }
+        for child in descendants {
+            if selected.contains(child) {
+                continue;
+            }
+            if selected.len() >= max_events {
+                incomplete = true;
+                break;
+            }
+            if selected.insert(child.clone()) {
+                queue.push_back((child.clone(), depth + 1));
+            }
+        }
+    }
+    incomplete
+}
+
 /// Returns a bounded causal neighborhood for one event. Parent edges are
 /// read from the immutable causation_id field; child expansion is breadth-first
 /// and cannot turn a trace request into an unbounded project-wide export.
@@ -498,53 +559,15 @@ pub async fn trace_event(
         ));
     }
 
-    let mut selected = BTreeSet::<String>::new();
-    let mut ancestor = event_id.clone();
-    let mut ancestry_incomplete = false;
-    for depth in 0..MAX_TRACE_DEPTH {
-        if !selected.insert(ancestor.clone()) {
-            // A cycle in persisted causation edges is corruption. It should be
-            // impossible through validated ingestion, but must not look complete.
-            ancestry_incomplete = true;
-            break;
-        }
-        let Some(parent) = parents.get(&ancestor) else { break };
-        if !events.contains_key(parent) {
-            ancestry_incomplete = true;
-            break;
-        }
-        if depth + 1 == MAX_TRACE_DEPTH {
-            // A parent exists, but the configured depth ceiling prevented us
-            // from including it. Report partial ancestry instead of success.
-            ancestry_incomplete = true;
-            break;
-        }
-        ancestor = parent.clone();
-    }
-
-    let mut descendants_incomplete = false;
-    let mut queue = VecDeque::from([(event_id.clone(), 0usize)]);
-    while let Some((current, depth)) = queue.pop_front() {
-        let Some(descendants) = children.get(&current) else {
-            continue;
-        };
-        if depth >= MAX_TRACE_DEPTH {
-            descendants_incomplete |= !descendants.is_empty();
-            continue;
-        }
-        for child in descendants {
-            if selected.contains(child) {
-                continue;
-            }
-            if selected.len() >= MAX_TRACE_EVENTS {
-                descendants_incomplete = true;
-                break;
-            }
-            if selected.insert(child.clone()) {
-                queue.push_back((child.clone(), depth + 1));
-            }
-        }
-    }
+    let (mut selected, ancestry_incomplete) =
+        collect_causal_ancestors(&event_id, &parents, &events, MAX_TRACE_DEPTH);
+    let descendants_incomplete = collect_causal_descendants(
+        &event_id,
+        &children,
+        &mut selected,
+        MAX_TRACE_EVENTS,
+        MAX_TRACE_DEPTH,
+    );
 
     // A BTreeSet gives deterministic membership, not event chronology.
     // Restore the ledger's insertion order before presenting the causal trace.
@@ -1131,6 +1154,58 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
         close_concurrent_ledger_pools(first_pool, second_pool, path).await;
+    }
+
+    #[test]
+    fn causal_ancestry_reports_cycles_missing_parents_and_depth_limits() {
+        let events = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| (id.to_string(), json!({"id":id})))
+            .collect::<BTreeMap<_, _>>();
+
+        let cycle = BTreeMap::from([
+            ("a".to_string(), "b".to_string()),
+            ("b".to_string(), "a".to_string()),
+        ]);
+        let (selected, incomplete) =
+            collect_causal_ancestors("a", &cycle, &events, 8);
+        assert_eq!(selected.len(), 2);
+        assert!(incomplete);
+
+        let missing = BTreeMap::from([("a".to_string(), "missing".to_string())]);
+        let (selected, incomplete) =
+            collect_causal_ancestors("a", &missing, &events, 8);
+        assert_eq!(selected.len(), 1);
+        assert!(incomplete);
+
+        let deep = BTreeMap::from([
+            ("c".to_string(), "b".to_string()),
+            ("b".to_string(), "a".to_string()),
+        ]);
+        let (selected, incomplete) =
+            collect_causal_ancestors("c", &deep, &events, 2);
+        assert_eq!(selected.len(), 2);
+        assert!(incomplete);
+    }
+
+    #[test]
+    fn causal_descendants_report_depth_and_event_budget_truncation() {
+        let children = BTreeMap::from([
+            ("root".to_string(), vec!["child".to_string()]),
+            ("child".to_string(), vec!["grandchild".to_string()]),
+        ]);
+        let mut selected = BTreeSet::from(["root".to_string()]);
+        let incomplete =
+            collect_causal_descendants("root", &children, &mut selected, 10, 1);
+        assert!(incomplete);
+        assert!(selected.contains("child"));
+        assert!(!selected.contains("grandchild"));
+
+        let mut selected = BTreeSet::from(["root".to_string()]);
+        let incomplete =
+            collect_causal_descendants("root", &children, &mut selected, 1, 10);
+        assert!(incomplete);
+        assert_eq!(selected.len(), 1);
     }
 
     #[test]
