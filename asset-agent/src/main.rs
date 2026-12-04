@@ -238,16 +238,43 @@ fn find_blender() -> Option<PathBuf> {
 }
 fn blender_version() -> Option<String> {
     let exe = find_blender()?;
-    let out = Command::new(exe)
-        .arg("--version")
+    let probe_dir = env::temp_dir().join(format!("crai-blender-version-{}", Uuid::new_v4()));
+    fs::create_dir_all(&probe_dir).ok()?;
+
+    let mut command = Command::new(exe);
+    command
+        .args(["--background", "--version"])
+        .current_dir(&probe_dir)
+        .env("HOME", &probe_dir)
+        .env_remove("BLENDER_USER_CONFIG")
+        .env_remove("BLENDER_USER_SCRIPTS")
+        .env_remove("BLENDER_USER_DATAFILES")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("PYTHONPATH")
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("CONDA_PREFIX")
+        .env_remove("CRAI_ASSET_SANDBOX_READ_PATHS")
+        .env_remove("CRAI_ASSET_SANDBOX_WRITE_PATHS")
+        .env_remove("CRAI_ASSET_SANDBOX_DEVICE_PATHS")
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .map(str::to_string)
+        .stderr(Stdio::null());
+
+    let version = (|| {
+        let (child, guard) = spawn_sandboxed_std(command, "Blender version probe").ok()?;
+        let output = child.wait_with_output().ok()?;
+        drop(guard);
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .map(str::to_string)
+    })();
+
+    let _ = fs::remove_dir_all(probe_dir);
+    version
 }
 fn api(client: &Client, config: &Config, path: &str) -> reqwest::RequestBuilder {
     client
