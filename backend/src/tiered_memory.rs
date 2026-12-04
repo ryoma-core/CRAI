@@ -32,6 +32,7 @@ impl TieredMemoryConfig {
         live_free_vram_mib: Option<u64>,
         kv_cache_mib: Option<u64>,
         compute_buffer_mib: Option<u64>,
+        model_weights_override_mib: Option<u64>,
     ) -> Self {
         let gpu_total = env_mib("CRAI_VRAM_TOTAL_MIB");
         let gpu_reserve = env_mib("CRAI_VRAM_RESERVE_MIB").unwrap_or(1024);
