@@ -182,7 +182,12 @@ Backend를 재시작한 뒤 Runtime 상태에서 계층형 배치 계획을 확�
 ```powershell
 $runtime = Invoke-RestMethod http://127.0.0.1:8080/api/runtime/profile
 $runtime.tiered_memory_plan | ConvertTo-Json -Depth 5
+
+$status = Invoke-RestMethod http://127.0.0.1:8080/api/runtime
+$status.model_memory | ConvertTo-Json -Depth 8
 ```
+
+`model_memory`는 llama.cpp `GET /models`가 `memory` 필드를 제공하는 빌드에서만 실제 모델 메모리 정보를 표시한다. 구버전에서 필드가 없으면 `not_reported`로 반환하며 사용량을 추정해 실제 측정값처럼 표시하지 않는다.
 
 계획은 현재 관측 가능한 용량을 기준으로 다음 순서로 모델 가중치의 배치를 추정한다. Live free VRAM에는 현재 프로세스의 할당도 반영되며, 현재 모델을 unload했을 때 회수될 VRAM은 추정하지 않는다. 따라서 현재 모델이 로드된 상태에서는 보수적으로 계산될 수 있다.
 
