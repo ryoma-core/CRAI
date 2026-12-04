@@ -53,7 +53,9 @@ For a MoE Text model, CPU expert placement is available as an explicit opt-in. T
 .\scripts\Start-CraiModelRouter.ps1 -EnableCpuMoe -MoeCacheMiB 4096 -MoeCacheCpuShare 0.15
 ~~~
 
-The cache budget is included in the Backend VRAM estimate. CPU expert weights still require sufficient host memory and can reduce token throughput; this option is not enabled by default and does not make dense models benefit from MoE offload. The exact Text model path can be overridden with CRAI_TEXT_MODEL_PATH or the TextModelPath parameter. The default path reflects the current workstation model path recorded for CRAI. The Gemma model path can be overridden with CRAI_VISION_MODEL_PATH or VisionModelPath.
+The cache budget is included in the Backend VRAM estimate. CPU expert weights still require sufficient host memory and can reduce token throughput; this option is not enabled by default and does not make dense models benefit from MoE offload.
+
+When the installed build exposes `--load-mode` and `--lazy-mode`, the launcher also selects `load-mode = mmap` and `lazy-mode = auto`. This keeps model data file-backed and enables llama.cpp's supported on-demand handling for eligible large tensors. It is not a general-purpose page migration engine, and the OS still controls the actual file-page residency. The exact Text model path can be overridden with CRAI_TEXT_MODEL_PATH or the TextModelPath parameter. The default path reflects the current workstation model path recorded for CRAI. The Gemma model path can be overridden with CRAI_VISION_MODEL_PATH or VisionModelPath.
 
 The router launcher records the selected GGUF file sizes per profile. For the Vision profile it includes the single matching mmproj GGUF, and it accounts for split GGUF shards when the selected model uses the standard -00001-of-NNNNN naming pattern. The estimate still does not include additional runtime allocations for the vision encoder, graph buffers, allocator fragmentation, or concurrent Embedding Runtime allocations. Keep the first Vision load at 8K context and verify actual VRAM with nvidia-smi.
 
