@@ -1,11 +1,11 @@
-# CRAI Local Asset Agent (Windows)
+# CRAI Local Asset Agent (Windows/Linux)
 
 This is the first executable local-agent slice. The backend creates Asset Projects, pairs this agent, requests a native directory selection, and queues user-approved static-prop jobs. The agent polls over outbound HTTPS and invokes a reviewed, fixed Blender Python script. The LLM never supplies executable Python.
 
 ## Prerequisites
 
-- Windows 10/11 x64
-- Rust stable toolchain (MSVC target)
+- Windows 10/11 x64 or Linux x86_64/aarch64
+- Rust stable toolchain (MSVC target on Windows; native target on Linux)
 - Blender 4.2+ installed
 - Access to the deployed CRAI HTTPS backend
 
@@ -71,7 +71,11 @@ Supported initial jobs:
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
 - The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
 - Worker process-tree termination and finite OS resource quotas are implemented: Windows uses Job Objects with a CPU hard cap, job-memory ceiling, and active-process limit (default 16, configurable with `CRAI_ASSET_MAX_PROCESSES` from 1 to 1024); Linux uses isolated process groups plus inherited RLIMIT_AS/RLIMIT_CPU/RLIMIT_CORE/RLIMIT_NOFILE and PR_SET_NO_NEW_PRIVS. Unsupported operating systems fail closed rather than launching unbounded workers.
-- These controls provide resource containment, not a complete filesystem/network namespace sandbox. Full filesystem/network isolation, revision branching/promotion, and automated Bevy re-import remain subsequent slices.
+- Linux also has an opt-in strict worker sandbox: set `CRAI_ASSET_SANDBOX_MODE=required` (or `strict`) to require Landlock ABI v5 filesystem policy plus seccomp network/syscall restrictions. Strict mode clears the inherited environment to a reviewed allowlist, forces Cargo offline, redirects caches/temp files into the job workspace, and refuses unsupported kernels or policy setup failures. It is headless-only; interactive Blender review is rejected.
+- Strict mode requires an explicit worker working directory. The job workspace is writable; project read roots are trusted inputs. Landlock's read-only directory profile includes Execute for traversal, so do not grant arbitrary untrusted roots. Common root-level `.env`, `.npmrc`, `.cargo/config*`, and `.git/config` credential markers are checked, but this is not a complete secret scanner. Do not store secrets in granted project workspaces.
+- GPU ioctl access is denied by default. Linux GPU rendering can be enabled only by explicitly listing existing DRM/NVIDIA/`/dev/kfd` character devices in `CRAI_ASSET_SANDBOX_DEVICE_PATHS`; this expands the host GPU driver attack surface.
+- Windows strict mode currently fails closed because AppContainer/restricted-token filesystem and network isolation is not yet implemented. Windows Job Objects remain resource/process-tree controls only. Landlock+seccomp is not a container boundary and does not create separate mount, user, PID, or network namespaces.
+- Strict-mode source tests are present but have not been executed on the current HEAD because the manual GitLab pipeline was rejected by CI quota exhaustion. See [Phase 4 OS Sandbox status](../docs/engineering/PHASE_4_OS_SANDBOX_STATUS.md).
 
 ## Artifact storage
 
