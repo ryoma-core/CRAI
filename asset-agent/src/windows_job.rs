@@ -1040,7 +1040,7 @@ mod platform {
             "VIRTUAL_ENV",
             "CONDA_PREFIX",
         ] {
-            for path in split_path_environment(name) {
+            for path in resolved_path_environment(command, name, &cwd) {
                 add_optional_directory(&mut read_paths, path);
             }
         }
@@ -1111,9 +1111,9 @@ mod platform {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
 
-        // Merge all rights by canonical path. Read-only roots do not receive
-        // Execute; execution is limited to PATH/toolchain directories, the
-        // configured program, and the writable job workspace.
+        // Merge all rights by canonical path. Landlock's read-only directory
+        // profile includes Execute for directory traversal; write rights remain
+        // separate and do not implicitly grant execution.
         let mut grants: BTreeMap<PathBuf, BitFlags<AccessFs>> = BTreeMap::new();
         for path in read_paths {
             let access = if path.is_dir() {
