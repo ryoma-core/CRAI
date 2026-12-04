@@ -1223,8 +1223,7 @@ mod platform {
                 command.env("TMPDIR", cwd);
                 command.env("TMP", cwd);
                 command.env("TEMP", cwd);
-                if command
-                    .get_program()
+                if Path::new(command.get_program())
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"))
                 {
