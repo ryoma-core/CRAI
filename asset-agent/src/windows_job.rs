@@ -923,7 +923,7 @@ mod platform {
                 format!("{label} cannot grant credential-store directories: {}", canonical.display()),
             ));
         }
-        let forbidden_subtrees = ["/etc", "/proc", "/dev", "/sys", "/run", "/root"];
+        let forbidden_subtrees = ["/etc", "/proc", "/dev", "/sys", "/run", "/root", "/boot"];
         if forbidden_subtrees
             .iter()
             .any(|root| canonical.starts_with(Path::new(root)))
