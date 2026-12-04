@@ -1007,6 +1007,10 @@ fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
     match windows_job::JobGuard::attach(child) {
         Ok(guard) => Some(guard),
         Err(_) => {
+            // On Windows the child was created suspended. Keep it suspended:
+            // run_bounded_command must terminate it and fail closed if Job Object
+            // assignment/configuration cannot be established.
+            #[cfg(not(windows))]
             let _ = windows_job::resume_process(child);
             None
         }
@@ -1038,11 +1042,14 @@ fn run_bounded_command(
     // attached to the check. Closing/terminating the job kills the whole tree.
     let process_tree = attach_process_tree(&child);
     #[cfg(windows)]
-    if process_tree.is_none() && windows_job::quota_configuration_requested() {
-        terminate_process_tree(&mut child, None);
+    if process_tree.is_none() {
+        // CREATE_SUSPENDED prevents execution before Job Object assignment.
+        // Never resume outside process-tree containment, even when optional
+        // CPU/memory quotas are unset: descendants must not outlive the check.
+        let _ = child.kill();
         let _ = child.wait();
         return Err(io::Error::other(
-            "Configured Windows Job Object quotas could not be enforced; refusing to run unbounded Toolchain work",
+            "Windows Job Object containment could not be established; refusing to execute Toolchain work",
         ));
     }
 

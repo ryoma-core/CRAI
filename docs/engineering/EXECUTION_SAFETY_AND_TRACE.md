@@ -50,7 +50,7 @@ Category cluster identifiers are normalized and bounded, with member count and m
 
 These settings apply to backend Toolchain process trees. The Windows Asset Agent places Cargo, Bevy, and Blender worker processes in Job Objects. Each worker receives a finite memory ceiling of 75% of detected physical RAM, an 85% CPU hard cap, and an active-process limit of 16 by default. `CRAI_ASSET_MEMORY_LIMIT_MIB` and `CRAI_ASSET_CPU_LIMIT_PERCENT` override the memory and CPU defaults; `CRAI_ASSET_MAX_PROCESSES` overrides the process limit (valid range: 1..=1024). Explicitly setting any of these Asset Agent limit variables to `0` is rejected as invalid. Unset variables use the finite defaults. Interactive Blender Review removes only `KILL_ON_JOB_CLOSE` so the desktop process can outlive the Agent's local handle; the implementation reapplies and retains the active-process, memory, and CPU limits before releasing that handle.
 
-Windows Job Objects contain the complete worker process tree and enforce configured CPU and memory ceilings. They do not provide filesystem or network isolation.
+Windows Job Objects contain the complete worker process tree and enforce configured CPU and memory ceilings. They do not provide filesystem or network isolation. Backend Toolchain execution refuses to start if Job Object containment cannot be established, even when optional quotas are unset; a suspended child is terminated rather than resumed outside containment.
 
 ## Runtime failover
 
