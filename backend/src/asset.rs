@@ -418,12 +418,21 @@ async fn authenticate_agent(
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED,"Agent token is not recognized or has been revoked"))?;
     let id: String = row.get("id");
     let project_id: String = row.get("asset_project_id");
-    sqlx::query("UPDATE asset_agents SET last_seen_unix = ?, status = 'online' WHERE id = ?")
-        .bind(now())
-        .bind(&id)
-        .execute(&state.agent_db)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let refreshed = sqlx::query(
+        "UPDATE asset_agents SET last_seen_unix=?,status='online'
+         WHERE id=? AND status IN ('paired','online')",
+    )
+    .bind(now())
+    .bind(&id)
+    .execute(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if refreshed.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "Agent was revoked while authentication was in progress",
+        ));
+    }
     Ok((id, project_id))
 }
 
@@ -2179,9 +2188,29 @@ pub async fn next_job(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
-        .bind(now()).bind(&project_id).bind(now()-1800).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let timestamp = now();
+    // Serialize job claiming with Agent revocation. If revocation wins the
+    // writer reservation, this poll is rejected; if this claim wins, revoke
+    // subsequently releases the newly assigned Job in its own transaction.
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_agents
+         WHERE id=? AND asset_project_id=? AND status IN ('paired','online')",
+    )
+    .bind(&device_id)
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if active != 1 {
+        return Err(err(StatusCode::UNAUTHORIZED, "Agent has been revoked"));
+    }
+    sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
+        .bind(timestamp).bind(&project_id).bind(timestamp.saturating_sub(1800)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let row = sqlx::query(
         "UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=?
          WHERE id=(
@@ -2198,9 +2227,12 @@ pub async fn next_job(
     .bind(timestamp)
     .bind(&project_id)
     .bind(timestamp)
-    .fetch_optional(&state.agent_db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if let Some(row) = row {
         let id: String = row.get("id");
         let title: String = row.get("title");
