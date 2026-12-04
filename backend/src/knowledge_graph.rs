@@ -1270,7 +1270,7 @@ mod tests {
     fn graph_text_validation_rejects_control_characters_and_unbounded_values() {
         assert!(bounded_graph_text("Active Directory", 32));
         assert!(!bounded_graph_text("  ", 32));
-        assert!(!bounded_graph_text("entity\\nname", 32));
+        assert!(!bounded_graph_text("entity\nname", 32));
         assert!(!bounded_graph_text("identity", 4));
     }
     #[test]
