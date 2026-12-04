@@ -139,6 +139,10 @@ impl AgentRole {
                 .runtime_env_key()
                 .and_then(|key| std::env::var(key).ok())
                 .is_some_and(|value| !value.trim().is_empty())
+            || self
+                .runtime_pool_env_key()
+                .and_then(|key| std::env::var(key).ok())
+                .is_some_and(|value| !value.trim().is_empty())
     }
 
     fn runtime_url_for_request(self, request_payload: &Value, fallback: &str) -> String {
@@ -4751,7 +4755,14 @@ async fn select_agent_runtime_candidate(
             && identity.get("selected_model").and_then(Value::as_str).is_some();
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
-        if responsive && (!isolation_required || identity_verified) {
+        let requested_model_matches = requested_model
+            .as_deref()
+            .map(|_| identity_verified)
+            .unwrap_or(true);
+        if responsive
+            && requested_model_matches
+            && (!isolation_required || identity_verified)
+        {
             healthy.push((latency, candidate));
         }
     }
