@@ -679,6 +679,7 @@ mod platform {
     const SIGKILL: i32 = 9;
     const BPF_LD_W_ABS: u16 = 0x20;
     pub(super) const BPF_JMP_JEQ_K: u16 = 0x15;
+    #[cfg(target_arch = "x86_64")]
     const BPF_JMP_JGE_K: u16 = 0x35;
     const BPF_RET_K: u16 = 0x06;
     pub(super) const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
