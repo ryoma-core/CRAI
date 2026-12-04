@@ -40,16 +40,13 @@ impl TieredMemoryConfig {
         let gpu_base = live_free_vram_mib.or(gpu_total);
         // Unknown KV sizing must not be treated as zero: doing so could report
         // a false fit and encourage an unsafe model load.
-        let gpu_available_mib = gpu_base
-            .zip(kv_cache_mib)
-            .zip(compute_buffer_mib)
-            .map(|((total, kv), compute)| {
-                total
-                    .saturating_sub(gpu_reserve)
-                    .saturating_sub(kv)
-                    .saturating_sub(compute)
-                    .saturating_sub(moe_cache_mib)
-            });
+        let gpu_available_mib = available_gpu_for_weights_mib(
+            gpu_base,
+            gpu_reserve,
+            kv_cache_mib,
+            compute_buffer_mib,
+            moe_cache_mib,
+        );
 
         let ram_total = env_mib("CRAI_SYSTEM_RAM_TOTAL_MIB");
         let ram_available = env_mib("CRAI_SYSTEM_RAM_AVAILABLE_MIB")
@@ -207,6 +204,25 @@ fn parse_mem_available_mib(contents: &str) -> Option<u64> {
     Some(kib / 1024)
 }
 
+fn available_gpu_for_weights_mib(
+    gpu_base_mib: Option<u64>,
+    reserve_mib: u64,
+    kv_cache_mib: Option<u64>,
+    compute_buffer_mib: Option<u64>,
+    moe_cache_mib: u64,
+) -> Option<u64> {
+    gpu_base_mib
+        .zip(kv_cache_mib)
+        .zip(compute_buffer_mib)
+        .map(|((total, kv), compute)| {
+            total
+                .saturating_sub(reserve_mib)
+                .saturating_sub(kv)
+                .saturating_sub(compute)
+                .saturating_sub(moe_cache_mib)
+        })
+}
+
 fn env_mib(key: &str) -> Option<u64> {
     std::env::var(key).ok()?.trim().parse::<u64>().ok()
 }
@@ -226,6 +242,20 @@ mod tests {
             system_ram_available_mib: Some(ram),
             nvme_cache_budget_mib: nvme,
         }
+    }
+
+    #[test]
+    fn gpu_weight_budget_reserves_kv_compute_and_moe_cache() {
+        assert_eq!(
+            available_gpu_for_weights_mib(Some(12_288), 1_024, Some(1_024), Some(512), 4_096),
+            Some(5_632)
+        );
+    }
+
+    #[test]
+    fn gpu_weight_budget_is_unknown_when_kv_or_compute_size_is_unknown() {
+        assert_eq!(available_gpu_for_weights_mib(Some(12_288), 1_024, None, Some(512), 0), None);
+        assert_eq!(available_gpu_for_weights_mib(Some(12_288), 1_024, Some(512), None, 0), None);
     }
 
     #[cfg(target_os = "linux")]
