@@ -39,10 +39,22 @@ pub fn requires_project_evidence(_question: &str) -> bool {
     true
 }
 
-fn query_terms(question: &str) -> Vec<String> {
+const MAX_QUERY_CHARS: usize = 8_192;
+const MAX_QUERY_TERMS: usize = 64;
+const MAX_QUERY_TERM_CHARS: usize = 128;
+
+fn query_terms_with_status(question: &str) -> (Vec<String>, bool) {
+    let mut bounded_question = String::new();
+    let mut chars = question.chars();
+    for _ in 0..MAX_QUERY_CHARS {
+        let Some(character) = chars.next() else { break };
+        bounded_question.push(character);
+    }
+    let mut truncated = chars.next().is_some();
+    let normalized = bounded_question.to_lowercase();
+    let contains_websocket = normalized.contains("웹소켓");
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
-    let normalized = question.to_lowercase();
     for raw in normalized
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '/' || c == '-' || c == '.'))
     {
@@ -67,14 +79,30 @@ fn query_terms(question: &str) -> Vec<String> {
         ) {
             continue;
         }
+        if term.chars().count() > MAX_QUERY_TERM_CHARS {
+            truncated = true;
+            continue;
+        }
         if seen.insert(term.to_string()) {
+            if terms.len() == MAX_QUERY_TERMS {
+                truncated = true;
+                break;
+            }
             terms.push(term.to_string());
         }
     }
-    if normalized.contains("웹소켓") && seen.insert("websocket".to_string()) {
-        terms.push("websocket".to_string());
+    if contains_websocket && seen.insert("websocket".to_string()) {
+        if terms.len() == MAX_QUERY_TERMS {
+            truncated = true;
+        } else {
+            terms.push("websocket".to_string());
+        }
     }
-    terms
+    (terms, truncated)
+}
+
+fn query_terms(question: &str) -> Vec<String> {
+    query_terms_with_status(question).0
 }
 
 fn is_source_file(path: &Path) -> bool {
@@ -184,7 +212,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
 
     let tree_query = true; // Always include a bounded project tree summary.
     let requested_path = requested_file_path(question);
-    let mut terms = query_terms(question);
+    let (mut terms, query_terms_truncated) = query_terms_with_status(question);
     if let Some(path) = requested_path.as_ref() {
         terms.retain(|term| term != path);
     }
@@ -207,6 +235,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         matches: Vec::new(),
         query_terms: terms.clone(),
     };
+    report.complete = !query_terms_truncated;
     let mut evidence_chars = 0usize;
     let mut visited_entries = 0usize;
     let mut walker = WalkBuilder::new(&canonical_root);
@@ -1043,6 +1072,26 @@ mod tests {
     fn project_questions_always_receive_lightweight_evidence() {
         assert!(requires_project_evidence("Rust ownership을 설명해줘"));
         assert!(requires_project_evidence("이 프로젝트 뭐 하는 거야?"));
+    }
+
+    #[test]
+    fn query_term_extraction_is_bounded_and_reports_truncation() {
+        let question = (0..100)
+            .map(|index| format!("identifier{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (terms, truncated) = query_terms_with_status(&question);
+        assert_eq!(terms.len(), MAX_QUERY_TERMS);
+        assert!(truncated);
+
+        let long_token = "x".repeat(MAX_QUERY_TERM_CHARS + 1);
+        let (terms, truncated) = query_terms_with_status(&long_token);
+        assert!(terms.is_empty());
+        assert!(truncated);
+
+        let long_question = "a".repeat(MAX_QUERY_CHARS + 1);
+        let (_, truncated) = query_terms_with_status(&long_question);
+        assert!(truncated);
     }
 
     #[test]
