@@ -654,6 +654,7 @@ mod platform {
     };
     use std::{
         collections::{BTreeMap, BTreeSet},
+        ffi::{OsStr, OsString},
         io,
         os::unix::process::CommandExt,
         path::{Path, PathBuf},
@@ -911,8 +912,18 @@ mod platform {
         }
     }
 
-    fn split_path_environment(name: &str) -> Vec<PathBuf> {
-        std::env::var_os(name)
+    fn command_env_value(command: &StdCommand, name: &str) -> Option<OsString> {
+        match command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+        {
+            Some((_, value)) => value.map(OsStr::to_os_string),
+            None => std::env::var_os(name),
+        }
+    }
+
+    fn split_path_environment(command: &StdCommand, name: &str) -> Vec<PathBuf> {
+        command_env_value(command, name)
             .map(|value| std::env::split_paths(&value).collect())
             .unwrap_or_default()
     }
@@ -973,7 +984,7 @@ mod platform {
 
         // Resolve the executable and PATH roots before entering the child.
         // This grants executable/runtime files, not arbitrary writable access.
-        for path in split_path_environment("PATH") {
+        for path in split_path_environment(command, "PATH") {
             add_optional_directory(&mut read_paths, &path);
             add_optional_directory(&mut execution_paths, path);
         }
@@ -983,7 +994,7 @@ mod platform {
         } else if program.components().count() > 1 {
             std::fs::canonicalize(cwd.join(&program)).ok()
         } else {
-            split_path_environment("PATH")
+            split_path_environment(command, "PATH")
                 .into_iter()
                 .map(|directory| directory.join(&program))
                 .find_map(|candidate| std::fs::canonicalize(candidate).ok())
@@ -1013,7 +1024,7 @@ mod platform {
                 add_optional_directory(&mut read_paths, path);
             }
         }
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(home) = command_env_value(command, "HOME").map(PathBuf::from) {
             for relative in [
                 ".config/blender",
                 ".local/share/blender",
@@ -1021,9 +1032,9 @@ mod platform {
                 add_optional_directory(&mut read_paths, home.join(relative));
             }
         }
-        let cargo_home = std::env::var_os("CARGO_HOME")
+        let cargo_home = command_env_value(command, "CARGO_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+            .or_else(|| command_env_value(command, "HOME").map(|home| PathBuf::from(home).join(".cargo")));
         if let Some(cargo_home) = cargo_home {
             for relative in [
                 "registry/index",
@@ -1047,14 +1058,14 @@ mod platform {
                 }
             }
         }
-        if let Some(rustup_home) = std::env::var_os("RUSTUP_HOME").map(PathBuf::from) {
+        if let Some(rustup_home) = command_env_value(command, "RUSTUP_HOME").map(PathBuf::from) {
             let toolchains = rustup_home.join("toolchains");
             add_optional_directory(&mut read_paths, &toolchains);
             add_optional_directory(&mut execution_paths, toolchains);
         }
 
         // Explicit additional grants are path-separated and canonicalized.
-        for path in split_path_environment("CRAI_ASSET_SANDBOX_READ_PATHS") {
+        for path in split_path_environment(command, "CRAI_ASSET_SANDBOX_READ_PATHS") {
             read_paths.insert(canonical_directory(&path, "sandbox read grant")?);
         }
         let mut write_paths = BTreeSet::new();
@@ -1063,7 +1074,7 @@ mod platform {
         let is_blender = program
             .file_name()
             .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains("blender"));
-        for path in split_path_environment("CRAI_ASSET_SANDBOX_WRITE_PATHS") {
+        for path in split_path_environment(command, "CRAI_ASSET_SANDBOX_WRITE_PATHS") {
             write_paths.insert(writable_directory(&path, "sandbox write grant")?);
         }
 
@@ -1406,6 +1417,20 @@ pub fn preserve_process(_guard: Option<JobGuard>) -> Result<(), String> {
 mod linux_quota_execution_tests {
     use super::prepare_std;
     use std::process::Command;
+
+    #[test]
+    fn command_level_sandbox_path_grants_are_used_by_policy_builder() {
+        use super::platform::split_path_environment;
+        let grant = std::env::temp_dir().join(format!("crai-command-grant-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&grant).unwrap();
+        let mut command = Command::new("sh");
+        command.env("CRAI_ASSET_SANDBOX_READ_PATHS", &grant);
+        assert_eq!(
+            split_path_environment(&command, "CRAI_ASSET_SANDBOX_READ_PATHS"),
+            vec![grant.clone()]
+        );
+        std::fs::remove_dir_all(grant).unwrap();
+    }
 
     #[test]
     fn strict_sandbox_mode_is_opt_in_and_invalid_values_fail_closed() {
