@@ -28,18 +28,25 @@ pub struct TieredMemoryPlan {
 impl TieredMemoryConfig {
     /// Read explicitly configured capacities. Live free VRAM is a device-wide
     /// sample and is treated as an upper bound, not a reservation.
-    pub fn from_environment(live_free_vram_mib: Option<u64>) -> Self {
+    pub fn from_environment(
+        live_free_vram_mib: Option<u64>,
+        kv_cache_mib: Option<u64>,
+        compute_buffer_mib: Option<u64>,
+    ) -> Self {
         let gpu_total = env_mib("CRAI_VRAM_TOTAL_MIB");
         let gpu_reserve = env_mib("CRAI_VRAM_RESERVE_MIB").unwrap_or(1024);
         let gpu_base = live_free_vram_mib.or(gpu_total);
-        let kv_reserve = env_mib("CRAI_KV_CACHE_MIB").unwrap_or(0);
-        let compute_reserve = env_mib("CRAI_COMPUTE_BUFFER_MIB").unwrap_or(512);
-        let gpu_available_mib = gpu_base.map(|total| {
-            total
-                .saturating_sub(gpu_reserve)
-                .saturating_sub(kv_reserve)
-                .saturating_sub(compute_reserve)
-        });
+        // Unknown KV sizing must not be treated as zero: doing so could report
+        // a false fit and encourage an unsafe model load.
+        let gpu_available_mib = gpu_base
+            .zip(kv_cache_mib)
+            .zip(compute_buffer_mib)
+            .map(|((total, kv), compute)| {
+                total
+                    .saturating_sub(gpu_reserve)
+                    .saturating_sub(kv)
+                    .saturating_sub(compute)
+            });
 
         let ram_total = env_mib("CRAI_SYSTEM_RAM_TOTAL_MIB");
         let ram_reserve = env_mib("CRAI_SYSTEM_RAM_RESERVE_MIB").unwrap_or(4096);
