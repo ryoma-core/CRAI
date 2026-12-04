@@ -1123,6 +1123,11 @@ mod platform {
             libc::SYS_io_uring_setup,
             libc::SYS_io_uring_enter,
             libc::SYS_io_uring_register,
+            libc::SYS_pidfd_open,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_process_vm_writev,
         ];
         let mut filter = Vec::with_capacity(6 + denied.len() * 2);
         #[cfg(target_arch = "x86_64")]
@@ -1413,6 +1418,11 @@ mod linux_quota_execution_tests {
             libc::SYS_io_uring_setup,
             libc::SYS_io_uring_enter,
             libc::SYS_io_uring_register,
+            libc::SYS_pidfd_open,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_process_vm_writev,
         ] {
             assert!(
                 filter.iter().any(|instruction| {
