@@ -918,6 +918,15 @@ mod platform {
                 format!("{label} cannot grant an entire filesystem/runtime root: {}", canonical.display()),
             ));
         }
+        if ["/", "/home", "/tmp", "/var", "/opt", "/mnt"]
+            .iter()
+            .any(|root| canonical == Path::new(root))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("Refusing writable filesystem/runtime root for {label}: {}", canonical.display()),
+            ));
+        }
         if let Some(home) = std::env::var_os("HOME")
             .map(PathBuf::from)
             .and_then(|home| std::fs::canonicalize(home).ok())
@@ -936,7 +945,7 @@ mod platform {
         let canonical = canonical_directory(path, label)?;
         let protected = [
             "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys",
-            "/boot", "/run",
+            "/boot", "/run", "/root",
         ];
         if protected
             .iter()
@@ -2183,7 +2192,7 @@ mod linux_quota_execution_tests {
     #[test]
     fn strict_sandbox_refuses_filesystem_root_and_system_write_grants() {
         use super::platform::writable_directory;
-        for path in ["/", "/etc", "/usr", "/bin", "/lib", "/dev", "/proc", "/sys", "/run"] {
+        for path in ["/", "/etc", "/usr", "/bin", "/lib", "/dev", "/proc", "/sys", "/run", "/root", "/home", "/tmp", "/var", "/opt", "/mnt"] {
             assert!(
                 writable_directory(std::path::Path::new(path), "test grant").is_err(),
                 "system path {path} must not become writable"
