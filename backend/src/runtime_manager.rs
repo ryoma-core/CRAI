@@ -207,6 +207,7 @@ impl RuntimeManager {
                 live_free_vram_mib,
                 resource_budget.kv_cache_mib(),
                 resource_budget.compute_buffer_mib(),
+                resource_budget.moe_cache_mib(),
                 model_weights_mib,
             ),
         );
