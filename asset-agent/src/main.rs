@@ -590,6 +590,17 @@ fn read_tail(path: &Path, max_bytes: u64) -> String {
     let _ = file.take(max_bytes).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
+fn base64_sextet(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
 fn data_uri_payload_length(uri: &str) -> Result<usize, String> {
     let remainder = uri
         .strip_prefix("data:")
@@ -622,6 +633,19 @@ fn data_uri_payload_length(uri: &str) -> Result<usize, String> {
         }
         if (padding == 1 && data_len % 4 != 3) || (padding == 2 && data_len % 4 != 2) {
             return Err("Base64 data URI payload has invalid padding".into());
+        }
+        if padding > 0 {
+            let last_sextet = data_len
+                .checked_sub(1)
+                .and_then(|index| bytes.get(index))
+                .and_then(|byte| base64_sextet(*byte))
+                .ok_or_else(|| "Base64 data URI payload has invalid final quantum".to_string())?;
+            // RFC 4648 requires unused low bits in the final sextet to be zero.
+            let unused_bits = if padding == 2 { 4 } else { 2 };
+            let unused_mask = (1u8 << unused_bits) - 1;
+            if last_sextet & unused_mask != 0 {
+                return Err("Base64 data URI payload has non-zero unused padding bits".into());
+            }
         }
         return (bytes.len() / 4)
             .checked_mul(3)
@@ -3749,6 +3773,24 @@ mod toolchain_policy_tests {
         assert!(validate_glb_bytes(&mismatch)
             .unwrap_err()
             .contains("byteLength declares 8"));
+    }
+
+    #[test]
+    fn data_uri_base64_requires_canonical_padding_bits() {
+        assert_eq!(
+            data_uri_payload_length("data:application/octet-stream;base64,AA==").unwrap(),
+            1
+        );
+        assert_eq!(
+            data_uri_payload_length("data:application/octet-stream;base64,AAA=").unwrap(),
+            2
+        );
+        assert!(data_uri_payload_length("data:application/octet-stream;base64,AB==")
+            .unwrap_err()
+            .contains("unused padding bits"));
+        assert!(data_uri_payload_length("data:application/octet-stream;base64,AAB=")
+            .unwrap_err()
+            .contains("unused padding bits"));
     }
 
     #[test]
