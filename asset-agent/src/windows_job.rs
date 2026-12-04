@@ -678,19 +678,19 @@ mod platform {
     const PR_SET_NO_NEW_PRIVS: i32 = 38;
     const SIGKILL: i32 = 9;
     const BPF_LD_W_ABS: u16 = 0x20;
-    const BPF_JMP_JEQ_K: u16 = 0x15;
+    pub(super) const BPF_JMP_JEQ_K: u16 = 0x15;
     const BPF_JMP_JGE_K: u16 = 0x35;
     const BPF_RET_K: u16 = 0x06;
-    const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+    pub(super) const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct SockFilter {
-        code: u16,
+    pub(super) struct SockFilter {
+        pub(super) code: u16,
         jt: u8,
         jf: u8,
-        k: u32,
+        pub(super) k: u32,
     }
 
     #[repr(C)]
@@ -837,7 +837,7 @@ mod platform {
         Ok(seconds)
     }
 
-    fn parse_sandbox_mode(value: Option<&str>) -> io::Result<bool> {
+    pub(super) fn parse_sandbox_mode(value: Option<&str>) -> io::Result<bool> {
         match value.unwrap_or("resource").trim().to_ascii_lowercase().as_str() {
             "resource" | "quotas" => Ok(false),
             "required" | "strict" => Ok(true),
@@ -852,7 +852,7 @@ mod platform {
         parse_sandbox_mode(std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref())
     }
 
-    fn landlock_v5_supported() -> bool {
+    pub(super) fn landlock_v5_supported() -> bool {
         Ruleset::default()
             .set_compatibility(CompatLevel::HardRequirement)
             .handle_access(AccessFs::from_all(ABI::V5))
@@ -883,7 +883,7 @@ mod platform {
         Ok(canonical)
     }
 
-    fn writable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
+    pub(super) fn writable_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
         let canonical = canonical_directory(path, label)?;
         let protected = [
             "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys",
@@ -924,7 +924,7 @@ mod platform {
         }
     }
 
-    fn split_path_environment(command: &StdCommand, name: &str) -> Vec<PathBuf> {
+    pub(super) fn split_path_environment(command: &StdCommand, name: &str) -> Vec<PathBuf> {
         command_env_value(command, name)
             .map(|value| std::env::split_paths(&value).collect())
             .unwrap_or_default()
@@ -949,7 +949,7 @@ mod platform {
             .collect()
     }
 
-    fn validate_strict_command(command: &StdCommand) -> io::Result<()> {
+    pub(super) fn validate_strict_command(command: &StdCommand) -> io::Result<()> {
         let program_name = Path::new(command.get_program())
             .file_name()
             .map(|name| name.to_string_lossy().to_ascii_lowercase())
@@ -967,7 +967,7 @@ mod platform {
         Ok(())
     }
 
-    fn reject_credential_bearing_config(path: &Path, label: &str) -> io::Result<()> {
+    pub(super) fn reject_credential_bearing_config(path: &Path, label: &str) -> io::Result<()> {
         if !path.is_file() {
             return Ok(());
         }
@@ -1029,7 +1029,7 @@ mod platform {
         Ok(())
     }
 
-    fn sanitize_strict_environment(command: &mut StdCommand, cwd: &Path) {
+    pub(super) fn sanitize_strict_environment(command: &mut StdCommand, cwd: &Path) {
         const ALLOWED_ENV: &[&str] = &[
             "PATH",
             "HOME",
@@ -1102,7 +1102,7 @@ mod platform {
             .env("TEMP", cwd);
     }
 
-    fn sandbox_write_access() -> BitFlags<AccessFs> {
+    pub(super) fn sandbox_write_access() -> BitFlags<AccessFs> {
         AccessFs::WriteFile
             | AccessFs::RemoveDir
             | AccessFs::RemoveFile
@@ -1122,7 +1122,7 @@ mod platform {
         *entry = *entry | access;
     }
 
-    fn build_landlock_ruleset(command: &StdCommand) -> io::Result<landlock::RulesetCreated> {
+    pub(super) fn build_landlock_ruleset(command: &StdCommand) -> io::Result<landlock::RulesetCreated> {
         validate_strict_command(command)?;
         let cwd = command.get_current_dir().ok_or_else(|| {
             io::Error::new(
@@ -1338,7 +1338,7 @@ mod platform {
     }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn network_deny_filter() -> io::Result<Vec<SockFilter>> {
+    pub(super) fn network_deny_filter() -> io::Result<Vec<SockFilter>> {
         // Deny socket creation and all common socket I/O/control syscalls.
         // The parent Asset Agent retains its own backend connection; only the
         // spawned worker and its descendants inherit this filter.
@@ -1447,7 +1447,7 @@ mod platform {
         configure_with_mode(command, strict_sandbox_requested()?)
     }
 
-    fn configure_with_mode(command: &mut StdCommand, strict: bool) -> io::Result<()> {
+    pub(super) fn configure_with_mode(command: &mut StdCommand, strict: bool) -> io::Result<()> {
         let memory = memory_limit_bytes()?;
         let cpu = cpu_limit_seconds()?;
         let landlock = if strict {
@@ -1848,12 +1848,13 @@ mod linux_quota_execution_tests {
     #[test]
     fn strict_sandbox_write_rights_exclude_device_and_socket_creation() {
         use super::platform::sandbox_write_access;
+        use landlock::AccessFs;
         for forbidden in [
-            super::platform::AccessFs::MakeChar,
-            super::platform::AccessFs::MakeBlock,
-            super::platform::AccessFs::MakeSock,
-            super::platform::AccessFs::MakeFifo,
-            super::platform::AccessFs::IoctlDev,
+            AccessFs::MakeChar,
+            AccessFs::MakeBlock,
+            AccessFs::MakeSock,
+            AccessFs::MakeFifo,
+            AccessFs::IoctlDev,
         ] {
             assert!(
                 (sandbox_write_access() & forbidden).is_empty(),
