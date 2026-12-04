@@ -1190,6 +1190,7 @@ mod platform {
         for name in [
             "LD_LIBRARY_PATH",
             "PYTHONPATH",
+            "PYTHONHOME",
             "BLENDER_USER_SCRIPTS",
             "BLENDER_SYSTEM_SCRIPTS",
             "BLENDER_SYSTEM_DATAFILES",
