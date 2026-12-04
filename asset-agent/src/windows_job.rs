@@ -667,6 +667,7 @@ mod platform {
     const SIGKILL: i32 = 9;
     const BPF_LD_W_ABS: u16 = 0x20;
     const BPF_JMP_JEQ_K: u16 = 0x15;
+    const BPF_JMP_JGE_K: u16 = 0x35;
     const BPF_RET_K: u16 = 0x06;
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
@@ -824,13 +825,8 @@ mod platform {
         Ok(seconds)
     }
 
-    fn strict_sandbox_requested() -> io::Result<bool> {
-        match std::env::var("CRAI_ASSET_SANDBOX_MODE")
-            .unwrap_or_else(|_| "resource".to_string())
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
+    fn parse_sandbox_mode(value: Option<&str>) -> io::Result<bool> {
+        match value.unwrap_or("resource").trim().to_ascii_lowercase().as_str() {
             "resource" | "quotas" => Ok(false),
             "required" | "strict" => Ok(true),
             _ => Err(io::Error::new(
@@ -838,6 +834,10 @@ mod platform {
                 "CRAI_ASSET_SANDBOX_MODE must be resource or required",
             )),
         }
+    }
+
+    fn strict_sandbox_requested() -> io::Result<bool> {
+        parse_sandbox_mode(std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref())
     }
 
     fn canonical_directory(path: &Path, label: &str) -> io::Result<PathBuf> {
@@ -932,6 +932,10 @@ mod platform {
             "BLENDER_SYSTEM_SCRIPTS",
             "BLENDER_SYSTEM_DATAFILES",
             "BLENDER_SYSTEM_RESOURCES",
+            "BLENDER_USER_CONFIG",
+            "BLENDER_USER_DATAFILES",
+            "VIRTUAL_ENV",
+            "CONDA_PREFIX",
         ] {
             for path in split_path_environment(name) {
                 add_optional_directory(&mut read_paths, path);
@@ -975,7 +979,17 @@ mod platform {
             read_paths.insert(canonical_directory(&path, "sandbox read grant")?);
         }
         let mut write_paths = BTreeSet::new();
-        write_paths.insert(cwd);
+        write_paths.insert(cwd.clone());
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let blender_cache = home.join(".cache/blender");
+            std::fs::create_dir_all(&blender_cache).map_err(|error| {
+                io::Error::other(format!(
+                    "Create Blender sandbox cache {}: {error}",
+                    blender_cache.display()
+                ))
+            })?;
+            write_paths.insert(canonical_directory(&blender_cache, "Blender cache grant")?);
+        }
         for path in split_path_environment("CRAI_ASSET_SANDBOX_WRITE_PATHS") {
             let canonical = canonical_directory(&path, "sandbox write grant")?;
             if ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys"]
@@ -1042,13 +1056,52 @@ mod platform {
             libc::SYS_io_uring_enter,
             libc::SYS_io_uring_register,
         ];
-        let mut filter = Vec::with_capacity(2 + denied.len() * 2);
+        let mut filter = Vec::with_capacity(6 + denied.len() * 2);
+        #[cfg(target_arch = "x86_64")]
+        let expected_audit_arch = 0xc000_003e_u32; // AUDIT_ARCH_X86_64
+        #[cfg(target_arch = "aarch64")]
+        let expected_audit_arch = 0xc000_00b7_u32; // AUDIT_ARCH_AARCH64
+        filter.push(SockFilter {
+            code: BPF_LD_W_ABS,
+            jt: 0,
+            jf: 0,
+            k: 4, // seccomp_data.arch
+        });
+        filter.push(SockFilter {
+            code: BPF_JMP_JEQ_K,
+            jt: 1,
+            jf: 0,
+            k: expected_audit_arch,
+        });
+        filter.push(SockFilter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+        });
         filter.push(SockFilter {
             code: BPF_LD_W_ABS,
             jt: 0,
             jf: 0,
             k: 0, // seccomp_data.nr
         });
+        #[cfg(target_arch = "x86_64")]
+        {
+            // Reject the x32 syscall ABI as well as the native ABI. The
+            // architecture check above also rejects compat-ABI syscalls.
+            filter.push(SockFilter {
+                code: BPF_JMP_JGE_K,
+                jt: 0,
+                jf: 1,
+                k: 0x4000_0000,
+            });
+            filter.push(SockFilter {
+                code: BPF_RET_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            });
+        }
         for syscall in denied {
             filter.push(SockFilter {
                 code: BPF_JMP_JEQ_K,
@@ -1261,6 +1314,23 @@ pub fn preserve_process(_guard: Option<JobGuard>) -> Result<(), String> {
 mod linux_quota_execution_tests {
     use super::prepare_std;
     use std::process::Command;
+
+    #[test]
+    fn strict_sandbox_mode_is_opt_in_and_invalid_values_fail_closed() {
+        use super::platform::parse_sandbox_mode;
+        assert_eq!(parse_sandbox_mode(None).unwrap(), false);
+        assert_eq!(parse_sandbox_mode(Some("resource")).unwrap(), false);
+        assert_eq!(parse_sandbox_mode(Some("quotas")).unwrap(), false);
+        assert_eq!(parse_sandbox_mode(Some("required")).unwrap(), true);
+        assert_eq!(parse_sandbox_mode(Some("strict")).unwrap(), true);
+        assert!(parse_sandbox_mode(Some("best-effort")).is_err());
+    }
+
+    #[test]
+    fn strict_sandbox_refuses_filesystem_root_as_a_grant() {
+        use super::platform::canonical_directory;
+        assert!(canonical_directory(std::path::Path::new("/"), "test grant").is_err());
+    }
 
     #[test]
     fn effective_cgroup_memory_limit_includes_restrictive_ancestors() {
