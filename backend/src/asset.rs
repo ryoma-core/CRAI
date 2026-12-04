@@ -629,13 +629,20 @@ pub async fn request_directory_registration(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let agent=sqlx::query("SELECT id FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix >= ? ORDER BY last_seen_unix DESC LIMIT 1")
-        .bind(&id).bind(now()-30).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let timestamp = now();
+    let agent=sqlx::query("SELECT id FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix >= ? ORDER BY last_seen_unix DESC,id LIMIT 1")
+        .bind(&id).bind(timestamp.saturating_sub(30)).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
         .ok_or_else(||err(StatusCode::CONFLICT,"No paired Asset Agent is online"))?;
     let agent_id: String = agent.get("id");
     let command_id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) VALUES(?,?,?,'select_directory','{}',?)")
-        .bind(&command_id).bind(&id).bind(&agent_id).bind(now()).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .bind(&command_id).bind(&id).bind(&agent_id).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     Ok(Json(json!({"command_id":command_id,"status":"pending"})))
 }
 pub async fn request_game_project_directory_registration(
@@ -657,14 +664,20 @@ pub async fn request_game_project_directory_registration(
                 "Link a Game Project before registering its local directory",
             )
         })?;
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let timestamp = now();
     let agent = sqlx::query(
         "SELECT id FROM asset_agents
          WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix>=?
-         ORDER BY last_seen_unix DESC LIMIT 1",
+         ORDER BY last_seen_unix DESC,id LIMIT 1",
     )
     .bind(&asset_project_id)
-    .bind(now() - 30)
-    .fetch_optional(&state.agent_db)
+    .bind(timestamp.saturating_sub(30))
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| err(StatusCode::CONFLICT, "No paired Asset Agent is online"))?;
@@ -674,8 +687,11 @@ pub async fn request_game_project_directory_registration(
     sqlx::query(
         "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
          VALUES(?,?,?,'select_game_project_directory',?,?)"
-    ).bind(&command_id).bind(&asset_project_id).bind(&agent_id).bind(payload.to_string()).bind(now())
-        .execute(&state.agent_db).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    ).bind(&command_id).bind(&asset_project_id).bind(&agent_id).bind(payload.to_string()).bind(timestamp)
+        .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(
         json!({"command_id":command_id,"status":"pending","game_project_id":game_project_id}),
     ))
