@@ -969,6 +969,16 @@ mod platform {
             .collect()
     }
 
+    pub(super) fn validate_worker_uid(uid: u32) -> io::Result<()> {
+        if uid == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "strict Asset Agent sandbox refuses to launch as root; run the Asset Agent as an unprivileged user",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_strict_command(command: &StdCommand) -> io::Result<()> {
         let program_name = Path::new(command.get_program())
             .file_name()
@@ -1201,6 +1211,7 @@ mod platform {
                 "strict Asset Agent sandbox requires an explicit worker working directory",
             )
         })?;
+        validate_worker_uid(libc::geteuid())?;
         let cwd = writable_directory(cwd, "worker working directory")?;
         reject_workspace_secrets(&cwd)?;
 
@@ -1463,6 +1474,26 @@ mod platform {
             libc::SYS_ptrace,
             libc::SYS_process_vm_readv,
             libc::SYS_process_vm_writev,
+            libc::SYS_mount,
+            libc::SYS_umount2,
+            libc::SYS_pivot_root,
+            libc::SYS_setns,
+            libc::SYS_unshare,
+            libc::SYS_bpf,
+            libc::SYS_perf_event_open,
+            libc::SYS_kexec_load,
+            libc::SYS_init_module,
+            libc::SYS_finit_module,
+            libc::SYS_delete_module,
+            libc::SYS_reboot,
+            libc::SYS_swapon,
+            libc::SYS_swapoff,
+            libc::SYS_userfaultfd,
+            libc::SYS_keyctl,
+            libc::SYS_add_key,
+            libc::SYS_request_key,
+            libc::SYS_open_by_handle_at,
+            libc::SYS_name_to_handle_at,
         ];
         let mut filter = Vec::with_capacity(6 + denied.len() * 2);
         #[cfg(target_arch = "x86_64")]
@@ -1747,6 +1778,13 @@ mod linux_quota_execution_tests {
     }
 
     #[test]
+    fn strict_sandbox_refuses_root_execution_context() {
+        use super::platform::validate_worker_uid;
+        assert!(validate_worker_uid(0).is_err());
+        assert!(validate_worker_uid(1000).is_ok());
+    }
+
+    #[test]
     fn strict_sandbox_requires_an_explicit_worker_working_directory() {
         use super::platform::build_landlock_ruleset;
         let command = Command::new("sh");
@@ -1860,6 +1898,10 @@ mod linux_quota_execution_tests {
         use super::platform::{configure_with_mode, landlock_v5_supported};
         use std::fs;
 
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipping seccomp execution test: strict mode intentionally refuses root");
+            return;
+        }
         if !landlock_v5_supported() {
             eprintln!("skipping seccomp execution test: required Landlock ABI is unavailable");
             return;
