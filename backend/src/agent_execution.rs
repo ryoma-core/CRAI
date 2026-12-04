@@ -4810,10 +4810,15 @@ async fn select_agent_runtime_candidate(
     }
 
     if !isolation_required {
-        return Ok((
-            fallback_runtime_url.trim_end_matches('/').to_string(),
-            None,
-        ));
+        let fallback = fallback_runtime_url.trim_end_matches('/').to_string();
+        if role.runtime_pool_is_configured(request_payload) {
+            let pool = agent_runtime_pool_semaphore(&fallback)?;
+            let permit = pool.try_acquire_owned().map_err(|_| {
+                "Shared runtime fallback is at Agent pool capacity".to_string()
+            })?;
+            return Ok((fallback, Some(permit)));
+        }
+        return Ok((fallback, None));
     }
     Err(format!(
         "{} has no healthy isolated runtime candidate with available capacity and a verifiable model identity",
