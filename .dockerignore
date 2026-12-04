@@ -1,0 +1,10 @@
+.git
+.gitlab-ci.yml
+test-logs
+*.log
+**/node_modules
+**/target
+**/dist
+**/.vite
+.env
+.env.*

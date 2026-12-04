@@ -1,0 +1,10 @@
+services:
+  crai-ui:
+    image: crai-frontend-ui:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: frontend-runtime
+    ports:
+      - "1869:80"
+    restart: unless-stopped
