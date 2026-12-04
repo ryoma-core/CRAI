@@ -1872,7 +1872,7 @@ mod linux_quota_execution_tests {
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
-    fn strict_sandbox_seccomp_filter_denies_socket_and_io_uring_syscalls() {
+    fn strict_sandbox_seccomp_filter_denies_network_and_privileged_syscalls() {
         use super::platform::{network_deny_filter, BPF_JMP_JEQ_K};
         let filter = network_deny_filter().expect("build strict network filter");
         for syscall in [
@@ -1892,6 +1892,37 @@ mod linux_quota_execution_tests {
             libc::SYS_ptrace,
             libc::SYS_process_vm_readv,
             libc::SYS_process_vm_writev,
+            libc::SYS_mount,
+            libc::SYS_umount2,
+            libc::SYS_pivot_root,
+            libc::SYS_setns,
+            libc::SYS_unshare,
+            libc::SYS_bpf,
+            libc::SYS_perf_event_open,
+            libc::SYS_kexec_load,
+            libc::SYS_init_module,
+            libc::SYS_finit_module,
+            libc::SYS_delete_module,
+            libc::SYS_reboot,
+            libc::SYS_swapon,
+            libc::SYS_swapoff,
+            libc::SYS_userfaultfd,
+            libc::SYS_keyctl,
+            libc::SYS_add_key,
+            libc::SYS_request_key,
+            libc::SYS_open_by_handle_at,
+            libc::SYS_name_to_handle_at,
+            libc::SYS_capset,
+            libc::SYS_setuid,
+            libc::SYS_setgid,
+            libc::SYS_setreuid,
+            libc::SYS_setregid,
+            libc::SYS_setresuid,
+            libc::SYS_setresgid,
+            libc::SYS_setgroups,
+            libc::SYS_setfsuid,
+            libc::SYS_setfsgid,
+            libc::SYS_chroot,
         ] {
             assert!(
                 filter.iter().any(|instruction| {
