@@ -197,8 +197,12 @@ else {
 }
 
 $modelPath = Join-Path $modelDirectory $firstShard
+[Environment]::SetEnvironmentVariable("CRAI_HOME", $CraiHome, "User")
+[Environment]::SetEnvironmentVariable("CRAI_MODELS_DIR", $modelsRoot, "User")
 [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_PATH", $modelPath, "User")
 [Environment]::SetEnvironmentVariable("CRAI_MODEL", $modelPath, "User")
+$env:CRAI_HOME = $CraiHome
+$env:CRAI_MODELS_DIR = $modelsRoot
 $env:CRAI_TEXT_MODEL_PATH = $modelPath
 $env:CRAI_MODEL = $modelPath
 
@@ -208,8 +212,7 @@ Write-Step ("Model manifest: {0}" -f $manifestPath)
 Write-Step "User environment updated: CRAI_MODEL and CRAI_TEXT_MODEL_PATH."
 
 if ($RemoveLegacyModel) {
-    $legacyRoot = Join-Path $modelsRoot "Qwen3.6-35B-A3B"
-    $legacyFiles = @(Get-ChildItem -LiteralPath $legacyRoot -File -Filter "Qwen3.6-35B-A3B-Q3*.gguf" -ErrorAction SilentlyContinue)
+    $legacyFiles = @(Get-ChildItem -LiteralPath $modelsRoot -File -Filter "Qwen3.6-35B-A3B-Q3*.gguf" -Recurse -ErrorAction SilentlyContinue)
     if ($legacyFiles.Count -eq 0) {
         Write-Warning "No matching Qwen3.6 Q3 GGUF files were found. Nothing was deleted."
     }
