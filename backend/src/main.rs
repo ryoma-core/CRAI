@@ -2515,6 +2515,7 @@ async fn review_knowledge_claim(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(claim_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let row = sqlx::query(
         "SELECT c.claim_text, c.evidence_reference, a.content,
                 v.content_sha256 AS source_sha256
@@ -2768,6 +2769,7 @@ async fn create_knowledge_claim(
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
     Json(request): Json<KnowledgeClaimCreateRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let claim_text = request.claim_text.trim();
     if claim_text.is_empty() || claim_text.len() > 8192 {
         return Err((
@@ -3008,6 +3010,7 @@ async fn create_knowledge_acquisition_dataset(
     State(state): State<Arc<AppState>>,
     Json(mut request): Json<KnowledgeAcquisitionDatasetCreateRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let name = request.name.trim();
     let version = request.version.trim();
     if name.is_empty() || name.len() > 200 || version.is_empty() || version.len() > 80 {
@@ -3144,6 +3147,7 @@ async fn run_knowledge_acquisition_dataset(
     axum::extract::Path(dataset_id): axum::extract::Path<String>,
     Json(request): Json<KnowledgeAcquisitionDatasetRunRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let dataset = sqlx::query(
         "SELECT name, version, fingerprint
          FROM knowledge_acquisition_evaluation_datasets WHERE id = ?",
@@ -3280,6 +3284,7 @@ async fn evaluate_knowledge_artifact(
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
     Json(request): Json<KnowledgeAcquisitionEvaluationRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let content: String = sqlx::query_scalar(
         "SELECT content FROM knowledge_artifacts
          WHERE id = ? AND artifact_type = 'extracted_text'",
