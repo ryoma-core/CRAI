@@ -794,7 +794,7 @@ mod windows_job {
 
     fn configured_active_process_limit() -> io::Result<Option<u32>> {
         let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MAX_PROCESSES") else {
-            return Ok(None);
+            return Ok(Some(64));
         };
         parse_active_process_limit(&raw).map(Some)
     }

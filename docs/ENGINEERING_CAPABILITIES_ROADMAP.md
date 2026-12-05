@@ -385,7 +385,7 @@ These are candidates, not selected dependencies or verified production integrati
 ## Compiler process-tree cleanup hardening
 
 - Compiler Check terminates the assigned Windows Job Object when the Cargo parent exits, preventing orphaned build-script/proc-macro descendants from keeping inherited output pipes open and blocking reader-thread joins. A Windows regression test covers this lifecycle; execution is pending.
-- Windows Compiler Check can additionally enforce a Job Object active-process ceiling with `CRAI_TOOLCHAIN_MAX_PROCESSES` (1–4096). The limit applies to the Cargo process and descendants together; invalid values fail closed before the suspended process is resumed. The setting is optional and unset by default.
+- Windows Compiler Check can additionally enforce a Job Object active-process ceiling with `CRAI_TOOLCHAIN_MAX_PROCESSES` (1–4096). The limit applies to the Cargo process and descendants together; invalid values fail closed before the suspended process is resumed. The default is 64 active processes; `CRAI_TOOLCHAIN_MAX_PROCESSES` can override it from 1 to 4096.
 
 - Agent Run cancellation is polled during model follow-up HTTP requests as well as between actions and stages; cancellation drops the pending request instead of waiting for the full model timeout.
 
