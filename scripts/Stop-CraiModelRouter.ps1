@@ -120,8 +120,27 @@ if ($PSCmdlet.ShouldProcess("llama-server.exe PID $routerPid on 127.0.0.1:$Port"
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($stillRunning) {
         $recheck = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
-        if ($recheck -and [string]::Equals([IO.Path]::GetFullPath([string]$recheck.ExecutablePath), $expectedExecutable, [StringComparison]::OrdinalIgnoreCase) -and ([string]$recheck.CommandLine).IndexOf($presetPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $recheckCommandLine = [string]$recheck.CommandLine
+        $recheckPortMatches = $recheckCommandLine -match $portPattern
+        $recheckStartMatches = $false
+        try {
+            $recheckStart = [Management.ManagementDateTimeConverter]::ToDateTime([string]$recheck.CreationDate).ToUniversalTime()
+            $recheckStartMatches = [Math]::Abs(($recheckStart - $recordedStart).TotalSeconds) -le 3
+        }
+        catch {
+            $recheckStartMatches = $false
+        }
+        $sameRouterProcess = $recheck -and
+            [string]::Equals([IO.Path]::GetFullPath([string]$recheck.ExecutablePath), $expectedExecutable, [StringComparison]::OrdinalIgnoreCase) -and
+            $recheckCommandLine.IndexOf($presetPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+            $recheckCommandLine.IndexOf($modelsDirectory, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+            $recheckPortMatches -and
+            $recheckStartMatches
+        if ($sameRouterProcess) {
             Stop-Process -Id $routerPid -Force -ErrorAction Stop
+        }
+        else {
+            throw "PID $routerPid no longer identifies the original CRAI Router. Refusing forced termination."
         }
     }
     $final = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
