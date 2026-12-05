@@ -1926,6 +1926,7 @@ async fn set_knowledge_refresh_schedule(
            enabled = excluded.enabled,
            next_refresh_at_unix = excluded.next_refresh_at_unix,
            last_error = NULL,
+           failure_count = 0,
            updated_at_unix = excluded.updated_at_unix",
     )
     .bind(&source_id)
@@ -1980,7 +1981,8 @@ async fn list_knowledge_refresh_schedules(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let rows = sqlx::query(
         "SELECT r.source_id, s.canonical_url, s.title, r.interval_seconds, r.enabled,
-                r.next_refresh_at_unix, r.last_refresh_at_unix, r.last_error
+                r.next_refresh_at_unix, r.last_refresh_at_unix, r.last_error,
+                r.failure_count
          FROM knowledge_refresh_schedules r
          JOIN knowledge_sources s ON s.id = r.source_id
          ORDER BY r.next_refresh_at_unix",
@@ -2008,7 +2010,8 @@ async fn list_knowledge_refresh_schedules(
                 "enabled": sqlx::Row::get::<i64, _>(&row, "enabled") != 0,
                 "next_refresh_at_unix": sqlx::Row::get::<i64, _>(&row, "next_refresh_at_unix"),
                 "last_refresh_at_unix": sqlx::Row::get::<Option<i64>, _>(&row, "last_refresh_at_unix"),
-                "last_error": sqlx::Row::get::<Option<String>, _>(&row, "last_error")
+                "last_error": sqlx::Row::get::<Option<String>, _>(&row, "last_error"),
+                "failure_count": sqlx::Row::get::<i64, _>(&row, "failure_count")
             })
         })
         .collect::<Vec<_>>();
@@ -2024,7 +2027,7 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
             ticker.tick().await;
 
             let due = sqlx::query(
-                "SELECT source_id, interval_seconds FROM knowledge_refresh_schedules
+                "SELECT source_id, interval_seconds, failure_count FROM knowledge_refresh_schedules
                  WHERE enabled = 1 AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)
                  ORDER BY next_refresh_at_unix LIMIT 10",
             )
@@ -2042,7 +2045,7 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
 
                 let claimed = sqlx::query(
                     "UPDATE knowledge_refresh_schedules
-                     SET next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER) + interval_seconds,
+                     SET next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER) + 900,
                          updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
                      WHERE source_id = ? AND enabled = 1
                        AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)",
@@ -2068,6 +2071,7 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
                              SET last_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER),
                                  next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER) + ?,
                                  last_error = NULL,
+                                 failure_count = 0,
                                  updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
                              WHERE source_id = ?",
                         )
@@ -2085,8 +2089,12 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
                             .unwrap_or("scheduled refresh failed");
 
                         let _ = sqlx::query(
-                            "UPDATE knowledge_refresh_schedules SET last_error = ?,
-                             updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
+                            "UPDATE knowledge_refresh_schedules
+                             SET last_error = ?,
+                                 failure_count = MIN(failure_count + 1, 16),
+                                 next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER)
+                                     + MIN(21600, 300 * (1 << MIN(failure_count, 7))),
+                                 updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
                              WHERE source_id = ?",
                         )
                         .bind(format!("HTTP {}: {}", status.as_u16(), details))

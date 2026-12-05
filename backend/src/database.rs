@@ -1221,6 +1221,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             next_refresh_at_unix INTEGER NOT NULL,
             last_refresh_at_unix INTEGER,
             last_error TEXT,
+            failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count >= 0),
             created_at_unix INTEGER NOT NULL,
             updated_at_unix INTEGER NOT NULL,
             FOREIGN KEY(source_id) REFERENCES knowledge_sources(id) ON DELETE CASCADE
@@ -1547,6 +1548,24 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         }
     }
     migration_tx.commit().await?;
+
+    // Additive migration for scheduled Knowledge refresh retry state. Existing
+    // schedules retain their timestamps/errors and begin with zero failures.
+    let refresh_columns = sqlx::query("PRAGMA table_info(knowledge_refresh_schedules)")
+        .fetch_all(pool)
+        .await?;
+    let has_failure_count = refresh_columns.iter().any(|row| {
+        row.try_get::<String, _>("name")
+            .is_ok_and(|name| name == "failure_count")
+    });
+    if !has_failure_count {
+        sqlx::query(
+            "ALTER TABLE knowledge_refresh_schedules
+             ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count >= 0)",
+        )
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
