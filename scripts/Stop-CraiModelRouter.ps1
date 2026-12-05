@@ -3,7 +3,8 @@ param(
     [ValidateRange(1024, 65535)]
     [int]$Port = 8081,
     [ValidateRange(1, 120)]
-    [int]$WaitSeconds = 15
+    [int]$WaitSeconds = 15,
+    [switch]$AllowLegacyPid
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,7 +25,48 @@ if (-not [int]::TryParse($pidText, [ref]$routerPid) -or $routerPid -le 0) {
 }
 
 if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
-    throw "Router metadata is missing. This process cannot be safely identified; no process was changed."
+    if (-not $AllowLegacyPid) {
+        throw "Router metadata is missing. For a Router started before metadata tracking was added, rerun with -AllowLegacyPid after confirming the PID file belongs to CRAI."
+    }
+    $legacyProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
+    if (-not $legacyProcess) {
+        Write-Warning "The legacy Router process is no longer running. Removing its stale PID file."
+        Remove-Item -LiteralPath $pidPath -Force
+        return
+    }
+    if ([IO.Path]::GetFileName([string]$legacyProcess.ExecutablePath) -ine "llama-server.exe") {
+        throw "Legacy PID does not belong to llama-server.exe. No process was changed."
+    }
+    $legacyPresetPath = Join-Path $runtimeRoot "models.ini"
+    $legacyCommandLine = [string]$legacyProcess.CommandLine
+    $legacyPortPattern = "(?i)--port\\s+$Port(?:\\s|$)"
+    if (-not (Test-Path -LiteralPath $legacyPresetPath -PathType Leaf) -or
+        $legacyCommandLine.IndexOf($legacyPresetPath, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
+        $legacyCommandLine -notmatch $legacyPortPattern) {
+        throw "Legacy PID does not match the CRAI Router preset and port. No process was changed."
+    }
+    $legacyListener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Where-Object { [int]$_.OwningProcess -eq $routerPid }
+    if (-not $legacyListener) { throw "Legacy PID does not own the listening socket on port $Port. No process was changed." }
+    if ($PSCmdlet.ShouldProcess("legacy llama-server.exe PID $routerPid on 127.0.0.1:$Port", "Stop verified legacy CRAI Model Router")) {
+        Stop-Process -Id $routerPid -ErrorAction Stop
+        $legacyDeadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+        do {
+            Start-Sleep -Milliseconds 250
+            $legacyStillRunning = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
+            if (-not $legacyStillRunning) { break }
+        } while ([DateTime]::UtcNow -lt $legacyDeadline)
+        if ($legacyStillRunning) {
+            $legacyRecheck = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
+            if ($legacyRecheck -and [IO.Path]::GetFileName([string]$legacyRecheck.ExecutablePath) -ieq "llama-server.exe" -and ([string]$legacyRecheck.CommandLine).IndexOf($legacyPresetPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                Stop-Process -Id $routerPid -Force -ErrorAction Stop
+            }
+        }
+        $legacyFinal = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
+        if ($legacyFinal) { throw "Legacy Router PID $routerPid is still running. The PID file was preserved." }
+        Remove-Item -LiteralPath $pidPath -Force
+        Write-Host "Legacy CRAI Model Router stopped. Logs, models, and configuration were preserved."
+    }
+    return
 }
 
 try { $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -ErrorAction Stop }
