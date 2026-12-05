@@ -714,6 +714,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::delete(cognitive_memory::delete_experience),
         )
         .route(
+            "/api/system/permission-grants",
+            get(agent_control::list_system_grants).post(agent_control::create_system_grant),
+        )
+        .route(
+            "/api/system/permission-grants/{grant_id}",
+            axum::routing::delete(agent_control::revoke_system_grant),
+        )
+        .route(
             "/api/projects/{id}/permission-grants",
             get(agent_control::list_grants).post(agent_control::create_grant),
         )
@@ -1417,6 +1425,7 @@ async fn search_knowledge_sources(
     State(state): State<Arc<AppState>>,
     Json(request): Json<KnowledgeWebSearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let query = request.query.trim();
     if query.is_empty() || query.len() > 2048 {
         return Err((
@@ -1558,6 +1567,7 @@ async fn create_knowledge_research_request(
     State(state): State<Arc<AppState>>,
     Json(request): Json<KnowledgeResearchRequestCreate>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let query = request.query.trim();
     if query.is_empty() || query.len() > 4096 {
         return Err((
@@ -1893,6 +1903,7 @@ async fn set_knowledge_refresh_schedule(
     axum::extract::Path(source_id): axum::extract::Path<String>,
     Json(request): Json<KnowledgeRefreshScheduleRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     validate_refresh_interval(request.interval_seconds)
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
 
@@ -1956,6 +1967,7 @@ async fn delete_knowledge_refresh_schedule(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(source_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let result = sqlx::query("DELETE FROM knowledge_refresh_schedules WHERE source_id = ?")
         .bind(&source_id)
         .execute(&state.agent_db)
@@ -2114,6 +2126,7 @@ async fn refresh_knowledge_source(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(source_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let row = sqlx::query(
         "SELECT canonical_url, title, publisher, document_type
          FROM knowledge_sources WHERE id = ?",
@@ -2151,6 +2164,7 @@ async fn acquire_knowledge_source(
     State(state): State<Arc<AppState>>,
     Json(request): Json<KnowledgeSourceAcquireRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     if let Some(candidate_id) = request.candidate_id.as_deref() {
         let request_id = request.research_request_id.as_deref().ok_or_else(|| {
             (
@@ -3319,6 +3333,7 @@ async fn structure_knowledge_artifact(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let row = sqlx::query(
         "SELECT a.content, a.source_version_id, v.content_sha256
          FROM knowledge_artifacts a
@@ -3663,6 +3678,7 @@ async fn extract_knowledge_source_version(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(version_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let row = sqlx::query(
         "SELECT archive_relative_path, content_sha256, content_type
          FROM knowledge_source_versions WHERE id = ?",

@@ -1106,3 +1106,130 @@ mod audit_order_tests {
         );
     }
 }
+
+
+// Global capability enforcement for shared Knowledge acquisition APIs. These
+// grants are intentionally separate from project grants because acquisition
+// records do not currently carry a project_id.
+#[derive(Deserialize)]
+pub struct CreateSystemGrant {
+    pub capability: String,
+    pub expires_in_seconds: Option<i64>,
+}
+
+pub async fn require_system_permission(
+    state: &AppState,
+    capability: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if capability != "knowledge.acquire" {
+        return Err(err(StatusCode::BAD_REQUEST, "Unsupported system capability"));
+    }
+    let mut tx = state.agent_db.begin_with("BEGIN IMMEDIATE").await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let grant_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM system_permission_grants
+         WHERE capability=? AND revoked_at_unix IS NULL AND expires_at_unix>?
+         ORDER BY created_at_unix DESC LIMIT 1"
+    )
+    .bind(capability)
+    .bind(now())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let Some(grant_id) = grant_id else {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Permission denied: an active system knowledge.acquire grant is required",
+        ));
+    };
+    sqlx::query(
+        "INSERT INTO system_permission_audit(id,grant_id,event_type,actor,details_json,created_at_unix)
+         VALUES(?,?,'used','local_runtime',?,?)"
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&grant_id)
+    .bind(json!({"capability":capability}).to_string())
+    .bind(now())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(())
+}
+
+pub async fn list_system_grants(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    require_control_auth(&headers)?;
+    let rows = sqlx::query(
+        "SELECT id,capability,expires_at_unix,revoked_at_unix,created_at_unix
+         FROM system_permission_grants ORDER BY created_at_unix DESC LIMIT 100"
+    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let grants: Vec<Value> = rows.into_iter().map(|r| json!({
+        "id": r.get::<String,_>("id"),
+        "capability": r.get::<String,_>("capability"),
+        "expires_at_unix": r.get::<i64,_>("expires_at_unix"),
+        "revoked_at_unix": r.get::<Option<i64>,_>("revoked_at_unix"),
+        "created_at_unix": r.get::<i64,_>("created_at_unix")
+    })).collect();
+    Ok(Json(json!({"grants":grants,"default_policy":"deny"})))
+}
+
+pub async fn create_system_grant(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<CreateSystemGrant>,
+) -> ApiResult {
+    require_control_auth(&headers)?;
+    if request.capability != "knowledge.acquire" {
+        return Err(err(StatusCode::BAD_REQUEST, "Only knowledge.acquire is supported for system grants"));
+    }
+    let ttl = request.expires_in_seconds.unwrap_or(86_400);
+    if !(60..=2_592_000).contains(&ttl) {
+        return Err(err(StatusCode::BAD_REQUEST, "System grant expiry must be between 60 seconds and 30 days"));
+    }
+    let created = now();
+    let expires = created.saturating_add(ttl);
+    let id = Uuid::new_v4().to_string();
+    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    sqlx::query(
+        "INSERT INTO system_permission_grants(id,capability,expires_at_unix,created_at_unix)
+         VALUES(?,?,?,?)"
+    ).bind(&id).bind(&request.capability).bind(expires).bind(created)
+     .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    sqlx::query(
+        "INSERT INTO system_permission_audit(id,grant_id,event_type,actor,details_json,created_at_unix)
+         VALUES(?,?,'granted','local_user',?,?)"
+    ).bind(Uuid::new_v4().to_string()).bind(&id)
+     .bind(json!({"capability":request.capability,"expires_at_unix":expires}).to_string())
+     .bind(created).execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires})))
+}
+
+pub async fn revoke_system_grant(
+    State(state): State<Arc<AppState>>,
+    Path(grant_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    require_control_auth(&headers)?;
+    let revoked = now();
+    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let result = sqlx::query(
+        "UPDATE system_permission_grants SET revoked_at_unix=?
+         WHERE id=? AND revoked_at_unix IS NULL"
+    ).bind(revoked).bind(&grant_id).execute(&mut *tx).await
+     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if result.rows_affected()!=1 {
+        return Err(err(StatusCode::NOT_FOUND,"Active system permission grant not found"));
+    }
+    sqlx::query(
+        "INSERT INTO system_permission_audit(id,grant_id,event_type,actor,details_json,created_at_unix)
+         VALUES(?,?,'revoked','local_user',?,?)"
+    ).bind(Uuid::new_v4().to_string()).bind(&grant_id)
+     .bind(json!({"revoked_at_unix":revoked}).to_string())
+     .bind(revoked).execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked})))
+}

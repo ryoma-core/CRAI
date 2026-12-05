@@ -735,6 +735,27 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_agent_experiences_project_created
             ON agent_experiences(project_id, created_at_unix DESC);
+        -- Global capabilities are separate from project grants because acquisition APIs
+        -- currently operate on a shared Knowledge workspace rather than a project resource.
+        CREATE TABLE IF NOT EXISTS system_permission_grants (
+            id TEXT PRIMARY KEY,
+            capability TEXT NOT NULL CHECK(capability IN ('knowledge.acquire')),
+            expires_at_unix INTEGER NOT NULL,
+            revoked_at_unix INTEGER,
+            created_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_system_permission_grants_active
+            ON system_permission_grants(capability, revoked_at_unix, expires_at_unix);
+        CREATE TABLE IF NOT EXISTS system_permission_audit (
+            id TEXT PRIMARY KEY,
+            grant_id TEXT NOT NULL,
+            event_type TEXT NOT NULL CHECK(event_type IN ('granted','used','revoked')),
+            actor TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_system_permission_audit_created
+            ON system_permission_audit(created_at_unix DESC);
         -- Project permissions belong to the Agent DB with projects, not the User DB.
         CREATE TABLE IF NOT EXISTS project_permission_grants (
             id TEXT PRIMARY KEY,
