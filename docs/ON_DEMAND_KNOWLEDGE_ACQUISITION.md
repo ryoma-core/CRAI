@@ -200,3 +200,30 @@ Knowledge acquisition is a shared workspace capability and is not implicitly ass
 - Grant creation, use, and revocation are recorded in `system_permission_audit`.
 
 The capability is checked before research-request creation, provider search, source acquisition/refresh, refresh-schedule changes, source extraction, and knowledge structuring. Existing acquisition data is not deleted or migrated. Read-only listing and retrieval endpoints remain available without an acquisition grant. Scheduled refresh workers do not use an interactive grant check: they are continuations of an already-approved schedule, and their execution is bounded by the schedule state and existing fetch limits.
+
+
+Grant administration example (PowerShell):
+
+```powershell
+$Headers = @{
+    "x-crai-control-token" = $env:CRAI_CONTROL_TOKEN
+}
+$Body = @{
+    capability = "knowledge.acquire"
+    expires_in_seconds = 86400
+} | ConvertTo-Json
+
+Invoke-RestMethod -Method Post `
+    -Uri "http://127.0.0.1:8080/api/system/permission-grants" `
+    -Headers $Headers -ContentType "application/json" -Body $Body
+
+Invoke-RestMethod -Method Get `
+    -Uri "http://127.0.0.1:8080/api/system/permission-grants" `
+    -Headers $Headers
+
+Invoke-RestMethod -Method Get `
+    -Uri "http://127.0.0.1:8080/api/system/permission-audit" `
+    -Headers $Headers
+```
+
+Keep the control token out of source files, shell history, and frontend bundles. Set it in the Backend process environment. Revoke grants when the acquisition session or operator authorization is no longer needed.

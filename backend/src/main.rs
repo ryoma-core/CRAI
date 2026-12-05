@@ -718,6 +718,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(agent_control::list_system_grants).post(agent_control::create_system_grant),
         )
         .route(
+            "/api/system/permission-audit",
+            get(agent_control::list_system_permission_audit),
+        )
+        .route(
             "/api/system/permission-grants/{grant_id}",
             axum::routing::delete(agent_control::revoke_system_grant),
         )

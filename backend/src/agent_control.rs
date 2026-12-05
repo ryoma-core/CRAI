@@ -1176,6 +1176,29 @@ pub async fn list_system_grants(
     Ok(Json(json!({"grants":grants,"default_policy":"deny"})))
 }
 
+pub async fn list_system_permission_audit(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    require_control_auth(&headers)?;
+    let rows = sqlx::query(
+        "SELECT id,grant_id,event_type,actor,details_json,created_at_unix
+         FROM system_permission_audit ORDER BY created_at_unix DESC LIMIT 500"
+    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let events: Vec<Value> = rows.into_iter().map(|r| {
+        let details: String = r.get("details_json");
+        json!({
+            "id": r.get::<String,_>("id"),
+            "grant_id": r.get::<String,_>("grant_id"),
+            "event_type": r.get::<String,_>("event_type"),
+            "actor": r.get::<String,_>("actor"),
+            "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+            "created_at_unix": r.get::<i64,_>("created_at_unix")
+        })
+    }).collect();
+    Ok(Json(json!({"events":events,"limit":500})))
+}
+
 pub async fn create_system_grant(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
