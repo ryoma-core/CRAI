@@ -10,6 +10,7 @@ type Schedule = {
   next_refresh_at_unix: number
   last_refresh_at_unix: number | null
   last_error: string | null
+  failure_count: number
 }
 
 export default function KnowledgeRefreshSchedules({ sources }: { sources: Source[] }) {
@@ -73,8 +74,10 @@ export default function KnowledgeRefreshSchedules({ sources }: { sources: Source
         const schedule = schedules.find((item) => item.source_id === source.source_id)
         return <article className="knowledge-result" key={source.source_id}>
           <strong>{source.title || source.canonical_url}</strong>
-          <span>{schedule ? `Every ${Math.round(schedule.interval_seconds / 3600)} hours · next ${new Date(schedule.next_refresh_at_unix * 1000).toLocaleString()}` : 'Automatic refresh disabled'}</span>
-          {schedule?.last_error && <small className="project-warning">Last refresh error: {schedule.last_error}</small>}
+          <span>{schedule ? (schedule.failure_count > 0
+            ? `Retrying after ${schedule.failure_count} consecutive failures · next ${new Date(schedule.next_refresh_at_unix * 1000).toLocaleString()}`
+            : `Every ${Math.round(schedule.interval_seconds / 3600)} hours · next ${new Date(schedule.next_refresh_at_unix * 1000).toLocaleString()}`) : 'Automatic refresh disabled'}</span>
+          {schedule?.last_error && <small className="project-warning">Last refresh error ({schedule.failure_count} consecutive failures): {schedule.last_error}</small>}
           {schedule?.last_refresh_at_unix && <small>Last refreshed: {new Date(schedule.last_refresh_at_unix * 1000).toLocaleString()}</small>}
           <div className="project-card-actions">
             <button onClick={() => void save(source.source_id, 86400)} disabled={!!busyId}>Daily</button>

@@ -2027,7 +2027,7 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
             ticker.tick().await;
 
             let due = sqlx::query(
-                "SELECT source_id, interval_seconds, failure_count FROM knowledge_refresh_schedules
+                "SELECT source_id, interval_seconds FROM knowledge_refresh_schedules
                  WHERE enabled = 1 AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)
                  ORDER BY next_refresh_at_unix LIMIT 10",
             )
