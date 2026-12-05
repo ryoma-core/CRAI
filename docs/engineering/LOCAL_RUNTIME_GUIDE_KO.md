@@ -118,7 +118,7 @@ Text 모델이 실제 MoE 아키텍처이고 설치된 llama.cpp가 해당 옵�
 | 최대 로드 모델 수 | `1` |
 | Startup Timeout | `90`초 |
 
-**경로 주의:** 저장소 README에 기록된 Runtime Home은 `D:\\RYOMA-AI`지만 Router 스크립트의 기본 모델 경로는 `C:\\RYOMA-AI`다. 현재 PC의 실제 파일 위치가 D:라면 환경 변수 또는 파라미터로 경로를 명시해야 한다. 기본값이 현재 PC와 일치한다고 가정하지 않는다.
+**경로 정책:** Qwen4 설치 스크립트는 `CRAI_MODELS_DIR`가 설정되어 있으면 해당 경로를 모델 루트로 사용하고, 미설정이면 `CRAI_HOME\Models`를 사용한다. Router도 같은 우선순위로 모델 루트를 결정한다. 두 스크립트가 동일한 `CRAI_MODELS_DIR` 값을 사용하도록 유지한다.
 
 Router는 다음 llama.cpp 옵션이 `llama-server.exe --help`에 존재하는지 먼저 확인한다.
 
@@ -219,21 +219,34 @@ $status.model_memory | ConvertTo-Json -Depth 8
 
 ## 6. 중지 및 안전 수칙
 
-현재 저장소의 `scripts` 디렉터리에는 `Start-CraiModelRouter.ps1`는 있지만 이에 대응하는 `Stop-CraiModelRouter.ps1`는 확인되지 않았다. 따라서 이 문서에서는 자동 중지 명령을 제공하지 않는다.
+Router 중지는 저장소의 전용 스크립트로 수행한다.
 
-- 포트 번호만 보고 프로세스를 강제 종료하지 않는다.
-- Router가 기록한 PID 파일은 `%LOCALAPPDATA%\\CRAI\\runtime-router\\router.pid`다.
-- PID 파일의 값이 현재 프로세스의 실행 파일 및 명령행과 일치하는지 확인한 뒤 종료 여부를 판단한다.
-- 다른 프로세스가 해당 PID를 재사용했을 가능성도 고려한다.
-- 기존 CRAI Runtime 또는 Backend가 사용 중인 포트를 임의로 중단하지 않는다.
+```powershell
+.\scripts\Stop-CraiModelRouter.ps1
+```
+
+기본 포트가 아닌 포트로 시작했다면 동일한 포트를 전달한다.
+
+```powershell
+.\scripts\Stop-CraiModelRouter.ps1 -Port 8081
+```
+
+중지 스크립트는 PID 파일만 믿고 프로세스를 종료하지 않는다. Router가 시작 시 기록한 `router.json`의 PID, 실행 파일 경로, 시작 시각, 포트, `models.ini` 경로를 현재 프로세스의 CIM 정보와 대조한다. 하나라도 일치하지 않으면 프로세스를 건드리지 않고 중단한다. 이전 버전에서 생성한 메타데이터 없는 PID 파일은 안전하게 식별할 수 없으므로 자동 종료하지 않는다.
+
+- 포트 점유 프로세스를 임의로 종료하지 않는다.
+- PID 재사용 또는 다른 llama-server 인스턴스일 가능성이 있으면 중지하지 않는다.
+- 스크립트의 확인 프롬프트에서 승인한 경우에만 종료한다.
+- 로그, 모델 파일, 모델 Router 설정은 중지 과정에서 삭제하지 않는다.
+- Router 종료는 Backend 및 Embedding Runtime 종료를 의미하지 않는다.
 
 Router 로그 및 설정 파일 위치:
 
 ```text
-%LOCALAPPDATA%\\CRAI\\runtime-router\\router.stdout.log
-%LOCALAPPDATA%\\CRAI\\runtime-router\\router.stderr.log
-%LOCALAPPDATA%\\CRAI\\runtime-router\\models.ini
-%LOCALAPPDATA%\\CRAI\\runtime-router\\router.pid
+%LOCALAPPDATA%\CRAI\runtime-router\router.stdout.log
+%LOCALAPPDATA%\CRAI\runtime-router\router.stderr.log
+%LOCALAPPDATA%\CRAI\runtime-router\models.ini
+%LOCALAPPDATA%\CRAI\runtime-router\router.pid
+%LOCALAPPDATA%\CRAI\runtime-router\router.json
 ```
 
 ## 7. 아직 완료로 판단할 수 없는 검증

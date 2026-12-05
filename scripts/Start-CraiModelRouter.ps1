@@ -209,6 +209,18 @@ $process = $null
 try {
     $process = Start-Process -FilePath $resolvedServer -ArgumentList $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     Set-Content -LiteralPath $pidPath -Value $process.Id -Encoding ascii
+    $metadataPath = Join-Path $runtimeRoot "router.json"
+    $routerMetadata = [ordered]@{
+        process_id = $process.Id
+        executable_path = $resolvedServer
+        port = $Port
+        models_directory = $resolvedModels
+        preset_path = $presetPath
+        started_at_utc = $process.StartTime.ToUniversalTime().ToString("o")
+    }
+    $metadataTemporaryPath = "$metadataPath.$([guid]::NewGuid().ToString('N')).tmp"
+    $routerMetadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $metadataTemporaryPath -Encoding UTF8
+    Move-Item -LiteralPath $metadataTemporaryPath -Destination $metadataPath -Force
 
     $deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
     $ready = $false
@@ -282,5 +294,6 @@ try {
         }
     }
     Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $runtimeRoot "router.json") -Force -ErrorAction SilentlyContinue
     throw
 }

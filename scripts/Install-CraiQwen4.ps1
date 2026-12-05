@@ -15,7 +15,12 @@ $ProgressPreference = "SilentlyContinue"
 if ([string]::IsNullOrWhiteSpace($LlamaRuntimeDirectory)) {
     $LlamaRuntimeDirectory = Join-Path $CraiHome "bin\llama.cpp"
 }
-$modelsRoot = Join-Path $CraiHome "Models"
+$modelsRoot = if (-not [string]::IsNullOrWhiteSpace($env:CRAI_MODELS_DIR)) {
+    [IO.Path]::GetFullPath($env:CRAI_MODELS_DIR)
+}
+else {
+    [IO.Path]::GetFullPath((Join-Path $CraiHome "Models"))
+}
 $modelDirectory = Join-Path $modelsRoot "Qwen4-35B-A3B"
 $firstShard = "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
 $shards = @(
