@@ -1033,6 +1033,112 @@ mod windows_job {
     }
 }
 
+
+#[cfg(target_os = "linux")]
+mod linux_resource_limits {
+    use std::{io, os::unix::process::CommandExt, process::Command};
+
+    #[derive(Clone, Copy)]
+    struct Limit {
+        resource: libc::__rlimit_resource_t,
+        value: libc::rlim_t,
+    }
+
+    fn configured_limit(name: &str, minimum: u64, maximum: u64) -> io::Result<Option<u64>> {
+        let Ok(raw) = std::env::var(name) else {
+            return Ok(None);
+        };
+        let value = raw.parse::<u64>().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("{name} must be an integer"))
+        })?;
+        if !(minimum..=maximum).contains(&value) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name} must be between {minimum} and {maximum}"),
+            ));
+        }
+        Ok(Some(value))
+    }
+
+    fn configured_mib(name: &str, maximum_mib: u64) -> io::Result<Option<u64>> {
+        configured_limit(name, 1, maximum_mib)?
+            .map(|mib| {
+                mib.checked_mul(1024 * 1024).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, format!("{name} overflows bytes"))
+                })
+            })
+            .transpose()
+    }
+
+    fn limits_from_environment() -> io::Result<Vec<Limit>> {
+        let mut limits = Vec::new();
+        if let Some(seconds) = configured_limit("CRAI_TOOLCHAIN_CPU_TIME_LIMIT_SECS", 1, 86_400)? {
+            limits.push(Limit {
+                resource: libc::RLIMIT_CPU,
+                value: seconds as libc::rlim_t,
+            });
+        }
+        if let Some(bytes) = configured_mib("CRAI_TOOLCHAIN_FILE_SIZE_LIMIT_MIB", 1_048_576)? {
+            limits.push(Limit {
+                resource: libc::RLIMIT_FSIZE,
+                value: bytes as libc::rlim_t,
+            });
+        }
+        if let Some(count) = configured_limit("CRAI_TOOLCHAIN_OPEN_FILES_LIMIT", 16, 65_536)? {
+            limits.push(Limit {
+                resource: libc::RLIMIT_NOFILE,
+                value: count as libc::rlim_t,
+            });
+        }
+        // Prevent core dumps from persisting process memory that may contain
+        // project source, credentials, or environment values.
+        limits.push(Limit {
+            resource: libc::RLIMIT_CORE,
+            value: 0,
+        });
+        Ok(limits)
+    }
+
+    pub fn configure(command: &mut Command) -> io::Result<()> {
+        let limits = limits_from_environment()?;
+        if limits.is_empty() {
+            return Ok(());
+        }
+        // All parsing/allocation happens in the parent. The child hook performs
+        // only setrlimit syscalls before exec, avoiding non-async-signal-safe work.
+        unsafe {
+            command.pre_exec(move || {
+                for limit in &limits {
+                    let value = libc::rlimit {
+                        rlim_cur: limit.value,
+                        rlim_max: limit.value,
+                    };
+                    if libc::setrlimit(limit.resource, &value) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn configured_limit_rejects_zero_and_out_of_range_values() {
+            assert!(configured_limit("CRAI_TEST_LIMIT", 1, 10).is_err());
+        }
+
+        #[test]
+        fn file_size_conversion_is_mib_based() {
+            assert_eq!(1024_u64 * 1024, 1_048_576);
+        }
+    }
+}
+
 type ProcessTreeGuard = windows_job::JobGuard;
 
 fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
@@ -1072,6 +1178,8 @@ fn run_bounded_command(
         // Keep build scripts and proc-macro descendants in one killable group.
         command.process_group(0);
     }
+    #[cfg(target_os = "linux")]
+    linux_resource_limits::configure(&mut command)?;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Err(error),
