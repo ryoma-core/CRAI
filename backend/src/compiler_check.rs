@@ -799,7 +799,7 @@ mod windows_job {
         parse_active_process_limit(&raw).map(Some)
     }
 
-    fn parse_active_process_limit(raw: &str) -> io::Result<u32> {
+    pub(super) fn parse_active_process_limit(raw: &str) -> io::Result<u32> {
         let count = raw.parse::<u32>().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1680,6 +1680,7 @@ pub async fn get_check(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn windows_job_process_limit_parser_is_bounded() {
         assert!(windows_job::parse_active_process_limit("0").is_err());
