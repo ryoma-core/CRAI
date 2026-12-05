@@ -718,6 +718,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(agent_control::list_system_grants).post(agent_control::create_system_grant),
         )
         .route(
+            "/api/system/permission-audit/verify",
+            get(agent_control::verify_system_permission_audit),
+        )
+        .route(
             "/api/system/permission-audit",
             get(agent_control::list_system_permission_audit),
         )

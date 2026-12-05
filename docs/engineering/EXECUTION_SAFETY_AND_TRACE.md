@@ -101,3 +101,14 @@ The harness validates test presence and runs the project-owned test target. CRAI
 ## Verification boundary
 
 Repository commits do not constitute compiler or runtime verification. Cargo/TypeScript checks, Windows Blender launch, actual GPU failover, and gameplay networking must be exercised by the corresponding CI jobs or paired local Agent.
+
+
+## System capability audit integrity
+
+Shared Knowledge acquisition is protected by the system-scoped `knowledge.acquire` capability, separate from project-scoped workspace and process grants. Grant creation, use, and revocation are committed with their audit event in the same Agent DB transaction. The system audit stream is append-only at the SQLite trigger layer and uses a SHA-256 chain that binds event ID, grant ID, event type, actor, predecessor hash, timestamp, and canonical details JSON.
+
+- `GET /api/system/permission-audit` lists the latest events and their hashes.
+- `GET /api/system/permission-audit/verify` recomputes the complete chain and reports the first invalid event.
+- Existing system audit rows are migrated in rowid order without deletion; the migration initializes their predecessor and event hashes once.
+
+As with the project audit chain, this is tamper-evident against ordinary application-level mutation, not cryptographic protection against an administrator who can replace the SQLite database and recompute the entire chain.

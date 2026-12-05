@@ -197,7 +197,7 @@ Knowledge acquisition is a shared workspace capability and is not implicitly ass
 - `GET /api/system/permission-grants` lists system grants.
 - `POST /api/system/permission-grants` creates a grant. The JSON body accepts `{"capability":"knowledge.acquire","expires_in_seconds":86400}`; expiry is bounded to 60 seconds through 30 days.
 - `DELETE /api/system/permission-grants/{grant_id}` revokes an active grant.
-- Grant creation, use, and revocation are recorded in `system_permission_audit`.
+- Grant creation, use, and revocation are recorded in `system_permission_audit`, protected by append-only SQLite triggers and a SHA-256 hash chain. Existing rows are migrated without deletion.
 
 The capability is checked before research-request creation, provider search, source acquisition/refresh, refresh-schedule changes, source extraction, and knowledge structuring. Existing acquisition data is not deleted or migrated. Read-only listing and retrieval endpoints remain available without an acquisition grant. Scheduled refresh workers do not use an interactive grant check: they are continuations of an already-approved schedule, and their execution is bounded by the schedule state and existing fetch limits.
 

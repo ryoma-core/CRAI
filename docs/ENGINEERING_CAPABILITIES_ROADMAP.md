@@ -48,7 +48,7 @@ These are implementation observations, not claims that the complete end-to-end w
 5. PDF and Office extraction support must be verified against representative documents and the actual deployment dependencies.
 6. Domain guidance packs cover Windows Internals, C++/Rust, Graphics/Rendering, Blender, Bevy/Unreal, Shader Engineering, Identity/Directory, Networking, Security Engineering and AI/Knowledge Systems. Packs are prompt guidance, not separately trained models.
 7. Workspace read and write operations require project grants and append permission/patch events to a SHA-256 audit chain. Agent Run start, resume, cancellation, finalization and verification attachment are also recorded in that chain, with critical state changes and their audit events committed atomically. The grant-management API currently assumes a trusted local operator; there is no user authentication/identity binding yet. The audit chain is tamper-evident, not immutable against an administrator who can modify the SQLite database and recompute hashes.
-8. Process execution has two explicit paths. The backend Compiler Check endpoint invokes only `cargo check --locked --message-format=json` after a one-time project-scoped `process.execute` grant. The paired local Asset Agent executes a separate allowlist of approved Cargo, npm, Python pytest, Blender, and Bevy asset-validation jobs after an explicit per-job approval. These paths are not a general shell API and are not full OS sandboxes: Cargo build scripts/proc-macros, npm scripts, pytest code, Blender Python scripts, and approved Cargo binaries execute under their respective service/worker accounts. Resource isolation, network denial, and stronger OS sandboxing remain incomplete. The `knowledge.acquire` capability is not yet enforced by the project grant layer.
+8. Process execution has two explicit paths. The backend Compiler Check endpoint invokes only `cargo check --locked --message-format=json` after a one-time project-scoped `process.execute` grant. The paired local Asset Agent executes a separate allowlist of approved Cargo, npm, Python pytest, Blender, and Bevy asset-validation jobs after an explicit per-job approval. These paths are not a general shell API and are not full OS sandboxes: Cargo build scripts/proc-macros, npm scripts, pytest code, Blender Python scripts, and approved Cargo binaries execute under their respective service/worker accounts. Resource isolation, network denial, and stronger OS sandboxing remain incomplete. Knowledge Acquisition uses a separate system-scoped `knowledge.acquire` grant because its current data model is shared rather than project-owned. Search and acquisition mutations are default-deny and audited; this system grant is not interchangeable with project grants.
 
 ## Engineering workflow target
 
@@ -171,11 +171,11 @@ Do not fabricate expected answers or source labels. Build gold cases only from i
 
 ## Permission grants and execution audit foundation
 
-- Added project-scoped permission schema values for workspace.read, workspace.write, process.execute and knowledge.acquire. workspace.read/workspace.write are issuable normally; process.execute is issuable only with explicit `code_execution_acknowledged=true`, project scope, one-time use, and a 60-second to 1-hour TTL enforced by the backend and UI. knowledge.acquire remains reserved.
-- Grants have a bounded expiry (60 seconds to 30 days), optional one-time consumption, resource scope, and explicit revocation.
+- Added project-scoped permission schema values for workspace.read, workspace.write, process.execute and knowledge.acquire. workspace.read/workspace.write are issuable normally; process.execute is issuable only with explicit `code_execution_acknowledged=true`, project scope, one-time use, and a 60-second to 1-hour TTL enforced by the backend and UI. knowledge.acquire is managed through the system-scoped grant API, not the project grant API.
+- Project grants have a bounded expiry (60 seconds to 30 days), optional one-time consumption, resource scope, and explicit revocation. Shared Knowledge acquisition uses a separate system-scoped grant with the same bounded expiry and explicit revocation.
 - Default policy is deny. Applying, batch-applying, and rolling back workspace patches now require an active workspace.write grant in addition to patch approval.
 - Added append-only project execution audit records with per-project SHA-256 hash chaining. Audit update/delete is rejected by SQLite triggers.
-- Grant creation, revocation, and consumption are audited in the same database transaction as the grant mutation/consumption.
+- Project grant creation, revocation, and consumption are audited in the same database transaction as the grant mutation/consumption. System capability grant, use, and revocation events are also transactionally recorded in an append-only SHA-256 hash chain with a verification endpoint.
 - APIs: GET/POST /api/projects/{id}/permission-grants; DELETE /api/projects/{project_id}/permission-grants/{grant_id}; GET /api/projects/{id}/execution-audit and /execution-audit/verify.
 - process.execute is enforced only by the dedicated Compiler Check endpoint, which allows `cargo check --locked --message-format=json`; no arbitrary shell, executable, or command arguments are exposed. The UI requires an explicit risk acknowledgement and issues a one-time project-scope grant.
 - The current actor identity is local_user because authenticated multi-user identity is not yet implemented. Hash chaining detects accidental/tampered history but is not protection against an administrator who can replace the database and recompute the chain.
@@ -244,7 +244,7 @@ Safety invariants:
 ## Capability allowlist and patch outcome audit
 
 - Grant issuance permits workspace.read/workspace.write and acknowledged one-time project-scoped process.execute grants with a maximum one-hour TTL; process.execute is consumed only by Compiler Check.
-- knowledge.acquire remains reserved. process.execute is grantable only with explicit acknowledgement and is consumed solely by the allowlisted Compiler Check endpoint.
+- knowledge.acquire is issued only through the system-scoped grant API. process.execute is grantable only with explicit acknowledgement and is consumed solely by the allowlisted Compiler Check endpoint.
 - Successful single-file and batch apply/rollback operations append outcome events to the project audit chain. API responses report whether the outcome event was recorded; permission-consumption events are recorded separately.
 
 

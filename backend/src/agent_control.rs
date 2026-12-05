@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -1108,6 +1108,49 @@ mod audit_order_tests {
 }
 
 
+fn system_permission_audit_hash(
+    id: &str,
+    grant_id: &str,
+    event_type: &str,
+    actor: &str,
+    previous_hash: Option<&str>,
+    created_at_unix: i64,
+    details_json: &str,
+) -> String {
+    let canonical = json!([
+        1, id, grant_id, event_type, actor,
+        previous_hash.unwrap_or(""), created_at_unix, details_json
+    ]).to_string();
+    hex::encode(Sha256::digest(canonical.as_bytes()))
+}
+
+async fn append_system_permission_audit(
+    tx: &mut Transaction<'_, Sqlite>,
+    grant_id: &str,
+    event_type: &str,
+    actor: &str,
+    details: Value,
+    created_at_unix: i64,
+) -> Result<(), sqlx::Error> {
+    let previous_hash: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1"
+    ).fetch_optional(&mut **tx).await?;
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let event_hash = system_permission_audit_hash(
+        &id, grant_id, event_type, actor, previous_hash.as_deref(),
+        created_at_unix, &details_json
+    );
+    sqlx::query(
+        "INSERT INTO system_permission_audit
+         (id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix)
+         VALUES(?,?,?,?,?,?,?,?)"
+    ).bind(id).bind(grant_id).bind(event_type).bind(actor).bind(details_json)
+     .bind(previous_hash).bind(event_hash).bind(created_at_unix)
+     .execute(&mut **tx).await?;
+    Ok(())
+}
+
 // Global capability enforcement for shared Knowledge acquisition APIs. These
 // grants are intentionally separate from project grants because acquisition
 // records do not currently carry a project_id.
@@ -1142,17 +1185,10 @@ pub async fn require_system_permission(
             "Permission denied: an active system knowledge.acquire grant is required",
         ));
     };
-    sqlx::query(
-        "INSERT INTO system_permission_audit(id,grant_id,event_type,actor,details_json,created_at_unix)
-         VALUES(?,?,'used','local_runtime',?,?)"
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&grant_id)
-    .bind(json!({"capability":capability}).to_string())
-    .bind(now())
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    append_system_permission_audit(
+        &mut tx, &grant_id, "used", "local_runtime",
+        json!({"capability":capability}), now()
+    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(())
 }
@@ -1182,8 +1218,8 @@ pub async fn list_system_permission_audit(
 ) -> ApiResult {
     require_control_auth(&headers)?;
     let rows = sqlx::query(
-        "SELECT id,grant_id,event_type,actor,details_json,created_at_unix
-         FROM system_permission_audit ORDER BY created_at_unix DESC LIMIT 500"
+        "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
+         FROM system_permission_audit ORDER BY rowid DESC LIMIT 500"
     ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let events: Vec<Value> = rows.into_iter().map(|r| {
         let details: String = r.get("details_json");
@@ -1193,10 +1229,55 @@ pub async fn list_system_permission_audit(
             "event_type": r.get::<String,_>("event_type"),
             "actor": r.get::<String,_>("actor"),
             "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+            "previous_hash": r.get::<Option<String>,_>("previous_hash"),
+            "event_hash": r.get::<String,_>("event_hash"),
             "created_at_unix": r.get::<i64,_>("created_at_unix")
         })
     }).collect();
     Ok(Json(json!({"events":events,"limit":500})))
+}
+
+pub async fn verify_system_permission_audit(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    require_control_auth(&headers)?;
+    let rows = sqlx::query(
+        "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
+         FROM system_permission_audit ORDER BY rowid ASC"
+    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut expected_previous: Option<String> = None;
+    let mut invalid_event: Option<String> = None;
+    for row in &rows {
+        let id: String = row.get("id");
+        let grant_id: String = row.get("grant_id");
+        let event_type: String = row.get("event_type");
+        let actor: String = row.get("actor");
+        let details_json: String = row.get("details_json");
+        let previous_hash: Option<String> = row.get("previous_hash");
+        let event_hash: String = row.get("event_hash");
+        let created_at_unix: i64 = row.get("created_at_unix");
+        if previous_hash != expected_previous {
+            invalid_event = Some(id);
+            break;
+        }
+        let expected_hash = system_permission_audit_hash(
+            &id, &grant_id, &event_type, &actor, expected_previous.as_deref(),
+            created_at_unix, &details_json
+        );
+        if event_hash != expected_hash {
+            invalid_event = Some(id);
+            break;
+        }
+        expected_previous = Some(event_hash);
+    }
+    Ok(Json(json!({
+        "valid": invalid_event.is_none(),
+        "checked_events": rows.len(),
+        "first_invalid_event_id": invalid_event,
+        "hash_chain": "SHA-256, event identity and actor bound",
+        "append_only": true
+    })))
 }
 
 pub async fn create_system_grant(
@@ -1221,12 +1302,10 @@ pub async fn create_system_grant(
          VALUES(?,?,?,?)"
     ).bind(&id).bind(&request.capability).bind(expires).bind(created)
      .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    sqlx::query(
-        "INSERT INTO system_permission_audit(id,grant_id,event_type,actor,details_json,created_at_unix)
-         VALUES(?,?,'granted','local_user',?,?)"
-    ).bind(Uuid::new_v4().to_string()).bind(&id)
-     .bind(json!({"capability":request.capability,"expires_at_unix":expires}).to_string())
-     .bind(created).execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    append_system_permission_audit(
+        &mut tx, &id, "granted", "local_user",
+        json!({"capability":request.capability,"expires_at_unix":expires}), created
+    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires})))
 }
@@ -1247,12 +1326,10 @@ pub async fn revoke_system_grant(
     if result.rows_affected()!=1 {
         return Err(err(StatusCode::NOT_FOUND,"Active system permission grant not found"));
     }
-    sqlx::query(
-        "INSERT INTO system_permission_audit(id,grant_id,event_type,actor,details_json,created_at_unix)
-         VALUES(?,?,'revoked','local_user',?,?)"
-    ).bind(Uuid::new_v4().to_string()).bind(&grant_id)
-     .bind(json!({"revoked_at_unix":revoked}).to_string())
-     .bind(revoked).execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    append_system_permission_audit(
+        &mut tx, &grant_id, "revoked", "local_user",
+        json!({"revoked_at_unix":revoked}), revoked
+    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked})))
 }
