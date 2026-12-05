@@ -149,6 +149,12 @@ type RuntimeStatus = {
       estimated_kv_cache_mib?: number | null
       source?: string
     }
+    request_admission?: {
+      max_in_flight?: number
+      available_slots?: number
+      queue_timeout_seconds?: number
+      policy?: string
+    }
   }
 }
 
@@ -2643,6 +2649,18 @@ ${fileContext}`
           <div className="detail-row">
             <span>Estimated KV Cache</span>
             <strong>{runtimeInfo?.runtime_profile?.resource_budget?.estimated_kv_cache_mib == null ? 'UNKNOWN' : runtimeInfo.runtime_profile.resource_budget.estimated_kv_cache_mib.toLocaleString() + ' MiB'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>Inference Slots</span>
+            <strong>{runtimeInfo?.runtime_profile?.request_admission?.max_in_flight == null || runtimeInfo.runtime_profile.request_admission.available_slots == null
+              ? 'UNKNOWN'
+              : `${runtimeInfo.runtime_profile.request_admission.max_in_flight - runtimeInfo.runtime_profile.request_admission.available_slots}/${runtimeInfo.runtime_profile.request_admission.max_in_flight} IN USE`}</strong>
+          </div>
+          <div className="detail-row">
+            <span>Queue Timeout</span>
+            <strong>{runtimeInfo?.runtime_profile?.request_admission?.queue_timeout_seconds == null
+              ? 'UNKNOWN'
+              : `${runtimeInfo.runtime_profile.request_admission.queue_timeout_seconds}s`}</strong>
           </div>
           <div className="detail-row">
             <span>Context</span>
