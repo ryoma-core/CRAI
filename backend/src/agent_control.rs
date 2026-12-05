@@ -1333,3 +1333,38 @@ pub async fn revoke_system_grant(
     tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked})))
 }
+
+#[cfg(test)]
+mod system_permission_audit_hash_tests {
+    use super::system_permission_audit_hash;
+
+    #[test]
+    fn system_audit_hash_binds_identity_actor_and_predecessor() {
+        let baseline = system_permission_audit_hash(
+            "event-1", "grant-1", "used", "local_runtime",
+            None, 123, r#"{"capability":"knowledge.acquire"}"#
+        );
+        assert_eq!(baseline.len(), 64);
+        assert_ne!(baseline, system_permission_audit_hash(
+            "event-2", "grant-1", "used", "local_runtime",
+            None, 123, r#"{"capability":"knowledge.acquire"}"#
+        ));
+        assert_ne!(baseline, system_permission_audit_hash(
+            "event-1", "grant-1", "used", "local_user",
+            None, 123, r#"{"capability":"knowledge.acquire"}"#
+        ));
+        assert_ne!(baseline, system_permission_audit_hash(
+            "event-1", "grant-1", "used", "local_runtime",
+            Some("previous"), 123, r#"{"capability":"knowledge.acquire"}"#
+        ));
+        assert_ne!(baseline, system_permission_audit_hash(
+            "event-1", "grant-1", "used", "local_runtime",
+            None, 124, r#"{"capability":"knowledge.acquire"}"#
+        ));
+        assert_ne!(baseline, system_permission_audit_hash(
+            "event-1", "grant-1", "used", "local_runtime",
+            None, 123, r#"{"capability":"workspace.write"}"#
+        ));
+    }
+}
+
