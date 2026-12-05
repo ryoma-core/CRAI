@@ -165,7 +165,6 @@ pub struct FetchedSource {
 }
 
 pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
-    let _fetch_permit = acquire_source_fetch_permit().await?;
     let url = validate_source_url(input)?;
     let host = url
         .host_str()

@@ -2206,22 +2206,28 @@ async fn acquire_knowledge_source(
         }
     }
 
+    // Keep the permit alive through archive persistence, not just the HTTP
+    // transfer, because the fetched bytes remain resident until the archive write ends.
+    let _acquisition_permit = knowledge_acquisition::acquire_source_fetch_permit()
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": "Source acquisition capacity is busy",
+                    "details": error,
+                    "retryable": true,
+                    "retry_after_seconds": 15
+                })),
+            )
+        })?;
+
     let fetched = knowledge_acquisition::fetch_source(&request.url)
         .await
         .map_err(|error| {
-            let status = if error.starts_with("Source acquisition capacity is busy") {
-                StatusCode::TOO_MANY_REQUESTS
-            } else {
-                StatusCode::BAD_REQUEST
-            };
             (
-                status,
-                Json(json!({
-                    "error": "Source acquisition failed",
-                    "details": error,
-                    "retryable": status == StatusCode::TOO_MANY_REQUESTS,
-                    "retry_after_seconds": if status == StatusCode::TOO_MANY_REQUESTS { Some(15) } else { None }
-                })),
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Source acquisition failed", "details": error })),
             )
         })?;
 
