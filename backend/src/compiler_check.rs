@@ -760,6 +760,7 @@ mod windows_job {
     const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION: u32 = 15;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
     const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x00000200;
+    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x00000008;
     const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x00000001;
     const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x00000004;
 
@@ -788,6 +789,30 @@ mod windows_job {
                 "CRAI_TOOLCHAIN_MEMORY_LIMIT_MIB overflows addressable memory",
             )
         })
+    }
+
+
+    fn configured_active_process_limit() -> io::Result<Option<u32>> {
+        let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MAX_PROCESSES") else {
+            return Ok(None);
+        };
+        parse_active_process_limit(&raw).map(Some)
+    }
+
+    fn parse_active_process_limit(raw: &str) -> io::Result<u32> {
+        let count = raw.parse::<u32>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_MAX_PROCESSES must be an integer from 1 to 4096",
+            )
+        })?;
+        if !(1..=4096).contains(&count) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CRAI_TOOLCHAIN_MAX_PROCESSES must be an integer from 1 to 4096",
+            ));
+        }
+        Ok(count)
     }
 
     fn configured_cpu_rate() -> io::Result<Option<u32>> {
@@ -893,11 +918,16 @@ mod windows_job {
             };
             let memory_limit = configured_memory_limit_bytes()?;
             let cpu_rate = configured_cpu_rate()?;
+            let active_process_limit = configured_active_process_limit()?;
             let mut limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             let mut job_memory_limit = 0usize;
             if let Some(bytes) = memory_limit {
                 limit_flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
                 job_memory_limit = bytes;
+            }
+            let active_process_limit_value = active_process_limit.unwrap_or(0);
+            if active_process_limit.is_some() {
+                limit_flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
             }
             let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
@@ -906,7 +936,7 @@ mod windows_job {
                     limit_flags,
                     minimum_working_set_size: 0,
                     maximum_working_set_size: 0,
-                    active_process_limit: 0,
+                    active_process_limit: active_process_limit_value,
                     affinity: 0,
                     priority_class: 0,
                     scheduling_class: 0,
@@ -1649,6 +1679,13 @@ pub async fn get_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_job_process_limit_parser_is_bounded() {
+        assert!(windows_job::parse_active_process_limit("0").is_err());
+        assert!(windows_job::parse_active_process_limit("4097").is_err());
+        assert_eq!(windows_job::parse_active_process_limit("64").unwrap(), 64);
+    }
 
     #[test]
     fn sanitized_environment_allows_windows_program_files_paths() {
