@@ -5,11 +5,62 @@ use std::{
     io::Write,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 pub const MAX_SOURCE_BYTES: usize = 25 * 1024 * 1024;
+const SOURCE_FETCH_QUEUE_TIMEOUT: Duration = Duration::from_secs(15);
+static SOURCE_FETCH_LIMITER: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+fn source_fetch_limit_from(value: Option<&str>) -> usize {
+    value
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|limit| (1..=8).contains(limit))
+        .unwrap_or(2)
+}
+
+fn source_fetch_limiter() -> &'static Arc<Semaphore> {
+    SOURCE_FETCH_LIMITER.get_or_init(|| {
+        let limit = source_fetch_limit_from(
+            std::env::var("CRAI_KNOWLEDGE_ACQUISITION_CONCURRENCY")
+                .ok()
+                .as_deref(),
+        );
+        Arc::new(Semaphore::new(limit))
+    })
+}
+
+/// Bounds concurrent outbound source fetches and their in-memory response buffers.
+/// The owned permit is held by the caller until the fetch/archive stage completes.
+pub async fn acquire_source_fetch_permit() -> Result<OwnedSemaphorePermit, String> {
+    tokio::time::timeout(
+        SOURCE_FETCH_QUEUE_TIMEOUT,
+        Arc::clone(source_fetch_limiter()).acquire_owned(),
+    )
+    .await
+    .map_err(|_| {
+        "Source acquisition capacity is busy; retry after the current fetches complete"
+            .to_string()
+    })?
+    .map_err(|_| "Source acquisition limiter is unavailable".to_string())
+}
+
+#[cfg(test)]
+mod source_fetch_limit_tests {
+    use super::source_fetch_limit_from;
+
+    #[test]
+    fn source_fetch_concurrency_is_bounded_and_has_a_safe_default() {
+        assert_eq!(source_fetch_limit_from(None), 2);
+        assert_eq!(source_fetch_limit_from(Some("4")), 4);
+        assert_eq!(source_fetch_limit_from(Some("0")), 2);
+        assert_eq!(source_fetch_limit_from(Some("9")), 2);
+        assert_eq!(source_fetch_limit_from(Some("invalid")), 2);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchivedSource {
@@ -114,6 +165,7 @@ pub struct FetchedSource {
 }
 
 pub async fn fetch_source(input: &str) -> Result<FetchedSource, String> {
+    let _fetch_permit = acquire_source_fetch_permit().await?;
     let url = validate_source_url(input)?;
     let host = url
         .host_str()

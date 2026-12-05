@@ -2201,9 +2201,19 @@ async fn acquire_knowledge_source(
     let fetched = knowledge_acquisition::fetch_source(&request.url)
         .await
         .map_err(|error| {
+            let status = if error.starts_with("Source acquisition capacity is busy") {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::BAD_REQUEST
+            };
             (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "Source acquisition failed", "details": error })),
+                status,
+                Json(json!({
+                    "error": "Source acquisition failed",
+                    "details": error,
+                    "retryable": status == StatusCode::TOO_MANY_REQUESTS,
+                    "retry_after_seconds": if status == StatusCode::TOO_MANY_REQUESTS { Some(15) } else { None }
+                })),
             )
         })?;
 
