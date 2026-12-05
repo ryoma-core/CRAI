@@ -298,7 +298,7 @@ impl RuntimeManager {
                 if active == requested {
                     return Ok(RuntimeLease {
                         _guard: guard,
-0_request_slot: request_slot.take().expect("runtime request slot must be present"),
+                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
                         model_id: None,
                         base_url: self.base_url.clone(),
                         failover_transition: None,
@@ -331,7 +331,7 @@ impl RuntimeManager {
                     && self.failover_active.swap(false, Ordering::AcqRel);
                 return Ok(RuntimeLease {
                     _guard: guard,
-0_request_slot: request_slot.take().expect("runtime request slot must be present"),
+                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
                     model_id: Some(model_id),
                     base_url: self.base_url.clone(),
                     failover_transition: if recovered { Some("recovered") } else { None },
@@ -357,7 +357,7 @@ impl RuntimeManager {
                         if self.failover_active.load(Ordering::Acquire) {
                             return Ok(RuntimeLease {
                                 _guard: fallback_guard,
-0_request_slot: request_slot.take().expect("runtime request slot must be present"),
+                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
                                 model_id: Some(failover_model.to_string()),
                                 base_url: failover_url.to_string(),
                                 failover_transition: None,
@@ -418,7 +418,7 @@ impl RuntimeManager {
                         let fallback_guard = self.gate.clone().read_owned().await;
                         return Ok(RuntimeLease {
                             _guard: fallback_guard,
-0_request_slot: request_slot.take().expect("runtime request slot must be present"),
+                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
                             model_id: Some(failover_model.to_string()),
                             base_url: failover_url.to_string(),
                             failover_transition: if activated { Some("activated") } else { None },
