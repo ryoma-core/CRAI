@@ -56,10 +56,7 @@ if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
             if (-not $legacyStillRunning) { break }
         } while ([DateTime]::UtcNow -lt $legacyDeadline)
         if ($legacyStillRunning) {
-            $legacyRecheck = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
-            if ($legacyRecheck -and [IO.Path]::GetFileName([string]$legacyRecheck.ExecutablePath) -ieq "llama-server.exe" -and ([string]$legacyRecheck.CommandLine).IndexOf($legacyPresetPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                Stop-Process -Id $routerPid -Force -ErrorAction Stop
-            }
+            throw "Legacy Router PID $routerPid did not exit gracefully. Forced termination is disabled for legacy processes without start-time metadata; the PID file was preserved."
         }
         $legacyFinal = Get-CimInstance Win32_Process -Filter "ProcessId = $routerPid" -ErrorAction SilentlyContinue
         if ($legacyFinal) { throw "Legacy Router PID $routerPid is still running. The PID file was preserved." }
