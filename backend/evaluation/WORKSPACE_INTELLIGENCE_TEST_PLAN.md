@@ -312,7 +312,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 - Verify per-project previous-hash chain continuity and event hash recomputation.
 - Audit persistence failure must prevent grant mutation or one-time consumption. Agent Run start, resume, cancellation, finalization and verification attachment events are written to the same project audit chain; failed audit writes must roll back the corresponding state transition.
 - Confirm process.execute grants are issued only after explicit risk acknowledgement, are one-time/project-scoped in the UI, and expose only the allowlisted Compiler Check endpoint.
-- Verify workspace.read and knowledge.acquire are not accidentally treated as workspace.write.
+- Verify workspace.read and system-scoped knowledge.acquire are not accidentally treated as workspace.write; project grant APIs must reject knowledge.acquire while system grant APIs accept only knowledge.acquire.
 - No formatter, compiler, concurrency test or runtime security test was run for this implementation.
 
 
@@ -368,7 +368,7 @@ Then run HTTP integration tests for task scheduling, memory-assisted plan creati
 
 ## Capability allowlist and outcome audit checks
 
-- Grant creation accepts workspace.read/workspace.write; process.execute requires `code_execution_acknowledged=true`; knowledge.acquire remains rejected. The UI and backend must force process.execute to a one-time project-scope grant with a maximum 1-hour TTL.
+- Project grant creation accepts workspace.read/workspace.write; process.execute requires `code_execution_acknowledged=true`; knowledge.acquire is intentionally rejected by the project grant API and is managed only through the system-scoped grant API. The UI and backend must force process.execute to a one-time project-scope grant with a maximum 1-hour TTL.
 - The backend rejects process.execute grants without acknowledgement, with a path scope, without one-time use, or with a TTL above one hour; a valid grant is consumed atomically when Compiler Check starts.
 - Compiler Check also rejects pre-existing/manual process.execute grants that are reusable, lack an expiry, or exceed a one-hour lifetime; a newly issued valid one-time grant is consumed atomically at start.
 - Successful single Patch and Patch Batch apply/rollback append corresponding outcome audit events.
@@ -521,3 +521,12 @@ Frontend validation remains separate:
     cd frontend
     npm run lint
     npm run build
+
+
+## System capability audit chain checks
+
+- Verify system grant creation, use, and revocation append a single matching event in the same transaction as the corresponding permission change.
+- Verify the system audit hash chain binds event ID, grant ID, event type, actor, predecessor hash, timestamp, and details JSON.
+- Verify updates and deletes against `system_permission_audit` fail because of append-only SQLite triggers.
+- Verify `GET /api/system/permission-audit/verify` detects modified event content, changed actors, reordered rows, removed rows, and broken predecessor links.
+- Verify the additive migration chains pre-existing system audit rows in rowid order without deleting grants or events.
