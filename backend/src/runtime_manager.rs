@@ -13,10 +13,28 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 
 const PRIMARY_RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 const MODEL_STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
+const DEFAULT_RUNTIME_MAX_IN_FLIGHT: usize = 1;
+const MAX_RUNTIME_MAX_IN_FLIGHT: usize = 16;
+const DEFAULT_RUNTIME_QUEUE_TIMEOUT_SECS: u64 = 180;
+
+fn runtime_max_in_flight_from(value: Option<&str>) -> usize {
+    value
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|limit| (1..=MAX_RUNTIME_MAX_IN_FLIGHT).contains(limit))
+        .unwrap_or(DEFAULT_RUNTIME_MAX_IN_FLIGHT)
+}
+
+fn runtime_queue_timeout_from(value: Option<&str>) -> Duration {
+    let seconds = value
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|seconds| (1..=600).contains(seconds))
+        .unwrap_or(DEFAULT_RUNTIME_QUEUE_TIMEOUT_SECS);
+    Duration::from_secs(seconds)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeProfile {
@@ -43,6 +61,7 @@ impl RuntimeProfile {
 
 pub struct RuntimeLease {
     _guard: OwnedRwLockReadGuard<()>,
+    _request_slot: OwnedSemaphorePermit,
     model_id: Option<String>,
     base_url: String,
     failover_transition: Option<&'static str>,
@@ -90,6 +109,9 @@ pub struct RuntimeManager {
     failover_url: Option<String>,
     failover_text_model_id: Option<String>,
     gate: Arc<RwLock<()>>,
+    request_slots: Arc<Semaphore>,
+    max_in_flight: usize,
+    request_queue_timeout: Duration,
     active_profile: RwLock<RuntimeProfile>,
     failover_active: AtomicBool,
     last_primary_probe: Mutex<Instant>,
@@ -118,6 +140,18 @@ impl RuntimeManager {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
             gate: Arc::new(RwLock::new(())),
+            request_slots: {
+                let max_in_flight = runtime_max_in_flight_from(
+                    std::env::var("CRAI_RUNTIME_MAX_IN_FLIGHT").ok().as_deref(),
+                );
+                Arc::new(Semaphore::new(max_in_flight))
+            },
+            max_in_flight: runtime_max_in_flight_from(
+                std::env::var("CRAI_RUNTIME_MAX_IN_FLIGHT").ok().as_deref(),
+            ),
+            request_queue_timeout: runtime_queue_timeout_from(
+                std::env::var("CRAI_RUNTIME_QUEUE_TIMEOUT_SECS").ok().as_deref(),
+            ),
             active_profile: RwLock::new(RuntimeProfile::General),
             failover_active: AtomicBool::new(false),
             last_primary_probe: Mutex::new(
@@ -225,7 +259,13 @@ impl RuntimeManager {
             "vision_model_configured": !self.vision_model_id.is_empty(),
             "text_model_id": if self.text_model_id.is_empty() { Value::Null } else { json!(self.text_model_id) },
             "vision_model_id": if self.vision_model_id.is_empty() { Value::Null } else { json!(self.vision_model_id) },
-            "switching_supported": !self.text_model_id.is_empty() && !self.vision_model_id.is_empty()
+            "switching_supported": !self.text_model_id.is_empty() && !self.vision_model_id.is_empty(),
+            "request_admission": {
+                "max_in_flight": self.max_in_flight,
+                "available_slots": self.request_slots.available_permits(),
+                "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
+                "policy": "bounded_fifo_semaphore_admission"
+            }
         })
     }
 
@@ -233,6 +273,22 @@ impl RuntimeManager {
         self: &Arc<Self>,
         requested: RuntimeProfile,
     ) -> Result<RuntimeLease, String> {
+        // Admission happens before the profile read lock so a saturated model
+        // queue cannot block an operator-requested profile switch.
+        let request_slot = tokio::time::timeout(
+            self.request_queue_timeout,
+            self.request_slots.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "Runtime request queue is full; admission timed out after {} seconds",
+                self.request_queue_timeout.as_secs()
+            )
+        })?
+        .map_err(|_| "Runtime request admission is unavailable".to_string())?;
+        let mut request_slot = Some(request_slot);
+
         loop {
             let guard = self.gate.clone().read_owned().await;
             let active = *self.active_profile.read().await;
@@ -242,6 +298,7 @@ impl RuntimeManager {
                 if active == requested {
                     return Ok(RuntimeLease {
                         _guard: guard,
+0_request_slot: request_slot.take().expect("runtime request slot must be present"),
                         model_id: None,
                         base_url: self.base_url.clone(),
                         failover_transition: None,
@@ -274,6 +331,7 @@ impl RuntimeManager {
                     && self.failover_active.swap(false, Ordering::AcqRel);
                 return Ok(RuntimeLease {
                     _guard: guard,
+0_request_slot: request_slot.take().expect("runtime request slot must be present"),
                     model_id: Some(model_id),
                     base_url: self.base_url.clone(),
                     failover_transition: if recovered { Some("recovered") } else { None },
@@ -299,6 +357,7 @@ impl RuntimeManager {
                         if self.failover_active.load(Ordering::Acquire) {
                             return Ok(RuntimeLease {
                                 _guard: fallback_guard,
+0_request_slot: request_slot.take().expect("runtime request slot must be present"),
                                 model_id: Some(failover_model.to_string()),
                                 base_url: failover_url.to_string(),
                                 failover_transition: None,
@@ -359,6 +418,7 @@ impl RuntimeManager {
                         let fallback_guard = self.gate.clone().read_owned().await;
                         return Ok(RuntimeLease {
                             _guard: fallback_guard,
+0_request_slot: request_slot.take().expect("runtime request slot must be present"),
                             model_id: Some(failover_model.to_string()),
                             base_url: failover_url.to_string(),
                             failover_transition: if activated { Some("activated") } else { None },
@@ -612,8 +672,23 @@ impl RuntimeManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_model_status, RuntimeProfile};
+    use super::{
+        parse_model_status, runtime_max_in_flight_from, runtime_queue_timeout_from, RuntimeProfile,
+    };
     use serde_json::json;
+
+    #[test]
+    fn runtime_admission_configuration_is_bounded() {
+        assert_eq!(runtime_max_in_flight_from(None), 1);
+        assert_eq!(runtime_max_in_flight_from(Some("4")), 4);
+        assert_eq!(runtime_max_in_flight_from(Some("0")), 1);
+        assert_eq!(runtime_max_in_flight_from(Some("17")), 1);
+        assert_eq!(runtime_max_in_flight_from(Some("invalid")), 1);
+        assert_eq!(runtime_queue_timeout_from(None), Duration::from_secs(180));
+        assert_eq!(runtime_queue_timeout_from(Some("30")), Duration::from_secs(30));
+        assert_eq!(runtime_queue_timeout_from(Some("0")), Duration::from_secs(180));
+        assert_eq!(runtime_queue_timeout_from(Some("601")), Duration::from_secs(180));
+    }
 
     #[test]
     fn parses_only_supported_runtime_profiles() {

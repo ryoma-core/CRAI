@@ -22,6 +22,8 @@ param(
     [double]$MoeCacheCpuShare = 0.0,
     [ValidateRange(1, 1)]
     [int]$MaxLoadedModels = 1,
+    [ValidateRange(1, 16)]
+    [int]$MaxParallel = 1,
     [ValidateRange(30, 600)]
     [int]$StartupTimeoutSeconds = 90
 )
@@ -156,7 +158,7 @@ version = 1
 ctx-size = 8192
 $gpuPlacementPreset
 $storagePreset
-parallel = 1
+parallel = $MaxParallel
 
 [$resolvedTextModel]
 ctx-size = $TextContextSize
@@ -202,7 +204,7 @@ $arguments = @(
     "--models-preset", ('"' + $presetPath + '"'),
     "--models-max", [string]$MaxLoadedModels,
     "--no-models-autoload",
-    "--parallel", "1"
+    "--parallel", [string]$MaxParallel
 )
 
 $process = $null
@@ -260,6 +262,8 @@ try {
     if ($visionModalities -notcontains "image") {
         throw "Gemma model was discovered but does not advertise image input. Verify the matching mmproj-model-f16.gguf is present beside the text GGUF."
     }
+    [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "User")
+    [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", [string]$textEntry[0].id, "User")
     [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$visionEntry[0].id, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "User")
@@ -274,6 +278,7 @@ try {
     Write-Host "Endpoint: http://127.0.0.1:$Port"
     Write-Host "PID: $($process.Id)"
     Write-Host "Max loaded models: $MaxLoadedModels"
+    Write-Host "Max parallel requests: $MaxParallel"
     Write-Host "Text model ID: $($textEntry[0].id)"
     Write-Host "Vision model ID: $($visionEntry[0].id)"
     Write-Host "Text model weights (GGUF): $textModelWeightsMiB MiB"

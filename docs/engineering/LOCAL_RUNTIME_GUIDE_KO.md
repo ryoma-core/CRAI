@@ -217,6 +217,10 @@ $status.model_memory | ConvertTo-Json -Depth 8
 
 **중요:** `tiered_memory_plan`은 설정된 용량에 따른 배치 추정치다. 실제 CUDA allocation, llama.cpp layer offload, page pinning, prefetch 또는 NVMe cache를 수행하지 않는다. `unknown`은 필요한 입력이 없다는 뜻이며, `insufficient_capacity`는 현재 설정된 계층 용량으로 모델 가중치를 수용하지 못한다는 뜻이다. 실제 모델 로드 성공 여부와 VRAM/Host RAM 사용량은 별도로 측정한다.
 
+## Runtime request admission
+
+Router와 Backend의 동시 요청 수를 동일하게 맞춘다. `Start-CraiModelRouter.ps1 -MaxParallel 1`이 기본값이며, 이 값은 llama.cpp의 `parallel` preset/CLI 옵션과 Backend의 `CRAI_RUNTIME_MAX_IN_FLIGHT`에 함께 적용된다. Backend는 최대 16개까지 설정을 허용하지만 실제 Router parallel 값과 일치시켜야 한다. `CRAI_RUNTIME_QUEUE_TIMEOUT_SECS`는 Backend가 슬롯을 기다리는 최대 시간이며 기본 180초, 허용 범위 1~600초다. 대기열이 가득 차면 Backend는 무한정 요청을 쌓지 않고 admission timeout을 반환한다. Runtime status의 `request_admission`에서 최대 슬롯, 가용 슬롯, 대기 timeout을 확인할 수 있다.
+
 ## 6. 중지 및 안전 수칙
 
 Router 중지는 저장소의 전용 스크립트로 수행한다.
