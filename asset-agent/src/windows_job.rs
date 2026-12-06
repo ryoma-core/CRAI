@@ -639,10 +639,15 @@ mod platform {
                 0,
                 "interactive process preservation must retain the Job Object memory ceiling"
             );
-            assert_eq!(
-                preserved.job_memory_limit,
-                guard.memory_limit.expect("configured memory ceiling"),
-                "interactive process preservation changed the configured memory ceiling"
+            let configured_memory_limit = guard.memory_limit.expect("configured memory ceiling");
+            // Windows reports Job Object memory limits at its native accounting
+            // granularity. Preservation must never raise the cap or lose more
+            // than one page while retaining the configured finite ceiling.
+            let reported_memory_limit = preserved.job_memory_limit;
+            assert!(
+                reported_memory_limit <= configured_memory_limit
+                    && configured_memory_limit - reported_memory_limit <= 4096,
+                "interactive process preservation materially changed the configured memory ceiling: configured={configured_memory_limit}, reported={reported_memory_limit}"
             );
 
             let mut preserved_cpu = CpuRateControlInformation {

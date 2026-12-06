@@ -102,6 +102,11 @@ impl AnnQuerySet {
             ("database-index-001", "Explain how a B-tree index reduces lookup complexity in a relational database.", "en", "database"),
             ("ambiguous-001", "token이란 무엇이고 시스템 문맥에 따라 어떤 의미로 달라져?", "ko", "ambiguous"),
             ("ambiguous-002", "What does generation mean in an AI knowledge pipeline versus an LLM response?", "en", "ambiguous"),
+            ("linux-kernel-001", "How does Linux process scheduling differ from Windows thread scheduling?", "en", "operating_systems"),
+            ("windows-token-001", "Windows access token의 primary group과 enabled SID는 AccessCheck에서 어떻게 평가돼?", "ko", "windows"),
+            ("ad-gpo-001", "How does Group Policy processing order work across site, domain, and OU?", "en", "active_directory"),
+            ("rust-async-runtime-001", "Tokio runtime의 worker thread와 cooperative scheduling은 어떻게 동작해?", "ko", "rust"),
+            ("database-wal-001", "SQLite WAL checkpoint가 reader transaction과 충돌하지 않는 원리는?", "ko", "database"),
         ];
 
         Self {

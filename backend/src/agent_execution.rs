@@ -177,7 +177,9 @@ impl AgentRole {
         let mut candidates = Vec::new();
         let values: Vec<&Value> = match configured {
             Some(Value::String(_)) => vec![configured.expect("matched value")],
-            Some(Value::Array(values)) => values.iter().take(4).collect(),
+            // Inspect a bounded prefix, but cap the accepted pool after validation and
+            // deduplication. Invalid entries and duplicates must not consume pool slots.
+            Some(Value::Array(values)) => values.iter().take(32).collect(),
             _ => Vec::new(),
         };
         for value in values {
@@ -190,13 +192,16 @@ impl AgentRole {
                 && !candidates.iter().any(|candidate| candidate == normalized)
             {
                 candidates.push(normalized.to_string());
+                if candidates.len() == 4 {
+                    break;
+                }
             }
         }
         if candidates.is_empty() {
             if let Some(key) = self.runtime_pool_env_key() {
                 if let Ok(raw) = std::env::var(key) {
                     if let Ok(Value::Array(urls)) = serde_json::from_str::<Value>(&raw) {
-                        for value in urls.iter().take(4) {
+                        for value in urls.iter().take(32) {
                             let Some(url) = value.as_str().map(str::trim) else {
                                 continue;
                             };
@@ -207,6 +212,9 @@ impl AgentRole {
                                 && !candidates.iter().any(|candidate| candidate == normalized)
                             {
                                 candidates.push(normalized.to_string());
+                                if candidates.len() == 4 {
+                                    break;
+                                }
                             }
                         }
                     }

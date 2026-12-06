@@ -114,6 +114,12 @@ type TraceResponse = {
 }
 
 export default function ProjectTracePanel({ projectId }: { projectId: string }) {
+  // A project switch is a new panel session. Keying the stateful body resets
+  // timeline expansion and playback without cascading setState calls in an effect.
+  return <ProjectTracePanelContent key={projectId} projectId={projectId} />
+}
+
+function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   const [trace, setTrace] = useState<TraceResponse | null>(null)
   const [causalTrace, setCausalTrace] = useState<CausalTraceResponse | null>(null)
   const [causalTraceBusyProjectId, setCausalTraceBusyProjectId] = useState<string | null>(null)
@@ -251,9 +257,6 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
     traceRequestSequence.current += 1
     causalRequestSequence.current += 1
     // Stale responses are hidden by their project IDs; avoid synchronous state resets in this effect.
-    setExpanded(null)
-    setReplayIndex(null)
-    setReplayPlaying(false)
     const task = window.setTimeout(() => { void refresh() }, 0)
     return () => window.clearTimeout(task)
   }, [refresh])
