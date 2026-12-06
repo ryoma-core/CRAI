@@ -1,11 +1,11 @@
 CRAI Windows Updater
 Run status: FAILED
-Updated: 2026-12-06T21:55:39.4929474+09:00
+Updated: 2026-12-06T21:55:49.2758909+09:00
 
-========== Update-CRAI-20261206-215537-304.log ==========
+========== Update-CRAI-20261206-215545-554.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261206215537
+시작 시간: 20261206215545
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,10 +21,9 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-215537-304.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-215545-554.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-From https://gitlab.com/jim186918/CRAI
- * branch              master     -> FETCH_HEAD
+
 [오류] 커밋되지 않은 소스 변경 사항이 있어 업데이트를 중단했습니다. 변경 사항을 보존하거나 Commit한 뒤 다시 실행하세요:
  M asset-agent/src/main.rs
  M asset-agent/src/windows_job.rs
@@ -55,14 +54,14 @@ From https://gitlab.com/jim186918/CRAI
  M backend/src/studio_workflow.rs
  M backend/src/tiered_memory.rs
  M backend/src/workspace.rs
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-215537-304.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-215537-304.diagnostics.txt
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-215545-554.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-215545-554.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261206215539
+종료 시간: 20261206215549
 **********************
 
-========== Update-CRAI-20261206-215537-304.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-06T21:55:37.3151476+09:00
+========== Update-CRAI-20261206-215545-554.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-06T21:55:45.5655969+09:00
 Run status: FAILED
-Finished: 2026-12-06T21:55:39.4794274+09:00
+Finished: 2026-12-06T21:55:49.2638853+09:00
