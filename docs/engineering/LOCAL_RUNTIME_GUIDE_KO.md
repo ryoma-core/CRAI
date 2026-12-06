@@ -11,9 +11,9 @@
 | 역할 | 모델 | 용도 | Runtime 포트 |
 |---|---|---|---|
 | General Runtime | Qwen | 일반 대화, 코드 및 엔지니어링 작업 | `8081` |
-| Asset/Vision Runtime | Gemma 3 4B IT Q4_K_M | Asset 작업 및 이미지 입력 기반 Vision QA | 모델 Router를 통한 `8081` |
+| Asset/Vision Runtime | 선택 사항: Gemma 3 4B IT Q4_K_M | 구성된 경우 Asset 작업 및 이미지 입력 기반 Vision QA | 모델 Router를 통한 `8081` |
 
-두 모델은 별도 역할로 노출하지만, 현재 Router 스크립트 기본값은 `MaxLoadedModels=1`이다. 따라서 두 모델을 GPU VRAM에 동시에 상주시킨다는 뜻이 아니라, 요청 역할에 따라 모델을 전환해 사용하는 구성이다.
+Text 모델은 필수이며 Vision 모델은 선택 사항이다. Gemma 3 GGUF와 mmproj가 설치·구성된 경우에만 Asset/Vision Runtime을 활성화한다. Vision 모델이 없으면 Router는 Text-only 모드로 시작하고 이미지 기반 Asset QA는 사용할 수 없다. 두 모델이 모두 구성된 경우 Router 기본값 `MaxLoadedModels=1`에 따라 요청 역할별로 전환해 사용한다.
 
 Embedding Runtime은 별도 프로세스이며 기존 구성의 포트는 `8082`다. 이번 문서의 General/Vision 모델 전환과 혼동하지 않는다.
 
@@ -152,8 +152,8 @@ Router 시작에 성공하면 다음 작업을 수행한다.
 
 1. `http://127.0.0.1:8081/health` 응답 확인
 2. `http://127.0.0.1:8081/models`에서 모델 ID 확인
-3. Qwen과 Gemma 모델이 각각 정확히 한 항목으로 식별되는지 확인
-4. Vision 모델의 `architecture.input_modalities`에 `image`가 포함되는지 확인
+3. Text 모델이 정확히 한 항목으로 식별되는지 확인
+4. Vision 모델을 구성한 경우에만 해당 모델의 `architecture.input_modalities`에 `image`가 포함되는지 확인. Vision 미구성 상태에서는 Text-only Router로 시작하며 Vision ID/가중치 환경 변수는 비워져 있어야 한다.
 5. 현재 Windows 사용자 환경 변수에 `CRAI_TEXT_MODEL_ID`, `CRAI_VISION_MODEL_ID`가 저장됐는지 확인
 6. CRAI Backend를 재시작해 변경된 사용자 환경 변수를 반영
 
@@ -258,10 +258,10 @@ Router 로그 및 설정 파일 위치:
 아래 항목은 실제 PC에서 결과를 수집하기 전까지 미완료다.
 
 - [ ] 현재 Qwen GGUF의 실제 경로와 파일 크기 확인
-- [ ] Gemma GGUF와 mmproj를 Router가 검색하는 모델 디렉터리에 배치
+- [ ] Vision 기능을 사용할 경우에만 Gemma GGUF와 일치하는 mmproj를 Router 검색 디렉터리에 배치
 - [ ] Router 옵션 지원 여부 확인
 - [ ] Router 시작 및 `/health`, `/models` 검증
-- [ ] Qwen/Gemma 모델 ID와 Image modality 확인
+- [ ] Text 모델 ID 확인 및 (Vision 구성 시) Vision 모델 ID와 Image modality 확인
 - [ ] Backend 재시작 후 General 요청이 Qwen으로 전달되는지 확인
 - [ ] Asset Vision 요청이 Gemma로 전달되는지 확인
 - [ ] General → Asset → General 전환 시 이전 모델 unload 및 다음 모델 load 확인

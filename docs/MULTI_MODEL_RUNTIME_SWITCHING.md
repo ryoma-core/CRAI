@@ -82,13 +82,13 @@ The planner places the estimated model weight footprint in order: GPU VRAM, host
 
 ## Model IDs and Backend configuration
 
-The launcher defaults to the recorded Text model path and the Gemma 3 model path installed above. If the Text model is stored elsewhere, pass its path explicitly:
+The launcher defaults to the recorded Text model path. Vision is optional and is auto-detected from the historical Gemma 3 default path only when that file exists. To explicitly enable Vision, install the Gemma GGUF plus its matching mmproj and pass its path (or set CRAI_VISION_MODEL_PATH). If the Text model is stored elsewhere, pass its path explicitly:
 
 ~~~powershell
 .\scripts\Start-CraiModelRouter.ps1 -TextModelPath "C:\path\to\your-text-model.gguf"
 ~~~
 
-The launcher checks that both model files are discovered, prints their exact router IDs, and saves those IDs as the current Windows user's CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID environment variables. It also writes per-model context presets: 32K for the Text model and 8K for Gemma 3 Vision. Restart CRAI Backend after the launcher completes so it inherits the new environment.
+The Text model is required. Vision is optional: when CRAI_VISION_MODEL_PATH or VisionModelPath is explicitly supplied, the launcher requires that GGUF and exactly one matching mmproj*.gguf, then verifies that the discovered model advertises image input. When no Vision path is explicitly configured and the historical default Gemma file is absent, the launcher starts in Text-only mode. In Text-only mode it writes no Vision preset, clears stale CRAI_VISION_MODEL_ID and CRAI_VISION_MODEL_WEIGHTS_MIB user/process environment values, and reports that image/Asset Vision inference is unavailable. The launcher always saves CRAI_TEXT_MODEL_ID and saves CRAI_VISION_MODEL_ID only when Vision is configured. Restart CRAI Backend after the launcher completes so it inherits the new environment.
 
 To inspect the IDs manually:
 
@@ -97,7 +97,7 @@ $models = Invoke-RestMethod http://127.0.0.1:8081/models
 $models.data | Select-Object id, status
 ~~~
 
-Do not guess model IDs from folder names. The Vision model ID must refer to the Gemma 3 model entry whose directory also contains its matching mmproj file.
+Do not guess model IDs from folder names. When Vision is enabled, its model ID must refer to an image-capable model entry whose directory also contains its matching mmproj file. In Text-only mode there is intentionally no Vision model ID.
 
 ## Start the router
 
@@ -125,7 +125,7 @@ If the installed llama.cpp build does not expose the required options, upgrade l
 | Workspace | Model profile | Expected GPU residency |
 |---|---|---|
 | Chat / Projects / Archive / Knowledge | Text model | Text model only |
-| Asset Workspace | Gemma 3 Vision | Vision model only |
+| Asset Workspace | Optional Vision model (for example Gemma 3) | Available only when a Vision model is configured |
 | Switching | Transition | Drain requests, load target, verify, then publish profile |
 
 The Backend must own profile switching. The browser must never call llama.cpp model-management endpoints directly.
@@ -144,7 +144,7 @@ The Backend must own profile switching. The browser must never call llama.cpp mo
 
 ## Implementation boundary
 
-The repository now contains the Backend Runtime Manager with profile leases and rollback, the Vision analysis API, Asset Workspace manual inspection, and a local verification script. These are implementation milestones, not proof of runtime correctness: actual llama.cpp compatibility, model loading, image inference, VRAM behavior, and failure recovery still require workstation verification. Automated Blender preview submission, persisted Vision QA reports, combined technical/visual acceptance, and approval-gated self-rework remain future implementation work.
+The repository contains the Backend Runtime Manager with profile leases and rollback, the Vision analysis API, Asset Workspace manual inspection, and a local verification script. The Router supports Text-only operation when no Vision model is installed; Vision-dependent Asset QA remains unavailable until a compatible Vision GGUF and mmproj are configured. These are implementation milestones, not proof of runtime correctness: actual llama.cpp compatibility, model loading, image inference, VRAM behavior, and failure recovery still require workstation verification. Automated Blender preview submission, persisted Vision QA reports, combined technical/visual acceptance, and approval-gated self-rework remain future implementation work.
 
 
 ## Local runtime verification
