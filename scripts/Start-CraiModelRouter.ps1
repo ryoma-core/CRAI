@@ -381,10 +381,10 @@ try {
         return $selected.entry
     }
 
-    $textEntry = Find-RouterModelEntry -Entries $modelEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Text"
+    $textEntry = Find-RouterModelEntry -Entries $routerEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Text"
     $visionEntry = $null
     if ($resolvedVisionModel) {
-        $visionEntry = Find-RouterModelEntry -Entries $modelEntries -ModelPath $resolvedVisionModel -ModelsRoot $resolvedModels -Role "Vision"
+        $visionEntry = Find-RouterModelEntry -Entries $routerEntries -ModelPath $resolvedVisionModel -ModelsRoot $resolvedModels -Role "Vision"
         $visionModalities = @($visionEntry.architecture.input_modalities)
         if ($visionModalities -notcontains "image") {
             throw "The configured Vision model does not advertise image input. Verify its matching mmproj GGUF."
