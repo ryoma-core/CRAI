@@ -108,6 +108,7 @@ function Invoke-GitLabRequest {
         StatusCode = 0
         Content = ''
         Headers = $null
+        ResponseType = ''
         Error = ''
     }
 
@@ -137,14 +138,27 @@ function Invoke-GitLabRequest {
         $result.StatusCode = [int]$response.StatusCode
         $result.Content = [string]$response.Content
         $result.Headers = $response.Headers
+        $result.ResponseType = $response.GetType().FullName
     }
     catch {
         $result.Error = ConvertTo-SafeGitLabText -Text $_.Exception.Message -Token $Token
         $webResponse = $_.Exception.Response
+
         if ($null -ne $webResponse) {
+            $result.ResponseType = $webResponse.GetType().FullName
             try {
-                $result.StatusCode = [int]$webResponse.StatusCode
-                $result.Headers = $webResponse.Headers
+                if ($null -ne $webResponse.StatusCode) {
+                    $result.StatusCode = [int]$webResponse.StatusCode
+                }
+            }
+            catch { }
+            try { $result.Headers = $webResponse.Headers }
+            catch { }
+
+            # Windows PowerShell 5.1 exposes HttpWebResponse; PowerShell 7 may
+            # expose HttpResponseMessage or a BasicHtmlWebResponseObject whose
+            # Content property is already a string. Handle each shape explicitly.
+            try {
                 if ($webResponse -is [System.Net.HttpWebResponse]) {
                     $stream = $webResponse.GetResponseStream()
                     if ($null -ne $stream) {
@@ -156,13 +170,41 @@ function Invoke-GitLabRequest {
                         }
                     }
                 }
-                elseif ($null -ne $webResponse.Content) {
-                    $result.Content = $webResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                else {
+                    $contentProperty = $webResponse.PSObject.Properties['Content']
+                    if ($null -ne $contentProperty -and $null -ne $contentProperty.Value) {
+                        $responseContent = $contentProperty.Value
+                        if ($responseContent -is [string]) {
+                            $result.Content = $responseContent
+                        }
+                        elseif ($null -ne $responseContent.PSObject.Methods['ReadAsStringAsync']) {
+                            $result.Content = $responseContent.ReadAsStringAsync().GetAwaiter().GetResult()
+                        }
+                    }
+
+                    if ([string]::IsNullOrEmpty([string]$result.Content)) {
+                        $streamProperty = $webResponse.PSObject.Properties['RawContentStream']
+                        if ($null -ne $streamProperty -and $null -ne $streamProperty.Value) {
+                            $stream = $streamProperty.Value
+                            if ($stream.CanSeek) { $stream.Position = 0 }
+                            $reader = New-Object System.IO.StreamReader($stream)
+                            try { $result.Content = $reader.ReadToEnd() }
+                            finally { $reader.Dispose() }
+                        }
+                    }
                 }
             }
             catch {
                 $result.Error += '; response body read failed: ' + (ConvertTo-SafeGitLabText -Text $_.Exception.Message -Token $Token)
             }
+        }
+
+        # Some PowerShell HTTP handlers put the server response body on ErrorDetails
+        # instead of Exception.Response. Keep it as a final fallback.
+        if ([string]::IsNullOrWhiteSpace([string]$result.Content) -and
+            $null -ne $_.ErrorDetails -and
+            -not [string]::IsNullOrWhiteSpace($_.ErrorDetails.Message)) {
+            $result.Content = [string]$_.ErrorDetails.Message
         }
     }
 
@@ -249,6 +291,8 @@ function Publish-RunLogs {
         encoding = 'text'
     }
     $json = $payload | ConvertTo-Json -Depth 5 -Compress
+    $bodyBytes = [System.Text.Encoding]::UTF8.GetByteCount($json)
+    Add-Diagnostic ("[UPLOAD-REQUEST] Method=PUT; Project={0}; Branch={1}; File={2}; JsonBytes={3}; ContentChars={4}; ContentType=application/json; charset=utf-8" -f $project, $branch, $filePath, $bodyBytes, $fullContent.Length)
     $response = $null
 
     # PUT replaces an existing rolling log; POST creates it on the first run. Each successful update is one file and one commit.
@@ -287,6 +331,9 @@ function Publish-RunLogs {
     }
     if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
         Add-Diagnostic ("[네트워크 오류] " + $response.Error)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($response.ResponseType)) {
+        Add-Diagnostic ("[UPLOAD-RESPONSE-TYPE] " + $response.ResponseType)
     }
     Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
 
