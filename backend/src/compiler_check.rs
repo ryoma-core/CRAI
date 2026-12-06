@@ -1217,15 +1217,11 @@ async fn auto_attach_acceptance_evidence(
     let rows = sqlx::query(
         "SELECT id,task_id,test_kind FROM acceptance_test_links
          WHERE project_id=? AND test_ref=?
-           AND ((?=1 AND test_kind=CASE
-                    WHEN instr(?, ' --test ') > 0 THEN 'integration_test'
-                    ELSE 'cargo_test' END)
+           AND ((?=1 AND test_kind IN ('cargo_test','integration_test'))
              OR (?=0 AND test_kind='compiler_check'))
          ORDER BY task_id,criterion_id,id",
     )
     .bind(project_id)
-    .bind(command_display)
-    .bind(if is_test { 1_i64 } else { 0_i64 })
     .bind(command_display)
     .bind(if is_test { 1_i64 } else { 0_i64 })
     .fetch_all(&mut **tx)

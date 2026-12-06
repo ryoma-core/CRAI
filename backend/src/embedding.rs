@@ -616,8 +616,27 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
         fn MoveFileExW(existing_name: *const u16, new_name: *const u16, flags: u32) -> i32;
     }
 
-    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // Checkpoint paths contain model and shard SHA-256 identifiers and can
+    // exceed MAX_PATH. Use the Win32 extended-length namespace for absolute paths.
+    fn extended_path(path: &Path) -> Vec<u16> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let extended_prefix: Vec<u16> = "\\\\?\\".encode_utf16().collect();
+        let unc_prefix: Vec<u16> = "\\\\?\\UNC\\".encode_utf16().collect();
+        let mut result = if wide.starts_with(&extended_prefix) {
+            wide
+        } else if wide.starts_with(&[92, 92]) {
+            unc_prefix.into_iter().chain(wide.into_iter().skip(2)).collect()
+        } else if path.is_absolute() {
+            extended_prefix.into_iter().chain(wide).collect()
+        } else {
+            wide
+        };
+        result.push(0);
+        result
+    }
+
+    let source_wide = extended_path(source);
+    let target_wide = extended_path(target);
     // The temporary file is created beside the target, so replacement stays
     // on the same volume and does not require a copy-and-delete fallback.
     let replaced = unsafe {

@@ -1515,6 +1515,13 @@ mod tests {
             .bind(alias)
             .execute(&pool).await.unwrap();
         }
+        // Simulate legacy entities that predate the one-time alias-index migration.
+        sqlx::query(
+            "DELETE FROM knowledge_graph_migrations WHERE name='entity_alias_json_backfill_v1'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         initialize(&pool).await.unwrap();
 
         let canonical_id: String = sqlx::query_scalar(

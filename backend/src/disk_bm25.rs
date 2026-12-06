@@ -107,7 +107,11 @@ impl DiskBm25Index {
 
     pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
         let source_hash = sha256_file(chunks_path)?;
-        let file_name = format!("bm25-v3-{source_hash}.sqlite");
+        // Each immutable Generation owns its Chunk source, so the artifact is
+        // already content-scoped by its parent directory. The full source digest
+        // remains validated in SQLite metadata; omit it from the filename to keep
+        // Windows paths below MAX_PATH for temporary Knowledge generations.
+        let file_name = "bm25-v3.sqlite";
         let artifact_path = chunks_path
             .parent()
             .ok_or("Chunk source has no parent directory")?

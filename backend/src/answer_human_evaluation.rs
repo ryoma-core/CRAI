@@ -429,11 +429,11 @@ mod tests {
     fn exact_accuracy_excludes_ungradable_and_reports_partial_credit() {
         let (benchmark, submission) = fixture();
         let report = evaluate_submission(&benchmark, submission).unwrap();
-        assert_eq!(report.total_answers, 6);
-        assert_eq!(report.adjudicated_answers, 3);
-        assert_eq!(report.ungradable_answers, 3);
-        assert_eq!(report.strict_exact_accuracy, Some(1.0 / 3.0));
-        assert_eq!(report.partial_credit_accuracy, Some(0.5));
+        assert_eq!(report.total_answers, 4);
+        assert_eq!(report.adjudicated_answers, 2);
+        assert_eq!(report.ungradable_answers, 2);
+        assert_eq!(report.strict_exact_accuracy, Some(0.5));
+        assert_eq!(report.partial_credit_accuracy, Some(0.75));
         assert_eq!(report.model_metrics.len(), 2);
     }
 

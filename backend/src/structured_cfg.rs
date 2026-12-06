@@ -1132,7 +1132,11 @@ mod tests {
     fn emits_loop_backedges_and_terminal_return_nodes() {
         let syntax = syn::parse_file("fn repeat() { while ready() { work(); } return; }").unwrap();
         let (_, edges) = super::analyze(&syntax);
-        assert!(edges.iter().any(|edge| edge["branch"] == "backedge"));
+        // A while-loop returns to condition evaluation, so this edge is
+        // intentionally distinct from an unconditional loop backedge.
+        assert!(edges
+            .iter()
+            .any(|edge| edge["branch"] == "backedge_condition"));
         assert!(edges.iter().any(|edge| edge["branch"] == "loop_exit"));
         assert!(edges.iter().any(|edge| edge["branch"] == "return_exit"));
     }

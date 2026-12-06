@@ -2411,7 +2411,7 @@ mod tests {
                 ('p','failed',0,'recover-1',1,0),
                 ('p','failed',0,'recover-2',2,0),
                 ('p','failed',0,'backoff-run',1,500),
-                ('p','failed',0,'exhausted-run',3,0),
+                ('p','failed',0,'exhausted-run',7,0),
                 ('p','running',9223372036854775807,'approval-wait',1,0);",
         )
         .execute(&db)

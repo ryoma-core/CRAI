@@ -203,7 +203,12 @@ mod tests {
             estimate_kv_cache_mib(u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX),
             None
         );
-        assert_eq!(estimate_kv_cache_mib(u64::MAX, 1024, 1, 1, 1), None);
+        // u128 intermediates can represent this byte count, and the final MiB
+        // result still fits u64. It must not be rejected merely because bytes do not.
+        assert_eq!(
+            estimate_kv_cache_mib(u64::MAX, 1024, 1, 1, 1),
+            Some(36_028_797_018_963_968)
+        );
     }
 
     #[test]
