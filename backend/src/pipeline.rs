@@ -2128,7 +2128,31 @@ pub fn build_generation(
             published_generation_dir.display()
         ));
     }
-    fs::rename(&generation_dir, &published_generation_dir)
+    // Windows security scanners and indexers can briefly hold a handle while
+    // the completed staging directory is being published. Retry only transient
+    // access-denied failures; never delete or overwrite either generation.
+    let publication_result = {
+        #[cfg(windows)]
+        {
+            let mut result = fs::rename(&generation_dir, &published_generation_dir);
+            for retry in 0..5 {
+                if !result
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25_u64 << retry));
+                result = fs::rename(&generation_dir, &published_generation_dir);
+            }
+            result
+        }
+        #[cfg(not(windows))]
+        {
+            fs::rename(&generation_dir, &published_generation_dir)
+        }
+    };
+    publication_result
         .map_err(|error| format!("Generation staging publication failed: {error}"))?;
 
     // Checkpoints are no longer needed once the immutable Generation has been
