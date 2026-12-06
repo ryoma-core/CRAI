@@ -962,6 +962,7 @@ fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
         }));
     }
 
+    #[cfg(not(windows))]
     Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
 }
 

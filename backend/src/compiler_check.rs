@@ -550,7 +550,7 @@ async fn authorize_and_record_start(
         },
         Some(check_id),
         json!({
-            "command": command_display.clone(),
+            "command": command_display,
             "working_directory": canonical_root.to_string_lossy(),
             "grant_id": grant.id,
             "warning": CODE_EXECUTION_WARNING
