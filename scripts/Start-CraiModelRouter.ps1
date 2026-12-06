@@ -274,49 +274,110 @@ try {
 
     $models = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/models" -TimeoutSec 10
     $modelEntries = @($models.data)
-    $modelIds = @($modelEntries | ForEach-Object { [string]$_.id })
-    if ($modelIds.Count -eq 0) {
+    if ($modelEntries.Count -eq 0) {
         throw "The router started but discovered no GGUF models under $resolvedModels."
     }
     function Normalize-ModelPath([string]$Value) {
         if ([string]::IsNullOrWhiteSpace($Value)) { return "" }
         return $Value.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
     }
+    function ConvertTo-RouterModelEntry([object]$Entry) {
+        # llama.cpp builds have returned both OpenAI-style objects and plain
+        # string IDs from /models. Preserve the actual ID in either format.
+        if ($Entry -is [string]) {
+            return [pscustomobject]@{
+                id = $Entry
+                path = ""
+                name = ""
+                architecture = $null
+            }
+        }
+        $idProperty = $Entry.PSObject.Properties['id']
+        $pathProperty = $Entry.PSObject.Properties['path']
+        $nameProperty = $Entry.PSObject.Properties['name']
+        $architectureProperty = $Entry.PSObject.Properties['architecture']
+        return [pscustomobject]@{
+            id = if ($idProperty) { [string]$idProperty.Value } else { "" }
+            path = if ($pathProperty) { [string]$pathProperty.Value } else { "" }
+            name = if ($nameProperty) { [string]$nameProperty.Value } else { "" }
+            architecture = if ($architectureProperty) { $architectureProperty.Value } else { $null }
+        }
+    }
+    $routerEntries = @($modelEntries | ForEach-Object { ConvertTo-RouterModelEntry $_ })
+    $modelIds = @($routerEntries | ForEach-Object { $_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     function Find-RouterModelEntry([object[]]$Entries, [string]$ModelPath, [string]$ModelsRoot, [string]$Role) {
         $fileName = [IO.Path]::GetFileName($ModelPath)
         $directoryName = [IO.Path]::GetFileName((Split-Path -Parent $ModelPath))
         $normalizedTarget = Normalize-ModelPath $ModelPath
         $relativeTarget = Normalize-ModelPath $ModelPath.Substring($ModelsRoot.TrimEnd('\').Length).TrimStart('\')
-        $matches = @($Entries | Where-Object {
-            $entry = $_
-            $id = [string]$entry.id
-            $path = [string]$entry.path
-            $entryName = [string]$entry.name
-            $normalizedId = Normalize-ModelPath $id
-            $normalizedPath = Normalize-ModelPath $path
-            $idFile = [IO.Path]::GetFileName($normalizedId)
-            $idDirectory = [IO.Path]::GetFileName($normalizedId)
-            $pathMatches = $normalizedPath -and (
-                [string]::Equals($normalizedPath, $normalizedTarget, [StringComparison]::OrdinalIgnoreCase) -or
-                $normalizedPath.EndsWith('\' + $relativeTarget, [StringComparison]::OrdinalIgnoreCase) -or
-                [IO.Path]::GetFileName($normalizedPath) -eq $fileName
-            )
-            $idMatches = [string]::Equals($id, $fileName, [StringComparison]::OrdinalIgnoreCase) -or
-                [string]::Equals($id, $relativeTarget, [StringComparison]::OrdinalIgnoreCase) -or
-                [string]::Equals($id, $directoryName, [StringComparison]::OrdinalIgnoreCase) -or
-                [string]::Equals($idFile, $fileName, [StringComparison]::OrdinalIgnoreCase) -or
-                [string]::Equals($idDirectory, $directoryName, [StringComparison]::OrdinalIgnoreCase) -or
-                ([string]::Equals($entryName, $fileName, [StringComparison]::OrdinalIgnoreCase)) -or
-                ([string]::Equals($entryName, $directoryName, [StringComparison]::OrdinalIgnoreCase))
-            $pathMatches -or $idMatches
-        })
-        if ($matches.Count -ne 1) {
+        $ranked = @(
+            foreach ($entry in $Entries) {
+                $normalizedId = Normalize-ModelPath ([string]$entry.id)
+                $normalizedPath = Normalize-ModelPath ([string]$entry.path)
+                $normalizedName = Normalize-ModelPath ([string]$entry.name)
+                $score = 0
+
+                # Prefer a full relative path. A directory or filename-only ID
+                # is weaker because it can refer to another GGUF in the tree.
+                if ($normalizedId -and [string]::Equals($normalizedId, $relativeTarget, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 400
+                }
+                elseif ($normalizedId -and [string]::Equals($normalizedId, $normalizedTarget, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 400
+                }
+                elseif ($normalizedPath -and (
+                    [string]::Equals($normalizedPath, $normalizedTarget, [StringComparison]::OrdinalIgnoreCase) -or
+                    [string]::Equals($normalizedPath, $relativeTarget, [StringComparison]::OrdinalIgnoreCase)
+                )) {
+                    $score = 400
+                }
+                elseif ($normalizedName -and [string]::Equals($normalizedName, $fileName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 300
+                }
+                elseif ($normalizedId -and [string]::Equals($normalizedId, $fileName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 300
+                }
+                elseif ($normalizedName -and [string]::Equals($normalizedName, $directoryName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 200
+                }
+                elseif ($normalizedId -and [string]::Equals($normalizedId, $directoryName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 200
+                }
+
+                if ($score -gt 0) {
+                    [pscustomobject]@{ entry = $entry; score = $score; normalized_id = $normalizedId }
+                }
+            }
+        )
+        if ($ranked.Count -eq 0) {
+            $best = @()
+        }
+        else {
+            $bestScore = ($ranked | Measure-Object -Property score -Maximum).Maximum
+            $best = @($ranked | Where-Object { $_.score -eq $bestScore })
+        }
+
+        # IDs that differ only by slash direction are the same relative model
+        # path. Collapse those aliases, preferring llama.cpp's forward-slash ID.
+        $unique = @{}
+        foreach ($candidate in $best) {
+            $key = $candidate.normalized_id.ToLowerInvariant()
+            if (-not $key) { $key = ([string]$candidate.entry.path).ToLowerInvariant() }
+            if (-not $unique.ContainsKey($key)) {
+                $unique[$key] = $candidate
+            }
+            elseif ($candidate.entry.id.Contains('/') -and -not $unique[$key].entry.id.Contains('/')) {
+                $unique[$key] = $candidate
+            }
+        }
+
+        if ($unique.Count -ne 1) {
             $discovered = @($Entries | ForEach-Object {
                 "id='$([string]$_.id)' path='$([string]$_.path)' name='$([string]$_.name)'"
             }) -join [Environment]::NewLine
-            throw "Could not uniquely match the $Role model in /models (matches=$($matches.Count)). Target='$ModelPath'. Router entries:$([Environment]::NewLine)$discovered"
+            throw "Could not uniquely match the $Role model in /models (best matches=$($unique.Count)). Target='$ModelPath'. Router entries:$([Environment]::NewLine)$discovered"
         }
-        return $matches[0]
+        return @($unique.Values)[0].entry
     }
 
     $textEntry = Find-RouterModelEntry -Entries $modelEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Text"
