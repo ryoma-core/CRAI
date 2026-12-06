@@ -102,7 +102,7 @@ try {
         commands=@($results)
         limitations=@('Unit tests and release compilation do not prove production runtime behavior.','Domain inclusion is not an independent quality score.','Runtime throughput, tail latency, memory pressure and soak stability require separate workload tests.')
     }
-    try { $head=& git -C $RepositoryRoot rev-parse HEAD 2>$null; if ($LASTEXITCODE -eq 0) {$report.git_head=[string]$head} } catch {}
+    try { $head = & git -C $RepositoryRoot rev-parse HEAD 2>$null; if ($LASTEXITCODE -eq 0) { $report.git_head = [string]$head } } catch {}
     $dest=if ([IO.Path]::IsPathRooted($OutputPath)) { [IO.Path]::GetFullPath($OutputPath) } else { [IO.Path]::GetFullPath((Join-Path $RepositoryRoot $OutputPath)) }
     $dir=Split-Path -Parent $dest
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
