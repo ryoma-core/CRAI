@@ -145,7 +145,10 @@ fn restrict_config_file_acl(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("Windows identity is not valid UTF-8: {error}"))?;
     let identity = identity.trim();
     if identity.is_empty() {
-        return Err("Current Windows identity is empty; refusing to write an unprotected credential file".into());
+        return Err(
+            "Current Windows identity is empty; refusing to write an unprotected credential file"
+                .into(),
+        );
     }
     let grant = format!("{identity}:(F)");
     let result = Command::new("icacls.exe")
@@ -186,7 +189,10 @@ fn save_config(config: &Config) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         format!("Publish protected agent configuration: {e}")
     })?;
-    println!("Agent configuration saved with a restricted ACL: {}", path.display());
+    println!(
+        "Agent configuration saved with a restricted ACL: {}",
+        path.display()
+    );
     Ok(())
 }
 fn normalize_backend_url(input: &str) -> Result<String, String> {
@@ -625,9 +631,10 @@ fn data_uri_payload_length(uri: &str) -> Result<usize, String> {
             0
         };
         let data_len = bytes.len().saturating_sub(padding);
-        if bytes[..data_len].iter().any(|byte| {
-            !byte.is_ascii_alphanumeric() && !matches!(*byte, b'+' | b'/')
-        }) || bytes[data_len..].iter().any(|byte| *byte != b'=')
+        if bytes[..data_len]
+            .iter()
+            .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(*byte, b'+' | b'/'))
+            || bytes[data_len..].iter().any(|byte| *byte != b'=')
         {
             return Err("Base64 data URI payload contains invalid characters or padding".into());
         }
@@ -985,9 +992,7 @@ fn store_content_addressed_glb(
     let digest = validation
         .get("sha256")
         .and_then(Value::as_str)
-        .filter(|digest| {
-            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or("Validated GLB has no valid SHA-256 digest")?;
     let store_dir = root.join(".crai").join("assets").join("sha256");
     fs::create_dir_all(&store_dir)
@@ -1023,7 +1028,9 @@ fn store_content_addressed_glb(
         drop(destination);
         let snapshot_validation = validate_glb_file(&snapshot)?;
         if snapshot_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
-            return Err("Generated GLB changed after validation; content digest does not match".into());
+            return Err(
+                "Generated GLB changed after validation; content digest does not match".into(),
+            );
         }
         Ok(())
     })();
@@ -1046,8 +1053,8 @@ fn store_content_addressed_glb(
     };
     let _ = fs::remove_file(&snapshot);
 
-    let canonical_stored = fs::canonicalize(&stored)
-        .map_err(|error| format!("Resolve stored GLB source: {error}"))?;
+    let canonical_stored =
+        fs::canonicalize(&stored).map_err(|error| format!("Resolve stored GLB source: {error}"))?;
     if !canonical_stored.starts_with(&canonical_root) || !canonical_stored.is_file() {
         return Err("Stored GLB resolves outside the registered project".into());
     }
@@ -1172,10 +1179,7 @@ async fn generate_image_to_3d(
     let token = std::env::var("CRAI_3D_PROVIDER_TOKEN").ok();
     let expected_model = std::env::var("CRAI_3D_PROVIDER_MODEL")
         .unwrap_or_else(|_| "stabilityai/stable-fast-3d".to_string());
-    if !matches!(
-        expected_model.as_str(),
-        "stabilityai/stable-fast-3d"
-    ) {
+    if !matches!(expected_model.as_str(), "stabilityai/stable-fast-3d") {
         return Err("CRAI_3D_PROVIDER_MODEL is not an approved provider model".into());
     }
     let relative = job
@@ -1458,14 +1462,19 @@ fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, Stri
                     .is_some_and(|value| value.to_string_lossy() == "tests")
             {
                 if harnesses.len() >= MAX_GAME_E2E_HARNESSES {
-                    return Err("Game E2E harness discovery exceeded the 16-file safety limit".into());
+                    return Err(
+                        "Game E2E harness discovery exceeded the 16-file safety limit".into(),
+                    );
                 }
-                let file = File::open(&path)
-                    .map_err(|error| format!("Open Game E2E harness {}: {error}", path.display()))?;
+                let file = File::open(&path).map_err(|error| {
+                    format!("Open Game E2E harness {}: {error}", path.display())
+                })?;
                 let mut bytes = Vec::new();
                 file.take((MAX_HARNESS_BYTES + 1) as u64)
                     .read_to_end(&mut bytes)
-                    .map_err(|error| format!("Read Game E2E harness {}: {error}", path.display()))?;
+                    .map_err(|error| {
+                        format!("Read Game E2E harness {}: {error}", path.display())
+                    })?;
                 if bytes.len() > MAX_HARNESS_BYTES {
                     return Err(format!(
                         "Game E2E harness {} exceeds the 1 MiB per-file limit",
@@ -1479,7 +1488,10 @@ fn collect_game_e2e_harnesses(root: &Path) -> Result<Vec<(String, String)>, Stri
                     return Err("Game E2E harnesses exceed the 4 MiB total safety limit".into());
                 }
                 let source = String::from_utf8(bytes).map_err(|error| {
-                    format!("Game E2E harness {} is not valid UTF-8: {error}", path.display())
+                    format!(
+                        "Game E2E harness {} is not valid UTF-8: {error}",
+                        path.display()
+                    )
                 })?;
                 let relative = path
                     .strip_prefix(root)
@@ -1657,16 +1669,9 @@ fn game_e2e_body_is_meaningful(category: &str, body: &str) -> bool {
         "crai_e2e_deterministic_replay" => body.contains("replay") && body.contains("hash"),
         "crai_e2e_visual_qa" => {
             (body.contains("screenshot") || body.contains("capture_frame"))
-                && [
-                    "pixel",
-                    "image_diff",
-                    "perceptual",
-                    "ssim",
-                    "psnr",
-                    "color",
-                ]
-                .iter()
-                .any(|signal| body.contains(signal))
+                && ["pixel", "image_diff", "perceptual", "ssim", "psnr", "color"]
+                    .iter()
+                    .any(|signal| body.contains(signal))
         }
         _ => false,
     }
@@ -3594,10 +3599,7 @@ mod toolchain_policy_tests {
 
     #[test]
     fn game_e2e_harness_discovery_rejects_oversized_sources() {
-        let root = std::env::temp_dir().join(format!(
-            "crai-game-e2e-oversized-{}",
-            Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("crai-game-e2e-oversized-{}", Uuid::new_v4()));
         let tests = root.join("crates/game/tests");
         std::fs::create_dir_all(&tests).unwrap();
         std::fs::write(tests.join("crai_e2e.rs"), vec![b' '; 1024 * 1024 + 1]).unwrap();
@@ -3853,12 +3855,16 @@ mod toolchain_policy_tests {
             data_uri_payload_length("data:application/octet-stream;base64,AAA=").unwrap(),
             2
         );
-        assert!(data_uri_payload_length("data:application/octet-stream;base64,AB==")
-            .unwrap_err()
-            .contains("unused padding bits"));
-        assert!(data_uri_payload_length("data:application/octet-stream;base64,AAB=")
-            .unwrap_err()
-            .contains("unused padding bits"));
+        assert!(
+            data_uri_payload_length("data:application/octet-stream;base64,AB==")
+                .unwrap_err()
+                .contains("unused padding bits")
+        );
+        assert!(
+            data_uri_payload_length("data:application/octet-stream;base64,AAB=")
+                .unwrap_err()
+                .contains("unused padding bits")
+        );
     }
 
     #[test]
@@ -3940,7 +3946,8 @@ mod toolchain_policy_tests {
         let first_report = first.join().unwrap().unwrap();
         let second_report = second.join().unwrap().unwrap();
         assert_eq!(first_report["sha256"], second_report["sha256"]);
-        let stored = root.join(".crai/assets/sha256")
+        let stored = root
+            .join(".crai/assets/sha256")
             .join(format!("{}.glb", first_report["sha256"].as_str().unwrap()));
         let stored_validation = validate_glb_file(&stored).unwrap();
         assert_eq!(stored_validation["sha256"], first_report["sha256"]);

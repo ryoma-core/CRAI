@@ -363,7 +363,7 @@ pub async fn project_trace(
     }
 
     for row in ledger_rows {
-        let payload = parse_bounded_json(&row.get::<String,_>("payload_json"), 16 * 1024);
+        let payload = parse_bounded_json(&row.get::<String, _>("payload_json"), 16 * 1024);
         let causation_id = payload
             .get("causation_id")
             .and_then(Value::as_str)

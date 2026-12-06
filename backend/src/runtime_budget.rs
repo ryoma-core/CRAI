@@ -40,8 +40,8 @@ impl RuntimeBudget {
             .filter(|value| *value > 0)
             .or_else(|| env_u64("CRAI_MODEL_WEIGHTS_MIB").filter(|value| *value > 0));
         let compute_buffer_mib = Some(env_u64("CRAI_COMPUTE_BUFFER_MIB").unwrap_or(512));
-        let moe_cache_mib = moe_cache_override_mib
-            .unwrap_or_else(|| env_u64("CRAI_MOE_CACHE_MIB").unwrap_or(0));
+        let moe_cache_mib =
+            moe_cache_override_mib.unwrap_or_else(|| env_u64("CRAI_MOE_CACHE_MIB").unwrap_or(0));
         let context = env_u64("CRAI_KV_CONTEXT_TOKENS");
         let layers = env_u64("CRAI_KV_LAYERS");
         let kv_heads = env_u64("CRAI_KV_HEADS");
@@ -61,23 +61,26 @@ impl RuntimeBudget {
             .map(|free| free.saturating_sub(reserve_vram_mib))
             .or_else(|| total_vram_mib.map(|total| total.saturating_sub(reserve_vram_mib)));
 
-        let estimated_required_vram_mib =
-            estimate_required_vram_mib(model_weights_mib, kv_cache_mib, compute_buffer_mib, moe_cache_mib);
+        let estimated_required_vram_mib = estimate_required_vram_mib(
+            model_weights_mib,
+            kv_cache_mib,
+            compute_buffer_mib,
+            moe_cache_mib,
+        );
 
-        let (status, recommendation) =
-            match (available_vram_mib, estimated_required_vram_mib) {
-                (Some(available), Some(required)) if required > available => {
-                    ("over_budget", "reduce_context_or_unload_or_offload")
-                }
-                (Some(available), Some(required)) if is_constrained(required, available) => {
-                    ("constrained", "prefer_single_runtime_and_monitor_vram")
-                }
-                (Some(_), Some(_)) => (
-                    "within_configured_budget",
-                    "continue_with_runtime_telemetry",
-                ),
-                _ => ("unknown", "configure_model_weights_and_kv_metadata"),
-            };
+        let (status, recommendation) = match (available_vram_mib, estimated_required_vram_mib) {
+            (Some(available), Some(required)) if required > available => {
+                ("over_budget", "reduce_context_or_unload_or_offload")
+            }
+            (Some(available), Some(required)) if is_constrained(required, available) => {
+                ("constrained", "prefer_single_runtime_and_monitor_vram")
+            }
+            (Some(_), Some(_)) => (
+                "within_configured_budget",
+                "continue_with_runtime_telemetry",
+            ),
+            _ => ("unknown", "configure_model_weights_and_kv_metadata"),
+        };
 
         Self {
             total_vram_mib,
@@ -267,7 +270,10 @@ mod tests {
             status,
             recommendation: "reduce_context_or_unload_or_offload",
         };
-        assert_eq!(budget.estimated_required_vram_mib, Some(weights + kv + compute + moe_cache));
+        assert_eq!(
+            budget.estimated_required_vram_mib,
+            Some(weights + kv + compute + moe_cache)
+        );
         assert_eq!(budget.status, "over_budget");
         assert_eq!(budget.as_json()["configured_model_weights_mib"], 10_500);
         assert_eq!(budget.as_json()["configured_moe_cache_mib"], 0);
@@ -275,8 +281,14 @@ mod tests {
 
     #[test]
     fn moe_gpu_cache_is_included_in_vram_requirement() {
-        assert_eq!(estimate_required_vram_mib(Some(100), Some(200), Some(50), 300), Some(650));
-        assert_eq!(estimate_required_vram_mib(Some(u64::MAX), Some(0), Some(0), 1), None);
+        assert_eq!(
+            estimate_required_vram_mib(Some(100), Some(200), Some(50), 300),
+            Some(650)
+        );
+        assert_eq!(
+            estimate_required_vram_mib(Some(u64::MAX), Some(0), Some(0), 1),
+            None
+        );
     }
 
     #[test]

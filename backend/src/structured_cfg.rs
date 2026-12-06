@@ -134,10 +134,8 @@ impl FunctionCfg {
                 let evaluate_rhs_when = if operator == "&&" { "true" } else { "false" };
                 let short_circuit_when = if operator == "&&" { "false" } else { "true" };
                 let (left_entry, left_exits) = self.expression(&binary.left);
-                let branch = self.node(
-                    "branch",
-                    &format!("short_circuit: {left_label} {operator}"),
-                );
+                let branch =
+                    self.node("branch", &format!("short_circuit: {left_label} {operator}"));
                 let join = self.node("join", "short_circuit_join");
                 for exit in left_exits {
                     self.edge(exit, branch, "short_circuit_test");
@@ -315,7 +313,10 @@ impl FunctionCfg {
             }
             Expr::While(loop_expression) => self.while_expression(
                 &loop_expression.cond,
-                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+                loop_expression
+                    .label
+                    .as_ref()
+                    .map(|label| label.name.ident.to_string()),
                 &loop_expression.body,
             ),
             Expr::ForLoop(loop_expression) => {
@@ -324,7 +325,10 @@ impl FunctionCfg {
                 let (iterator_entry, iterator_exits) = self.expression(&loop_expression.expr);
                 let (loop_entry, loop_exits) = self.loop_expression(
                     &format!("for_iterator: {}", loop_expression.expr.to_token_stream()),
-                    loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+                    loop_expression
+                        .label
+                        .as_ref()
+                        .map(|label| label.name.ident.to_string()),
                     &loop_expression.body,
                     true,
                 );
@@ -334,10 +338,13 @@ impl FunctionCfg {
                     }
                 }
                 (iterator_entry.or(loop_entry), loop_exits)
-            },
+            }
             Expr::Loop(loop_expression) => self.loop_expression(
                 "loop_header",
-                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+                loop_expression
+                    .label
+                    .as_ref()
+                    .map(|label| label.name.ident.to_string()),
                 &loop_expression.body,
                 false,
             ),
@@ -397,7 +404,10 @@ impl FunctionCfg {
                     .map(|expression| self.expression(expression));
                 let id = self.node("terminal", "break");
                 let target = self.resolve_break_target(
-                    break_expression.label.as_ref().map(|label| label.ident.to_string()),
+                    break_expression
+                        .label
+                        .as_ref()
+                        .map(|label| label.ident.to_string()),
                 );
                 if let Some((entry, exits)) = value {
                     if let Some(entry) = entry {
@@ -424,7 +434,10 @@ impl FunctionCfg {
             Expr::Continue(continue_expression) => {
                 let id = self.node("terminal", "continue");
                 let target = self.resolve_loop_target(
-                    continue_expression.label.as_ref().map(|label| label.ident.to_string()),
+                    continue_expression
+                        .label
+                        .as_ref()
+                        .map(|label| label.ident.to_string()),
                 );
                 if let Some((loop_header, _, _)) = target {
                     self.edge(id, loop_header, "continue");
@@ -461,10 +474,7 @@ impl FunctionCfg {
         }
     }
 
-    fn resolve_loop_target(
-        &self,
-        label: Option<String>,
-    ) -> Option<(usize, usize, Option<String>)> {
+    fn resolve_loop_target(&self, label: Option<String>) -> Option<(usize, usize, Option<String>)> {
         match label {
             Some(label) => self
                 .loop_targets
@@ -485,7 +495,10 @@ impl FunctionCfg {
         let condition_text = condition.to_token_stream().to_string();
         let (condition_entry, condition_exits) = self.expression(condition);
         let header = self.node("loop_header", &format!("while_condition: {condition_text}"));
-        let exit = self.node("join", &format!("loop_exit [while_condition: {condition_text}]"));
+        let exit = self.node(
+            "join",
+            &format!("loop_exit [while_condition: {condition_text}]"),
+        );
         let condition_entry = condition_entry.unwrap_or(header);
         for condition_exit in condition_exits {
             self.edge(condition_exit, header, "condition_test");
@@ -658,18 +671,41 @@ mod tests {
         )
         .unwrap();
         let (nodes, edges) = super::analyze(&syntax);
-        let outer_header = nodes.iter().find(|node| {
-            node["kind"] == "loop_header"
-                && node["label"].as_str().is_some_and(|label| label.contains("'outer"))
-        }).unwrap()["id"].as_u64().unwrap() as usize;
-        let outer_exit = nodes.iter().find(|node| {
-            node["kind"] == "join"
-                && node["label"].as_str().is_some_and(|label| label.contains("loop_exit") && label.contains("'outer"))
-        }).unwrap()["id"].as_u64().unwrap() as usize;
-        let continue_node = nodes.iter().find(|node| node["label"] == "continue").unwrap()["id"].as_u64().unwrap() as usize;
-        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"].as_u64().unwrap() as usize;
+        let outer_header = nodes
+            .iter()
+            .find(|node| {
+                node["kind"] == "loop_header"
+                    && node["label"]
+                        .as_str()
+                        .is_some_and(|label| label.contains("'outer"))
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap() as usize;
+        let outer_exit = nodes
+            .iter()
+            .find(|node| {
+                node["kind"] == "join"
+                    && node["label"].as_str().is_some_and(|label| {
+                        label.contains("loop_exit") && label.contains("'outer")
+                    })
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap() as usize;
+        let continue_node = nodes
+            .iter()
+            .find(|node| node["label"] == "continue")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap() as usize;
+        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"]
+            .as_u64()
+            .unwrap() as usize;
         assert!(edges.iter().any(|edge| {
-            edge["from"] == continue_node && edge["to"] == outer_header && edge["branch"] == "continue"
+            edge["from"] == continue_node
+                && edge["to"] == outer_header
+                && edge["branch"] == "continue"
         }));
         assert!(edges.iter().any(|edge| {
             edge["from"] == break_node && edge["to"] == outer_exit && edge["branch"] == "break"
@@ -683,10 +719,19 @@ mod tests {
         )
         .unwrap();
         let (nodes, edges) = super::analyze(&syntax);
-        let block_exit = nodes.iter().find(|node| {
-            node["label"].as_str().is_some_and(|label| label == "labeled_block_exit ['done]")
-        }).unwrap()["id"].as_u64().unwrap() as usize;
-        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"].as_u64().unwrap() as usize;
+        let block_exit = nodes
+            .iter()
+            .find(|node| {
+                node["label"]
+                    .as_str()
+                    .is_some_and(|label| label == "labeled_block_exit ['done]")
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap() as usize;
+        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"]
+            .as_u64()
+            .unwrap() as usize;
         assert!(edges.iter().any(|edge| {
             edge["from"] == break_node && edge["to"] == block_exit && edge["branch"] == "break"
         }));
@@ -699,10 +744,13 @@ mod tests {
         )
         .unwrap();
         let (nodes, edges) = super::analyze(&syntax);
-        assert!(nodes.iter().any(|node| node["label"].as_str()
+        assert!(nodes.iter().any(|node| node["label"]
+            .as_str()
             .is_some_and(|label| label.starts_with("short_circuit:"))));
         assert!(edges.iter().any(|edge| edge["branch"] == "condition_test"));
-        assert!(edges.iter().any(|edge| edge["branch"] == "backedge_condition"));
+        assert!(edges
+            .iter()
+            .any(|edge| edge["branch"] == "backedge_condition"));
         assert!(edges.iter().any(|edge| edge["branch"] == "iterator_ready"));
     }
 
@@ -715,7 +763,11 @@ mod tests {
         let (nodes, edges) = super::analyze(&syntax);
         let closure_nodes: Vec<_> = nodes
             .iter()
-            .filter(|node| node["function"].as_str().is_some_and(|name| name.starts_with("closure:")))
+            .filter(|node| {
+                node["function"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("closure:"))
+            })
             .collect();
         assert!(!closure_nodes.is_empty());
         let closure_exit = closure_nodes
@@ -735,9 +787,9 @@ mod tests {
                 && edge["to"] == closure_exit
                 && edge["branch"] == "return_exit"
         }));
-        assert!(edges.iter().any(|edge| {
-            edge["to"] == closure_exit && edge["branch"] == "try_residual_return"
-        }));
+        assert!(edges
+            .iter()
+            .any(|edge| { edge["to"] == closure_exit && edge["branch"] == "try_residual_return" }));
         let closure_function = closure_nodes
             .iter()
             .find(|node| node["id"].as_u64() == Some(closure_exit))
@@ -785,7 +837,11 @@ mod tests {
         let (nodes, edges) = super::analyze(&syntax);
         let async_nodes: Vec<_> = nodes
             .iter()
-            .filter(|node| node["function"].as_str().is_some_and(|name| name.starts_with("async_block:")))
+            .filter(|node| {
+                node["function"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("async_block:"))
+            })
             .collect();
         let async_exit = async_nodes
             .iter()
@@ -1006,13 +1062,11 @@ mod tests {
                     .as_array()
                     .is_some_and(|conditions| {
                         conditions.iter().any(|condition| {
-                            condition
-                                .as_str()
-                                .is_some_and(|value| {
-                                    value.contains("does_not_match")
-                                        && value.contains("Some")
-                                        && value.contains("number")
-                                })
+                            condition.as_str().is_some_and(|value| {
+                                value.contains("does_not_match")
+                                    && value.contains("Some")
+                                    && value.contains("number")
+                            })
                         })
                     })
         }));
@@ -1077,15 +1131,25 @@ mod tests {
             .as_str()
             .is_some_and(|label| label.starts_with("short_circuit:"))));
         assert!(edges.iter().any(|edge| edge["branch"] == "evaluate_rhs"
-            && edge["path_conditions"].as_array().is_some_and(|conditions| {
-                conditions.iter().any(|condition| condition.as_str()
-                    .is_some_and(|value| value.contains("value") && value.ends_with("true")))
-            })));
+            && edge["path_conditions"]
+                .as_array()
+                .is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition
+                            .as_str()
+                            .is_some_and(|value| value.contains("value") && value.ends_with("true"))
+                    })
+                })));
         assert!(edges.iter().any(|edge| edge["branch"] == "short_circuit"
-            && edge["path_conditions"].as_array().is_some_and(|conditions| {
-                conditions.iter().any(|condition| condition.as_str()
-                    .is_some_and(|value| value.contains("ready") && value.ends_with("true")))
-            })));
+            && edge["path_conditions"]
+                .as_array()
+                .is_some_and(|conditions| {
+                    conditions.iter().any(|condition| {
+                        condition
+                            .as_str()
+                            .is_some_and(|value| value.contains("ready") && value.ends_with("true"))
+                    })
+                })));
     }
 
     #[test]
@@ -1095,11 +1159,19 @@ mod tests {
         )
         .unwrap();
         let (nodes, edges) = super::analyze(&syntax);
-        let call_nodes = nodes.iter().filter(|node| node["label"] == "function_call")
-            .filter_map(|node| node["id"].as_u64()).collect::<Vec<_>>();
-        let terminal_nodes = nodes.iter().filter(|node| {
-            node["kind"] == "terminal" && (node["label"] == "return" || node["label"] == "break")
-        }).filter_map(|node| node["id"].as_u64()).collect::<Vec<_>>();
+        let call_nodes = nodes
+            .iter()
+            .filter(|node| node["label"] == "function_call")
+            .filter_map(|node| node["id"].as_u64())
+            .collect::<Vec<_>>();
+        let terminal_nodes = nodes
+            .iter()
+            .filter(|node| {
+                node["kind"] == "terminal"
+                    && (node["label"] == "return" || node["label"] == "break")
+            })
+            .filter_map(|node| node["id"].as_u64())
+            .collect::<Vec<_>>();
         assert_eq!(call_nodes.len(), 2);
         assert_eq!(terminal_nodes.len(), 2);
         assert!(edges.iter().any(|edge| edge["branch"] == "return_value"));
@@ -1121,11 +1193,18 @@ mod tests {
             .as_str()
             .is_some_and(|label| label.starts_with("try_operator:"))));
         assert!(edges.iter().any(|edge| edge["branch"] == "try_success"));
-        assert!(edges.iter().any(|edge| edge["branch"] == "try_residual_return"
-            && edge["path_conditions"].as_array().is_some_and(|conditions| {
-                conditions.iter().any(|condition| condition.as_str()
-                    .is_some_and(|value| value.contains("residual_return")))
-            })));
+        assert!(edges
+            .iter()
+            .any(|edge| edge["branch"] == "try_residual_return"
+                && edge["path_conditions"]
+                    .as_array()
+                    .is_some_and(|conditions| {
+                        conditions.iter().any(|condition| {
+                            condition
+                                .as_str()
+                                .is_some_and(|value| value.contains("residual_return"))
+                        })
+                    })));
     }
 
     #[test]

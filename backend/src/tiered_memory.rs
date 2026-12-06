@@ -267,8 +267,14 @@ mod tests {
 
     #[test]
     fn gpu_weight_budget_is_unknown_when_kv_or_compute_size_is_unknown() {
-        assert_eq!(available_gpu_for_weights_mib(Some(12_288), 1_024, None, Some(512), 0), None);
-        assert_eq!(available_gpu_for_weights_mib(Some(12_288), 1_024, Some(512), None, 0), None);
+        assert_eq!(
+            available_gpu_for_weights_mib(Some(12_288), 1_024, None, Some(512), 0),
+            None
+        );
+        assert_eq!(
+            available_gpu_for_weights_mib(Some(12_288), 1_024, Some(512), None, 0),
+            None
+        );
     }
 
     #[cfg(target_os = "linux")]

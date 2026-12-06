@@ -198,9 +198,7 @@ mod platform {
     }
 
     fn reject_unsupported_strict_mode() -> Result<(), String> {
-        validate_windows_sandbox_mode(
-            std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref(),
-        )
+        validate_windows_sandbox_mode(std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref())
     }
 
     pub fn prepare_async(command: &mut Command) -> Result<(), String> {
@@ -270,8 +268,8 @@ mod platform {
                 let memory_limit = memory_limit_bytes()?;
                 let cpu_rate = cpu_rate()?;
                 let active_process_limit = active_process_limit()?;
-                let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                    | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                let mut flags =
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
                 let mut job_memory_limit = 0usize;
                 if let Some(bytes) = memory_limit {
                     flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
@@ -482,8 +480,8 @@ mod platform {
             command.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
             prepare_std(&mut command).expect("prepare suspended Windows worker");
             let mut child = command.spawn().expect("spawn suspended Windows worker");
-            let guard = JobGuard::attach(child.id())
-                .expect("assign worker to a configured Job Object");
+            let guard =
+                JobGuard::attach(child.id()).expect("assign worker to a configured Job Object");
             assert!(
                 guard.memory_limit.is_some(),
                 "Windows worker must have a finite memory cap"
@@ -539,8 +537,7 @@ mod platform {
                 "Job Object active-process limit is disabled"
             );
             assert_eq!(
-                limits.basic_limit_information.active_process_limit,
-                guard.active_process_limit,
+                limits.basic_limit_information.active_process_limit, guard.active_process_limit,
                 "Job Object active-process limit does not match configured cap"
             );
 
@@ -663,7 +660,10 @@ mod platform {
                     &mut returned,
                 )
             };
-            assert_ne!(queried, 0, "QueryInformationJobObject(preserved CPU) failed");
+            assert_ne!(
+                queried, 0,
+                "QueryInformationJobObject(preserved CPU) failed"
+            );
             assert_ne!(
                 preserved_cpu.control_flags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
                 0,
@@ -682,7 +682,10 @@ mod platform {
 
             drop(guard);
             assert!(
-                child.try_wait().expect("check preserved Blender child").is_none(),
+                child
+                    .try_wait()
+                    .expect("check preserved Blender child")
+                    .is_none(),
                 "interactive process was terminated when the Agent released its Job Object handle"
             );
             child.kill().expect("clean up preserved Windows worker");

@@ -150,7 +150,9 @@ impl RuntimeManager {
                 std::env::var("CRAI_RUNTIME_MAX_IN_FLIGHT").ok().as_deref(),
             ),
             request_queue_timeout: runtime_queue_timeout_from(
-                std::env::var("CRAI_RUNTIME_QUEUE_TIMEOUT_SECS").ok().as_deref(),
+                std::env::var("CRAI_RUNTIME_QUEUE_TIMEOUT_SECS")
+                    .ok()
+                    .as_deref(),
             ),
             active_profile: RwLock::new(RuntimeProfile::General),
             failover_active: AtomicBool::new(false),
@@ -218,7 +220,12 @@ impl RuntimeManager {
             RuntimeProfile::General => "CRAI_TEXT_MODEL_WEIGHTS_MIB",
             RuntimeProfile::Asset => "CRAI_VISION_MODEL_WEIGHTS_MIB",
         };
-        std::env::var(key).ok()?.trim().parse::<u64>().ok().filter(|value| *value > 0)
+        std::env::var(key)
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value > 0)
     }
 
     fn moe_cache_mib_for_profile(&self, profile: RuntimeProfile) -> u64 {
@@ -226,16 +233,20 @@ impl RuntimeManager {
             RuntimeProfile::General => "CRAI_TEXT_MOE_CACHE_MIB",
             RuntimeProfile::Asset => "CRAI_VISION_MOE_CACHE_MIB",
         };
-        std::env::var(key).ok().and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(0)
+        std::env::var(key)
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(0)
     }
 
     pub fn status_json(&self, profile: RuntimeProfile, live_free_vram_mib: Option<u64>) -> Value {
         let model_weights_mib = self.model_weights_mib_for_profile(profile);
-        let resource_budget = runtime_budget::RuntimeBudget::from_environment_with_live_vram_and_weights(
-            live_free_vram_mib,
-            model_weights_mib,
-            Some(self.moe_cache_mib_for_profile(profile)),
-        );
+        let resource_budget =
+            runtime_budget::RuntimeBudget::from_environment_with_live_vram_and_weights(
+                live_free_vram_mib,
+                model_weights_mib,
+                Some(self.moe_cache_mib_for_profile(profile)),
+            );
         let tiered_memory_plan = tiered_memory::TieredMemoryPlan::calculate(
             tiered_memory::TieredMemoryConfig::from_environment(
                 live_free_vram_mib,
@@ -298,7 +309,9 @@ impl RuntimeManager {
                 if active == requested {
                     return Ok(RuntimeLease {
                         _guard: guard,
-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+                        _request_slot: request_slot
+                            .take()
+                            .expect("runtime request slot must be present"),
                         model_id: None,
                         base_url: self.base_url.clone(),
                         failover_transition: None,
@@ -331,7 +344,9 @@ impl RuntimeManager {
                     && self.failover_active.swap(false, Ordering::AcqRel);
                 return Ok(RuntimeLease {
                     _guard: guard,
-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+                    _request_slot: request_slot
+                        .take()
+                        .expect("runtime request slot must be present"),
                     model_id: Some(model_id),
                     base_url: self.base_url.clone(),
                     failover_transition: if recovered { Some("recovered") } else { None },
@@ -357,7 +372,9 @@ impl RuntimeManager {
                         if self.failover_active.load(Ordering::Acquire) {
                             return Ok(RuntimeLease {
                                 _guard: fallback_guard,
-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+                                _request_slot: request_slot
+                                    .take()
+                                    .expect("runtime request slot must be present"),
                                 model_id: Some(failover_model.to_string()),
                                 base_url: failover_url.to_string(),
                                 failover_transition: None,
@@ -418,7 +435,9 @@ impl RuntimeManager {
                         let fallback_guard = self.gate.clone().read_owned().await;
                         return Ok(RuntimeLease {
                             _guard: fallback_guard,
-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+                            _request_slot: request_slot
+                                .take()
+                                .expect("runtime request slot must be present"),
                             model_id: Some(failover_model.to_string()),
                             base_url: failover_url.to_string(),
                             failover_transition: if activated { Some("activated") } else { None },
@@ -685,9 +704,18 @@ mod tests {
         assert_eq!(runtime_max_in_flight_from(Some("17")), 1);
         assert_eq!(runtime_max_in_flight_from(Some("invalid")), 1);
         assert_eq!(runtime_queue_timeout_from(None), Duration::from_secs(180));
-        assert_eq!(runtime_queue_timeout_from(Some("30")), Duration::from_secs(30));
-        assert_eq!(runtime_queue_timeout_from(Some("0")), Duration::from_secs(180));
-        assert_eq!(runtime_queue_timeout_from(Some("601")), Duration::from_secs(180));
+        assert_eq!(
+            runtime_queue_timeout_from(Some("30")),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            runtime_queue_timeout_from(Some("0")),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            runtime_queue_timeout_from(Some("601")),
+            Duration::from_secs(180)
+        );
     }
 
     #[test]
@@ -913,10 +941,7 @@ mod tests {
         let (primary_url, primary_server, primary_loaded) = start_mock_router(None).await;
         let (fallback_url, fallback_server, _) =
             start_mock_router_with_delay(None, Duration::from_millis(250)).await;
-        primary_loaded
-            .lock()
-            .unwrap()
-            .remove("text-model");
+        primary_loaded.lock().unwrap().remove("text-model");
 
         let mut manager = Arc::new(RuntimeManager::new(
             Client::new(),
@@ -929,9 +954,7 @@ mod tests {
         config.failover_text_model_id = Some("text-model".into());
 
         let lease_manager = manager.clone();
-        let lease = tokio::spawn(async move {
-            lease_manager.lease(RuntimeProfile::General).await
-        });
+        let lease = tokio::spawn(async move { lease_manager.lease(RuntimeProfile::General).await });
         tokio::time::sleep(Duration::from_millis(75)).await;
         primary_loaded
             .lock()

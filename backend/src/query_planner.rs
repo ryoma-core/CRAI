@@ -86,9 +86,24 @@ impl AdaptiveRetrievalProfile {
         .iter()
         .any(|term| q.contains(term));
         let temporal = [
-            "timeline", "historical", "history", "as of", "valid from", "valid to",
-            "before", "after", "since", "until", "언제", "시점", "기간", "이전",
-            "이후", "과거", "변경 이력", "유효 기간",
+            "timeline",
+            "historical",
+            "history",
+            "as of",
+            "valid from",
+            "valid to",
+            "before",
+            "after",
+            "since",
+            "until",
+            "언제",
+            "시점",
+            "기간",
+            "이전",
+            "이후",
+            "과거",
+            "변경 이력",
+            "유효 기간",
         ]
         .iter()
         .any(|term| q.contains(term));

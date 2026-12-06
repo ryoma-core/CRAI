@@ -3080,6 +3080,9 @@ mod tests {
             &journal_entries,
         )
         .unwrap();
+        // Simulate process termination: release the fixture's open journal handle
+        // before the resumed build publishes the staging directory on Windows.
+        drop(journal);
 
         // A source inventory change must not discard checkpoints for unchanged
         // documents in the same source root and build base.

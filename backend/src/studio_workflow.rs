@@ -1360,10 +1360,8 @@ async fn claim_ready_tasks_impl(
         .collect();
     // Resolve ready-task identities in O(1) average time rather than rescanning
     // the complete project task list for every runnable DAG node.
-    let tasks_by_id: std::collections::HashMap<&str, &TaskRecord> = tasks
-        .iter()
-        .map(|task| (task.id.as_str(), task))
-        .collect();
+    let tasks_by_id: std::collections::HashMap<&str, &TaskRecord> =
+        tasks.iter().map(|task| (task.id.as_str(), task)).collect();
     let dag = build_agent_task_dag(&tasks);
     let ready = dag["immediately_runnable_parallel_group"]
         .as_array()
@@ -2131,31 +2129,53 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(renew_dispatch_lease(&db, "valid", "p", "owner-a", 7, 100, 300)
-            .await.unwrap());
+        assert!(
+            renew_dispatch_lease(&db, "valid", "p", "owner-a", 7, 100, 300)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='valid'",
             )
-            .fetch_one(&db).await.unwrap(),
+            .fetch_one(&db)
+            .await
+            .unwrap(),
             500,
             "renewal must never shorten an existing lease"
         );
-        assert!(!renew_dispatch_lease(&db, "stale-owner", "p", "owner-a", 7, 100, 300)
-            .await.unwrap());
-        assert!(!renew_dispatch_lease(&db, "stale-epoch", "p", "owner-a", 7, 100, 300)
-            .await.unwrap());
-        assert!(!renew_dispatch_lease(&db, "expired", "p", "owner-a", 7, 100, 300)
-            .await.unwrap());
-        assert!(!renew_dispatch_lease(&db, "terminal", "p", "owner-a", 7, 100, 300)
-            .await.unwrap());
-        assert!(renew_dispatch_lease(&db, "longer", "p", "owner-a", 7, 100, 300)
-            .await.unwrap());
+        assert!(
+            !renew_dispatch_lease(&db, "stale-owner", "p", "owner-a", 7, 100, 300)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_dispatch_lease(&db, "stale-epoch", "p", "owner-a", 7, 100, 300)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_dispatch_lease(&db, "expired", "p", "owner-a", 7, 100, 300)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_dispatch_lease(&db, "terminal", "p", "owner-a", 7, 100, 300)
+                .await
+                .unwrap()
+        );
+        assert!(
+            renew_dispatch_lease(&db, "longer", "p", "owner-a", 7, 100, 300)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='longer'",
             )
-            .fetch_one(&db).await.unwrap(),
+            .fetch_one(&db)
+            .await
+            .unwrap(),
             9000
         );
     }
@@ -3295,7 +3315,10 @@ mod tests {
         .unwrap();
         assert_eq!(row.get::<String, _>("status"), "failed");
         assert_eq!(row.get::<Option<i64>, _>("retry_after_unix"), Some(130));
-        assert_eq!(row.get::<Option<String>, _>("agent_run_id").as_deref(), Some("run-1"));
+        assert_eq!(
+            row.get::<Option<String>, _>("agent_run_id").as_deref(),
+            Some("run-1")
+        );
         db.close().await;
     }
 }

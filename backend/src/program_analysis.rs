@@ -846,8 +846,7 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
     fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
         let scope_id = self.next_nested_scope_id;
         self.next_nested_scope_id += 1;
-        let previous =
-            std::mem::replace(&mut self.current_function, format!("closure:{scope_id}"));
+        let previous = std::mem::replace(&mut self.current_function, format!("closure:{scope_id}"));
         let previous_paths = std::mem::take(&mut self.path_conditions);
         visit::visit_expr_closure(self, node);
         self.current_function = previous;
@@ -857,8 +856,10 @@ impl<'ast> Visit<'ast> for FunctionCallIndex {
     fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
         let scope_id = self.next_nested_scope_id;
         self.next_nested_scope_id += 1;
-        let previous =
-            std::mem::replace(&mut self.current_function, format!("async_block:{scope_id}"));
+        let previous = std::mem::replace(
+            &mut self.current_function,
+            format!("async_block:{scope_id}"),
+        );
         let previous_paths = std::mem::take(&mut self.path_conditions);
         visit::visit_expr_async(self, node);
         self.current_function = previous;
@@ -1008,8 +1009,7 @@ pub fn analyze_rust_source(source: &str) -> Result<ProgramAnalysis, String> {
         .findings
         .sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
     visitor.unsafe_findings.sort_by(|a, b| {
-        (&a.function, &a.construct, &a.detail)
-            .cmp(&(&b.function, &b.construct, &b.detail))
+        (&a.function, &a.construct, &a.detail).cmp(&(&b.function, &b.construct, &b.detail))
     });
     visitor.unsafe_findings.dedup_by(|a, b| {
         a.function == b.function && a.construct == b.construct && a.detail == b.detail
@@ -1475,9 +1475,18 @@ mod tests {
             }
         "#;
         let report = analyze_rust_source(source).unwrap();
-        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "unsafe_function"));
-        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "unsafe_block"));
-        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "foreign_function_interface"));
+        assert!(report
+            .unsafe_findings
+            .iter()
+            .any(|finding| finding.construct == "unsafe_function"));
+        assert!(report
+            .unsafe_findings
+            .iter()
+            .any(|finding| finding.construct == "unsafe_block"));
+        assert!(report
+            .unsafe_findings
+            .iter()
+            .any(|finding| finding.construct == "foreign_function_interface"));
     }
 
     #[test]
@@ -1521,7 +1530,10 @@ mod tests {
         assert!(report.taint_findings[0]
             .tainted_variables
             .contains(&"alias".to_string()));
-        assert!(report.limitations.iter().any(|item| item.contains("heap/field/index aliasing")));
+        assert!(report
+            .limitations
+            .iter()
+            .any(|item| item.contains("heap/field/index aliasing")));
     }
 
     #[test]
@@ -1768,14 +1780,11 @@ mod tests {
             .path_conditions
             .iter()
             .any(|condition| { condition.contains("let(") && condition.contains("matches") }));
-        assert!(consume_edge
-            .path_conditions
-            .iter()
-            .any(|condition| {
-                condition.contains("match(")
-                    && condition.contains("matches Some")
-                    && condition.contains("item")
-            }));
+        assert!(consume_edge.path_conditions.iter().any(|condition| {
+            condition.contains("match(")
+                && condition.contains("matches Some")
+                && condition.contains("item")
+        }));
         assert!(consume_edge
             .path_conditions
             .iter()
@@ -1800,9 +1809,12 @@ mod tests {
         "#;
         let report = analyze_rust_source(source).unwrap();
         assert_eq!(report.taint_findings.len(), 1);
-        assert!(report.taint_findings[0].path_conditions.iter().any(|condition| {
-            condition.contains("short_circuit.rhs_if_true") && condition.contains("enabled")
-        }));
+        assert!(report.taint_findings[0]
+            .path_conditions
+            .iter()
+            .any(|condition| {
+                condition.contains("short_circuit.rhs_if_true") && condition.contains("enabled")
+            }));
     }
 
     #[test]
@@ -1818,8 +1830,7 @@ mod tests {
             edge.caller == "caller"
                 && edge.callee == "consume"
                 && edge.path_conditions.iter().any(|condition| {
-                    condition.contains("short_circuit.rhs_if_true")
-                        && condition.contains("enabled")
+                    condition.contains("short_circuit.rhs_if_true") && condition.contains("enabled")
                 })
         }));
     }
@@ -1977,9 +1988,10 @@ mod tests {
                 && edge.argument == "alias"
                 && edge.parameter == "value"
         }));
-        assert!(!report.interprocedural_edges.iter().any(|edge| {
-            edge.caller == "outer" && edge.callee == "execute"
-        }));
+        assert!(!report
+            .interprocedural_edges
+            .iter()
+            .any(|edge| { edge.caller == "outer" && edge.callee == "execute" }));
     }
 
     #[test]
@@ -2000,9 +2012,10 @@ mod tests {
                 && edge.argument == "request"
                 && edge.parameter == "input"
         }));
-        assert!(!report.interprocedural_edges.iter().any(|edge| {
-            edge.caller == "outer" && edge.callee == "worker"
-        }));
+        assert!(!report
+            .interprocedural_edges
+            .iter()
+            .any(|edge| { edge.caller == "outer" && edge.callee == "worker" }));
     }
 
     #[test]

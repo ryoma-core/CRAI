@@ -2411,18 +2411,20 @@ mod tests {
             .expect("remove test directory");
     }
 
-
     #[cfg(windows)]
     #[tokio::test]
     async fn project_patch_rejects_windows_symlink_escape() {
         use std::os::windows::fs::symlink_dir;
 
-        let directory = std::env::temp_dir().join(format!("crai-windows-symlink-test-{}", Uuid::new_v4()));
+        let directory =
+            std::env::temp_dir().join(format!("crai-windows-symlink-test-{}", Uuid::new_v4()));
         let root = directory.join("project");
         let outside = directory.join("outside");
         tokio::fs::create_dir_all(&root).await.unwrap();
         tokio::fs::create_dir_all(&outside).await.unwrap();
-        tokio::fs::write(outside.join("secret.txt"), b"outside").await.unwrap();
+        tokio::fs::write(outside.join("secret.txt"), b"outside")
+            .await
+            .unwrap();
 
         let link = root.join("escape");
         if let Err(error) = symlink_dir(&outside, &link) {
@@ -2435,8 +2437,14 @@ mod tests {
         }
 
         let result = project_patch_file(root.to_str().unwrap(), "escape").await;
-        assert!(result.is_err(), "a Windows symlink resolving outside the project must be rejected");
-        assert_eq!(tokio::fs::read(outside.join("secret.txt")).await.unwrap(), b"outside");
+        assert!(
+            result.is_err(),
+            "a Windows symlink resolving outside the project must be rejected"
+        );
+        assert_eq!(
+            tokio::fs::read(outside.join("secret.txt")).await.unwrap(),
+            b"outside"
+        );
         tokio::fs::remove_dir_all(&directory).await.unwrap();
     }
 
