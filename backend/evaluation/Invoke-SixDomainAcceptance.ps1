@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$RepositoryRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$RepositoryRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [ValidateRange(30,7200)][int]$CommandTimeoutSeconds = 1800,
     [string]$OutputPath = ".\artifacts\six-domain-acceptance.json",
     [string]$GameProjectPath,
@@ -90,7 +90,7 @@ try {
     $report = [ordered]@{
         schema_version=1; run_id=$runId; started_at_utc=$started.ToString('o')
         finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
-        repository_root=$RepositoryRoot; overall_status=$overall; game_e2e=$game
+        repository_root=$RepositoryRoot; git_head=$null; overall_status=$overall; game_e2e=$game
         domain_status=[ordered]@{
             engineering_e2e=if ($overall -eq 'PASS') {'BACKEND_ACCEPTANCE_PASS'} else {'FAILED_OR_INCOMPLETE'}
             semantic_project_intelligence='INCLUDED_IN_BACKEND_TEST_SUITE_NOT_SEPARATELY_CERTIFIED'
@@ -103,7 +103,7 @@ try {
         limitations=@('Unit tests and release compilation do not prove production runtime behavior.','Domain inclusion is not an independent quality score.','Runtime throughput, tail latency, memory pressure and soak stability require separate workload tests.')
     }
     try { $head=& git -C $RepositoryRoot rev-parse HEAD 2>$null; if ($LASTEXITCODE -eq 0) {$report.git_head=[string]$head} } catch {}
-    $dest=[IO.Path]::GetFullPath($OutputPath,$RepositoryRoot)
+    $dest=if ([IO.Path]::IsPathRooted($OutputPath)) { [IO.Path]::GetFullPath($OutputPath) } else { [IO.Path]::GetFullPath((Join-Path $RepositoryRoot $OutputPath)) }
     $dir=Split-Path -Parent $dest
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $report | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $dest -Encoding UTF8
