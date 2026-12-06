@@ -278,8 +278,7 @@ pub async fn list_messages(
     Query(query): Query<ListQuery>,
 ) -> ApiResult {
     authorize(&headers)?;
-    validate_list_cursor(&query)
-        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    validate_list_cursor(&query).map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let run_exists: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM agent_runs WHERE id=? AND project_id=?")
@@ -311,13 +310,16 @@ pub async fn list_messages(
     }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let page_len = rows.len().min(limit as usize);
     let has_more = rows.len() > page_len;
-    let next_cursor = rows.get(page_len.saturating_sub(1)).filter(|_| page_len > 0).map(|row| {
-        if query.task_id.is_some() {
-            json!({"after_sequence":row.get::<i64,_>("sequence")})
-        } else {
-            json!({"after_rowid":row.get::<i64,_>("global_rowid")})
-        }
-    });
+    let next_cursor = rows
+        .get(page_len.saturating_sub(1))
+        .filter(|_| page_len > 0)
+        .map(|row| {
+            if query.task_id.is_some() {
+                json!({"after_sequence":row.get::<i64,_>("sequence")})
+            } else {
+                json!({"after_rowid":row.get::<i64,_>("global_rowid")})
+            }
+        });
     let rows = rows.into_iter().take(page_len).collect::<Vec<_>>();
     let messages: Vec<Value> = rows.into_iter().map(|row| {
         let encoded: String = row.get("evidence_refs_json");

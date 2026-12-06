@@ -176,16 +176,17 @@ async fn validate_causation_parent(
     let Some(causation_id) = causation_id_from_payload(&payload)? else {
         return Ok(None);
     };
-    let parent: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?",
-    )
-    .bind(project_id)
-    .bind(&causation_id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
+    let parent: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?")
+            .bind(project_id)
+            .bind(&causation_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
     if parent.is_none() {
-        return Err("payload.causation_id must reference an existing event in the same project".into());
+        return Err(
+            "payload.causation_id must reference an existing event in the same project".into(),
+        );
     }
     Ok(Some(causation_id))
 }
@@ -256,7 +257,8 @@ pub async fn append_trusted_event_in_transaction(
         }));
     }
 
-    let causation_id = validate_causation_parent(connection, project_id, &event.payload_json).await?;
+    let causation_id =
+        validate_causation_parent(connection, project_id, &event.payload_json).await?;
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
     )
@@ -380,7 +382,9 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
             }
             previous_hash = Some(stored_hash);
             *source_counts.entry(event.source.clone()).or_default() += 1;
-            *event_type_counts.entry(event.event_type.clone()).or_default() += 1;
+            *event_type_counts
+                .entry(event.event_type.clone())
+                .or_default() += 1;
             checked += 1;
         }
     }
@@ -436,7 +440,9 @@ fn collect_causal_ancestors(
             incomplete = true;
             break;
         }
-        let Some(parent) = parents.get(&ancestor) else { break };
+        let Some(parent) = parents.get(&ancestor) else {
+            break;
+        };
         if !events.contains_key(parent) {
             incomplete = true;
             break;
@@ -531,26 +537,30 @@ pub async fn trace_event(
         let payload_json: String = row.get("payload_json");
         let evidence_json: String = row.get("evidence_refs_json");
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
-        let evidence_refs: Value = serde_json::from_str(&evidence_json).unwrap_or(Value::Array(vec![]));
+        let evidence_refs: Value =
+            serde_json::from_str(&evidence_json).unwrap_or(Value::Array(vec![]));
         if let Some(parent_id) = causation_id_from_payload(&payload).ok().flatten() {
             parents.insert(id.clone(), parent_id.clone());
             children.entry(parent_id).or_default().push(id.clone());
         }
-        events.insert(id.clone(), json!({
-            "id":id,
-            "ledger_rowid":row.get::<i64,_>("ledger_rowid"),
-            "source":row.get::<String,_>("source"),
-            "event_type":row.get::<String,_>("event_type"),
-            "external_event_id":row.get::<String,_>("external_event_id"),
-            "correlation_id":row.get::<Option<String>,_>("correlation_id"),
-            "actor":row.get::<String,_>("actor"),
-            "occurred_at_unix":row.get::<i64,_>("occurred_at_unix"),
-            "received_at_unix":row.get::<i64,_>("received_at_unix"),
-            "payload":payload,
-            "evidence_refs":evidence_refs,
-            "previous_hash":row.get::<Option<String>,_>("previous_hash"),
-            "event_hash":row.get::<String,_>("event_hash")
-        }));
+        events.insert(
+            id.clone(),
+            json!({
+                "id":id,
+                "ledger_rowid":row.get::<i64,_>("ledger_rowid"),
+                "source":row.get::<String,_>("source"),
+                "event_type":row.get::<String,_>("event_type"),
+                "external_event_id":row.get::<String,_>("external_event_id"),
+                "correlation_id":row.get::<Option<String>,_>("correlation_id"),
+                "actor":row.get::<String,_>("actor"),
+                "occurred_at_unix":row.get::<i64,_>("occurred_at_unix"),
+                "received_at_unix":row.get::<i64,_>("received_at_unix"),
+                "payload":payload,
+                "evidence_refs":evidence_refs,
+                "previous_hash":row.get::<Option<String>,_>("previous_hash"),
+                "event_hash":row.get::<String,_>("event_hash")
+            }),
+        );
     }
     if !events.contains_key(&event_id) {
         return Err((
@@ -623,12 +633,16 @@ pub async fn ingest_event(
     // Reserve SQLite's writer slot before reading the idempotency key or chain head.
     // This serializes concurrent writers across backend processes, so a replay observes
     // the first committed event instead of failing with a deferred read-to-write race.
-    let mut tx = state.agent_db.begin_with("BEGIN IMMEDIATE").await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
 
     let existing = sqlx::query(
         "SELECT id,event_hash,event_type,correlation_id,actor,occurred_at_unix,payload_json,evidence_refs_json
@@ -679,7 +693,12 @@ pub async fn ingest_event(
 
     let causation_id = validate_causation_parent(&mut *tx, &project_id, &event.payload_json)
         .await
-        .map_err(|message| (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error":message}))))?;
+        .map_err(|message| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error":message})),
+            )
+        })?;
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
     )
@@ -774,7 +793,7 @@ pub async fn ingest_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteJournalMode};
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
     use std::{path::PathBuf, time::Duration};
 
     fn request() -> EventIngestRequest {
@@ -791,7 +810,8 @@ mod tests {
     }
 
     async fn concurrent_ledger_pools() -> (SqlitePool, SqlitePool, PathBuf) {
-        let path = std::env::temp_dir().join(format!("crai-ledger-concurrency-{}.db", Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("crai-ledger-concurrency-{}.db", Uuid::new_v4()));
         let options = SqliteConnectOptions::new()
             .filename(&path)
             .create_if_missing(true)
@@ -877,7 +897,9 @@ mod tests {
         let mut valid = request();
         valid.payload["causation_id"] = json!(" parent-event-id ");
         assert_eq!(
-            causation_id_from_payload(&valid.payload).unwrap().as_deref(),
+            causation_id_from_payload(&valid.payload)
+                .unwrap()
+                .as_deref(),
             Some("parent-event-id")
         );
         let normalized = validate_event(valid, 100).unwrap();
@@ -1002,10 +1024,16 @@ mod tests {
             .unwrap();
         assert_eq!(valid["verified"], true);
         assert_eq!(valid["checked_events"], 2);
-        assert_eq!(valid["projection"]["kind"], "verified_event_count_projection");
+        assert_eq!(
+            valid["projection"]["kind"],
+            "verified_event_count_projection"
+        );
         assert_eq!(valid["projection"]["last_rowid"], 2);
         assert_eq!(valid["projection"]["source_counts"]["blender"], 2);
-        assert_eq!(valid["projection"]["event_type_counts"]["scene.review.completed"], 1);
+        assert_eq!(
+            valid["projection"]["event_type_counts"]["scene.review.completed"],
+            1
+        );
 
         sqlx::query("UPDATE cross_system_events SET payload_json='{}' WHERE id='event-1'")
             .execute(&pool)
@@ -1069,29 +1097,24 @@ mod tests {
     async fn concurrent_distinct_appends_serialize_and_extend_one_hash_chain() {
         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let first_event = append_trusted_event_in_transaction(
-            &mut *first_tx,
-            "project-1",
-            request(),
-            101,
-        )
-        .await
-        .unwrap();
+        let first_event =
+            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+                .await
+                .unwrap();
 
         let second_writer_pool = second_pool.clone();
         let mut second = tokio::spawn(async move {
-            let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let mut tx = second_writer_pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .unwrap();
             let mut next_request = request();
             next_request.external_event_id = "export-43".into();
             next_request.event_type = "scene.review.completed".into();
-            let event = append_trusted_event_in_transaction(
-                &mut *tx,
-                "project-1",
-                next_request,
-                102,
-            )
-            .await
-            .unwrap();
+            let event =
+                append_trusted_event_in_transaction(&mut *tx, "project-1", next_request, 102)
+                    .await
+                    .unwrap();
             tx.commit().await.unwrap();
             event
         });
@@ -1116,26 +1139,20 @@ mod tests {
     async fn concurrent_duplicate_event_replay_returns_the_committed_identity() {
         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let first_event = append_trusted_event_in_transaction(
-            &mut *first_tx,
-            "project-1",
-            request(),
-            101,
-        )
-        .await
-        .unwrap();
+        let first_event =
+            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+                .await
+                .unwrap();
 
         let second_writer_pool = second_pool.clone();
         let mut second = tokio::spawn(async move {
-            let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            let event = append_trusted_event_in_transaction(
-                &mut *tx,
-                "project-1",
-                request(),
-                102,
-            )
-            .await
-            .unwrap();
+            let mut tx = second_writer_pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .unwrap();
+            let event = append_trusted_event_in_transaction(&mut *tx, "project-1", request(), 102)
+                .await
+                .unwrap();
             tx.commit().await.unwrap();
             event
         });
@@ -1174,14 +1191,12 @@ mod tests {
             ("a".to_string(), "b".to_string()),
             ("b".to_string(), "a".to_string()),
         ]);
-        let (selected, incomplete) =
-            collect_causal_ancestors("a", &cycle, &events, 8);
+        let (selected, incomplete) = collect_causal_ancestors("a", &cycle, &events, 8);
         assert_eq!(selected.len(), 2);
         assert!(incomplete);
 
         let missing = BTreeMap::from([("a".to_string(), "missing".to_string())]);
-        let (selected, incomplete) =
-            collect_causal_ancestors("a", &missing, &events, 8);
+        let (selected, incomplete) = collect_causal_ancestors("a", &missing, &events, 8);
         assert_eq!(selected.len(), 1);
         assert!(incomplete);
 
@@ -1189,8 +1204,7 @@ mod tests {
             ("c".to_string(), "b".to_string()),
             ("b".to_string(), "a".to_string()),
         ]);
-        let (selected, incomplete) =
-            collect_causal_ancestors("c", &deep, &events, 2);
+        let (selected, incomplete) = collect_causal_ancestors("c", &deep, &events, 2);
         assert_eq!(selected.len(), 2);
         assert!(incomplete);
     }
@@ -1202,15 +1216,13 @@ mod tests {
             ("child".to_string(), vec!["grandchild".to_string()]),
         ]);
         let mut selected = BTreeSet::from(["root".to_string()]);
-        let incomplete =
-            collect_causal_descendants("root", &children, &mut selected, 10, 1);
+        let incomplete = collect_causal_descendants("root", &children, &mut selected, 10, 1);
         assert!(incomplete);
         assert!(selected.contains("child"));
         assert!(!selected.contains("grandchild"));
 
         let mut selected = BTreeSet::from(["root".to_string()]);
-        let incomplete =
-            collect_causal_descendants("root", &children, &mut selected, 1, 10);
+        let incomplete = collect_causal_descendants("root", &children, &mut selected, 1, 10);
         assert!(incomplete);
         assert_eq!(selected.len(), 1);
     }

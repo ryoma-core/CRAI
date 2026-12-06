@@ -398,7 +398,6 @@ mod tests {
                 reviewer_id: "human-1".into(),
                 rationale: "A required caveat is missing.".into(),
             },
-
             HumanAnswerReview {
                 case_id: "cpp-001".into(),
                 model_id: "model-b".into(),
@@ -413,7 +412,6 @@ mod tests {
                 reviewer_id: "human-1".into(),
                 rationale: "The response cannot be graded.".into(),
             },
-
         ];
         (
             benchmark,

@@ -143,14 +143,20 @@ fn requested_command_spec(command: Option<&str>) -> Option<(String, Vec<String>,
     if value == COMMAND_DISPLAY {
         return Some((
             COMMAND_DISPLAY.to_string(),
-            COMMAND_ARGS.iter().map(|part| (*part).to_string()).collect(),
+            COMMAND_ARGS
+                .iter()
+                .map(|part| (*part).to_string())
+                .collect(),
             false,
         ));
     }
     if value == CARGO_TEST_DISPLAY {
         return Some((
             CARGO_TEST_DISPLAY.to_string(),
-            CARGO_TEST_ARGS.iter().map(|part| (*part).to_string()).collect(),
+            CARGO_TEST_ARGS
+                .iter()
+                .map(|part| (*part).to_string())
+                .collect(),
             true,
         ));
     }
@@ -170,8 +176,6 @@ fn requested_command_spec(command: Option<&str>) -> Option<(String, Vec<String>,
 fn requested_command_is_allowed(command: Option<&str>) -> bool {
     requested_command_spec(command).is_some()
 }
-
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct GrantCandidate {
@@ -790,7 +794,6 @@ mod windows_job {
             )
         })
     }
-
 
     fn configured_active_process_limit() -> io::Result<Option<u32>> {
         let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MAX_PROCESSES") else {
@@ -1817,16 +1820,23 @@ mod tests {
             "cargo test --locked --test fault_recovery --no-fail-fast -- --ignored"
         )));
         let (display, args, is_test) = requested_command_spec(Some(
+            "cargo test --locked --test fault_recovery --no-fail-fast",
+        ))
+        .unwrap();
+        assert_eq!(
+            display,
             "cargo test --locked --test fault_recovery --no-fail-fast"
-        )).unwrap();
-        assert_eq!(display, "cargo test --locked --test fault_recovery --no-fail-fast");
-        assert_eq!(args, vec![
-            "test".to_string(),
-            "--locked".to_string(),
-            "--test".to_string(),
-            "fault_recovery".to_string(),
-            "--no-fail-fast".to_string(),
-        ]);
+        );
+        assert_eq!(
+            args,
+            vec![
+                "test".to_string(),
+                "--locked".to_string(),
+                "--test".to_string(),
+                "fault_recovery".to_string(),
+                "--no-fail-fast".to_string(),
+            ]
+        );
         assert!(is_test);
         assert_eq!(
             requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,
@@ -1935,7 +1945,10 @@ mod tests {
 
     #[test]
     fn cargo_command_uses_only_fixed_program_arguments_and_sanitized_environment() {
-        let command_args = COMMAND_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+        let command_args = COMMAND_ARGS
+            .iter()
+            .map(|arg| (*arg).to_string())
+            .collect::<Vec<_>>();
         let command = build_cargo_command(Path::new("."), &command_args);
         assert_eq!(command.get_program(), std::ffi::OsStr::new("cargo"));
         let args: Vec<String> = command
@@ -1949,7 +1962,10 @@ mod tests {
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>()
         );
-        let test_args_source = CARGO_TEST_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+        let test_args_source = CARGO_TEST_ARGS
+            .iter()
+            .map(|arg| (*arg).to_string())
+            .collect::<Vec<_>>();
         let test_command = build_cargo_command(Path::new("."), &test_args_source);
         let test_args: Vec<String> = test_command
             .get_args()
@@ -2236,7 +2252,13 @@ mod tests {
     fn real_cargo_check_is_opt_in_only() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let output = run_bounded_command(
-            build_cargo_command(root, &COMMAND_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>()),
+            build_cargo_command(
+                root,
+                &COMMAND_ARGS
+                    .iter()
+                    .map(|arg| (*arg).to_string())
+                    .collect::<Vec<_>>(),
+            ),
             CHECK_TIMEOUT,
             STDOUT_LIMIT,
             STDERR_LIMIT,

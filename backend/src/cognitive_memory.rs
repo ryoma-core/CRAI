@@ -964,14 +964,10 @@ fn verifier_output_cites_artifact(
                     .and_then(Value::as_array)
                     .is_some_and(|references| {
                         references.iter().any(|reference| {
-                            reference.get("locator").and_then(Value::as_str)
-                                == Some(artifact_path)
-                                && reference
-                                    .get("sha256")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|digest| {
-                                        digest.eq_ignore_ascii_case(artifact_sha256)
-                                    })
+                            reference.get("locator").and_then(Value::as_str) == Some(artifact_path)
+                                && reference.get("sha256").and_then(Value::as_str).is_some_and(
+                                    |digest| digest.eq_ignore_ascii_case(artifact_sha256),
+                                )
                         })
                     })
             })
@@ -1460,9 +1456,8 @@ fn independent_verification_runtime_evidence(source: &Value, verifier: &Value) -
     let verifier_model = verifier.get("selected_model").and_then(Value::as_str);
     let source_hash = source.get("model_sha256").and_then(Value::as_str);
     let verifier_hash = verifier.get("model_sha256").and_then(Value::as_str);
-    let valid_hash = |value: &str| {
-        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-    };
+    let valid_hash =
+        |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
     matches!((source_url, verifier_url), (Some(left), Some(right)) if left != right)
         && matches!((source_model, verifier_model), (Some(left), Some(right)) if !left.trim().is_empty() && !right.trim().is_empty() && left != right)
         && matches!((source_hash, verifier_hash), (Some(left), Some(right)) if valid_hash(left) && valid_hash(right) && !left.eq_ignore_ascii_case(right))
@@ -2131,11 +2126,18 @@ mod memory_category_tests {
     #[test]
     fn consolidation_cursor_requires_a_complete_bounded_pair() {
         assert!(super::validate_consolidation_cursor(None, None).is_ok());
-        assert!(super::validate_consolidation_cursor(Some("2026-12-02 09:00:00"), Some("experience-1")).is_ok());
+        assert!(super::validate_consolidation_cursor(
+            Some("2026-12-02 09:00:00"),
+            Some("experience-1")
+        )
+        .is_ok());
         assert!(super::validate_consolidation_cursor(Some("2026-12-02 09:00:00"), None).is_err());
         assert!(super::validate_consolidation_cursor(None, Some("experience-1")).is_err());
         assert!(super::validate_consolidation_cursor(Some(" "), Some("experience-1")).is_err());
-        assert!(super::validate_consolidation_cursor(Some("2026-12-02"), Some(&"x".repeat(129))).is_err());
+        assert!(
+            super::validate_consolidation_cursor(Some("2026-12-02"), Some(&"x".repeat(129)))
+                .is_err()
+        );
     }
 
     #[test]
@@ -2200,7 +2202,8 @@ mod retention_score_tests {
     fn non_finite_confidence_uses_the_conservative_finite_floor() {
         let baseline = super::memory_retention_score("episodic", 0.0, "verified_success", 0.0);
         for confidence in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let score = super::memory_retention_score("episodic", confidence, "verified_success", 0.0);
+            let score =
+                super::memory_retention_score("episodic", confidence, "verified_success", 0.0);
             assert!(score.is_finite());
             assert_eq!(score, baseline);
         }
@@ -2309,9 +2312,21 @@ mod independent_verification_runtime_tests {
                 }]
             }
         });
-        assert!(verifier_output_cites_artifact(&output, "src/lib.rs", &digest));
-        assert!(!verifier_output_cites_artifact(&output, "src/main.rs", &digest));
-        assert!(!verifier_output_cites_artifact(&output, "src/lib.rs", &"b".repeat(64)));
+        assert!(verifier_output_cites_artifact(
+            &output,
+            "src/lib.rs",
+            &digest
+        ));
+        assert!(!verifier_output_cites_artifact(
+            &output,
+            "src/main.rs",
+            &digest
+        ));
+        assert!(!verifier_output_cites_artifact(
+            &output,
+            "src/lib.rs",
+            &"b".repeat(64)
+        ));
 
         let unverified = json!({
             "specialist_findings":{
@@ -2323,21 +2338,45 @@ mod independent_verification_runtime_tests {
                 }]
             }
         });
-        assert!(!verifier_output_cites_artifact(&unverified, "src/lib.rs", &digest));
+        assert!(!verifier_output_cites_artifact(
+            &unverified,
+            "src/lib.rs",
+            &digest
+        ));
     }
 
     #[test]
     fn independent_verifier_requires_distinct_runtime_model_and_weights() {
-        let source = runtime("https://developer.example/v1", "developer-model", &"a".repeat(64));
-        let verifier = runtime("https://reviewer.example/v1", "reviewer-model", &"b".repeat(64));
-        assert!(independent_verification_runtime_evidence(&source, &verifier));
+        let source = runtime(
+            "https://developer.example/v1",
+            "developer-model",
+            &"a".repeat(64),
+        );
+        let verifier = runtime(
+            "https://reviewer.example/v1",
+            "reviewer-model",
+            &"b".repeat(64),
+        );
+        assert!(independent_verification_runtime_evidence(
+            &source, &verifier
+        ));
     }
 
     #[test]
     fn same_runtime_is_not_independent_even_when_model_id_and_hash_differ() {
-        let source = runtime("https://shared.example/v1", "developer-model", &"a".repeat(64));
-        let verifier = runtime("https://shared.example/v1/", "reviewer-model", &"b".repeat(64));
-        assert!(!independent_verification_runtime_evidence(&source, &verifier));
+        let source = runtime(
+            "https://shared.example/v1",
+            "developer-model",
+            &"a".repeat(64),
+        );
+        let verifier = runtime(
+            "https://shared.example/v1/",
+            "reviewer-model",
+            &"b".repeat(64),
+        );
+        assert!(!independent_verification_runtime_evidence(
+            &source, &verifier
+        ));
     }
 
     #[test]
@@ -2345,15 +2384,27 @@ mod independent_verification_runtime_tests {
         let source = runtime("https://developer.example", "same-model", &"a".repeat(64));
         let same_model = runtime("https://reviewer.example", "same-model", &"b".repeat(64));
         let same_weights = runtime("https://reviewer.example", "other-model", &"A".repeat(64));
-        assert!(!independent_verification_runtime_evidence(&source, &same_model));
-        assert!(!independent_verification_runtime_evidence(&source, &same_weights));
+        assert!(!independent_verification_runtime_evidence(
+            &source,
+            &same_model
+        ));
+        assert!(!independent_verification_runtime_evidence(
+            &source,
+            &same_weights
+        ));
     }
 
     #[test]
     fn missing_or_malformed_runtime_fingerprint_fails_closed() {
         let source = runtime("https://developer.example", "developer-model", "missing");
-        let verifier = runtime("https://reviewer.example", "reviewer-model", &"b".repeat(64));
-        assert!(!independent_verification_runtime_evidence(&source, &verifier));
+        let verifier = runtime(
+            "https://reviewer.example",
+            "reviewer-model",
+            &"b".repeat(64),
+        );
+        assert!(!independent_verification_runtime_evidence(
+            &source, &verifier
+        ));
     }
 }
 
@@ -2725,11 +2776,25 @@ mod context_tests {
     #[test]
     fn archived_lifecycle_maps_to_archival_candidate_without_promotion() {
         assert_eq!(
-            super::memory_tier_for_lifecycle("archived", "procedure", "runbook", 0.99, "verified_success", 2.0),
+            super::memory_tier_for_lifecycle(
+                "archived",
+                "procedure",
+                "runbook",
+                0.99,
+                "verified_success",
+                2.0
+            ),
             "archival_candidate"
         );
         assert_eq!(
-            super::memory_tier_for_lifecycle("active", "procedure", "runbook", 0.99, "verified_success", 400.0),
+            super::memory_tier_for_lifecycle(
+                "active",
+                "procedure",
+                "runbook",
+                0.99,
+                "verified_success",
+                400.0
+            ),
             "procedural"
         );
     }
@@ -2809,13 +2874,27 @@ mod context_tests {
         assert!(recent > weak);
 
         let conservative = super::experience_relevance_score(
-            &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
-            "passed", "rust ownership", 0.0, 2.0,
+            &terms,
+            "engineering",
+            "Rust ownership",
+            "use borrowing",
+            "avoid clones",
+            "passed",
+            "rust ownership",
+            0.0,
+            2.0,
         );
         for confidence in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let score = super::experience_relevance_score(
-                &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
-                "passed", "rust ownership", confidence, 2.0,
+                &terms,
+                "engineering",
+                "Rust ownership",
+                "use borrowing",
+                "avoid clones",
+                "passed",
+                "rust ownership",
+                confidence,
+                2.0,
             );
             assert!(score.is_finite());
             assert_eq!(score, conservative);
@@ -3108,26 +3187,33 @@ mod projection_pruning_tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(remaining, vec!["active-node", "archived-node", "category", "root"]);
+        assert_eq!(
+            remaining,
+            vec!["active-node", "archived-node", "category", "root"]
+        );
         let relation_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_memory_relations")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(relation_count, 1, "archived projection relations must remain available");
-        let retained_relation: String = sqlx::query_scalar(
-            "SELECT id FROM cognitive_memory_relations"
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(retained_relation, "relation-active-archived");
-        let source_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences")
+        assert_eq!(
+            relation_count, 1,
+            "archived projection relations must remain available"
+        );
+        let retained_relation: String =
+            sqlx::query_scalar("SELECT id FROM cognitive_memory_relations")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(source_count, 3, "projection pruning must not delete source memories");
+        assert_eq!(retained_relation, "relation-active-archived");
+        let source_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            source_count, 3,
+            "projection pruning must not delete source memories"
+        );
         pool.close().await;
     }
 }

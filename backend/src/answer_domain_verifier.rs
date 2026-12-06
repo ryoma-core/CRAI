@@ -360,20 +360,37 @@ fn extract_code_block<'a>(
 
 fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
     let Some((_language, _code)) = extract_code_block(c, answer)? else {
-        return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
+        return Ok(result(
+            c,
+            "failed",
+            None,
+            None,
+            "No fenced code block for the requested language was found.",
+        ));
     };
     Ok(result(c, "unavailable", None, None,
         "Windows-native isolated compilation is not configured. CRAI refuses to invoke a compiler or execute generated code on the backend host."))
 }
 
 fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
-    let expected_output = c.expected_output.as_deref()
+    let expected_output = c
+        .expected_output
+        .as_deref()
         .ok_or_else(|| format!("Code execution check {} requires expected_output", c.id))?;
     if expected_output.len() > 16 * 1024 || c.expected_exit_code.is_some_and(|code| code < 0) {
-        return Err(format!("Code execution check {} has invalid expected output or exit code", c.id));
+        return Err(format!(
+            "Code execution check {} has invalid expected output or exit code",
+            c.id
+        ));
     }
     let Some((_language, _code)) = extract_code_block(c, answer)? else {
-        return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
+        return Ok(result(
+            c,
+            "failed",
+            None,
+            None,
+            "No fenced code block for the requested language was found.",
+        ));
     };
     Ok(result(c, "unavailable", None, None,
         "Windows-native isolated execution is not configured. Generated code is never executed on the CRAI backend host."))
@@ -711,7 +728,9 @@ mod tests {
         c.language = Some("rust".into());
         c.expected_output = Some("42".into());
         let tick = char::from(96);
-        let answer = format!("{tick}{tick}{tick}rust\nfn main() {{ println!(\"42\"); }}\n{tick}{tick}{tick}");
+        let answer = format!(
+            "{tick}{tick}{tick}rust\nfn main() {{ println!(\"42\"); }}\n{tick}{tick}{tick}"
+        );
         let status = evaluate(&[c], &answer).unwrap().remove(0);
         assert_eq!(status.status, "unavailable");
         assert!(status.detail.contains("Generated code is never executed"));

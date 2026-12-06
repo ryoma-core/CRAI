@@ -1107,7 +1107,6 @@ mod audit_order_tests {
     }
 }
 
-
 fn system_permission_audit_hash(
     id: &str,
     grant_id: &str,
@@ -1118,9 +1117,16 @@ fn system_permission_audit_hash(
     details_json: &str,
 ) -> String {
     let canonical = json!([
-        1, id, grant_id, event_type, actor,
-        previous_hash.unwrap_or(""), created_at_unix, details_json
-    ]).to_string();
+        1,
+        id,
+        grant_id,
+        event_type,
+        actor,
+        previous_hash.unwrap_or(""),
+        created_at_unix,
+        details_json
+    ])
+    .to_string();
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
@@ -1133,21 +1139,36 @@ async fn append_system_permission_audit(
     created_at_unix: i64,
 ) -> Result<(), sqlx::Error> {
     let previous_hash: Option<String> = sqlx::query_scalar(
-        "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1"
-    ).fetch_optional(&mut **tx).await?;
+        "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
     let event_hash = system_permission_audit_hash(
-        &id, grant_id, event_type, actor, previous_hash.as_deref(),
-        created_at_unix, &details_json
+        &id,
+        grant_id,
+        event_type,
+        actor,
+        previous_hash.as_deref(),
+        created_at_unix,
+        &details_json,
     );
     sqlx::query(
         "INSERT INTO system_permission_audit
          (id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix)
-         VALUES(?,?,?,?,?,?,?,?)"
-    ).bind(id).bind(grant_id).bind(event_type).bind(actor).bind(details_json)
-     .bind(previous_hash).bind(event_hash).bind(created_at_unix)
-     .execute(&mut **tx).await?;
+         VALUES(?,?,?,?,?,?,?,?)",
+    )
+    .bind(id)
+    .bind(grant_id)
+    .bind(event_type)
+    .bind(actor)
+    .bind(details_json)
+    .bind(previous_hash)
+    .bind(event_hash)
+    .bind(created_at_unix)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -1165,14 +1186,20 @@ pub async fn require_system_permission(
     capability: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     if capability != "knowledge.acquire" {
-        return Err(err(StatusCode::BAD_REQUEST, "Unsupported system capability"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported system capability",
+        ));
     }
-    let mut tx = state.agent_db.begin_with("BEGIN IMMEDIATE").await
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let grant_id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM system_permission_grants
          WHERE capability=? AND revoked_at_unix IS NULL AND expires_at_unix>?
-         ORDER BY created_at_unix DESC LIMIT 1"
+         ORDER BY created_at_unix DESC LIMIT 1",
     )
     .bind(capability)
     .bind(now())
@@ -1186,10 +1213,18 @@ pub async fn require_system_permission(
         ));
     };
     append_system_permission_audit(
-        &mut tx, &grant_id, "used", "local_runtime",
-        json!({"capability":capability}), now()
-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        &mut tx,
+        &grant_id,
+        "used",
+        "local_runtime",
+        json!({"capability":capability}),
+        now(),
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(())
 }
 
@@ -1200,15 +1235,23 @@ pub async fn list_system_grants(
     require_control_auth(&headers)?;
     let rows = sqlx::query(
         "SELECT id,capability,expires_at_unix,revoked_at_unix,created_at_unix
-         FROM system_permission_grants ORDER BY created_at_unix DESC LIMIT 100"
-    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let grants: Vec<Value> = rows.into_iter().map(|r| json!({
-        "id": r.get::<String,_>("id"),
-        "capability": r.get::<String,_>("capability"),
-        "expires_at_unix": r.get::<i64,_>("expires_at_unix"),
-        "revoked_at_unix": r.get::<Option<i64>,_>("revoked_at_unix"),
-        "created_at_unix": r.get::<i64,_>("created_at_unix")
-    })).collect();
+         FROM system_permission_grants ORDER BY created_at_unix DESC LIMIT 100",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let grants: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<String,_>("id"),
+                "capability": r.get::<String,_>("capability"),
+                "expires_at_unix": r.get::<i64,_>("expires_at_unix"),
+                "revoked_at_unix": r.get::<Option<i64>,_>("revoked_at_unix"),
+                "created_at_unix": r.get::<i64,_>("created_at_unix")
+            })
+        })
+        .collect();
     Ok(Json(json!({"grants":grants,"default_policy":"deny"})))
 }
 
@@ -1219,21 +1262,27 @@ pub async fn list_system_permission_audit(
     require_control_auth(&headers)?;
     let rows = sqlx::query(
         "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
-         FROM system_permission_audit ORDER BY rowid DESC LIMIT 500"
-    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let events: Vec<Value> = rows.into_iter().map(|r| {
-        let details: String = r.get("details_json");
-        json!({
-            "id": r.get::<String,_>("id"),
-            "grant_id": r.get::<String,_>("grant_id"),
-            "event_type": r.get::<String,_>("event_type"),
-            "actor": r.get::<String,_>("actor"),
-            "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
-            "previous_hash": r.get::<Option<String>,_>("previous_hash"),
-            "event_hash": r.get::<String,_>("event_hash"),
-            "created_at_unix": r.get::<i64,_>("created_at_unix")
+         FROM system_permission_audit ORDER BY rowid DESC LIMIT 500",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let events: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let details: String = r.get("details_json");
+            json!({
+                "id": r.get::<String,_>("id"),
+                "grant_id": r.get::<String,_>("grant_id"),
+                "event_type": r.get::<String,_>("event_type"),
+                "actor": r.get::<String,_>("actor"),
+                "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+                "previous_hash": r.get::<Option<String>,_>("previous_hash"),
+                "event_hash": r.get::<String,_>("event_hash"),
+                "created_at_unix": r.get::<i64,_>("created_at_unix")
+            })
         })
-    }).collect();
+        .collect();
     Ok(Json(json!({"events":events,"limit":500})))
 }
 
@@ -1244,8 +1293,11 @@ pub async fn verify_system_permission_audit(
     require_control_auth(&headers)?;
     let rows = sqlx::query(
         "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
-         FROM system_permission_audit ORDER BY rowid ASC"
-    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         FROM system_permission_audit ORDER BY rowid ASC",
+    )
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut expected_previous: Option<String> = None;
     let mut invalid_event: Option<String> = None;
     for row in &rows {
@@ -1262,8 +1314,13 @@ pub async fn verify_system_permission_audit(
             break;
         }
         let expected_hash = system_permission_audit_hash(
-            &id, &grant_id, &event_type, &actor, expected_previous.as_deref(),
-            created_at_unix, &details_json
+            &id,
+            &grant_id,
+            &event_type,
+            &actor,
+            expected_previous.as_deref(),
+            created_at_unix,
+            &details_json,
         );
         if event_hash != expected_hash {
             invalid_event = Some(id);
@@ -1287,27 +1344,53 @@ pub async fn create_system_grant(
 ) -> ApiResult {
     require_control_auth(&headers)?;
     if request.capability != "knowledge.acquire" {
-        return Err(err(StatusCode::BAD_REQUEST, "Only knowledge.acquire is supported for system grants"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Only knowledge.acquire is supported for system grants",
+        ));
     }
     let ttl = request.expires_in_seconds.unwrap_or(86_400);
     if !(60..=2_592_000).contains(&ttl) {
-        return Err(err(StatusCode::BAD_REQUEST, "System grant expiry must be between 60 seconds and 30 days"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "System grant expiry must be between 60 seconds and 30 days",
+        ));
     }
     let created = now();
     let expires = created.saturating_add(ttl);
     let id = Uuid::new_v4().to_string();
-    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     sqlx::query(
         "INSERT INTO system_permission_grants(id,capability,expires_at_unix,created_at_unix)
-         VALUES(?,?,?,?)"
-    ).bind(&id).bind(&request.capability).bind(expires).bind(created)
-     .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         VALUES(?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(&request.capability)
+    .bind(expires)
+    .bind(created)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     append_system_permission_audit(
-        &mut tx, &id, "granted", "local_user",
-        json!({"capability":request.capability,"expires_at_unix":expires}), created
-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires})))
+        &mut tx,
+        &id,
+        "granted",
+        "local_user",
+        json!({"capability":request.capability,"expires_at_unix":expires}),
+        created,
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires}),
+    ))
 }
 
 pub async fn revoke_system_grant(
@@ -1317,21 +1400,42 @@ pub async fn revoke_system_grant(
 ) -> ApiResult {
     require_control_auth(&headers)?;
     let revoked = now();
-    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let result = sqlx::query(
         "UPDATE system_permission_grants SET revoked_at_unix=?
-         WHERE id=? AND revoked_at_unix IS NULL"
-    ).bind(revoked).bind(&grant_id).execute(&mut *tx).await
-     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if result.rows_affected()!=1 {
-        return Err(err(StatusCode::NOT_FOUND,"Active system permission grant not found"));
+         WHERE id=? AND revoked_at_unix IS NULL",
+    )
+    .bind(revoked)
+    .bind(&grant_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if result.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "Active system permission grant not found",
+        ));
     }
     append_system_permission_audit(
-        &mut tx, &grant_id, "revoked", "local_user",
-        json!({"revoked_at_unix":revoked}), revoked
-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked})))
+        &mut tx,
+        &grant_id,
+        "revoked",
+        "local_user",
+        json!({"revoked_at_unix":revoked}),
+        revoked,
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked}),
+    ))
 }
 
 #[cfg(test)]
@@ -1341,30 +1445,74 @@ mod system_permission_audit_hash_tests {
     #[test]
     fn system_audit_hash_binds_identity_actor_and_predecessor() {
         let baseline = system_permission_audit_hash(
-            "event-1", "grant-1", "used", "local_runtime",
-            None, 123, r#"{"capability":"knowledge.acquire"}"#
+            "event-1",
+            "grant-1",
+            "used",
+            "local_runtime",
+            None,
+            123,
+            r#"{"capability":"knowledge.acquire"}"#,
         );
         assert_eq!(baseline.len(), 64);
-        assert_ne!(baseline, system_permission_audit_hash(
-            "event-2", "grant-1", "used", "local_runtime",
-            None, 123, r#"{"capability":"knowledge.acquire"}"#
-        ));
-        assert_ne!(baseline, system_permission_audit_hash(
-            "event-1", "grant-1", "used", "local_user",
-            None, 123, r#"{"capability":"knowledge.acquire"}"#
-        ));
-        assert_ne!(baseline, system_permission_audit_hash(
-            "event-1", "grant-1", "used", "local_runtime",
-            Some("previous"), 123, r#"{"capability":"knowledge.acquire"}"#
-        ));
-        assert_ne!(baseline, system_permission_audit_hash(
-            "event-1", "grant-1", "used", "local_runtime",
-            None, 124, r#"{"capability":"knowledge.acquire"}"#
-        ));
-        assert_ne!(baseline, system_permission_audit_hash(
-            "event-1", "grant-1", "used", "local_runtime",
-            None, 123, r#"{"capability":"workspace.write"}"#
-        ));
+        assert_ne!(
+            baseline,
+            system_permission_audit_hash(
+                "event-2",
+                "grant-1",
+                "used",
+                "local_runtime",
+                None,
+                123,
+                r#"{"capability":"knowledge.acquire"}"#
+            )
+        );
+        assert_ne!(
+            baseline,
+            system_permission_audit_hash(
+                "event-1",
+                "grant-1",
+                "used",
+                "local_user",
+                None,
+                123,
+                r#"{"capability":"knowledge.acquire"}"#
+            )
+        );
+        assert_ne!(
+            baseline,
+            system_permission_audit_hash(
+                "event-1",
+                "grant-1",
+                "used",
+                "local_runtime",
+                Some("previous"),
+                123,
+                r#"{"capability":"knowledge.acquire"}"#
+            )
+        );
+        assert_ne!(
+            baseline,
+            system_permission_audit_hash(
+                "event-1",
+                "grant-1",
+                "used",
+                "local_runtime",
+                None,
+                124,
+                r#"{"capability":"knowledge.acquire"}"#
+            )
+        );
+        assert_ne!(
+            baseline,
+            system_permission_audit_hash(
+                "event-1",
+                "grant-1",
+                "used",
+                "local_runtime",
+                None,
+                123,
+                r#"{"capability":"workspace.write"}"#
+            )
+        );
     }
 }
-

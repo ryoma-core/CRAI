@@ -126,9 +126,9 @@ impl AgentRole {
             })
             .is_some_and(|value| match value {
                 Value::String(url) => !url.trim().is_empty(),
-                Value::Array(urls) => urls.iter().any(|candidate| {
-                    candidate.as_str().is_some_and(|url| !url.trim().is_empty())
-                }),
+                Value::Array(urls) => urls
+                    .iter()
+                    .any(|candidate| candidate.as_str().is_some_and(|url| !url.trim().is_empty())),
                 _ => false,
             })
     }
@@ -168,7 +168,11 @@ impl AgentRole {
             .unwrap_or_else(|| self.runtime_url(fallback))
     }
 
-    fn runtime_candidates_for_request(self, request_payload: &Value, fallback: &str) -> Vec<String> {
+    fn runtime_candidates_for_request(
+        self,
+        request_payload: &Value,
+        fallback: &str,
+    ) -> Vec<String> {
         let configured = self.runtime_key().and_then(|key| {
             request_payload
                 .pointer("/crai_agent_runtime_urls")
@@ -795,8 +799,14 @@ fn arbitration_covers_specialist_findings(
             };
             let mut finding_evidence = BTreeSet::new();
             for reference in references {
-                let locator = reference.get("locator").and_then(Value::as_str).unwrap_or_default();
-                let digest = reference.get("sha256").and_then(Value::as_str).unwrap_or_default();
+                let locator = reference
+                    .get("locator")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let digest = reference
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if locator.is_empty() || digest.is_empty() {
                     return false;
                 }
@@ -1164,7 +1174,10 @@ async fn persist_agent_role_state(
     }.await;
 
     match result {
-        Ok(()) => tx.commit().await.map_err(|error| format!("Commit {role_name} state: {error}")),
+        Ok(()) => tx
+            .commit()
+            .await
+            .map_err(|error| format!("Commit {role_name} state: {error}")),
         Err(error) => {
             let _ = tx.rollback().await;
             Err(error)
@@ -4711,10 +4724,7 @@ struct RuntimeProbeHealth {
     open_until: Option<std::time::Instant>,
 }
 
-fn runtime_probe_should_skip(
-    health: Option<RuntimeProbeHealth>,
-    now: std::time::Instant,
-) -> bool {
+fn runtime_probe_should_skip(health: Option<RuntimeProbeHealth>, now: std::time::Instant) -> bool {
     health
         .and_then(|state| state.open_until)
         .is_some_and(|open_until| open_until > now)
@@ -4773,9 +4783,7 @@ fn filter_runtime_probe_candidates(
 ) -> Vec<String> {
     let mut eligible = candidates
         .iter()
-        .filter(|candidate| {
-            !runtime_probe_should_skip(health.get(*candidate).copied(), now)
-        })
+        .filter(|candidate| !runtime_probe_should_skip(health.get(*candidate).copied(), now))
         .cloned()
         .collect::<Vec<_>>();
     if eligible.is_empty() {
@@ -4818,9 +4826,7 @@ fn agent_runtime_pool_semaphore(
     runtime_url: &str,
 ) -> Result<std::sync::Arc<tokio::sync::Semaphore>, String> {
     static POOLS: std::sync::OnceLock<
-        std::sync::Mutex<
-            std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>,
-        >,
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>,
     > = std::sync::OnceLock::new();
     let pools = POOLS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut pools = pools
@@ -4876,8 +4882,7 @@ async fn select_agent_runtime_candidate(
     let candidates = candidates
         .into_iter()
         .filter(|candidate| {
-            !isolation_required
-                || preserves_runtime_isolation(candidate, fallback_runtime_url)
+            !isolation_required || preserves_runtime_isolation(candidate, fallback_runtime_url)
         })
         .collect();
     // Open circuits suppress repeated five-second timeouts for unhealthy
@@ -4903,7 +4908,10 @@ async fn select_agent_runtime_candidate(
             continue;
         };
         let responsive = identity.get("probe_status").and_then(Value::as_str) == Some("reported")
-            && identity.get("selected_model").and_then(Value::as_str).is_some();
+            && identity
+                .get("selected_model")
+                .and_then(Value::as_str)
+                .is_some();
         record_runtime_probe_health(&candidate, responsive)?;
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
@@ -4911,10 +4919,7 @@ async fn select_agent_runtime_candidate(
             .as_deref()
             .map(|_| identity_verified)
             .unwrap_or(true);
-        if responsive
-            && requested_model_matches
-            && (!isolation_required || identity_verified)
-        {
+        if responsive && requested_model_matches && (!isolation_required || identity_verified) {
             healthy.push((latency, candidate));
         }
     }
@@ -4931,9 +4936,9 @@ async fn select_agent_runtime_candidate(
         let fallback = fallback_runtime_url.trim_end_matches('/').to_string();
         if role.runtime_pool_is_configured(request_payload) {
             let pool = agent_runtime_pool_semaphore(&fallback)?;
-            let permit = pool.try_acquire_owned().map_err(|_| {
-                "Shared runtime fallback is at Agent pool capacity".to_string()
-            })?;
+            let permit = pool
+                .try_acquire_owned()
+                .map_err(|_| "Shared runtime fallback is at Agent pool capacity".to_string())?;
             return Ok((fallback, Some(permit)));
         }
         return Ok((fallback, None));
@@ -5069,11 +5074,9 @@ async fn run_tool_followup_inner(
                 // Keep the in-flight limit attached to the actual failover
                 // endpoint when RuntimeManager redirects this dispatch.
                 let failover_pool = agent_runtime_pool_semaphore(&leased_url)?;
-                _runtime_pool_permit = Some(
-                    failover_pool
-                        .try_acquire_owned()
-                        .map_err(|_| "Runtime failover endpoint is at Agent pool capacity".to_string())?,
-                );
+                _runtime_pool_permit = Some(failover_pool.try_acquire_owned().map_err(|_| {
+                    "Runtime failover endpoint is at Agent pool capacity".to_string()
+                })?);
             }
             runtime_url = leased_url;
             Some(lease)
@@ -5363,10 +5366,7 @@ async fn run_tool_followup_inner(
             "CRAI_AGENT_REVIEWER_MODEL",
             "CRAI_AGENT_REVIEWER_MODEL_SHA256",
         ),
-        AgentRole::Tester => (
-            "CRAI_AGENT_TESTER_MODEL",
-            "CRAI_AGENT_TESTER_MODEL_SHA256",
-        ),
+        AgentRole::Tester => ("CRAI_AGENT_TESTER_MODEL", "CRAI_AGENT_TESTER_MODEL_SHA256"),
         AgentRole::AssetAgent => ("", ""),
     };
     let selected_model = runtime_identity
@@ -5390,9 +5390,7 @@ async fn run_tool_followup_inner(
         configured_model.as_deref(),
         configured_fingerprint.as_deref(),
     );
-    runtime_identity["model_sha256"] = model_fingerprint
-        .map(Value::String)
-        .unwrap_or(Value::Null);
+    runtime_identity["model_sha256"] = model_fingerprint.map(Value::String).unwrap_or(Value::Null);
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced(
         &state.agent_db,
@@ -12654,10 +12652,8 @@ mod tests {
             ]
         }});
         assert_eq!(
-            AgentRole::Reviewer.runtime_candidates_for_request(
-                &multi_routes,
-                "http://127.0.0.1:8081"
-            ),
+            AgentRole::Reviewer
+                .runtime_candidates_for_request(&multi_routes, "http://127.0.0.1:8081"),
             vec![
                 "http://127.0.0.1:8084".to_string(),
                 "http://127.0.0.1:8085".to_string(),
@@ -12668,10 +12664,7 @@ mod tests {
         assert!(AgentRole::Reviewer.has_persisted_runtime_route(&multi_routes));
         assert!(AgentRole::Reviewer.runtime_pool_is_configured(&multi_routes));
         assert_eq!(
-            AgentRole::Reviewer.runtime_url_for_request(
-                &multi_routes,
-                "http://127.0.0.1:8081"
-            ),
+            AgentRole::Reviewer.runtime_url_for_request(&multi_routes, "http://127.0.0.1:8081"),
             "http://127.0.0.1:8084"
         );
         assert!(parallel_specialist_consultation_enabled_with_fingerprints(
@@ -13897,7 +13890,6 @@ mod tests {
             "invalid",
             "all arbitration citations must resolve to supplied specialist/tool evidence"
         );
-
     }
 
     #[test]
@@ -15973,7 +15965,10 @@ mod role_state_atomicity_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&global_output).unwrap()["version"], "old");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&global_output).unwrap()["version"],
+            "old"
+        );
         assert_eq!(global_revision, 1);
         pool.close().await;
     }

@@ -570,12 +570,12 @@ pub async fn enroll_agent(
         || os.is_empty()
         || os.len() > 64
         || os.chars().any(char::is_control)
-        || p.blender_path.as_deref().is_some_and(|value| {
-            value.len() > 1024 || value.chars().any(char::is_control)
-        })
-        || p.blender_version.as_deref().is_some_and(|value| {
-            value.len() > 128 || value.chars().any(char::is_control)
-        })
+        || p.blender_path
+            .as_deref()
+            .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
+        || p.blender_version
+            .as_deref()
+            .is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control))
     {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid enrollment payload"));
     }
@@ -595,7 +595,10 @@ pub async fn enroll_agent(
         .bind(timestamp).bind(hash(&code)).bind(timestamp)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if consumed.rows_affected() != 1 {
-        return Err(err(StatusCode::UNAUTHORIZED, "Pairing code was consumed or expired during enrollment"));
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "Pairing code was consumed or expired during enrollment",
+        ));
     }
     let device_id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
@@ -642,7 +645,9 @@ pub async fn request_directory_registration(
     let command_id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) VALUES(?,?,?,'select_directory','{}',?)")
         .bind(&command_id).bind(&id).bind(&agent_id).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({"command_id":command_id,"status":"pending"})))
 }
 pub async fn request_game_project_directory_registration(
@@ -2014,12 +2019,15 @@ pub async fn list_jobs(
     for artifact in artifact_rows {
         let job_id: String = artifact.get("job_id");
         let filename: String = artifact.get("filename");
-        artifacts_by_job.entry(job_id.clone()).or_default().push(json!({
-            "filename":filename,
-            "size_bytes":artifact.get::<i64,_>("size_bytes"),
-            "sha256":artifact.get::<String,_>("sha256"),
-            "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")
-        }));
+        artifacts_by_job
+            .entry(job_id.clone())
+            .or_default()
+            .push(json!({
+                "filename":filename,
+                "size_bytes":artifact.get::<i64,_>("size_bytes"),
+                "sha256":artifact.get::<String,_>("sha256"),
+                "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")
+            }));
     }
 
     let promotion_rows = sqlx::query(
@@ -2042,13 +2050,15 @@ pub async fn list_jobs(
     let mut promotion_by_job = std::collections::HashMap::<String, Value>::new();
     for row in promotion_rows {
         let job_id: String = row.get("job_id");
-        promotion_by_job.entry(job_id).or_insert_with(|| json!({
-            "id":row.get::<String,_>("id"),
-            "status":row.get::<String,_>("status"),
-            "destination_relative_path":row.get::<String,_>("destination_relative_path"),
-            "sha256":row.get::<String,_>("sha256"),
-            "error":row.get::<Option<String>,_>("error_text")
-        }));
+        promotion_by_job.entry(job_id).or_insert_with(|| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "status":row.get::<String,_>("status"),
+                "destination_relative_path":row.get::<String,_>("destination_relative_path"),
+                "sha256":row.get::<String,_>("sha256"),
+                "error":row.get::<Option<String>,_>("error_text")
+            })
+        });
     }
 
     let mut items = Vec::with_capacity(rows.len());
@@ -2322,7 +2332,12 @@ pub async fn upload_artifact(
         | "bevy-reload-report.json"
         | "cargo-test-report.json"
         | "cargo-run-report.json" => "application/json",
-        _ => return Err(err(StatusCode::BAD_REQUEST, "Unsupported asset artifact filename")),
+        _ => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Unsupported asset artifact filename",
+            ))
+        }
     };
     if body.is_empty() || body.len() > 128 * 1024 * 1024 {
         return Err(err(
@@ -2341,7 +2356,12 @@ pub async fn upload_artifact(
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Running job not found for this agent"))?;
+    .ok_or_else(|| {
+        err(
+            StatusCode::NOT_FOUND,
+            "Running job not found for this agent",
+        )
+    })?;
 
     let root = env::var("CRAI_ASSET_STORAGE")
         .map(PathBuf::from)
@@ -3442,10 +3462,13 @@ pub async fn revoke_agent(
              completed_at_unix=?
          WHERE agent_id=? AND status IN ('pending','running')",
     )
-    .bind(json!({
-        "success":false,
-        "error":"Agent was revoked before command completion"
-    }).to_string())
+    .bind(
+        json!({
+            "success":false,
+            "error":"Agent was revoked before command completion"
+        })
+        .to_string(),
+    )
     .bind(timestamp)
     .bind(&agent_id)
     .execute(&mut *tx)
