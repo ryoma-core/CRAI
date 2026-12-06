@@ -377,7 +377,8 @@ try {
             }) -join [Environment]::NewLine
             throw "Could not uniquely match the $Role model in /models (best matches=$($unique.Count)). Target='$ModelPath'. Router entries:$([Environment]::NewLine)$discovered"
         }
-        return @($unique.Values)[0].entry
+        $selected = @($unique.Values)[0]
+        return $selected.entry
     }
 
     $textEntry = Find-RouterModelEntry -Entries $modelEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Text"
