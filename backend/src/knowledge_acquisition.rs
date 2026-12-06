@@ -42,8 +42,7 @@ pub async fn acquire_source_fetch_permit() -> Result<OwnedSemaphorePermit, Strin
     )
     .await
     .map_err(|_| {
-        "Source acquisition capacity is busy; retry after the current fetches complete"
-            .to_string()
+        "Source acquisition capacity is busy; retry after the current fetches complete".to_string()
     })?
     .map_err(|_| "Source acquisition limiter is unavailable".to_string())
 }

@@ -963,7 +963,10 @@ fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
     }
 
     #[cfg(not(windows))]
-    Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
+    Err(
+        "Knowledge build lock recovery is supported only on Windows; refusing to steal the lock"
+            .into(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2319,7 +2322,6 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
             target.display()
         )
     })?;
-
 
     Ok(())
 }

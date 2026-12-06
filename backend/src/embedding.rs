@@ -625,7 +625,10 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
         let mut result = if wide.starts_with(&extended_prefix) {
             wide
         } else if wide.starts_with(&[92, 92]) {
-            unc_prefix.into_iter().chain(wide.into_iter().skip(2)).collect()
+            unc_prefix
+                .into_iter()
+                .chain(wide.into_iter().skip(2))
+                .collect()
         } else if path.is_absolute() {
             extended_prefix.into_iter().chain(wide).collect()
         } else {

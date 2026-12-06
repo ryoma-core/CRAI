@@ -34,9 +34,7 @@ fn canonical_key(value: &str) -> String {
 }
 
 fn bounded_graph_text(value: &str, max_bytes: usize) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= max_bytes
-        && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
 }
 
 /// Character-level normalized similarity for candidate discovery only.
@@ -181,10 +179,8 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
                 let entity_id: String = row.get("id");
                 let entity_type: String = row.get("entity_type");
                 let canonical_name: String = row.get("canonical_name");
-                let aliases: Vec<String> = serde_json::from_str(
-                    &row.get::<String, _>("aliases_json"),
-                )
-                .unwrap_or_default();
+                let aliases: Vec<String> =
+                    serde_json::from_str(&row.get::<String, _>("aliases_json")).unwrap_or_default();
                 for alias in aliases {
                     let alias = alias.trim();
                     let alias_key = canonical_key(alias);
@@ -255,7 +251,10 @@ async fn ensure_entity(
         || !bounded_graph_text(identity_key, 512)
         || !bounded_graph_text(&entity_type, 64)
         || input.aliases.len() > 32
-        || input.aliases.iter().any(|value| !bounded_graph_text(value, 256))
+        || input
+            .aliases
+            .iter()
+            .any(|value| !bounded_graph_text(value, 256))
     {
         return Err("Entity name, type, or aliases exceed validation bounds".into());
     }
@@ -538,13 +537,15 @@ pub async fn resolve_entity(
     }
     for row in alias_rows {
         let id: String = row.get("id");
-        matches_by_id.entry(id.clone()).or_insert_with(|| json!({
-            "id":id,
-            "entity_type":row.get::<String,_>("entity_type"),
-            "name":row.get::<String,_>("canonical_name"),
-            "identity_key":row.get::<String,_>("identity_key"),
-            "matched_by":"alias"
-        }));
+        matches_by_id.entry(id.clone()).or_insert_with(|| {
+            json!({
+                "id":id,
+                "entity_type":row.get::<String,_>("entity_type"),
+                "name":row.get::<String,_>("canonical_name"),
+                "identity_key":row.get::<String,_>("identity_key"),
+                "matched_by":"alias"
+            })
+        });
     }
     let matches = matches_by_id.into_values().collect::<Vec<_>>();
 
@@ -591,7 +592,11 @@ pub async fn resolve_entity(
     }
 
     let status = if !matches.is_empty() {
-        if matches.len() == 1 { "resolved" } else { "ambiguous" }
+        if matches.len() == 1 {
+            "resolved"
+        } else {
+            "ambiguous"
+        }
     } else if scan_truncated {
         "incomplete"
     } else if query.fuzzy && !fuzzy_candidates.is_empty() {
@@ -1313,8 +1318,11 @@ mod tests {
         assert_eq!(paths[1]["relations"][1]["id"], "r2");
         assert_eq!(paths[1]["confidence_bottleneck"], 0.6);
         assert_eq!(paths[1]["mean_relation_confidence"], 0.75);
-        assert!((paths[1]["confidence_geometric_mean"].as_f64().unwrap()
-            - (0.9_f64 * 0.6_f64).sqrt()).abs() < 1e-9);
+        assert!(
+            (paths[1]["confidence_geometric_mean"].as_f64().unwrap() - (0.9_f64 * 0.6_f64).sqrt())
+                .abs()
+                < 1e-9
+        );
 
         let depth_three = super::build_traversal_paths(&seeds, &edges, 3, 10);
         assert_eq!(depth_three.len(), 3);
@@ -1396,16 +1404,22 @@ mod tests {
             super::retrieve_graph_paths(&pool, &["alpha".to_string()], true, 2, 10)
                 .await
                 .unwrap();
-        assert!(temporal_paths.iter().any(|path| {
-            path["relations"]
-                .as_array()
-                .is_some_and(|relations| relations.iter().any(|relation| relation["id"] == "r4"))
-        }), "temporal retrieval should include expired historical relations");
-        assert!(!temporal_paths.iter().any(|path| {
-            path["relations"]
-                .as_array()
-                .is_some_and(|relations| relations.iter().any(|relation| relation["id"] == "r3"))
-        }), "temporal retrieval must never include future relations");
+        assert!(
+            temporal_paths.iter().any(|path| {
+                path["relations"].as_array().is_some_and(|relations| {
+                    relations.iter().any(|relation| relation["id"] == "r4")
+                })
+            }),
+            "temporal retrieval should include expired historical relations"
+        );
+        assert!(
+            !temporal_paths.iter().any(|path| {
+                path["relations"].as_array().is_some_and(|relations| {
+                    relations.iter().any(|relation| relation["id"] == "r3")
+                })
+            }),
+            "temporal retrieval must never include future relations"
+        );
         pool.close().await;
     }
 
@@ -1459,14 +1473,19 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE knowledge_graph_entities(
                 id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,canonical_name TEXT NOT NULL,
                 canonical_key TEXT NOT NULL,aliases_json TEXT NOT NULL DEFAULT '[]',
                 created_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
             )",
-        ).execute(&pool).await.unwrap();
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO knowledge_graph_entities
              (id,entity_type,canonical_name,canonical_key,aliases_json,created_at_unix,updated_at_unix)
@@ -1480,7 +1499,10 @@ mod tests {
             "SELECT COUNT(*) FROM knowledge_graph_entity_aliases
              WHERE entity_id='legacy-alias' AND entity_type='service'
                AND alias_key='active directory domain services'",
-        ).fetch_one(&pool).await.unwrap();
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(indexed, 1);
     }
 
@@ -1492,7 +1514,9 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         initialize(&pool).await.unwrap();
 
         for index in 0..=2000 {
@@ -1530,7 +1554,9 @@ mod tests {
         )
         .bind("entity 2000")
         .bind("service")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let alias_id: String = sqlx::query_scalar(
             "SELECT e.id FROM knowledge_graph_entity_aliases a
              JOIN knowledge_graph_entities e ON e.id=a.entity_id
@@ -1538,7 +1564,9 @@ mod tests {
         )
         .bind("late alias")
         .bind("service")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
         assert_eq!(canonical_id, "entity-2000");
         assert_eq!(alias_id, "entity-2000");

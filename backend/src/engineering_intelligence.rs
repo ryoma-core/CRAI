@@ -497,7 +497,9 @@ pub async fn create_acceptance_link(
     }
     let required_test_ref = match p.test_kind.as_str() {
         "compiler_check" => Some(p.test_ref.trim() == "cargo check --locked --message-format=json"),
-        "cargo_test" => Some(p.test_ref.trim() == "cargo test --locked --all-targets --no-fail-fast"),
+        "cargo_test" => {
+            Some(p.test_ref.trim() == "cargo test --locked --all-targets --no-fail-fast")
+        }
         "integration_test" => Some(is_allowlisted_integration_test_ref(p.test_ref.trim())),
         _ => None,
     };

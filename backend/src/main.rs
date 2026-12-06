@@ -4770,9 +4770,10 @@ fn runtime_model_memory_from_response(body: &Value, model_id: &str) -> Value {
     let Some(entries) = body.get("data").and_then(Value::as_array) else {
         return json!({ "status": "unsupported_response_shape" });
     };
-    let Some(model) = entries.iter().find(|entry| {
-        entry.get("id").and_then(Value::as_str) == Some(model_id)
-    }) else {
+    let Some(model) = entries
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model_id))
+    else {
         return json!({ "status": "model_not_found", "model_id": model_id });
     };
     match model.get("memory") {
@@ -4906,7 +4907,8 @@ async fn runtime_status(
                 _ => None,
             };
             let model_memory =
-                runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id).await;
+                runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id)
+                    .await;
 
             Ok(Json(json!({
                 "status": "connected",
@@ -8335,17 +8337,19 @@ async fn chat(
         // model-authored citation objects to create durable provenance links.
         let citations = citation_sources
             .iter()
-            .map(|source| json!({
-                "id": source.id,
-                "evidence_id": source.provenance.provenance_id,
-                "provenance_id": source.provenance.provenance_id,
-                "chunk_id": source.chunk_id,
-                "document_id": source.document_id,
-                "source_path": source.source_path,
-                "chunk_index": source.chunk_index,
-                "context_excerpt_sha256": source.context_excerpt_sha256,
-                "context_excerpt_truncated": source.context_excerpt_truncated
-            }))
+            .map(|source| {
+                json!({
+                    "id": source.id,
+                    "evidence_id": source.provenance.provenance_id,
+                    "provenance_id": source.provenance.provenance_id,
+                    "chunk_id": source.chunk_id,
+                    "document_id": source.document_id,
+                    "source_path": source.source_path,
+                    "chunk_index": source.chunk_index,
+                    "context_excerpt_sha256": source.context_excerpt_sha256,
+                    "context_excerpt_truncated": source.context_excerpt_truncated
+                })
+            })
             .collect::<Vec<_>>();
         let claim_extraction = body
             .pointer("/crai_grounding/claim_extraction")
@@ -8379,17 +8383,18 @@ async fn chat(
             "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
             "semantic_entailment": semantic_entailment
         });
-        let evidence_contract_validation =
-            match evidence_envelope::validate_envelope(&evidence_envelope) {
-                Ok(()) => json!({ "status": "valid", "schema": "cr-evidence-envelope/1.0.0" }),
-                Err(error) => {
-                    eprintln!(
-                        "Evidence Envelope contract validation failed for {}: {}",
-                        query_execution_id, error
-                    );
-                    json!({ "status": "invalid", "schema": "cr-evidence-envelope/1.0.0", "error": error })
-                }
-            };
+        let evidence_contract_validation = match evidence_envelope::validate_envelope(
+            &evidence_envelope,
+        ) {
+            Ok(()) => json!({ "status": "valid", "schema": "cr-evidence-envelope/1.0.0" }),
+            Err(error) => {
+                eprintln!(
+                    "Evidence Envelope contract validation failed for {}: {}",
+                    query_execution_id, error
+                );
+                json!({ "status": "invalid", "schema": "cr-evidence-envelope/1.0.0", "error": error })
+            }
+        };
         if evidence_contract_validation["status"] != "valid" {
             evidence_envelope["retrieval_status"] = json!(retrieval_status);
             evidence_envelope["status"] = json!("contract_invalid");

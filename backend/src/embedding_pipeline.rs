@@ -101,8 +101,6 @@ fn query_available_ram_mib() -> Option<u64> {
         child.stdout.take()?.read_to_string(&mut output).ok()?;
         return output.trim().parse::<u64>().ok();
     }
-
-    
 }
 
 fn configured_embedding_batch_ceiling() -> usize {

@@ -118,9 +118,10 @@ pub async fn search_searxng(
         if addresses.is_empty() {
             return Err("Search endpoint resolved to no addresses".to_string());
         }
-        if addresses.iter().any(|address| {
-            crate::knowledge_acquisition::is_non_public_address(address.ip())
-        }) {
+        if addresses
+            .iter()
+            .any(|address| crate::knowledge_acquisition::is_non_public_address(address.ip()))
+        {
             return Err(
                 "Search endpoint resolves to a private, loopback, link-local, or reserved address"
                     .to_string(),
@@ -341,7 +342,10 @@ mod tests {
         ];
         sort_candidates(&mut values);
         assert_eq!(
-            values.iter().map(|item| item.url.as_str()).collect::<Vec<_>>(),
+            values
+                .iter()
+                .map(|item| item.url.as_str())
+                .collect::<Vec<_>>(),
             vec![
                 "https://a.example/a",
                 "https://a.example/z",

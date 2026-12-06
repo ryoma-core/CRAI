@@ -1579,26 +1579,32 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .fetch_all(pool)
         .await?;
     let has_previous_hash = system_audit_columns.iter().any(|row| {
-        row.try_get::<String, _>("name").is_ok_and(|name| name == "previous_hash")
+        row.try_get::<String, _>("name")
+            .is_ok_and(|name| name == "previous_hash")
     });
     let has_event_hash = system_audit_columns.iter().any(|row| {
-        row.try_get::<String, _>("name").is_ok_and(|name| name == "event_hash")
+        row.try_get::<String, _>("name")
+            .is_ok_and(|name| name == "event_hash")
     });
     let needs_chain_migration = !has_previous_hash || !has_event_hash;
     if !has_previous_hash {
         sqlx::query("ALTER TABLE system_permission_audit ADD COLUMN previous_hash TEXT")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if !has_event_hash {
         sqlx::query("ALTER TABLE system_permission_audit ADD COLUMN event_hash TEXT")
-            .execute(pool).await?;
+            .execute(pool)
+            .await?;
     }
     if needs_chain_migration {
         let mut tx = pool.begin().await?;
         let rows = sqlx::query(
             "SELECT id,grant_id,event_type,actor,details_json,created_at_unix
-             FROM system_permission_audit ORDER BY rowid ASC"
-        ).fetch_all(&mut *tx).await?;
+             FROM system_permission_audit ORDER BY rowid ASC",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         let mut previous_hash: Option<String> = None;
         for row in rows {
             let id: String = row.try_get("id")?;
@@ -1608,15 +1614,25 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             let details_json: String = row.try_get("details_json")?;
             let created_at_unix: i64 = row.try_get("created_at_unix")?;
             let canonical = serde_json::json!([
-                1, id, grant_id, event_type, actor,
+                1,
+                id,
+                grant_id,
+                event_type,
+                actor,
                 previous_hash.as_deref().unwrap_or(""),
-                created_at_unix, details_json
-            ]).to_string();
+                created_at_unix,
+                details_json
+            ])
+            .to_string();
             let event_hash = hex::encode(sha2::Sha256::digest(canonical.as_bytes()));
             sqlx::query(
-                "UPDATE system_permission_audit SET previous_hash=?,event_hash=? WHERE id=?"
-            ).bind(&previous_hash).bind(&event_hash).bind(&id)
-             .execute(&mut *tx).await?;
+                "UPDATE system_permission_audit SET previous_hash=?,event_hash=? WHERE id=?",
+            )
+            .bind(&previous_hash)
+            .bind(&event_hash)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
             previous_hash = Some(event_hash);
         }
         tx.commit().await?;
@@ -1627,8 +1643,10 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
          BEGIN SELECT RAISE(ABORT, 'system_permission_audit is append-only'); END;
          CREATE TRIGGER IF NOT EXISTS trg_system_permission_audit_no_delete
          BEFORE DELETE ON system_permission_audit
-         BEGIN SELECT RAISE(ABORT, 'system_permission_audit is append-only'); END;"
-    ).execute(pool).await?;
+         BEGIN SELECT RAISE(ABORT, 'system_permission_audit is append-only'); END;",
+    )
+    .execute(pool)
+    .await?;
 
     // Additive migration for scheduled Knowledge refresh retry state. Existing
     // schedules retain their timestamps/errors and begin with zero failures.
