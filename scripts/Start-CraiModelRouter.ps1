@@ -278,17 +278,52 @@ try {
     if ($modelIds.Count -eq 0) {
         throw "The router started but discovered no GGUF models under $resolvedModels."
     }
-    $textEntry = @($modelEntries | Where-Object { ([string]$_.id).EndsWith([IO.Path]::GetFileName($resolvedTextModel), [StringComparison]::OrdinalIgnoreCase) })
-    if ($textEntry.Count -ne 1) {
-        throw "Could not uniquely match the Text model ID in /models. Inspect the discovered model list and configure the path explicitly."
+    function Normalize-ModelPath([string]$Value) {
+        if ([string]::IsNullOrWhiteSpace($Value)) { return "" }
+        return $Value.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
     }
-    $visionEntry = @()
-    if ($resolvedVisionModel) {
-        $visionEntry = @($modelEntries | Where-Object { ([string]$_.id).EndsWith([IO.Path]::GetFileName($resolvedVisionModel), [StringComparison]::OrdinalIgnoreCase) })
-        if ($visionEntry.Count -ne 1) {
-            throw "Could not uniquely match the configured Vision model ID in /models. Inspect the discovered model list and configure the path explicitly."
+    function Find-RouterModelEntry([object[]]$Entries, [string]$ModelPath, [string]$ModelsRoot, [string]$Role) {
+        $fileName = [IO.Path]::GetFileName($ModelPath)
+        $directoryName = [IO.Path]::GetFileName((Split-Path -Parent $ModelPath))
+        $normalizedTarget = Normalize-ModelPath $ModelPath
+        $relativeTarget = Normalize-ModelPath $ModelPath.Substring($ModelsRoot.TrimEnd('\').Length).TrimStart('\')
+        $matches = @($Entries | Where-Object {
+            $entry = $_
+            $id = [string]$entry.id
+            $path = [string]$entry.path
+            $entryName = [string]$entry.name
+            $normalizedId = Normalize-ModelPath $id
+            $normalizedPath = Normalize-ModelPath $path
+            $idFile = [IO.Path]::GetFileName($normalizedId)
+            $idDirectory = [IO.Path]::GetFileName($normalizedId)
+            $pathMatches = $normalizedPath -and (
+                [string]::Equals($normalizedPath, $normalizedTarget, [StringComparison]::OrdinalIgnoreCase) -or
+                $normalizedPath.EndsWith('\' + $relativeTarget, [StringComparison]::OrdinalIgnoreCase) -or
+                [IO.Path]::GetFileName($normalizedPath) -eq $fileName
+            )
+            $idMatches = [string]::Equals($id, $fileName, [StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($id, $relativeTarget, [StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($id, $directoryName, [StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($idFile, $fileName, [StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($idDirectory, $directoryName, [StringComparison]::OrdinalIgnoreCase) -or
+                ([string]::Equals($entryName, $fileName, [StringComparison]::OrdinalIgnoreCase)) -or
+                ([string]::Equals($entryName, $directoryName, [StringComparison]::OrdinalIgnoreCase))
+            $pathMatches -or $idMatches
+        })
+        if ($matches.Count -ne 1) {
+            $discovered = @($Entries | ForEach-Object {
+                "id='$([string]$_.id)' path='$([string]$_.path)' name='$([string]$_.name)'"
+            }) -join [Environment]::NewLine
+            throw "Could not uniquely match the $Role model in /models (matches=$($matches.Count)). Target='$ModelPath'. Router entries:$([Environment]::NewLine)$discovered"
         }
-        $visionModalities = @($visionEntry[0].architecture.input_modalities)
+        return $matches[0]
+    }
+
+    $textEntry = Find-RouterModelEntry -Entries $modelEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Text"
+    $visionEntry = $null
+    if ($resolvedVisionModel) {
+        $visionEntry = Find-RouterModelEntry -Entries $modelEntries -ModelPath $resolvedVisionModel -ModelsRoot $resolvedModels -Role "Vision"
+        $visionModalities = @($visionEntry.architecture.input_modalities)
         if ($visionModalities -notcontains "image") {
             throw "The configured Vision model does not advertise image input. Verify its matching mmproj GGUF."
         }
@@ -299,7 +334,7 @@ try {
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "Process")
     if ($resolvedVisionModel) {
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$visionEntry[0].id, "User")
+        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$visionEntry.id, "User")
         [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$visionModelWeightsMiB, "User")
         [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$visionEntry[0].id, "Process")
         [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$visionModelWeightsMiB, "Process")
@@ -322,7 +357,7 @@ try {
     Write-Host "Text model ID: $($textEntry[0].id)"
     Write-Host "Text model weights (GGUF): $textModelWeightsMiB MiB"
     if ($resolvedVisionModel) {
-        Write-Host "Vision model ID: $($visionEntry[0].id)"
+        Write-Host "Vision model ID: $($visionEntry.id)"
         Write-Host "Vision model weights (GGUF + mmproj): $visionModelWeightsMiB MiB"
     }
     else {
