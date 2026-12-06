@@ -1,11 +1,11 @@
 CRAI Windows Updater
-Run status: SUCCEEDED
-Updated: 2026-12-06T19:43:01.0173296+09:00
+Run status: FAILED
+Updated: 2026-12-06T19:44:32.0456224+09:00
 
-========== Update-CRAI-20261206-194257-731.log ==========
+========== Update-CRAI-20261206-194310-283.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261206194257
+시작 시간: 20261206194310
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,39 +21,3710 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194257-731.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194310-283.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-remote: Enumerating objects: 4, done.
-remote: Counting objects: 100% (4/4), done.
-remote: Compressing objects: 100% (3/3), done.
-remote: Total 3 (delta 1), reused 0 (delta 0), pack-reused 0 (from 0)
-Unpacking objects: 100% (3/3), 419 bytes | 0 bytes/s, done.
-From https://gitlab.com/jim186918/CRAI
- * branch              master     -> FETCH_HEAD
-   c6498b06..7f086548  master     -> origin/master
+
 경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
 [업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
-Updating c6498b06..7f086548
-Fast-forward
- WINDOWS-TEST-LATEST.log | 3 +++
- 1 file changed, 3 insertions(+)
- create mode 100644 WINDOWS-TEST-LATEST.log
-[업데이트 완료] Repository: D:\SaveProject\AI\CRAI
-[현재 버전] HEAD: 7f086548
 
-[완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.
+[업데이트 완료] Repository: D:\SaveProject\AI\CRAI
+[현재 버전] HEAD: 28938ff6
+
+========== CRAI 검증 메뉴 ==========
+   1) 전체 검증 테스트
+   2) Backend Rust 형식 검사
+   3) Backend 의존성 갱신 및 cargo check
+   4) Backend 단위 테스트
+   5) Backend Release 빌드
+   6) Asset Agent Python 테스트
+   7) Asset Agent Rust 형식 검사
+   8) Asset Agent Rust 테스트
+   9) Asset Agent Rust 검사
+  10) Frontend npm ci 설치
+  11) Frontend Lint 검사
+  12) Frontend 배포용 빌드
+  0) 업데이트만 실행 (검증 생략)
+
+
+[검증 대상] BackendFormat, BackendDependencyRefresh, BackendUnit, BackendRelease, AssetPython, AssetRustFormat, AssetRustTest, AssetRustCheck, FrontendInstall, FrontendLint, FrontendBuild
+
+========== 검증: Backend Rust 형식 검사 ==========
+Backend Rust 형식 검사: 실패 (종료 코드 1)
+
+========== 검증: Backend 의존성 확인 및 cargo check ==========
+Backend 의존성 확인 및 cargo check: 실패 (종료 코드 101)
+
+========== 검증: Backend 단위 테스트 ==========
+Backend 단위 테스트: 실패 (종료 코드 101)
+
+========== 검증: Backend Release 빌드 ==========
+Backend Release 빌드: 실패 (종료 코드 101)
+
+========== 검증: Asset Agent Python 테스트 ==========
+Asset Agent Python 테스트: 성공 (종료 코드 0)
+
+========== 검증: Asset Agent Rust 형식 검사 ==========
+Asset Agent Rust 형식 검사: 실패 (종료 코드 1)
+
+========== 검증: Asset Agent Rust 테스트 ==========
+Asset Agent Rust 테스트: 실패 (종료 코드 101)
+
+========== 검증: Asset Agent Rust 검사 ==========
+Asset Agent Rust 검사: 성공 (종료 코드 0)
+
+========== 검증: Frontend npm ci 설치 ==========
+Frontend npm ci 설치: 성공 (종료 코드 0)
+
+========== 검증: Frontend Lint 검사 ==========
+Frontend Lint 검사: 실패 (종료 코드 1)
+
+========== 검증: Frontend 배포용 빌드 ==========
+Frontend 배포용 빌드: 성공 (종료 코드 0)
 
 ========== 검증 결과 요약 ==========
-성공: 0; 실패: 0
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194257-731.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194257-731.diagnostics.txt
+
+Name                               Status ExitCode
+----                               ------ --------
+Backend Rust 형식 검사             FAIL          1
+Backend 의존성 확인 및 cargo check FAIL        101
+Backend 단위 테스트                FAIL        101
+Backend Release 빌드               FAIL        101
+Asset Agent Python 테스트          PASS          0
+Asset Agent Rust 형식 검사         FAIL          1
+Asset Agent Rust 테스트            FAIL        101
+Asset Agent Rust 검사              PASS          0
+Frontend npm ci 설치               PASS          0
+Frontend Lint 검사                 FAIL          1
+Frontend 배포용 빌드               PASS          0
+
+
+성공: 4; 실패: 7
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194310-283.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194310-283.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261206194300
+종료 시간: 20261206194431
 **********************
 
-========== Update-CRAI-20261206-194257-731.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-06T19:42:57.7422327+09:00
-Run status: SUCCEEDED
-Finished: 2026-12-06T19:43:01.0028199+09:00
+========== Update-CRAI-20261206-194310-283.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-06T19:43:10.2932153+09:00
+ [2026-12-06 19:43:14] Backend Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path backend/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-e1955713df36491d9922f5f77ac0479f.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-e1955713df36491d9922f5f77ac0479f.stderr.tmp
+--- STDOUT ---
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1107:
+     }
+ }
+ 
+[31m-
+[0m fn system_permission_audit_hash(
+     id: &str,
+     grant_id: &str,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1118:
+     details_json: &str,
+ ) -> String {
+     let canonical = json!([
+[31m-        1, id, grant_id, event_type, actor,
+[0m[31m-        previous_hash.unwrap_or(""), created_at_unix, details_json
+[0m[31m-    ]).to_string();
+[0m[32m+        1,
+[0m[32m+        id,
+[0m[32m+        grant_id,
+[0m[32m+        event_type,
+[0m[32m+        actor,
+[0m[32m+        previous_hash.unwrap_or(""),
+[0m[32m+        created_at_unix,
+[0m[32m+        details_json
+[0m[32m+    ])
+[0m[32m+    .to_string();
+[0m     hex::encode(Sha256::digest(canonical.as_bytes()))
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1133:
+     created_at_unix: i64,
+ ) -> Result<(), sqlx::Error> {
+     let previous_hash: Option<String> = sqlx::query_scalar(
+[31m-        "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1"
+[0m[31m-    ).fetch_optional(&mut **tx).await?;
+[0m[32m+        "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
+[0m[32m+    )
+[0m[32m+    .fetch_optional(&mut **tx)
+[0m[32m+    .await?;
+[0m     let id = Uuid::new_v4().to_string();
+     let details_json = details.to_string();
+     let event_hash = system_permission_audit_hash(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1141:
+[31m-        &id, grant_id, event_type, actor, previous_hash.as_deref(),
+[0m[31m-        created_at_unix, &details_json
+[0m[32m+        &id,
+[0m[32m+        grant_id,
+[0m[32m+        event_type,
+[0m[32m+        actor,
+[0m[32m+        previous_hash.as_deref(),
+[0m[32m+        created_at_unix,
+[0m[32m+        &details_json,
+[0m     );
+     sqlx::query(
+         "INSERT INTO system_permission_audit
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1146:
+          (id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix)
+[31m-         VALUES(?,?,?,?,?,?,?,?)"
+[0m[31m-    ).bind(id).bind(grant_id).bind(event_type).bind(actor).bind(details_json)
+[0m[31m-     .bind(previous_hash).bind(event_hash).bind(created_at_unix)
+[0m[31m-     .execute(&mut **tx).await?;
+[0m[32m+         VALUES(?,?,?,?,?,?,?,?)",
+[0m[32m+    )
+[0m[32m+    .bind(id)
+[0m[32m+    .bind(grant_id)
+[0m[32m+    .bind(event_type)
+[0m[32m+    .bind(actor)
+[0m[32m+    .bind(details_json)
+[0m[32m+    .bind(previous_hash)
+[0m[32m+    .bind(event_hash)
+[0m[32m+    .bind(created_at_unix)
+[0m[32m+    .execute(&mut **tx)
+[0m[32m+    .await?;
+[0m     Ok(())
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1165:
+     capability: &str,
+ ) -> Result<(), (StatusCode, Json<Value>)> {
+     if capability != "knowledge.acquire" {
+[31m-        return Err(err(StatusCode::BAD_REQUEST, "Unsupported system capability"));
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::BAD_REQUEST,
+[0m[32m+            "Unsupported system capability",
+[0m[32m+        ));
+[0m     }
+[31m-    let mut tx = state.agent_db.begin_with("BEGIN IMMEDIATE").await
+[0m[32m+    let mut tx = state
+[0m[32m+        .agent_db
+[0m[32m+        .begin_with("BEGIN IMMEDIATE")
+[0m[32m+        .await
+[0m         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+     let grant_id: Option<String> = sqlx::query_scalar(
+         "SELECT id FROM system_permission_grants
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1174:
+          WHERE capability=? AND revoked_at_unix IS NULL AND expires_at_unix>?
+[31m-         ORDER BY created_at_unix DESC LIMIT 1"
+[0m[32m+         ORDER BY created_at_unix DESC LIMIT 1",
+[0m     )
+     .bind(capability)
+     .bind(now())
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1186:
+         ));
+     };
+     append_system_permission_audit(
+[31m-        &mut tx, &grant_id, "used", "local_runtime",
+[0m[31m-        json!({"capability":capability}), now()
+[0m[31m-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[31m-    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+        &mut tx,
+[0m[32m+        &grant_id,
+[0m[32m+        "used",
+[0m[32m+        "local_runtime",
+[0m[32m+        json!({"capability":capability}),
+[0m[32m+        now(),
+[0m[32m+    )
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m     Ok(())
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1200:
+     require_control_auth(&headers)?;
+     let rows = sqlx::query(
+         "SELECT id,capability,expires_at_unix,revoked_at_unix,created_at_unix
+[31m-         FROM system_permission_grants ORDER BY created_at_unix DESC LIMIT 100"
+[0m[31m-    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[31m-    let grants: Vec<Value> = rows.into_iter().map(|r| json!({
+[0m[31m-        "id": r.get::<String,_>("id"),
+[0m[31m-        "capability": r.get::<String,_>("capability"),
+[0m[31m-        "expires_at_unix": r.get::<i64,_>("expires_at_unix"),
+[0m[31m-        "revoked_at_unix": r.get::<Option<i64>,_>("revoked_at_unix"),
+[0m[31m-        "created_at_unix": r.get::<i64,_>("created_at_unix")
+[0m[31m-    })).collect();
+[0m[32m+         FROM system_permission_grants ORDER BY created_at_unix DESC LIMIT 100",
+[0m[32m+    )
+[0m[32m+    .fetch_all(&state.agent_db)
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    let grants: Vec<Value> = rows
+[0m[32m+        .into_iter()
+[0m[32m+        .map(|r| {
+[0m[32m+            json!({
+[0m[32m+                "id": r.get::<String,_>("id"),
+[0m[32m+                "capability": r.get::<String,_>("capability"),
+[0m[32m+                "expires_at_unix": r.get::<i64,_>("expires_at_unix"),
+[0m[32m+                "revoked_at_unix": r.get::<Option<i64>,_>("revoked_at_unix"),
+[0m[32m+                "created_at_unix": r.get::<i64,_>("created_at_unix")
+[0m[32m+            })
+[0m[32m+        })
+[0m[32m+        .collect();
+[0m     Ok(Json(json!({"grants":grants,"default_policy":"deny"})))
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1219:
+     require_control_auth(&headers)?;
+     let rows = sqlx::query(
+         "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
+[31m-         FROM system_permission_audit ORDER BY rowid DESC LIMIT 500"
+[0m[31m-    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[31m-    let events: Vec<Value> = rows.into_iter().map(|r| {
+[0m[31m-        let details: String = r.get("details_json");
+[0m[31m-        json!({
+[0m[31m-            "id": r.get::<String,_>("id"),
+[0m[31m-            "grant_id": r.get::<String,_>("grant_id"),
+[0m[31m-            "event_type": r.get::<String,_>("event_type"),
+[0m[31m-            "actor": r.get::<String,_>("actor"),
+[0m[31m-            "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+[0m[31m-            "previous_hash": r.get::<Option<String>,_>("previous_hash"),
+[0m[31m-            "event_hash": r.get::<String,_>("event_hash"),
+[0m[31m-            "created_at_unix": r.get::<i64,_>("created_at_unix")
+[0m[32m+         FROM system_permission_audit ORDER BY rowid DESC LIMIT 500",
+[0m[32m+    )
+[0m[32m+    .fetch_all(&state.agent_db)
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    let events: Vec<Value> = rows
+[0m[32m+        .into_iter()
+[0m[32m+        .map(|r| {
+[0m[32m+            let details: String = r.get("details_json");
+[0m[32m+            json!({
+[0m[32m+                "id": r.get::<String,_>("id"),
+[0m[32m+                "grant_id": r.get::<String,_>("grant_id"),
+[0m[32m+                "event_type": r.get::<String,_>("event_type"),
+[0m[32m+                "actor": r.get::<String,_>("actor"),
+[0m[32m+                "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+[0m[32m+                "previous_hash": r.get::<Option<String>,_>("previous_hash"),
+[0m[32m+                "event_hash": r.get::<String,_>("event_hash"),
+[0m[32m+                "created_at_unix": r.get::<i64,_>("created_at_unix")
+[0m[32m+            })
+[0m         })
+[31m-    }).collect();
+[0m[32m+        .collect();
+[0m     Ok(Json(json!({"events":events,"limit":500})))
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1244:
+     require_control_auth(&headers)?;
+     let rows = sqlx::query(
+         "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
+[31m-         FROM system_permission_audit ORDER BY rowid ASC"
+[0m[31m-    ).fetch_all(&state.agent_db).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[32m+         FROM system_permission_audit ORDER BY rowid ASC",
+[0m[32m+    )
+[0m[32m+    .fetch_all(&state.agent_db)
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m     let mut expected_previous: Option<String> = None;
+     let mut invalid_event: Option<String> = None;
+     for row in &rows {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1262:
+             break;
+         }
+         let expected_hash = system_permission_audit_hash(
+[31m-            &id, &grant_id, &event_type, &actor, expected_previous.as_deref(),
+[0m[31m-            created_at_unix, &details_json
+[0m[32m+            &id,
+[0m[32m+            &grant_id,
+[0m[32m+            &event_type,
+[0m[32m+            &actor,
+[0m[32m+            expected_previous.as_deref(),
+[0m[32m+            created_at_unix,
+[0m[32m+            &details_json,
+[0m         );
+         if event_hash != expected_hash {
+             invalid_event = Some(id);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1287:
+ ) -> ApiResult {
+     require_control_auth(&headers)?;
+     if request.capability != "knowledge.acquire" {
+[31m-        return Err(err(StatusCode::BAD_REQUEST, "Only knowledge.acquire is supported for system grants"));
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::BAD_REQUEST,
+[0m[32m+            "Only knowledge.acquire is supported for system grants",
+[0m[32m+        ));
+[0m     }
+     let ttl = request.expires_in_seconds.unwrap_or(86_400);
+     if !(60..=2_592_000).contains(&ttl) {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1294:
+[31m-        return Err(err(StatusCode::BAD_REQUEST, "System grant expiry must be between 60 seconds and 30 days"));
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::BAD_REQUEST,
+[0m[32m+            "System grant expiry must be between 60 seconds and 30 days",
+[0m[32m+        ));
+[0m     }
+     let created = now();
+     let expires = created.saturating_add(ttl);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1298:
+     let id = Uuid::new_v4().to_string();
+[31m-    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[32m+    let mut tx = state
+[0m[32m+        .agent_db
+[0m[32m+        .begin()
+[0m[32m+        .await
+[0m[32m+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m     sqlx::query(
+         "INSERT INTO system_permission_grants(id,capability,expires_at_unix,created_at_unix)
+[31m-         VALUES(?,?,?,?)"
+[0m[31m-    ).bind(&id).bind(&request.capability).bind(expires).bind(created)
+[0m[31m-     .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[32m+         VALUES(?,?,?,?)",
+[0m[32m+    )
+[0m[32m+    .bind(&id)
+[0m[32m+    .bind(&request.capability)
+[0m[32m+    .bind(expires)
+[0m[32m+    .bind(created)
+[0m[32m+    .execute(&mut *tx)
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m     append_system_permission_audit(
+[31m-        &mut tx, &id, "granted", "local_user",
+[0m[31m-        json!({"capability":request.capability,"expires_at_unix":expires}), created
+[0m[31m-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[31m-    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[31m-    Ok(Json(json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires})))
+[0m[32m+        &mut tx,
+[0m[32m+        &id,
+[0m[32m+        "granted",
+[0m[32m+        "local_user",
+[0m[32m+        json!({"capability":request.capability,"expires_at_unix":expires}),
+[0m[32m+        created,
+[0m[32m+    )
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    Ok(Json(
+[0m[32m+        json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires}),
+[0m[32m+    ))
+[0m }
+ 
+ pub async fn revoke_system_grant(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1317:
+ ) -> ApiResult {
+     require_control_auth(&headers)?;
+     let revoked = now();
+[31m-    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[32m+    let mut tx = state
+[0m[32m+        .agent_db
+[0m[32m+        .begin()
+[0m[32m+        .await
+[0m[32m+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m     let result = sqlx::query(
+         "UPDATE system_permission_grants SET revoked_at_unix=?
+[31m-         WHERE id=? AND revoked_at_unix IS NULL"
+[0m[31m-    ).bind(revoked).bind(&grant_id).execute(&mut *tx).await
+[0m[31m-     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[31m-    if result.rows_affected()!=1 {
+[0m[31m-        return Err(err(StatusCode::NOT_FOUND,"Active system permission grant not found"));
+[0m[32m+         WHERE id=? AND revoked_at_unix IS NULL",
+[0m[32m+    )
+[0m[32m+    .bind(revoked)
+[0m[32m+    .bind(&grant_id)
+[0m[32m+    .execute(&mut *tx)
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    if result.rows_affected() != 1 {
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::NOT_FOUND,
+[0m[32m+            "Active system permission grant not found",
+[0m[32m+        ));
+[0m     }
+     append_system_permission_audit(
+[31m-        &mut tx, &grant_id, "revoked", "local_user",
+[0m[31m-        json!({"revoked_at_unix":revoked}), revoked
+[0m[31m-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[31m-    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[0m[31m-    Ok(Json(json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked})))
+[0m[32m+        &mut tx,
+[0m[32m+        &grant_id,
+[0m[32m+        "revoked",
+[0m[32m+        "local_user",
+[0m[32m+        json!({"revoked_at_unix":revoked}),
+[0m[32m+        revoked,
+[0m[32m+    )
+[0m[32m+    .await
+[0m[32m+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+[0m[32m+    Ok(Json(
+[0m[32m+        json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked}),
+[0m[32m+    ))
+[0m }
+ 
+ #[cfg(test)]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1341:
+     #[test]
+     fn system_audit_hash_binds_identity_actor_and_predecessor() {
+         let baseline = system_permission_audit_hash(
+[31m-            "event-1", "grant-1", "used", "local_runtime",
+[0m[31m-            None, 123, r#"{"capability":"knowledge.acquire"}"#
+[0m[32m+            "event-1",
+[0m[32m+            "grant-1",
+[0m[32m+            "used",
+[0m[32m+            "local_runtime",
+[0m[32m+            None,
+[0m[32m+            123,
+[0m[32m+            r#"{"capability":"knowledge.acquire"}"#,
+[0m         );
+         assert_eq!(baseline.len(), 64);
+[31m-        assert_ne!(baseline, system_permission_audit_hash(
+[0m[31m-            "event-2", "grant-1", "used", "local_runtime",
+[0m[31m-            None, 123, r#"{"capability":"knowledge.acquire"}"#
+[0m[31m-        ));
+[0m[31m-        assert_ne!(baseline, system_permission_audit_hash(
+[0m[31m-            "event-1", "grant-1", "used", "local_user",
+[0m[31m-            None, 123, r#"{"capability":"knowledge.acquire"}"#
+[0m[31m-        ));
+[0m[31m-        assert_ne!(baseline, system_permission_audit_hash(
+[0m[31m-            "event-1", "grant-1", "used", "local_runtime",
+[0m[31m-            Some("previous"), 123, r#"{"capability":"knowledge.acquire"}"#
+[0m[31m-        ));
+[0m[31m-        assert_ne!(baseline, system_permission_audit_hash(
+[0m[31m-            "event-1", "grant-1", "used", "local_runtime",
+[0m[31m-            None, 124, r#"{"capability":"knowledge.acquire"}"#
+[0m[31m-        ));
+[0m[31m-        assert_ne!(baseline, system_permission_audit_hash(
+[0m[31m-            "event-1", "grant-1", "used", "local_runtime",
+[0m[31m-            None, 123, r#"{"capability":"workspace.write"}"#
+[0m[31m-        ));
+[0m[32m+        assert_ne!(
+[0m[32m+            baseline,
+[0m[32m+            system_permission_audit_hash(
+[0m[32m+                "event-2",
+[0m[32m+                "grant-1",
+[0m[32m+                "used",
+[0m[32m+                "local_runtime",
+[0m[32m+                None,
+[0m[32m+                123,
+[0m[32m+                r#"{"capability":"knowledge.acquire"}"#
+[0m[32m+            )
+[0m[32m+        );
+[0m[32m+        assert_ne!(
+[0m[32m+            baseline,
+[0m[32m+            system_permission_audit_hash(
+[0m[32m+                "event-1",
+[0m[32m+                "grant-1",
+[0m[32m+                "used",
+[0m[32m+                "local_user",
+[0m[32m+                None,
+[0m[32m+                123,
+[0m[32m+                r#"{"capability":"knowledge.acquire"}"#
+[0m[32m+            )
+[0m[32m+        );
+[0m[32m+        assert_ne!(
+[0m[32m+            baseline,
+[0m[32m+            system_permission_audit_hash(
+[0m[32m+                "event-1",
+[0m[32m+                "grant-1",
+[0m[32m+                "used",
+[0m[32m+                "local_runtime",
+[0m[32m+                Some("previous"),
+[0m[32m+                123,
+[0m[32m+                r#"{"capability":"knowledge.acquire"}"#
+[0m[32m+            )
+[0m[32m+        );
+[0m[32m+        assert_ne!(
+[0m[32m+            baseline,
+[0m[32m+            system_permission_audit_hash(
+[0m[32m+                "event-1",
+[0m[32m+                "grant-1",
+[0m[32m+                "used",
+[0m[32m+                "local_runtime",
+[0m[32m+                None,
+[0m[32m+                124,
+[0m[32m+                r#"{"capability":"knowledge.acquire"}"#
+[0m[32m+            )
+[0m[32m+        );
+[0m[32m+        assert_ne!(
+[0m[32m+            baseline,
+[0m[32m+            system_permission_audit_hash(
+[0m[32m+                "event-1",
+[0m[32m+                "grant-1",
+[0m[32m+                "used",
+[0m[32m+                "local_runtime",
+[0m[32m+                None,
+[0m[32m+                123,
+[0m[32m+                r#"{"capability":"workspace.write"}"#
+[0m[32m+            )
+[0m[32m+        );
+[0m     }
+ }
+[31m-
+[0m 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:126:
+             })
+             .is_some_and(|value| match value {
+                 Value::String(url) => !url.trim().is_empty(),
+[31m-                Value::Array(urls) => urls.iter().any(|candidate| {
+[0m[31m-                    candidate.as_str().is_some_and(|url| !url.trim().is_empty())
+[0m[31m-                }),
+[0m[32m+                Value::Array(urls) => urls
+[0m[32m+                    .iter()
+[0m[32m+                    .any(|candidate| candidate.as_str().is_some_and(|url| !url.trim().is_empty())),
+[0m                 _ => false,
+             })
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:168:
+             .unwrap_or_else(|| self.runtime_url(fallback))
+     }
+ 
+[31m-    fn runtime_candidates_for_request(self, request_payload: &Value, fallback: &str) -> Vec<String> {
+[0m[32m+    fn runtime_candidates_for_request(
+[0m[32m+        self,
+[0m[32m+        request_payload: &Value,
+[0m[32m+        fallback: &str,
+[0m[32m+    ) -> Vec<String> {
+[0m         let configured = self.runtime_key().and_then(|key| {
+             request_payload
+                 .pointer("/crai_agent_runtime_urls")
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:787:
+             };
+             let mut finding_evidence = BTreeSet::new();
+             for reference in references {
+[31m-                let locator = reference.get("locator").and_then(Value::as_str).unwrap_or_default();
+[0m[31m-                let digest = reference.get("sha256").and_then(Value::as_str).unwrap_or_default();
+[0m[32m+                let locator = reference
+[0m[32m+                    .get("locator")
+[0m[32m+                    .and_then(Value::as_str)
+[0m[32m+                    .unwrap_or_default();
+[0m[32m+                let digest = reference
+[0m[32m+                    .get("sha256")
+[0m[32m+                    .and_then(Value::as_str)
+[0m[32m+                    .unwrap_or_default();
+[0m                 if locator.is_empty() || digest.is_empty() {
+                     return false;
+                 }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:1156:
+     }.await;
+ 
+     match result {
+[31m-        Ok(()) => tx.commit().await.map_err(|error| format!("Commit {role_name} state: {error}")),
+[0m[32m+        Ok(()) => tx
+[0m[32m+            .commit()
+[0m[32m+            .await
+[0m[32m+            .map_err(|error| format!("Commit {role_name} state: {error}")),
+[0m         Err(error) => {
+             let _ = tx.rollback().await;
+             Err(error)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:4703:
+     open_until: Option<std::time::Instant>,
+ }
+ 
+[31m-fn runtime_probe_should_skip(
+[0m[31m-    health: Option<RuntimeProbeHealth>,
+[0m[31m-    now: std::time::Instant,
+[0m[31m-) -> bool {
+[0m[32m+fn runtime_probe_should_skip(health: Option<RuntimeProbeHealth>, now: std::time::Instant) -> bool {
+[0m     health
+         .and_then(|state| state.open_until)
+         .is_some_and(|open_until| open_until > now)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:4765:
+ ) -> Vec<String> {
+     let mut eligible = candidates
+         .iter()
+[31m-        .filter(|candidate| {
+[0m[31m-            !runtime_probe_should_skip(health.get(*candidate).copied(), now)
+[0m[31m-        })
+[0m[32m+        .filter(|candidate| !runtime_probe_should_skip(health.get(*candidate).copied(), now))
+[0m         .cloned()
+         .collect::<Vec<_>>();
+     if eligible.is_empty() {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:4810:
+     runtime_url: &str,
+ ) -> Result<std::sync::Arc<tokio::sync::Semaphore>, String> {
+     static POOLS: std::sync::OnceLock<
+[31m-        std::sync::Mutex<
+[0m[31m-            std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>,
+[0m[31m-        >,
+[0m[32m+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>,
+[0m     > = std::sync::OnceLock::new();
+     let pools = POOLS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+     let mut pools = pools
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:4868:
+     let candidates = candidates
+         .into_iter()
+         .filter(|candidate| {
+[31m-            !isolation_required
+[0m[31m-                || preserves_runtime_isolation(candidate, fallback_runtime_url)
+[0m[32m+            !isolation_required || preserves_runtime_isolation(candidate, fallback_runtime_url)
+[0m         })
+         .collect();
+     // Open circuits suppress repeated five-second timeouts for unhealthy
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:4895:
+             continue;
+         };
+         let responsive = identity.get("probe_status").and_then(Value::as_str) == Some("reported")
+[31m-            && identity.get("selected_model").and_then(Value::as_str).is_some();
+[0m[32m+            && identity
+[0m[32m+                .get("selected_model")
+[0m[32m+                .and_then(Value::as_str)
+[0m[32m+                .is_some();
+[0m         record_runtime_probe_health(&candidate, responsive)?;
+         let identity_verified =
+             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:4903:
+             .as_deref()
+             .map(|_| identity_verified)
+             .unwrap_or(true);
+[31m-        if responsive
+[0m[31m-            && requested_model_matches
+[0m[31m-            && (!isolation_required || identity_verified)
+[0m[31m-        {
+[0m[32m+        if responsive && requested_model_matches && (!isolation_required || identity_verified) {
+[0m             healthy.push((latency, candidate));
+         }
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:4923:
+         let fallback = fallback_runtime_url.trim_end_matches('/').to_string();
+         if role.runtime_pool_is_configured(request_payload) {
+             let pool = agent_runtime_pool_semaphore(&fallback)?;
+[31m-            let permit = pool.try_acquire_owned().map_err(|_| {
+[0m[31m-                "Shared runtime fallback is at Agent pool capacity".to_string()
+[0m[31m-            })?;
+[0m[32m+            let permit = pool
+[0m[32m+                .try_acquire_owned()
+[0m[32m+                .map_err(|_| "Shared runtime fallback is at Agent pool capacity".to_string())?;
+[0m             return Ok((fallback, Some(permit)));
+         }
+         return Ok((fallback, None));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:5061:
+                 // Keep the in-flight limit attached to the actual failover
+                 // endpoint when RuntimeManager redirects this dispatch.
+                 let failover_pool = agent_runtime_pool_semaphore(&leased_url)?;
+[31m-                _runtime_pool_permit = Some(
+[0m[31m-                    failover_pool
+[0m[31m-                        .try_acquire_owned()
+[0m[31m-                        .map_err(|_| "Runtime failover endpoint is at Agent pool capacity".to_string())?,
+[0m[31m-                );
+[0m[32m+                _runtime_pool_permit = Some(failover_pool.try_acquire_owned().map_err(|_| {
+[0m[32m+                    "Runtime failover endpoint is at Agent pool capacity".to_string()
+[0m[32m+                })?);
+[0m             }
+             runtime_url = leased_url;
+             Some(lease)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:5355:
+             "CRAI_AGENT_REVIEWER_MODEL",
+             "CRAI_AGENT_REVIEWER_MODEL_SHA256",
+         ),
+[31m-        AgentRole::Tester => (
+[0m[31m-            "CRAI_AGENT_TESTER_MODEL",
+[0m[31m-            "CRAI_AGENT_TESTER_MODEL_SHA256",
+[0m[31m-        ),
+[0m[32m+        AgentRole::Tester => ("CRAI_AGENT_TESTER_MODEL", "CRAI_AGENT_TESTER_MODEL_SHA256"),
+[0m         AgentRole::AssetAgent => ("", ""),
+     };
+     let selected_model = runtime_identity
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:5382:
+         configured_model.as_deref(),
+         configured_fingerprint.as_deref(),
+     );
+[31m-    runtime_identity["model_sha256"] = model_fingerprint
+[0m[31m-        .map(Value::String)
+[0m[31m-        .unwrap_or(Value::Null);
+[0m[32m+    runtime_identity["model_sha256"] = model_fingerprint.map(Value::String).unwrap_or(Value::Null);
+[0m     budget["runtime_identity"] = runtime_identity.clone();
+     persist_agent_role_state_fenced(
+         &state.agent_db,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:12646:
+             ]
+         }});
+         assert_eq!(
+[31m-            AgentRole::Reviewer.runtime_candidates_for_request(
+[0m[31m-                &multi_routes,
+[0m[31m-                "http://127.0.0.1:8081"
+[0m[31m-            ),
+[0m[32m+            AgentRole::Reviewer
+[0m[32m+                .runtime_candidates_for_request(&multi_routes, "http://127.0.0.1:8081"),
+[0m             vec![
+                 "http://127.0.0.1:8084".to_string(),
+                 "http://127.0.0.1:8085".to_string(),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:12660:
+         assert!(AgentRole::Reviewer.has_persisted_runtime_route(&multi_routes));
+         assert!(AgentRole::Reviewer.runtime_pool_is_configured(&multi_routes));
+         assert_eq!(
+[31m-            AgentRole::Reviewer.runtime_url_for_request(
+[0m[31m-                &multi_routes,
+[0m[31m-                "http://127.0.0.1:8081"
+[0m[31m-            ),
+[0m[32m+            AgentRole::Reviewer.runtime_url_for_request(&multi_routes, "http://127.0.0.1:8081"),
+[0m             "http://127.0.0.1:8084"
+         );
+         assert!(parallel_specialist_consultation_enabled_with_fingerprints(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:13889:
+             "invalid",
+             "all arbitration citations must resolve to supplied specialist/tool evidence"
+         );
+[31m-
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:15965:
+         .fetch_one(&pool)
+         .await
+         .unwrap();
+[31m-        assert_eq!(serde_json::from_str::<serde_json::Value>(&global_output).unwrap()["version"], "old");
+[0m[32m+        assert_eq!(
+[0m[32m+            serde_json::from_str::<serde_json::Value>(&global_output).unwrap()["version"],
+[0m[32m+            "old"
+[0m[32m+        );
+[0m         assert_eq!(global_revision, 1);
+         pool.close().await;
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_message_bus.rs:278:
+     Query(query): Query<ListQuery>,
+ ) -> ApiResult {
+     authorize(&headers)?;
+[31m-    validate_list_cursor(&query)
+[0m[31m-        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+[0m[32m+    validate_list_cursor(&query).map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+[0m     let limit = query.limit.unwrap_or(100).clamp(1, 200);
+     let run_exists: Option<i64> =
+         sqlx::query_scalar("SELECT 1 FROM agent_runs WHERE id=? AND project_id=?")
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_message_bus.rs:311:
+     }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+     let page_len = rows.len().min(limit as usize);
+     let has_more = rows.len() > page_len;
+[31m-    let next_cursor = rows.get(page_len.saturating_sub(1)).filter(|_| page_len > 0).map(|row| {
+[0m[31m-        if query.task_id.is_some() {
+[0m[31m-            json!({"after_sequence":row.get::<i64,_>("sequence")})
+[0m[31m-        } else {
+[0m[31m-            json!({"after_rowid":row.get::<i64,_>("global_rowid")})
+[0m[31m-        }
+[0m[31m-    });
+[0m[32m+    let next_cursor = rows
+[0m[32m+        .get(page_len.saturating_sub(1))
+[0m[32m+        .filter(|_| page_len > 0)
+[0m[32m+        .map(|row| {
+[0m[32m+            if query.task_id.is_some() {
+[0m[32m+                json!({"after_sequence":row.get::<i64,_>("sequence")})
+[0m[32m+            } else {
+[0m[32m+                json!({"after_rowid":row.get::<i64,_>("global_rowid")})
+[0m[32m+            }
+[0m[32m+        });
+[0m     let rows = rows.into_iter().take(page_len).collect::<Vec<_>>();
+     let messages: Vec<Value> = rows.into_iter().map(|row| {
+         let encoded: String = row.get("evidence_refs_json");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\answer_domain_verifier.rs:360:
+ 
+ fn verify_code_compilation(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
+     let Some((_language, _code)) = extract_code_block(c, answer)? else {
+[31m-        return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
+[0m[32m+        return Ok(result(
+[0m[32m+            c,
+[0m[32m+            "failed",
+[0m[32m+            None,
+[0m[32m+            None,
+[0m[32m+            "No fenced code block for the requested language was found.",
+[0m[32m+        ));
+[0m     };
+     Ok(result(c, "unavailable", None, None,
+         "Windows-native isolated compilation is not configured. CRAI refuses to invoke a compiler or execute generated code on the backend host."))
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\answer_domain_verifier.rs:367:
+ }
+ 
+ fn verify_code_execution(c: &DomainCheck, answer: &str) -> Result<DomainCheckResult, String> {
+[31m-    let expected_output = c.expected_output.as_deref()
+[0m[32m+    let expected_output = c
+[0m[32m+        .expected_output
+[0m[32m+        .as_deref()
+[0m         .ok_or_else(|| format!("Code execution check {} requires expected_output", c.id))?;
+     if expected_output.len() > 16 * 1024 || c.expected_exit_code.is_some_and(|code| code < 0) {
+[31m-        return Err(format!("Code execution check {} has invalid expected output or exit code", c.id));
+[0m[32m+        return Err(format!(
+[0m[32m+            "Code execution check {} has invalid expected output or exit code",
+[0m[32m+            c.id
+[0m[32m+        ));
+[0m     }
+     let Some((_language, _code)) = extract_code_block(c, answer)? else {
+[31m-        return Ok(result(c, "failed", None, None, "No fenced code block for the requested language was found."));
+[0m[32m+        return Ok(result(
+[0m[32m+            c,
+[0m[32m+            "failed",
+[0m[32m+            None,
+[0m[32m+            None,
+[0m[32m+            "No fenced code block for the requested language was found.",
+[0m[32m+        ));
+[0m     };
+     Ok(result(c, "unavailable", None, None,
+         "Windows-native isolated execution is not configured. Generated code is never executed on the CRAI backend host."))
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\answer_domain_verifier.rs:711:
+         c.language = Some("rust".into());
+         c.expected_output = Some("42".into());
+         let tick = char::from(96);
+[31m-        let answer = format!("{tick}{tick}{tick}rust\nfn main() {{ println!(\"42\"); }}\n{tick}{tick}{tick}");
+[0m[32m+        let answer = format!(
+[0m[32m+            "{tick}{tick}{tick}rust\nfn main() {{ println!(\"42\"); }}\n{tick}{tick}{tick}"
+[0m[32m+        );
+[0m         let status = evaluate(&[c], &answer).unwrap().remove(0);
+         assert_eq!(status.status, "unavailable");
+         assert!(status.detail.contains("Generated code is never executed"));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\answer_human_evaluation.rs:398:
+                 reviewer_id: "human-1".into(),
+                 rationale: "A required caveat is missing.".into(),
+             },
+[31m-
+[0m             HumanAnswerReview {
+                 case_id: "cpp-001".into(),
+                 model_id: "model-b".into(),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\answer_human_evaluation.rs:413:
+                 reviewer_id: "human-1".into(),
+                 rationale: "The response cannot be graded.".into(),
+             },
+[31m-
+[0m         ];
+         (
+             benchmark,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:570:
+         || os.is_empty()
+         || os.len() > 64
+         || os.chars().any(char::is_control)
+[31m-        || p.blender_path.as_deref().is_some_and(|value| {
+[0m[31m-            value.len() > 1024 || value.chars().any(char::is_control)
+[0m[31m-        })
+[0m[31m-        || p.blender_version.as_deref().is_some_and(|value| {
+[0m[31m-            value.len() > 128 || value.chars().any(char::is_control)
+[0m[31m-        })
+[0m[32m+        || p.blender_path
+[0m[32m+            .as_deref()
+[0m[32m+            .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
+[0m[32m+        || p.blender_version
+[0m[32m+            .as_deref()
+[0m[32m+            .is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control))
+[0m     {
+         return Err(err(StatusCode::BAD_REQUEST, "Invalid enrollment payload"));
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:595:
+         .bind(timestamp).bind(hash(&code)).bind(timestamp)
+         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+     if consumed.rows_affected() != 1 {
+[31m-        return Err(err(StatusCode::UNAUTHORIZED, "Pairing code was consumed or expired during enrollment"));
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::UNAUTHORIZED,
+[0m[32m+            "Pairing code was consumed or expired during enrollment",
+[0m[32m+        ));
+[0m     }
+     let device_id = Uuid::new_v4().to_string();
+     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:642:
+     let command_id = Uuid::new_v4().to_string();
+     sqlx::query("INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) VALUES(?,?,?,'select_directory','{}',?)")
+         .bind(&command_id).bind(&id).bind(&agent_id).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+[31m-    tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m     Ok(Json(json!({"command_id":command_id,"status":"pending"})))
+ }
+ pub async fn request_game_project_directory_registration(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2014:
+     for artifact in artifact_rows {
+         let job_id: String = artifact.get("job_id");
+         let filename: String = artifact.get("filename");
+[31m-        artifacts_by_job.entry(job_id.clone()).or_default().push(json!({
+[0m[31m-            "filename":filename,
+[0m[31m-            "size_bytes":artifact.get::<i64,_>("size_bytes"),
+[0m[31m-            "sha256":artifact.get::<String,_>("sha256"),
+[0m[31m-            "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")
+[0m[31m-        }));
+[0m[32m+        artifacts_by_job
+[0m[32m+            .entry(job_id.clone())
+[0m[32m+            .or_default()
+[0m[32m+            .push(json!({
+[0m[32m+                "filename":filename,
+[0m[32m+                "size_bytes":artifact.get::<i64,_>("size_bytes"),
+[0m[32m+                "sha256":artifact.get::<String,_>("sha256"),
+[0m[32m+                "url":format!("/api/asset-projects/{id}/jobs/{job_id}/artifacts/{filename}")
+[0m[32m+            }));
+[0m     }
+ 
+     let promotion_rows = sqlx::query(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2042:
+     let mut promotion_by_job = std::collections::HashMap::<String, Value>::new();
+     for row in promotion_rows {
+         let job_id: String = row.get("job_id");
+[31m-        promotion_by_job.entry(job_id).or_insert_with(|| json!({
+[0m[31m-            "id":row.get::<String,_>("id"),
+[0m[31m-            "status":row.get::<String,_>("status"),
+[0m[31m-            "destination_relative_path":row.get::<String,_>("destination_relative_path"),
+[0m[31m-            "sha256":row.get::<String,_>("sha256"),
+[0m[31m-            "error":row.get::<Option<String>,_>("error_text")
+[0m[31m-        }));
+[0m[32m+        promotion_by_job.entry(job_id).or_insert_with(|| {
+[0m[32m+            json!({
+[0m[32m+                "id":row.get::<String,_>("id"),
+[0m[32m+                "status":row.get::<String,_>("status"),
+[0m[32m+                "destination_relative_path":row.get::<String,_>("destination_relative_path"),
+[0m[32m+                "sha256":row.get::<String,_>("sha256"),
+[0m[32m+                "error":row.get::<Option<String>,_>("error_text")
+[0m[32m+            })
+[0m[32m+        });
+[0m     }
+ 
+     let mut items = Vec::with_capacity(rows.len());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2322:
+         | "bevy-reload-report.json"
+         | "cargo-test-report.json"
+         | "cargo-run-report.json" => "application/json",
+[31m-        _ => return Err(err(StatusCode::BAD_REQUEST, "Unsupported asset artifact filename")),
+[0m[32m+        _ => {
+[0m[32m+            return Err(err(
+[0m[32m+                StatusCode::BAD_REQUEST,
+[0m[32m+                "Unsupported asset artifact filename",
+[0m[32m+            ))
+[0m[32m+        }
+[0m     };
+     if body.is_empty() || body.len() > 128 * 1024 * 1024 {
+         return Err(err(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2341:
+     .fetch_optional(&state.agent_db)
+     .await
+     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+[31m-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Running job not found for this agent"))?;
+[0m[32m+    .ok_or_else(|| {
+[0m[32m+        err(
+[0m[32m+            StatusCode::NOT_FOUND,
+[0m[32m+            "Running job not found for this agent",
+[0m[32m+        )
+[0m[32m+    })?;
+[0m 
+     let root = env::var("CRAI_ASSET_STORAGE")
+         .map(PathBuf::from)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:3442:
+              completed_at_unix=?
+          WHERE agent_id=? AND status IN ('pending','running')",
+     )
+[31m-    .bind(json!({
+[0m[31m-        "success":false,
+[0m[31m-        "error":"Agent was revoked before command completion"
+[0m[31m-    }).to_string())
+[0m[32m+    .bind(
+[0m[32m+        json!({
+[0m[32m+            "success":false,
+[0m[32m+            "error":"Agent was revoked before command completion"
+[0m[32m+        })
+[0m[32m+        .to_string(),
+[0m[32m+    )
+[0m     .bind(timestamp)
+     .bind(&agent_id)
+     .execute(&mut *tx)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:964:
+                     .and_then(Value::as_array)
+                     .is_some_and(|references| {
+                         references.iter().any(|reference| {
+[31m-                            reference.get("locator").and_then(Value::as_str)
+[0m[31m-                                == Some(artifact_path)
+[0m[31m-                                && reference
+[0m[31m-                                    .get("sha256")
+[0m[31m-                                    .and_then(Value::as_str)
+[0m[31m-                                    .is_some_and(|digest| {
+[0m[31m-                                        digest.eq_ignore_ascii_case(artifact_sha256)
+[0m[31m-                                    })
+[0m[32m+                            reference.get("locator").and_then(Value::as_str) == Some(artifact_path)
+[0m[32m+                                && reference.get("sha256").and_then(Value::as_str).is_some_and(
+[0m[32m+                                    |digest| digest.eq_ignore_ascii_case(artifact_sha256),
+[0m[32m+                                )
+[0m                         })
+                     })
+             })
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:1460:
+     let verifier_model = verifier.get("selected_model").and_then(Value::as_str);
+     let source_hash = source.get("model_sha256").and_then(Value::as_str);
+     let verifier_hash = verifier.get("model_sha256").and_then(Value::as_str);
+[31m-    let valid_hash = |value: &str| {
+[0m[31m-        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+[0m[31m-    };
+[0m[32m+    let valid_hash =
+[0m[32m+        |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+[0m     matches!((source_url, verifier_url), (Some(left), Some(right)) if left != right)
+         && matches!((source_model, verifier_model), (Some(left), Some(right)) if !left.trim().is_empty() && !right.trim().is_empty() && left != right)
+         && matches!((source_hash, verifier_hash), (Some(left), Some(right)) if valid_hash(left) && valid_hash(right) && !left.eq_ignore_ascii_case(right))
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2131:
+     #[test]
+     fn consolidation_cursor_requires_a_complete_bounded_pair() {
+         assert!(super::validate_consolidation_cursor(None, None).is_ok());
+[31m-        assert!(super::validate_consolidation_cursor(Some("2026-12-02 09:00:00"), Some("experience-1")).is_ok());
+[0m[32m+        assert!(super::validate_consolidation_cursor(
+[0m[32m+            Some("2026-12-02 09:00:00"),
+[0m[32m+            Some("experience-1")
+[0m[32m+        )
+[0m[32m+        .is_ok());
+[0m         assert!(super::validate_consolidation_cursor(Some("2026-12-02 09:00:00"), None).is_err());
+         assert!(super::validate_consolidation_cursor(None, Some("experience-1")).is_err());
+         assert!(super::validate_consolidation_cursor(Some(" "), Some("experience-1")).is_err());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2138:
+[31m-        assert!(super::validate_consolidation_cursor(Some("2026-12-02"), Some(&"x".repeat(129))).is_err());
+[0m[32m+        assert!(
+[0m[32m+            super::validate_consolidation_cursor(Some("2026-12-02"), Some(&"x".repeat(129)))
+[0m[32m+                .is_err()
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2200:
+     fn non_finite_confidence_uses_the_conservative_finite_floor() {
+         let baseline = super::memory_retention_score("episodic", 0.0, "verified_success", 0.0);
+         for confidence in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+[31m-            let score = super::memory_retention_score("episodic", confidence, "verified_success", 0.0);
+[0m[32m+            let score =
+[0m[32m+                super::memory_retention_score("episodic", confidence, "verified_success", 0.0);
+[0m             assert!(score.is_finite());
+             assert_eq!(score, baseline);
+         }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2309:
+                 }]
+             }
+         });
+[31m-        assert!(verifier_output_cites_artifact(&output, "src/lib.rs", &digest));
+[0m[31m-        assert!(!verifier_output_cites_artifact(&output, "src/main.rs", &digest));
+[0m[31m-        assert!(!verifier_output_cites_artifact(&output, "src/lib.rs", &"b".repeat(64)));
+[0m[32m+        assert!(verifier_output_cites_artifact(
+[0m[32m+            &output,
+[0m[32m+            "src/lib.rs",
+[0m[32m+            &digest
+[0m[32m+        ));
+[0m[32m+        assert!(!verifier_output_cites_artifact(
+[0m[32m+            &output,
+[0m[32m+            "src/main.rs",
+[0m[32m+            &digest
+[0m[32m+        ));
+[0m[32m+        assert!(!verifier_output_cites_artifact(
+[0m[32m+            &output,
+[0m[32m+            "src/lib.rs",
+[0m[32m+            &"b".repeat(64)
+[0m[32m+        ));
+[0m 
+         let unverified = json!({
+             "specialist_findings":{
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2323:
+                 }]
+             }
+         });
+[31m-        assert!(!verifier_output_cites_artifact(&unverified, "src/lib.rs", &digest));
+[0m[32m+        assert!(!verifier_output_cites_artifact(
+[0m[32m+            &unverified,
+[0m[32m+            "src/lib.rs",
+[0m[32m+            &digest
+[0m[32m+        ));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2330:
+     fn independent_verifier_requires_distinct_runtime_model_and_weights() {
+[31m-        let source = runtime("https://developer.example/v1", "developer-model", &"a".repeat(64));
+[0m[31m-        let verifier = runtime("https://reviewer.example/v1", "reviewer-model", &"b".repeat(64));
+[0m[31m-        assert!(independent_verification_runtime_evidence(&source, &verifier));
+[0m[32m+        let source = runtime(
+[0m[32m+            "https://developer.example/v1",
+[0m[32m+            "developer-model",
+[0m[32m+            &"a".repeat(64),
+[0m[32m+        );
+[0m[32m+        let verifier = runtime(
+[0m[32m+            "https://reviewer.example/v1",
+[0m[32m+            "reviewer-model",
+[0m[32m+            &"b".repeat(64),
+[0m[32m+        );
+[0m[32m+        assert!(independent_verification_runtime_evidence(
+[0m[32m+            &source, &verifier
+[0m[32m+        ));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2337:
+     fn same_runtime_is_not_independent_even_when_model_id_and_hash_differ() {
+[31m-        let source = runtime("https://shared.example/v1", "developer-model", &"a".repeat(64));
+[0m[31m-        let verifier = runtime("https://shared.example/v1/", "reviewer-model", &"b".repeat(64));
+[0m[31m-        assert!(!independent_verification_runtime_evidence(&source, &verifier));
+[0m[32m+        let source = runtime(
+[0m[32m+            "https://shared.example/v1",
+[0m[32m+            "developer-model",
+[0m[32m+            &"a".repeat(64),
+[0m[32m+        );
+[0m[32m+        let verifier = runtime(
+[0m[32m+            "https://shared.example/v1/",
+[0m[32m+            "reviewer-model",
+[0m[32m+            &"b".repeat(64),
+[0m[32m+        );
+[0m[32m+        assert!(!independent_verification_runtime_evidence(
+[0m[32m+            &source, &verifier
+[0m[32m+        ));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2345:
+         let source = runtime("https://developer.example", "same-model", &"a".repeat(64));
+         let same_model = runtime("https://reviewer.example", "same-model", &"b".repeat(64));
+         let same_weights = runtime("https://reviewer.example", "other-model", &"A".repeat(64));
+[31m-        assert!(!independent_verification_runtime_evidence(&source, &same_model));
+[0m[31m-        assert!(!independent_verification_runtime_evidence(&source, &same_weights));
+[0m[32m+        assert!(!independent_verification_runtime_evidence(
+[0m[32m+            &source,
+[0m[32m+            &same_model
+[0m[32m+        ));
+[0m[32m+        assert!(!independent_verification_runtime_evidence(
+[0m[32m+            &source,
+[0m[32m+            &same_weights
+[0m[32m+        ));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2353:
+     fn missing_or_malformed_runtime_fingerprint_fails_closed() {
+         let source = runtime("https://developer.example", "developer-model", "missing");
+[31m-        let verifier = runtime("https://reviewer.example", "reviewer-model", &"b".repeat(64));
+[0m[31m-        assert!(!independent_verification_runtime_evidence(&source, &verifier));
+[0m[32m+        let verifier = runtime(
+[0m[32m+            "https://reviewer.example",
+[0m[32m+            "reviewer-model",
+[0m[32m+            &"b".repeat(64),
+[0m[32m+        );
+[0m[32m+        assert!(!independent_verification_runtime_evidence(
+[0m[32m+            &source, &verifier
+[0m[32m+        ));
+[0m     }
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2725:
+     #[test]
+     fn archived_lifecycle_maps_to_archival_candidate_without_promotion() {
+         assert_eq!(
+[31m-            super::memory_tier_for_lifecycle("archived", "procedure", "runbook", 0.99, "verified_success", 2.0),
+[0m[32m+            super::memory_tier_for_lifecycle(
+[0m[32m+                "archived",
+[0m[32m+                "procedure",
+[0m[32m+                "runbook",
+[0m[32m+                0.99,
+[0m[32m+                "verified_success",
+[0m[32m+                2.0
+[0m[32m+            ),
+[0m             "archival_candidate"
+         );
+         assert_eq!(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2732:
+[31m-            super::memory_tier_for_lifecycle("active", "procedure", "runbook", 0.99, "verified_success", 400.0),
+[0m[32m+            super::memory_tier_for_lifecycle(
+[0m[32m+                "active",
+[0m[32m+                "procedure",
+[0m[32m+                "runbook",
+[0m[32m+                0.99,
+[0m[32m+                "verified_success",
+[0m[32m+                400.0
+[0m[32m+            ),
+[0m             "procedural"
+         );
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2809:
+         assert!(recent > weak);
+ 
+         let conservative = super::experience_relevance_score(
+[31m-            &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
+[0m[31m-            "passed", "rust ownership", 0.0, 2.0,
+[0m[32m+            &terms,
+[0m[32m+            "engineering",
+[0m[32m+            "Rust ownership",
+[0m[32m+            "use borrowing",
+[0m[32m+            "avoid clones",
+[0m[32m+            "passed",
+[0m[32m+            "rust ownership",
+[0m[32m+            0.0,
+[0m[32m+            2.0,
+[0m         );
+         for confidence in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+             let score = super::experience_relevance_score(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:2817:
+[31m-                &terms, "engineering", "Rust ownership", "use borrowing", "avoid clones",
+[0m[31m-                "passed", "rust ownership", confidence, 2.0,
+[0m[32m+                &terms,
+[0m[32m+                "engineering",
+[0m[32m+                "Rust ownership",
+[0m[32m+                "use borrowing",
+[0m[32m+                "avoid clones",
+[0m[32m+                "passed",
+[0m[32m+                "rust ownership",
+[0m[32m+                confidence,
+[0m[32m+                2.0,
+[0m             );
+             assert!(score.is_finite());
+             assert_eq!(score, conservative);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:3108:
+                 .fetch_all(&pool)
+                 .await
+                 .unwrap();
+[31m-        assert_eq!(remaining, vec!["active-node", "archived-node", "category", "root"]);
+[0m[32m+        assert_eq!(
+[0m[32m+            remaining,
+[0m[32m+            vec!["active-node", "archived-node", "category", "root"]
+[0m[32m+        );
+[0m         let relation_count: i64 =
+             sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_memory_relations")
+                 .fetch_one(&pool)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:3115:
+                 .await
+                 .unwrap();
+[31m-        assert_eq!(relation_count, 1, "archived projection relations must remain available");
+[0m[31m-        let retained_relation: String = sqlx::query_scalar(
+[0m[31m-            "SELECT id FROM cognitive_memory_relations"
+[0m[31m-        )
+[0m[31m-        .fetch_one(&pool)
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[31m-        assert_eq!(retained_relation, "relation-active-archived");
+[0m[31m-        let source_count: i64 =
+[0m[31m-            sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences")
+[0m[32m+        assert_eq!(
+[0m[32m+            relation_count, 1,
+[0m[32m+            "archived projection relations must remain available"
+[0m[32m+        );
+[0m[32m+        let retained_relation: String =
+[0m[32m+            sqlx::query_scalar("SELECT id FROM cognitive_memory_relations")
+[0m                 .fetch_one(&pool)
+                 .await
+                 .unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:3130:
+[31m-        assert_eq!(source_count, 3, "projection pruning must not delete source memories");
+[0m[32m+        assert_eq!(retained_relation, "relation-active-archived");
+[0m[32m+        let source_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences")
+[0m[32m+            .fetch_one(&pool)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m[32m+        assert_eq!(
+[0m[32m+            source_count, 3,
+[0m[32m+            "projection pruning must not delete source memories"
+[0m[32m+        );
+[0m         pool.close().await;
+     }
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:143:
+     if value == COMMAND_DISPLAY {
+         return Some((
+             COMMAND_DISPLAY.to_string(),
+[31m-            COMMAND_ARGS.iter().map(|part| (*part).to_string()).collect(),
+[0m[32m+            COMMAND_ARGS
+[0m[32m+                .iter()
+[0m[32m+                .map(|part| (*part).to_string())
+[0m[32m+                .collect(),
+[0m             false,
+         ));
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:150:
+     if value == CARGO_TEST_DISPLAY {
+         return Some((
+             CARGO_TEST_DISPLAY.to_string(),
+[31m-            CARGO_TEST_ARGS.iter().map(|part| (*part).to_string()).collect(),
+[0m[32m+            CARGO_TEST_ARGS
+[0m[32m+                .iter()
+[0m[32m+                .map(|part| (*part).to_string())
+[0m[32m+                .collect(),
+[0m             true,
+         ));
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:171:
+     requested_command_spec(command).is_some()
+ }
+ 
+[31m-
+[0m[31m-
+[0m #[derive(Debug, Clone, PartialEq, Eq)]
+ struct GrantCandidate {
+     id: String,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:791:
+         })
+     }
+ 
+[31m-
+[0m     fn configured_active_process_limit() -> io::Result<Option<u32>> {
+         let Ok(raw) = std::env::var("CRAI_TOOLCHAIN_MAX_PROCESSES") else {
+             return Ok(Some(64));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:1821:
+             "cargo test --locked --test fault_recovery --no-fail-fast -- --ignored"
+         )));
+         let (display, args, is_test) = requested_command_spec(Some(
+[32m+            "cargo test --locked --test fault_recovery --no-fail-fast",
+[0m[32m+        ))
+[0m[32m+        .unwrap();
+[0m[32m+        assert_eq!(
+[0m[32m+            display,
+[0m             "cargo test --locked --test fault_recovery --no-fail-fast"
+[31m-        )).unwrap();
+[0m[31m-        assert_eq!(display, "cargo test --locked --test fault_recovery --no-fail-fast");
+[0m[31m-        assert_eq!(args, vec![
+[0m[31m-            "test".to_string(),
+[0m[31m-            "--locked".to_string(),
+[0m[31m-            "--test".to_string(),
+[0m[31m-            "fault_recovery".to_string(),
+[0m[31m-            "--no-fail-fast".to_string(),
+[0m[31m-        ]);
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            args,
+[0m[32m+            vec![
+[0m[32m+                "test".to_string(),
+[0m[32m+                "--locked".to_string(),
+[0m[32m+                "--test".to_string(),
+[0m[32m+                "fault_recovery".to_string(),
+[0m[32m+                "--no-fail-fast".to_string(),
+[0m[32m+            ]
+[0m[32m+        );
+[0m         assert!(is_test);
+         assert_eq!(
+             requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:176:
+     let Some(causation_id) = causation_id_from_payload(&payload)? else {
+         return Ok(None);
+     };
+[31m-    let parent: Option<i64> = sqlx::query_scalar(
+[0m[31m-        "SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?",
+[0m[31m-    )
+[0m[31m-    .bind(project_id)
+[0m[31m-    .bind(&causation_id)
+[0m[31m-    .fetch_optional(&mut *connection)
+[0m[31m-    .await
+[0m[31m-    .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
+[0m[32m+    let parent: Option<i64> =
+[0m[32m+        sqlx::query_scalar("SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?")
+[0m[32m+            .bind(project_id)
+[0m[32m+            .bind(&causation_id)
+[0m[32m+            .fetch_optional(&mut *connection)
+[0m[32m+            .await
+[0m[32m+            .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
+[0m     if parent.is_none() {
+[31m-        return Err("payload.causation_id must reference an existing event in the same project".into());
+[0m[32m+        return Err(
+[0m[32m+            "payload.causation_id must reference an existing event in the same project".into(),
+[0m[32m+        );
+[0m     }
+     Ok(Some(causation_id))
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:256:
+         }));
+     }
+ 
+[31m-    let causation_id = validate_causation_parent(connection, project_id, &event.payload_json).await?;
+[0m[32m+    let causation_id =
+[0m[32m+        validate_causation_parent(connection, project_id, &event.payload_json).await?;
+[0m     let previous_hash: Option<String> = sqlx::query_scalar(
+         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+     )
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:380:
+             }
+             previous_hash = Some(stored_hash);
+             *source_counts.entry(event.source.clone()).or_default() += 1;
+[31m-            *event_type_counts.entry(event.event_type.clone()).or_default() += 1;
+[0m[32m+            *event_type_counts
+[0m[32m+                .entry(event.event_type.clone())
+[0m[32m+                .or_default() += 1;
+[0m             checked += 1;
+         }
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:436:
+             incomplete = true;
+             break;
+         }
+[31m-        let Some(parent) = parents.get(&ancestor) else { break };
+[0m[32m+        let Some(parent) = parents.get(&ancestor) else {
+[0m[32m+            break;
+[0m[32m+        };
+[0m         if !events.contains_key(parent) {
+             incomplete = true;
+             break;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:531:
+         let payload_json: String = row.get("payload_json");
+         let evidence_json: String = row.get("evidence_refs_json");
+         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+[31m-        let evidence_refs: Value = serde_json::from_str(&evidence_json).unwrap_or(Value::Array(vec![]));
+[0m[32m+        let evidence_refs: Value =
+[0m[32m+            serde_json::from_str(&evidence_json).unwrap_or(Value::Array(vec![]));
+[0m         if let Some(parent_id) = causation_id_from_payload(&payload).ok().flatten() {
+             parents.insert(id.clone(), parent_id.clone());
+             children.entry(parent_id).or_default().push(id.clone());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:538:
+         }
+[31m-        events.insert(id.clone(), json!({
+[0m[31m-            "id":id,
+[0m[31m-            "ledger_rowid":row.get::<i64,_>("ledger_rowid"),
+[0m[31m-            "source":row.get::<String,_>("source"),
+[0m[31m-            "event_type":row.get::<String,_>("event_type"),
+[0m[31m-            "external_event_id":row.get::<String,_>("external_event_id"),
+[0m[31m-            "correlation_id":row.get::<Option<String>,_>("correlation_id"),
+[0m[31m-            "actor":row.get::<String,_>("actor"),
+[0m[31m-            "occurred_at_unix":row.get::<i64,_>("occurred_at_unix"),
+[0m[31m-            "received_at_unix":row.get::<i64,_>("received_at_unix"),
+[0m[31m-            "payload":payload,
+[0m[31m-            "evidence_refs":evidence_refs,
+[0m[31m-            "previous_hash":row.get::<Option<String>,_>("previous_hash"),
+[0m[31m-            "event_hash":row.get::<String,_>("event_hash")
+[0m[31m-        }));
+[0m[32m+        events.insert(
+[0m[32m+            id.clone(),
+[0m[32m+            json!({
+[0m[32m+                "id":id,
+[0m[32m+                "ledger_rowid":row.get::<i64,_>("ledger_rowid"),
+[0m[32m+                "source":row.get::<String,_>("source"),
+[0m[32m+                "event_type":row.get::<String,_>("event_type"),
+[0m[32m+                "external_event_id":row.get::<String,_>("external_event_id"),
+[0m[32m+                "correlation_id":row.get::<Option<String>,_>("correlation_id"),
+[0m[32m+                "actor":row.get::<String,_>("actor"),
+[0m[32m+                "occurred_at_unix":row.get::<i64,_>("occurred_at_unix"),
+[0m[32m+                "received_at_unix":row.get::<i64,_>("received_at_unix"),
+[0m[32m+                "payload":payload,
+[0m[32m+                "evidence_refs":evidence_refs,
+[0m[32m+                "previous_hash":row.get::<Option<String>,_>("previous_hash"),
+[0m[32m+                "event_hash":row.get::<String,_>("event_hash")
+[0m[32m+            }),
+[0m[32m+        );
+[0m     }
+     if !events.contains_key(&event_id) {
+         return Err((
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:623:
+     // Reserve SQLite's writer slot before reading the idempotency key or chain head.
+     // This serializes concurrent writers across backend processes, so a replay observes
+     // the first committed event instead of failing with a deferred read-to-write race.
+[31m-    let mut tx = state.agent_db.begin_with("BEGIN IMMEDIATE").await.map_err(|error| {
+[0m[31m-        (
+[0m[31m-            StatusCode::INTERNAL_SERVER_ERROR,
+[0m[31m-            Json(json!({"error":error.to_string()})),
+[0m[31m-        )
+[0m[31m-    })?;
+[0m[32m+    let mut tx = state
+[0m[32m+        .agent_db
+[0m[32m+        .begin_with("BEGIN IMMEDIATE")
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| {
+[0m[32m+            (
+[0m[32m+                StatusCode::INTERNAL_SERVER_ERROR,
+[0m[32m+                Json(json!({"error":error.to_string()})),
+[0m[32m+            )
+[0m[32m+        })?;
+[0m 
+     let existing = sqlx::query(
+         "SELECT id,event_hash,event_type,correlation_id,actor,occurred_at_unix,payload_json,evidence_refs_json
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:679:
+ 
+     let causation_id = validate_causation_parent(&mut *tx, &project_id, &event.payload_json)
+         .await
+[31m-        .map_err(|message| (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error":message}))))?;
+[0m[32m+        .map_err(|message| {
+[0m[32m+            (
+[0m[32m+                StatusCode::UNPROCESSABLE_ENTITY,
+[0m[32m+                Json(json!({"error":message})),
+[0m[32m+            )
+[0m[32m+        })?;
+[0m     let previous_hash: Option<String> = sqlx::query_scalar(
+         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+     )
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:774:
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+[31m-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteJournalMode};
+[0m[32m+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+[0m     use std::{path::PathBuf, time::Duration};
+ 
+     fn request() -> EventIngestRequest {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:791:
+     }
+ 
+     async fn concurrent_ledger_pools() -> (SqlitePool, SqlitePool, PathBuf) {
+[31m-        let path = std::env::temp_dir().join(format!("crai-ledger-concurrency-{}.db", Uuid::new_v4()));
+[0m[32m+        let path =
+[0m[32m+            std::env::temp_dir().join(format!("crai-ledger-concurrency-{}.db", Uuid::new_v4()));
+[0m         let options = SqliteConnectOptions::new()
+             .filename(&path)
+             .create_if_missing(true)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:877:
+         let mut valid = request();
+         valid.payload["causation_id"] = json!(" parent-event-id ");
+         assert_eq!(
+[31m-            causation_id_from_payload(&valid.payload).unwrap().as_deref(),
+[0m[32m+            causation_id_from_payload(&valid.payload)
+[0m[32m+                .unwrap()
+[0m[32m+                .as_deref(),
+[0m             Some("parent-event-id")
+         );
+         let normalized = validate_event(valid, 100).unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1002:
+             .unwrap();
+         assert_eq!(valid["verified"], true);
+         assert_eq!(valid["checked_events"], 2);
+[31m-        assert_eq!(valid["projection"]["kind"], "verified_event_count_projection");
+[0m[32m+        assert_eq!(
+[0m[32m+            valid["projection"]["kind"],
+[0m[32m+            "verified_event_count_projection"
+[0m[32m+        );
+[0m         assert_eq!(valid["projection"]["last_rowid"], 2);
+         assert_eq!(valid["projection"]["source_counts"]["blender"], 2);
+[31m-        assert_eq!(valid["projection"]["event_type_counts"]["scene.review.completed"], 1);
+[0m[32m+        assert_eq!(
+[0m[32m+            valid["projection"]["event_type_counts"]["scene.review.completed"],
+[0m[32m+            1
+[0m[32m+        );
+[0m 
+         sqlx::query("UPDATE cross_system_events SET payload_json='{}' WHERE id='event-1'")
+             .execute(&pool)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1069:
+     async fn concurrent_distinct_appends_serialize_and_extend_one_hash_chain() {
+         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
+         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+[31m-        let first_event = append_trusted_event_in_transaction(
+[0m[31m-            &mut *first_tx,
+[0m[31m-            "project-1",
+[0m[31m-            request(),
+[0m[31m-            101,
+[0m[31m-        )
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+        let first_event =
+[0m[32m+            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m 
+         let second_writer_pool = second_pool.clone();
+         let mut second = tokio::spawn(async move {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1083:
+[31m-            let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+[0m[32m+            let mut tx = second_writer_pool
+[0m[32m+                .begin_with("BEGIN IMMEDIATE")
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m             let mut next_request = request();
+             next_request.external_event_id = "export-43".into();
+             next_request.event_type = "scene.review.completed".into();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1087:
+[31m-            let event = append_trusted_event_in_transaction(
+[0m[31m-                &mut *tx,
+[0m[31m-                "project-1",
+[0m[31m-                next_request,
+[0m[31m-                102,
+[0m[31m-            )
+[0m[31m-            .await
+[0m[31m-            .unwrap();
+[0m[32m+            let event =
+[0m[32m+                append_trusted_event_in_transaction(&mut *tx, "project-1", next_request, 102)
+[0m[32m+                    .await
+[0m[32m+                    .unwrap();
+[0m             tx.commit().await.unwrap();
+             event
+         });
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1116:
+     async fn concurrent_duplicate_event_replay_returns_the_committed_identity() {
+         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
+         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+[31m-        let first_event = append_trusted_event_in_transaction(
+[0m[31m-            &mut *first_tx,
+[0m[31m-            "project-1",
+[0m[31m-            request(),
+[0m[31m-            101,
+[0m[31m-        )
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+        let first_event =
+[0m[32m+            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m 
+         let second_writer_pool = second_pool.clone();
+         let mut second = tokio::spawn(async move {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1130:
+[31m-            let mut tx = second_writer_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+[0m[31m-            let event = append_trusted_event_in_transaction(
+[0m[31m-                &mut *tx,
+[0m[31m-                "project-1",
+[0m[31m-                request(),
+[0m[31m-                102,
+[0m[31m-            )
+[0m[31m-            .await
+[0m[31m-            .unwrap();
+[0m[32m+            let mut tx = second_writer_pool
+[0m[32m+                .begin_with("BEGIN IMMEDIATE")
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m[32m+            let event = append_trusted_event_in_transaction(&mut *tx, "project-1", request(), 102)
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m             tx.commit().await.unwrap();
+             event
+         });
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1174:
+             ("a".to_string(), "b".to_string()),
+             ("b".to_string(), "a".to_string()),
+         ]);
+[31m-        let (selected, incomplete) =
+[0m[31m-            collect_causal_ancestors("a", &cycle, &events, 8);
+[0m[32m+        let (selected, incomplete) = collect_causal_ancestors("a", &cycle, &events, 8);
+[0m         assert_eq!(selected.len(), 2);
+         assert!(incomplete);
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1182:
+         let missing = BTreeMap::from([("a".to_string(), "missing".to_string())]);
+[31m-        let (selected, incomplete) =
+[0m[31m-            collect_causal_ancestors("a", &missing, &events, 8);
+[0m[32m+        let (selected, incomplete) = collect_causal_ancestors("a", &missing, &events, 8);
+[0m         assert_eq!(selected.len(), 1);
+         assert!(incomplete);
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1189:
+             ("c".to_string(), "b".to_string()),
+             ("b".to_string(), "a".to_string()),
+         ]);
+[31m-        let (selected, incomplete) =
+[0m[31m-            collect_causal_ancestors("c", &deep, &events, 2);
+[0m[32m+        let (selected, incomplete) = collect_causal_ancestors("c", &deep, &events, 2);
+[0m         assert_eq!(selected.len(), 2);
+         assert!(incomplete);
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1202:
+             ("child".to_string(), vec!["grandchild".to_string()]),
+         ]);
+         let mut selected = BTreeSet::from(["root".to_string()]);
+[31m-        let incomplete =
+[0m[31m-            collect_causal_descendants("root", &children, &mut selected, 10, 1);
+[0m[32m+        let incomplete = collect_causal_descendants("root", &children, &mut selected, 10, 1);
+[0m         assert!(incomplete);
+         assert!(selected.contains("child"));
+         assert!(!selected.contains("grandchild"));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1210:
+ 
+         let mut selected = BTreeSet::from(["root".to_string()]);
+[31m-        let incomplete =
+[0m[31m-            collect_causal_descendants("root", &children, &mut selected, 1, 10);
+[0m[32m+        let incomplete = collect_causal_descendants("root", &children, &mut selected, 1, 10);
+[0m         assert!(incomplete);
+         assert_eq!(selected.len(), 1);
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\database.rs:1579:
+         .fetch_all(pool)
+         .await?;
+     let has_previous_hash = system_audit_columns.iter().any(|row| {
+[31m-        row.try_get::<String, _>("name").is_ok_and(|name| name == "previous_hash")
+[0m[32m+        row.try_get::<String, _>("name")
+[0m[32m+            .is_ok_and(|name| name == "previous_hash")
+[0m     });
+     let has_event_hash = system_audit_columns.iter().any(|row| {
+[31m-        row.try_get::<String, _>("name").is_ok_and(|name| name == "event_hash")
+[0m[32m+        row.try_get::<String, _>("name")
+[0m[32m+            .is_ok_and(|name| name == "event_hash")
+[0m     });
+     let needs_chain_migration = !has_previous_hash || !has_event_hash;
+     if !has_previous_hash {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\database.rs:1589:
+         sqlx::query("ALTER TABLE system_permission_audit ADD COLUMN previous_hash TEXT")
+[31m-            .execute(pool).await?;
+[0m[32m+            .execute(pool)
+[0m[32m+            .await?;
+[0m     }
+     if !has_event_hash {
+         sqlx::query("ALTER TABLE system_permission_audit ADD COLUMN event_hash TEXT")
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\database.rs:1594:
+[31m-            .execute(pool).await?;
+[0m[32m+            .execute(pool)
+[0m[32m+            .await?;
+[0m     }
+     if needs_chain_migration {
+         let mut tx = pool.begin().await?;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\database.rs:1598:
+         let rows = sqlx::query(
+             "SELECT id,grant_id,event_type,actor,details_json,created_at_unix
+[31m-             FROM system_permission_audit ORDER BY rowid ASC"
+[0m[31m-        ).fetch_all(&mut *tx).await?;
+[0m[32m+             FROM system_permission_audit ORDER BY rowid ASC",
+[0m[32m+        )
+[0m[32m+        .fetch_all(&mut *tx)
+[0m[32m+        .await?;
+[0m         let mut previous_hash: Option<String> = None;
+         for row in rows {
+             let id: String = row.try_get("id")?;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\database.rs:1608:
+             let details_json: String = row.try_get("details_json")?;
+             let created_at_unix: i64 = row.try_get("created_at_unix")?;
+             let canonical = serde_json::json!([
+[31m-                1, id, grant_id, event_type, actor,
+[0m[32m+                1,
+[0m[32m+                id,
+[0m[32m+                grant_id,
+[0m[32m+                event_type,
+[0m[32m+                actor,
+[0m                 previous_hash.as_deref().unwrap_or(""),
+[31m-                created_at_unix, details_json
+[0m[31m-            ]).to_string();
+[0m[32m+                created_at_unix,
+[0m[32m+                details_json
+[0m[32m+            ])
+[0m[32m+            .to_string();
+[0m             let event_hash = hex::encode(sha2::Sha256::digest(canonical.as_bytes()));
+             sqlx::query(
+[31m-                "UPDATE system_permission_audit SET previous_hash=?,event_hash=? WHERE id=?"
+[0m[31m-            ).bind(&previous_hash).bind(&event_hash).bind(&id)
+[0m[31m-             .execute(&mut *tx).await?;
+[0m[32m+                "UPDATE system_permission_audit SET previous_hash=?,event_hash=? WHERE id=?",
+[0m[32m+            )
+[0m[32m+            .bind(&previous_hash)
+[0m[32m+            .bind(&event_hash)
+[0m[32m+            .bind(&id)
+[0m[32m+            .execute(&mut *tx)
+[0m[32m+            .await?;
+[0m             previous_hash = Some(event_hash);
+         }
+         tx.commit().await?;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\database.rs:1627:
+          BEGIN SELECT RAISE(ABORT, 'system_permission_audit is append-only'); END;
+          CREATE TRIGGER IF NOT EXISTS trg_system_permission_audit_no_delete
+          BEFORE DELETE ON system_permission_audit
+[31m-         BEGIN SELECT RAISE(ABORT, 'system_permission_audit is append-only'); END;"
+[0m[31m-    ).execute(pool).await?;
+[0m[32m+         BEGIN SELECT RAISE(ABORT, 'system_permission_audit is append-only'); END;",
+[0m[32m+    )
+[0m[32m+    .execute(pool)
+[0m[32m+    .await?;
+[0m 
+     // Additive migration for scheduled Knowledge refresh retry state. Existing
+     // schedules retain their timestamps/errors and begin with zero failures.
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\embedding_pipeline.rs:101:
+         child.stdout.take()?.read_to_string(&mut output).ok()?;
+         return output.trim().parse::<u64>().ok();
+     }
+[31m-
+[0m[31m-    
+[0m }
+ 
+ fn configured_embedding_batch_ceiling() -> usize {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\engineering_intelligence.rs:497:
+     }
+     let required_test_ref = match p.test_kind.as_str() {
+         "compiler_check" => Some(p.test_ref.trim() == "cargo check --locked --message-format=json"),
+[31m-        "cargo_test" => Some(p.test_ref.trim() == "cargo test --locked --all-targets --no-fail-fast"),
+[0m[32m+        "cargo_test" => {
+[0m[32m+            Some(p.test_ref.trim() == "cargo test --locked --all-targets --no-fail-fast")
+[0m[32m+        }
+[0m         "integration_test" => Some(is_allowlisted_integration_test_ref(p.test_ref.trim())),
+         _ => None,
+     };
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_acquisition.rs:42:
+     )
+     .await
+     .map_err(|_| {
+[31m-        "Source acquisition capacity is busy; retry after the current fetches complete"
+[0m[31m-            .to_string()
+[0m[32m+        "Source acquisition capacity is busy; retry after the current fetches complete".to_string()
+[0m     })?
+     .map_err(|_| "Source acquisition limiter is unavailable".to_string())
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:34:
+ }
+ 
+ fn bounded_graph_text(value: &str, max_bytes: usize) -> bool {
+[31m-    !value.trim().is_empty()
+[0m[31m-        && value.len() <= max_bytes
+[0m[31m-        && !value.chars().any(char::is_control)
+[0m[32m+    !value.trim().is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
+[0m }
+ 
+ /// Character-level normalized similarity for candidate discovery only.
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:181:
+                 let entity_id: String = row.get("id");
+                 let entity_type: String = row.get("entity_type");
+                 let canonical_name: String = row.get("canonical_name");
+[31m-                let aliases: Vec<String> = serde_json::from_str(
+[0m[31m-                    &row.get::<String, _>("aliases_json"),
+[0m[31m-                )
+[0m[31m-                .unwrap_or_default();
+[0m[32m+                let aliases: Vec<String> =
+[0m[32m+                    serde_json::from_str(&row.get::<String, _>("aliases_json")).unwrap_or_default();
+[0m                 for alias in aliases {
+                     let alias = alias.trim();
+                     let alias_key = canonical_key(alias);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:255:
+         || !bounded_graph_text(identity_key, 512)
+         || !bounded_graph_text(&entity_type, 64)
+         || input.aliases.len() > 32
+[31m-        || input.aliases.iter().any(|value| !bounded_graph_text(value, 256))
+[0m[32m+        || input
+[0m[32m+            .aliases
+[0m[32m+            .iter()
+[0m[32m+            .any(|value| !bounded_graph_text(value, 256))
+[0m     {
+         return Err("Entity name, type, or aliases exceed validation bounds".into());
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:538:
+     }
+     for row in alias_rows {
+         let id: String = row.get("id");
+[31m-        matches_by_id.entry(id.clone()).or_insert_with(|| json!({
+[0m[31m-            "id":id,
+[0m[31m-            "entity_type":row.get::<String,_>("entity_type"),
+[0m[31m-            "name":row.get::<String,_>("canonical_name"),
+[0m[31m-            "identity_key":row.get::<String,_>("identity_key"),
+[0m[31m-            "matched_by":"alias"
+[0m[31m-        }));
+[0m[32m+        matches_by_id.entry(id.clone()).or_insert_with(|| {
+[0m[32m+            json!({
+[0m[32m+                "id":id,
+[0m[32m+                "entity_type":row.get::<String,_>("entity_type"),
+[0m[32m+                "name":row.get::<String,_>("canonical_name"),
+[0m[32m+                "identity_key":row.get::<String,_>("identity_key"),
+[0m[32m+                "matched_by":"alias"
+[0m[32m+            })
+[0m[32m+        });
+[0m     }
+     let matches = matches_by_id.into_values().collect::<Vec<_>>();
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:591:
+     }
+ 
+     let status = if !matches.is_empty() {
+[31m-        if matches.len() == 1 { "resolved" } else { "ambiguous" }
+[0m[32m+        if matches.len() == 1 {
+[0m[32m+            "resolved"
+[0m[32m+        } else {
+[0m[32m+            "ambiguous"
+[0m[32m+        }
+[0m     } else if scan_truncated {
+         "incomplete"
+     } else if query.fuzzy && !fuzzy_candidates.is_empty() {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1313:
+         assert_eq!(paths[1]["relations"][1]["id"], "r2");
+         assert_eq!(paths[1]["confidence_bottleneck"], 0.6);
+         assert_eq!(paths[1]["mean_relation_confidence"], 0.75);
+[31m-        assert!((paths[1]["confidence_geometric_mean"].as_f64().unwrap()
+[0m[31m-            - (0.9_f64 * 0.6_f64).sqrt()).abs() < 1e-9);
+[0m[32m+        assert!(
+[0m[32m+            (paths[1]["confidence_geometric_mean"].as_f64().unwrap() - (0.9_f64 * 0.6_f64).sqrt())
+[0m[32m+                .abs()
+[0m[32m+                < 1e-9
+[0m[32m+        );
+[0m 
+         let depth_three = super::build_traversal_paths(&seeds, &edges, 3, 10);
+         assert_eq!(depth_three.len(), 3);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1396:
+             super::retrieve_graph_paths(&pool, &["alpha".to_string()], true, 2, 10)
+                 .await
+                 .unwrap();
+[31m-        assert!(temporal_paths.iter().any(|path| {
+[0m[31m-            path["relations"]
+[0m[31m-                .as_array()
+[0m[31m-                .is_some_and(|relations| relations.iter().any(|relation| relation["id"] == "r4"))
+[0m[31m-        }), "temporal retrieval should include expired historical relations");
+[0m[31m-        assert!(!temporal_paths.iter().any(|path| {
+[0m[31m-            path["relations"]
+[0m[31m-                .as_array()
+[0m[31m-                .is_some_and(|relations| relations.iter().any(|relation| relation["id"] == "r3"))
+[0m[31m-        }), "temporal retrieval must never include future relations");
+[0m[32m+        assert!(
+[0m[32m+            temporal_paths.iter().any(|path| {
+[0m[32m+                path["relations"].as_array().is_some_and(|relations| {
+[0m[32m+                    relations.iter().any(|relation| relation["id"] == "r4")
+[0m[32m+                })
+[0m[32m+            }),
+[0m[32m+            "temporal retrieval should include expired historical relations"
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            !temporal_paths.iter().any(|path| {
+[0m[32m+                path["relations"].as_array().is_some_and(|relations| {
+[0m[32m+                    relations.iter().any(|relation| relation["id"] == "r3")
+[0m[32m+                })
+[0m[32m+            }),
+[0m[32m+            "temporal retrieval must never include future relations"
+[0m[32m+        );
+[0m         pool.close().await;
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1459:
+             .await
+             .unwrap();
+         sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY)")
+[31m-            .execute(&pool).await.unwrap();
+[0m[32m+            .execute(&pool)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         sqlx::query(
+             "CREATE TABLE knowledge_graph_entities(
+                 id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,canonical_name TEXT NOT NULL,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1466:
+                 canonical_key TEXT NOT NULL,aliases_json TEXT NOT NULL DEFAULT '[]',
+                 created_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+             )",
+[31m-        ).execute(&pool).await.unwrap();
+[0m[32m+        )
+[0m[32m+        .execute(&pool)
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m         sqlx::query(
+             "INSERT INTO knowledge_graph_entities
+              (id,entity_type,canonical_name,canonical_key,aliases_json,created_at_unix,updated_at_unix)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1480:
+             "SELECT COUNT(*) FROM knowledge_graph_entity_aliases
+              WHERE entity_id='legacy-alias' AND entity_type='service'
+                AND alias_key='active directory domain services'",
+[31m-        ).fetch_one(&pool).await.unwrap();
+[0m[32m+        )
+[0m[32m+        .fetch_one(&pool)
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m         assert_eq!(indexed, 1);
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1492:
+             .await
+             .unwrap();
+         sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY)")
+[31m-            .execute(&pool).await.unwrap();
+[0m[32m+            .execute(&pool)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         initialize(&pool).await.unwrap();
+ 
+         for index in 0..=2000 {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1523:
+         )
+         .bind("entity 2000")
+         .bind("service")
+[31m-        .fetch_one(&pool).await.unwrap();
+[0m[32m+        .fetch_one(&pool)
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m         let alias_id: String = sqlx::query_scalar(
+             "SELECT e.id FROM knowledge_graph_entity_aliases a
+              JOIN knowledge_graph_entities e ON e.id=a.entity_id
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1531:
+         )
+         .bind("late alias")
+         .bind("service")
+[31m-        .fetch_one(&pool).await.unwrap();
+[0m[32m+        .fetch_one(&pool)
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m 
+         assert_eq!(canonical_id, "entity-2000");
+         assert_eq!(alias_id, "entity-2000");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_search.rs:118:
+         if addresses.is_empty() {
+             return Err("Search endpoint resolved to no addresses".to_string());
+         }
+[31m-        if addresses.iter().any(|address| {
+[0m[31m-            crate::knowledge_acquisition::is_non_public_address(address.ip())
+[0m[31m-        }) {
+[0m[32m+        if addresses
+[0m[32m+            .iter()
+[0m[32m+            .any(|address| crate::knowledge_acquisition::is_non_public_address(address.ip()))
+[0m[32m+        {
+[0m             return Err(
+                 "Search endpoint resolves to a private, loopback, link-local, or reserved address"
+                     .to_string(),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_search.rs:341:
+         ];
+         sort_candidates(&mut values);
+         assert_eq!(
+[31m-            values.iter().map(|item| item.url.as_str()).collect::<Vec<_>>(),
+[0m[32m+            values
+[0m[32m+                .iter()
+[0m[32m+                .map(|item| item.url.as_str())
+[0m[32m+                .collect::<Vec<_>>(),
+[0m             vec![
+                 "https://a.example/a",
+                 "https://a.example/z",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:4770:
+     let Some(entries) = body.get("data").and_then(Value::as_array) else {
+         return json!({ "status": "unsupported_response_shape" });
+     };
+[31m-    let Some(model) = entries.iter().find(|entry| {
+[0m[31m-        entry.get("id").and_then(Value::as_str) == Some(model_id)
+[0m[31m-    }) else {
+[0m[32m+    let Some(model) = entries
+[0m[32m+        .iter()
+[0m[32m+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model_id))
+[0m[32m+    else {
+[0m         return json!({ "status": "model_not_found", "model_id": model_id });
+     };
+     match model.get("memory") {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:4906:
+                 _ => None,
+             };
+             let model_memory =
+[31m-                runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id).await;
+[0m[32m+                runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id)
+[0m[32m+                    .await;
+[0m 
+             Ok(Json(json!({
+                 "status": "connected",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:8335:
+         // model-authored citation objects to create durable provenance links.
+         let citations = citation_sources
+             .iter()
+[31m-            .map(|source| json!({
+[0m[31m-                "id": source.id,
+[0m[31m-                "evidence_id": source.provenance.provenance_id,
+[0m[31m-                "provenance_id": source.provenance.provenance_id,
+[0m[31m-                "chunk_id": source.chunk_id,
+[0m[31m-                "document_id": source.document_id,
+[0m[31m-                "source_path": source.source_path,
+[0m[31m-                "chunk_index": source.chunk_index,
+[0m[31m-                "context_excerpt_sha256": source.context_excerpt_sha256,
+[0m[31m-                "context_excerpt_truncated": source.context_excerpt_truncated
+[0m[31m-            }))
+[0m[32m+            .map(|source| {
+[0m[32m+                json!({
+[0m[32m+                    "id": source.id,
+[0m[32m+                    "evidence_id": source.provenance.provenance_id,
+[0m[32m+                    "provenance_id": source.provenance.provenance_id,
+[0m[32m+                    "chunk_id": source.chunk_id,
+[0m[32m+                    "document_id": source.document_id,
+[0m[32m+                    "source_path": source.source_path,
+[0m[32m+                    "chunk_index": source.chunk_index,
+[0m[32m+                    "context_excerpt_sha256": source.context_excerpt_sha256,
+[0m[32m+                    "context_excerpt_truncated": source.context_excerpt_truncated
+[0m[32m+                })
+[0m[32m+            })
+[0m             .collect::<Vec<_>>();
+         let claim_extraction = body
+             .pointer("/crai_grounding/claim_extraction")
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:8379:
+             "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
+             "semantic_entailment": semantic_entailment
+         });
+[31m-        let evidence_contract_validation =
+[0m[31m-            match evidence_envelope::validate_envelope(&evidence_envelope) {
+[0m[31m-                Ok(()) => json!({ "status": "valid", "schema": "cr-evidence-envelope/1.0.0" }),
+[0m[31m-                Err(error) => {
+[0m[31m-                    eprintln!(
+[0m[31m-                        "Evidence Envelope contract validation failed for {}: {}",
+[0m[31m-                        query_execution_id, error
+[0m[31m-                    );
+[0m[31m-                    json!({ "status": "invalid", "schema": "cr-evidence-envelope/1.0.0", "error": error })
+[0m[31m-                }
+[0m[31m-            };
+[0m[32m+        let evidence_contract_validation = match evidence_envelope::validate_envelope(
+[0m[32m+            &evidence_envelope,
+[0m[32m+        ) {
+[0m[32m+            Ok(()) => json!({ "status": "valid", "schema": "cr-evidence-envelope/1.0.0" }),
+[0m[32m+            Err(error) => {
+[0m[32m+                eprintln!(
+[0m[32m+                    "Evidence Envelope contract validation failed for {}: {}",
+[0m[32m+                    query_execution_id, error
+[0m[32m+                );
+[0m[32m+                json!({ "status": "invalid", "schema": "cr-evidence-envelope/1.0.0", "error": error })
+[0m[32m+            }
+[0m[32m+        };
+[0m         if evidence_contract_validation["status"] != "valid" {
+             evidence_envelope["retrieval_status"] = json!(retrieval_status);
+             evidence_envelope["status"] = json!("contract_invalid");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\pipeline.rs:962:
+         }));
+     }
+ 
+[31m-    Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
+[0m[32m+    Err(
+[0m[32m+        "Knowledge build lock recovery is supported only on Windows; refusing to steal the lock"
+[0m[32m+            .into(),
+[0m[32m+    )
+[0m }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\pipeline.rs:2294:
+             target.display()
+         )
+     })?;
+[31m-
+[0m 
+     Ok(())
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:846:
+     fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+         let scope_id = self.next_nested_scope_id;
+         self.next_nested_scope_id += 1;
+[31m-        let previous =
+[0m[31m-            std::mem::replace(&mut self.current_function, format!("closure:{scope_id}"));
+[0m[32m+        let previous = std::mem::replace(&mut self.current_function, format!("closure:{scope_id}"));
+[0m         let previous_paths = std::mem::take(&mut self.path_conditions);
+         visit::visit_expr_closure(self, node);
+         self.current_function = previous;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:857:
+     fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+         let scope_id = self.next_nested_scope_id;
+         self.next_nested_scope_id += 1;
+[31m-        let previous =
+[0m[31m-            std::mem::replace(&mut self.current_function, format!("async_block:{scope_id}"));
+[0m[32m+        let previous = std::mem::replace(
+[0m[32m+            &mut self.current_function,
+[0m[32m+            format!("async_block:{scope_id}"),
+[0m[32m+        );
+[0m         let previous_paths = std::mem::take(&mut self.path_conditions);
+         visit::visit_expr_async(self, node);
+         self.current_function = previous;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1008:
+         .findings
+         .sort_by(|a, b| (&a.function, &a.sink).cmp(&(&b.function, &b.sink)));
+     visitor.unsafe_findings.sort_by(|a, b| {
+[31m-        (&a.function, &a.construct, &a.detail)
+[0m[31m-            .cmp(&(&b.function, &b.construct, &b.detail))
+[0m[32m+        (&a.function, &a.construct, &a.detail).cmp(&(&b.function, &b.construct, &b.detail))
+[0m     });
+     visitor.unsafe_findings.dedup_by(|a, b| {
+         a.function == b.function && a.construct == b.construct && a.detail == b.detail
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1475:
+             }
+         "#;
+         let report = analyze_rust_source(source).unwrap();
+[31m-        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "unsafe_function"));
+[0m[31m-        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "unsafe_block"));
+[0m[31m-        assert!(report.unsafe_findings.iter().any(|finding| finding.construct == "foreign_function_interface"));
+[0m[32m+        assert!(report
+[0m[32m+            .unsafe_findings
+[0m[32m+            .iter()
+[0m[32m+            .any(|finding| finding.construct == "unsafe_function"));
+[0m[32m+        assert!(report
+[0m[32m+            .unsafe_findings
+[0m[32m+            .iter()
+[0m[32m+            .any(|finding| finding.construct == "unsafe_block"));
+[0m[32m+        assert!(report
+[0m[32m+            .unsafe_findings
+[0m[32m+            .iter()
+[0m[32m+            .any(|finding| finding.construct == "foreign_function_interface"));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1521:
+         assert!(report.taint_findings[0]
+             .tainted_variables
+             .contains(&"alias".to_string()));
+[31m-        assert!(report.limitations.iter().any(|item| item.contains("heap/field/index aliasing")));
+[0m[32m+        assert!(report
+[0m[32m+            .limitations
+[0m[32m+            .iter()
+[0m[32m+            .any(|item| item.contains("heap/field/index aliasing")));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1768:
+             .path_conditions
+             .iter()
+             .any(|condition| { condition.contains("let(") && condition.contains("matches") }));
+[32m+        assert!(consume_edge.path_conditions.iter().any(|condition| {
+[0m[32m+            condition.contains("match(")
+[0m[32m+                && condition.contains("matches Some")
+[0m[32m+                && condition.contains("item")
+[0m[32m+        }));
+[0m         assert!(consume_edge
+             .path_conditions
+             .iter()
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1774:
+[31m-            .any(|condition| {
+[0m[31m-                condition.contains("match(")
+[0m[31m-                    && condition.contains("matches Some")
+[0m[31m-                    && condition.contains("item")
+[0m[31m-            }));
+[0m[31m-        assert!(consume_edge
+[0m[31m-            .path_conditions
+[0m[31m-            .iter()
+[0m             .any(|condition| { condition.contains("guard(") && condition.contains("true") }));
+         let fallback_edge = report
+             .interprocedural_edges
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1800:
+         "#;
+         let report = analyze_rust_source(source).unwrap();
+         assert_eq!(report.taint_findings.len(), 1);
+[31m-        assert!(report.taint_findings[0].path_conditions.iter().any(|condition| {
+[0m[31m-            condition.contains("short_circuit.rhs_if_true") && condition.contains("enabled")
+[0m[31m-        }));
+[0m[32m+        assert!(report.taint_findings[0]
+[0m[32m+            .path_conditions
+[0m[32m+            .iter()
+[0m[32m+            .any(|condition| {
+[0m[32m+                condition.contains("short_circuit.rhs_if_true") && condition.contains("enabled")
+[0m[32m+            }));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1818:
+             edge.caller == "caller"
+                 && edge.callee == "consume"
+                 && edge.path_conditions.iter().any(|condition| {
+[31m-                    condition.contains("short_circuit.rhs_if_true")
+[0m[31m-                        && condition.contains("enabled")
+[0m[32m+                    condition.contains("short_circuit.rhs_if_true") && condition.contains("enabled")
+[0m                 })
+         }));
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:1977:
+                 && edge.argument == "alias"
+                 && edge.parameter == "value"
+         }));
+[31m-        assert!(!report.interprocedural_edges.iter().any(|edge| {
+[0m[31m-            edge.caller == "outer" && edge.callee == "execute"
+[0m[31m-        }));
+[0m[32m+        assert!(!report
+[0m[32m+            .interprocedural_edges
+[0m[32m+            .iter()
+[0m[32m+            .any(|edge| { edge.caller == "outer" && edge.callee == "execute" }));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\program_analysis.rs:2000:
+                 && edge.argument == "request"
+                 && edge.parameter == "input"
+         }));
+[31m-        assert!(!report.interprocedural_edges.iter().any(|edge| {
+[0m[31m-            edge.caller == "outer" && edge.callee == "worker"
+[0m[31m-        }));
+[0m[32m+        assert!(!report
+[0m[32m+            .interprocedural_edges
+[0m[32m+            .iter()
+[0m[32m+            .any(|edge| { edge.caller == "outer" && edge.callee == "worker" }));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\project_trace.rs:363:
+     }
+ 
+     for row in ledger_rows {
+[31m-        let payload = parse_bounded_json(&row.get::<String,_>("payload_json"), 16 * 1024);
+[0m[32m+        let payload = parse_bounded_json(&row.get::<String, _>("payload_json"), 16 * 1024);
+[0m         let causation_id = payload
+             .get("causation_id")
+             .and_then(Value::as_str)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\query_planner.rs:86:
+         .iter()
+         .any(|term| q.contains(term));
+         let temporal = [
+[31m-            "timeline", "historical", "history", "as of", "valid from", "valid to",
+[0m[31m-            "before", "after", "since", "until", "?몄젣", "?쒖젏", "湲곌컙", "?댁쟾",
+[0m[31m-            "?댄썑", "怨쇨굅", "蹂寃??대젰", "?좏슚 湲곌컙",
+[0m[32m+            "timeline",
+[0m[32m+            "historical",
+[0m[32m+            "history",
+[0m[32m+            "as of",
+[0m[32m+            "valid from",
+[0m[32m+            "valid to",
+[0m[32m+            "before",
+[0m[32m+            "after",
+[0m[32m+            "since",
+[0m[32m+            "until",
+[0m[32m+            "?몄젣",
+[0m[32m+            "?쒖젏",
+[0m[32m+            "湲곌컙",
+[0m[32m+            "?댁쟾",
+[0m[32m+            "?댄썑",
+[0m[32m+            "怨쇨굅",
+[0m[32m+            "蹂寃??대젰",
+[0m[32m+            "?좏슚 湲곌컙",
+[0m         ]
+         .iter()
+         .any(|term| q.contains(term));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_budget.rs:40:
+             .filter(|value| *value > 0)
+             .or_else(|| env_u64("CRAI_MODEL_WEIGHTS_MIB").filter(|value| *value > 0));
+         let compute_buffer_mib = Some(env_u64("CRAI_COMPUTE_BUFFER_MIB").unwrap_or(512));
+[31m-        let moe_cache_mib = moe_cache_override_mib
+[0m[31m-            .unwrap_or_else(|| env_u64("CRAI_MOE_CACHE_MIB").unwrap_or(0));
+[0m[32m+        let moe_cache_mib =
+[0m[32m+            moe_cache_override_mib.unwrap_or_else(|| env_u64("CRAI_MOE_CACHE_MIB").unwrap_or(0));
+[0m         let context = env_u64("CRAI_KV_CONTEXT_TOKENS");
+         let layers = env_u64("CRAI_KV_LAYERS");
+         let kv_heads = env_u64("CRAI_KV_HEADS");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_budget.rs:61:
+             .map(|free| free.saturating_sub(reserve_vram_mib))
+             .or_else(|| total_vram_mib.map(|total| total.saturating_sub(reserve_vram_mib)));
+ 
+[31m-        let estimated_required_vram_mib =
+[0m[31m-            estimate_required_vram_mib(model_weights_mib, kv_cache_mib, compute_buffer_mib, moe_cache_mib);
+[0m[32m+        let estimated_required_vram_mib = estimate_required_vram_mib(
+[0m[32m+            model_weights_mib,
+[0m[32m+            kv_cache_mib,
+[0m[32m+            compute_buffer_mib,
+[0m[32m+            moe_cache_mib,
+[0m[32m+        );
+[0m 
+[31m-        let (status, recommendation) =
+[0m[31m-            match (available_vram_mib, estimated_required_vram_mib) {
+[0m[31m-                (Some(available), Some(required)) if required > available => {
+[0m[31m-                    ("over_budget", "reduce_context_or_unload_or_offload")
+[0m[31m-                }
+[0m[31m-                (Some(available), Some(required)) if is_constrained(required, available) => {
+[0m[31m-                    ("constrained", "prefer_single_runtime_and_monitor_vram")
+[0m[31m-                }
+[0m[31m-                (Some(_), Some(_)) => (
+[0m[31m-                    "within_configured_budget",
+[0m[31m-                    "continue_with_runtime_telemetry",
+[0m[31m-                ),
+[0m[31m-                _ => ("unknown", "configure_model_weights_and_kv_metadata"),
+[0m[31m-            };
+[0m[32m+        let (status, recommendation) = match (available_vram_mib, estimated_required_vram_mib) {
+[0m[32m+            (Some(available), Some(required)) if required > available => {
+[0m[32m+                ("over_budget", "reduce_context_or_unload_or_offload")
+[0m[32m+            }
+[0m[32m+            (Some(available), Some(required)) if is_constrained(required, available) => {
+[0m[32m+                ("constrained", "prefer_single_runtime_and_monitor_vram")
+[0m[32m+            }
+[0m[32m+            (Some(_), Some(_)) => (
+[0m[32m+                "within_configured_budget",
+[0m[32m+                "continue_with_runtime_telemetry",
+[0m[32m+            ),
+[0m[32m+            _ => ("unknown", "configure_model_weights_and_kv_metadata"),
+[0m[32m+        };
+[0m 
+         Self {
+             total_vram_mib,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_budget.rs:262:
+             status,
+             recommendation: "reduce_context_or_unload_or_offload",
+         };
+[31m-        assert_eq!(budget.estimated_required_vram_mib, Some(weights + kv + compute + moe_cache));
+[0m[32m+        assert_eq!(
+[0m[32m+            budget.estimated_required_vram_mib,
+[0m[32m+            Some(weights + kv + compute + moe_cache)
+[0m[32m+        );
+[0m         assert_eq!(budget.status, "over_budget");
+         assert_eq!(budget.as_json()["configured_model_weights_mib"], 10_500);
+         assert_eq!(budget.as_json()["configured_moe_cache_mib"], 0);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_budget.rs:270:
+ 
+     #[test]
+     fn moe_gpu_cache_is_included_in_vram_requirement() {
+[31m-        assert_eq!(estimate_required_vram_mib(Some(100), Some(200), Some(50), 300), Some(650));
+[0m[31m-        assert_eq!(estimate_required_vram_mib(Some(u64::MAX), Some(0), Some(0), 1), None);
+[0m[32m+        assert_eq!(
+[0m[32m+            estimate_required_vram_mib(Some(100), Some(200), Some(50), 300),
+[0m[32m+            Some(650)
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            estimate_required_vram_mib(Some(u64::MAX), Some(0), Some(0), 1),
+[0m[32m+            None
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:150:
+                 std::env::var("CRAI_RUNTIME_MAX_IN_FLIGHT").ok().as_deref(),
+             ),
+             request_queue_timeout: runtime_queue_timeout_from(
+[31m-                std::env::var("CRAI_RUNTIME_QUEUE_TIMEOUT_SECS").ok().as_deref(),
+[0m[32m+                std::env::var("CRAI_RUNTIME_QUEUE_TIMEOUT_SECS")
+[0m[32m+                    .ok()
+[0m[32m+                    .as_deref(),
+[0m             ),
+             active_profile: RwLock::new(RuntimeProfile::General),
+             failover_active: AtomicBool::new(false),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:218:
+             RuntimeProfile::General => "CRAI_TEXT_MODEL_WEIGHTS_MIB",
+             RuntimeProfile::Asset => "CRAI_VISION_MODEL_WEIGHTS_MIB",
+         };
+[31m-        std::env::var(key).ok()?.trim().parse::<u64>().ok().filter(|value| *value > 0)
+[0m[32m+        std::env::var(key)
+[0m[32m+            .ok()?
+[0m[32m+            .trim()
+[0m[32m+            .parse::<u64>()
+[0m[32m+            .ok()
+[0m[32m+            .filter(|value| *value > 0)
+[0m     }
+ 
+     fn moe_cache_mib_for_profile(&self, profile: RuntimeProfile) -> u64 {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:226:
+             RuntimeProfile::General => "CRAI_TEXT_MOE_CACHE_MIB",
+             RuntimeProfile::Asset => "CRAI_VISION_MOE_CACHE_MIB",
+         };
+[31m-        std::env::var(key).ok().and_then(|value| value.trim().parse::<u64>().ok()).unwrap_or(0)
+[0m[32m+        std::env::var(key)
+[0m[32m+            .ok()
+[0m[32m+            .and_then(|value| value.trim().parse::<u64>().ok())
+[0m[32m+            .unwrap_or(0)
+[0m     }
+ 
+     pub fn status_json(&self, profile: RuntimeProfile, live_free_vram_mib: Option<u64>) -> Value {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:233:
+         let model_weights_mib = self.model_weights_mib_for_profile(profile);
+[31m-        let resource_budget = runtime_budget::RuntimeBudget::from_environment_with_live_vram_and_weights(
+[0m[31m-            live_free_vram_mib,
+[0m[31m-            model_weights_mib,
+[0m[31m-            Some(self.moe_cache_mib_for_profile(profile)),
+[0m[31m-        );
+[0m[32m+        let resource_budget =
+[0m[32m+            runtime_budget::RuntimeBudget::from_environment_with_live_vram_and_weights(
+[0m[32m+                live_free_vram_mib,
+[0m[32m+                model_weights_mib,
+[0m[32m+                Some(self.moe_cache_mib_for_profile(profile)),
+[0m[32m+            );
+[0m         let tiered_memory_plan = tiered_memory::TieredMemoryPlan::calculate(
+             tiered_memory::TieredMemoryConfig::from_environment(
+                 live_free_vram_mib,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:298:
+                 if active == requested {
+                     return Ok(RuntimeLease {
+                         _guard: guard,
+[31m-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+[0m[32m+                        _request_slot: request_slot
+[0m[32m+                            .take()
+[0m[32m+                            .expect("runtime request slot must be present"),
+[0m                         model_id: None,
+                         base_url: self.base_url.clone(),
+                         failover_transition: None,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:331:
+                     && self.failover_active.swap(false, Ordering::AcqRel);
+                 return Ok(RuntimeLease {
+                     _guard: guard,
+[31m-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+[0m[32m+                    _request_slot: request_slot
+[0m[32m+                        .take()
+[0m[32m+                        .expect("runtime request slot must be present"),
+[0m                     model_id: Some(model_id),
+                     base_url: self.base_url.clone(),
+                     failover_transition: if recovered { Some("recovered") } else { None },
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:357:
+                         if self.failover_active.load(Ordering::Acquire) {
+                             return Ok(RuntimeLease {
+                                 _guard: fallback_guard,
+[31m-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+[0m[32m+                                _request_slot: request_slot
+[0m[32m+                                    .take()
+[0m[32m+                                    .expect("runtime request slot must be present"),
+[0m                                 model_id: Some(failover_model.to_string()),
+                                 base_url: failover_url.to_string(),
+                                 failover_transition: None,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:418:
+                         let fallback_guard = self.gate.clone().read_owned().await;
+                         return Ok(RuntimeLease {
+                             _guard: fallback_guard,
+[31m-                    _request_slot: request_slot.take().expect("runtime request slot must be present"),
+[0m[32m+                            _request_slot: request_slot
+[0m[32m+                                .take()
+[0m[32m+                                .expect("runtime request slot must be present"),
+[0m                             model_id: Some(failover_model.to_string()),
+                             base_url: failover_url.to_string(),
+                             failover_transition: if activated { Some("activated") } else { None },
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:685:
+         assert_eq!(runtime_max_in_flight_from(Some("17")), 1);
+         assert_eq!(runtime_max_in_flight_from(Some("invalid")), 1);
+         assert_eq!(runtime_queue_timeout_from(None), Duration::from_secs(180));
+[31m-        assert_eq!(runtime_queue_timeout_from(Some("30")), Duration::from_secs(30));
+[0m[31m-        assert_eq!(runtime_queue_timeout_from(Some("0")), Duration::from_secs(180));
+[0m[31m-        assert_eq!(runtime_queue_timeout_from(Some("601")), Duration::from_secs(180));
+[0m[32m+        assert_eq!(
+[0m[32m+            runtime_queue_timeout_from(Some("30")),
+[0m[32m+            Duration::from_secs(30)
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            runtime_queue_timeout_from(Some("0")),
+[0m[32m+            Duration::from_secs(180)
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            runtime_queue_timeout_from(Some("601")),
+[0m[32m+            Duration::from_secs(180)
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:913:
+         let (primary_url, primary_server, primary_loaded) = start_mock_router(None).await;
+         let (fallback_url, fallback_server, _) =
+             start_mock_router_with_delay(None, Duration::from_millis(250)).await;
+[31m-        primary_loaded
+[0m[31m-            .lock()
+[0m[31m-            .unwrap()
+[0m[31m-            .remove("text-model");
+[0m[32m+        primary_loaded.lock().unwrap().remove("text-model");
+[0m 
+         let mut manager = Arc::new(RuntimeManager::new(
+             Client::new(),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:929:
+         config.failover_text_model_id = Some("text-model".into());
+ 
+         let lease_manager = manager.clone();
+[31m-        let lease = tokio::spawn(async move {
+[0m[31m-            lease_manager.lease(RuntimeProfile::General).await
+[0m[31m-        });
+[0m[32m+        let lease = tokio::spawn(async move { lease_manager.lease(RuntimeProfile::General).await });
+[0m         tokio::time::sleep(Duration::from_millis(75)).await;
+         primary_loaded
+             .lock()
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:134:
+                 let evaluate_rhs_when = if operator == "&&" { "true" } else { "false" };
+                 let short_circuit_when = if operator == "&&" { "false" } else { "true" };
+                 let (left_entry, left_exits) = self.expression(&binary.left);
+[31m-                let branch = self.node(
+[0m[31m-                    "branch",
+[0m[31m-                    &format!("short_circuit: {left_label} {operator}"),
+[0m[31m-                );
+[0m[32m+                let branch =
+[0m[32m+                    self.node("branch", &format!("short_circuit: {left_label} {operator}"));
+[0m                 let join = self.node("join", "short_circuit_join");
+                 for exit in left_exits {
+                     self.edge(exit, branch, "short_circuit_test");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:315:
+             }
+             Expr::While(loop_expression) => self.while_expression(
+                 &loop_expression.cond,
+[31m-                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+[0m[32m+                loop_expression
+[0m[32m+                    .label
+[0m[32m+                    .as_ref()
+[0m[32m+                    .map(|label| label.name.ident.to_string()),
+[0m                 &loop_expression.body,
+             ),
+             Expr::ForLoop(loop_expression) => {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:324:
+                 let (iterator_entry, iterator_exits) = self.expression(&loop_expression.expr);
+                 let (loop_entry, loop_exits) = self.loop_expression(
+                     &format!("for_iterator: {}", loop_expression.expr.to_token_stream()),
+[31m-                    loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+[0m[32m+                    loop_expression
+[0m[32m+                        .label
+[0m[32m+                        .as_ref()
+[0m[32m+                        .map(|label| label.name.ident.to_string()),
+[0m                     &loop_expression.body,
+                     true,
+                 );
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:334:
+                     }
+                 }
+                 (iterator_entry.or(loop_entry), loop_exits)
+[31m-            },
+[0m[32m+            }
+[0m             Expr::Loop(loop_expression) => self.loop_expression(
+                 "loop_header",
+[31m-                loop_expression.label.as_ref().map(|label| label.name.ident.to_string()),
+[0m[32m+                loop_expression
+[0m[32m+                    .label
+[0m[32m+                    .as_ref()
+[0m[32m+                    .map(|label| label.name.ident.to_string()),
+[0m                 &loop_expression.body,
+                 false,
+             ),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:397:
+                     .map(|expression| self.expression(expression));
+                 let id = self.node("terminal", "break");
+                 let target = self.resolve_break_target(
+[31m-                    break_expression.label.as_ref().map(|label| label.ident.to_string()),
+[0m[32m+                    break_expression
+[0m[32m+                        .label
+[0m[32m+                        .as_ref()
+[0m[32m+                        .map(|label| label.ident.to_string()),
+[0m                 );
+                 if let Some((entry, exits)) = value {
+                     if let Some(entry) = entry {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:424:
+             Expr::Continue(continue_expression) => {
+                 let id = self.node("terminal", "continue");
+                 let target = self.resolve_loop_target(
+[31m-                    continue_expression.label.as_ref().map(|label| label.ident.to_string()),
+[0m[32m+                    continue_expression
+[0m[32m+                        .label
+[0m[32m+                        .as_ref()
+[0m[32m+                        .map(|label| label.ident.to_string()),
+[0m                 );
+                 if let Some((loop_header, _, _)) = target {
+                     self.edge(id, loop_header, "continue");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:461:
+         }
+     }
+ 
+[31m-    fn resolve_loop_target(
+[0m[31m-        &self,
+[0m[31m-        label: Option<String>,
+[0m[31m-    ) -> Option<(usize, usize, Option<String>)> {
+[0m[32m+    fn resolve_loop_target(&self, label: Option<String>) -> Option<(usize, usize, Option<String>)> {
+[0m         match label {
+             Some(label) => self
+                 .loop_targets
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:485:
+         let condition_text = condition.to_token_stream().to_string();
+         let (condition_entry, condition_exits) = self.expression(condition);
+         let header = self.node("loop_header", &format!("while_condition: {condition_text}"));
+[31m-        let exit = self.node("join", &format!("loop_exit [while_condition: {condition_text}]"));
+[0m[32m+        let exit = self.node(
+[0m[32m+            "join",
+[0m[32m+            &format!("loop_exit [while_condition: {condition_text}]"),
+[0m[32m+        );
+[0m         let condition_entry = condition_entry.unwrap_or(header);
+         for condition_exit in condition_exits {
+             self.edge(condition_exit, header, "condition_test");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:658:
+         )
+         .unwrap();
+         let (nodes, edges) = super::analyze(&syntax);
+[31m-        let outer_header = nodes.iter().find(|node| {
+[0m[31m-            node["kind"] == "loop_header"
+[0m[31m-                && node["label"].as_str().is_some_and(|label| label.contains("'outer"))
+[0m[31m-        }).unwrap()["id"].as_u64().unwrap() as usize;
+[0m[31m-        let outer_exit = nodes.iter().find(|node| {
+[0m[31m-            node["kind"] == "join"
+[0m[31m-                && node["label"].as_str().is_some_and(|label| label.contains("loop_exit") && label.contains("'outer"))
+[0m[31m-        }).unwrap()["id"].as_u64().unwrap() as usize;
+[0m[31m-        let continue_node = nodes.iter().find(|node| node["label"] == "continue").unwrap()["id"].as_u64().unwrap() as usize;
+[0m[31m-        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"].as_u64().unwrap() as usize;
+[0m[32m+        let outer_header = nodes
+[0m[32m+            .iter()
+[0m[32m+            .find(|node| {
+[0m[32m+                node["kind"] == "loop_header"
+[0m[32m+                    && node["label"]
+[0m[32m+                        .as_str()
+[0m[32m+                        .is_some_and(|label| label.contains("'outer"))
+[0m[32m+            })
+[0m[32m+            .unwrap()["id"]
+[0m[32m+            .as_u64()
+[0m[32m+            .unwrap() as usize;
+[0m[32m+        let outer_exit = nodes
+[0m[32m+            .iter()
+[0m[32m+            .find(|node| {
+[0m[32m+                node["kind"] == "join"
+[0m[32m+                    && node["label"].as_str().is_some_and(|label| {
+[0m[32m+                        label.contains("loop_exit") && label.contains("'outer")
+[0m[32m+                    })
+[0m[32m+            })
+[0m[32m+            .unwrap()["id"]
+[0m[32m+            .as_u64()
+[0m[32m+            .unwrap() as usize;
+[0m[32m+        let continue_node = nodes
+[0m[32m+            .iter()
+[0m[32m+            .find(|node| node["label"] == "continue")
+[0m[32m+            .unwrap()["id"]
+[0m[32m+            .as_u64()
+[0m[32m+            .unwrap() as usize;
+[0m[32m+        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"]
+[0m[32m+            .as_u64()
+[0m[32m+            .unwrap() as usize;
+[0m         assert!(edges.iter().any(|edge| {
+[31m-            edge["from"] == continue_node && edge["to"] == outer_header && edge["branch"] == "continue"
+[0m[32m+            edge["from"] == continue_node
+[0m[32m+                && edge["to"] == outer_header
+[0m[32m+                && edge["branch"] == "continue"
+[0m         }));
+         assert!(edges.iter().any(|edge| {
+             edge["from"] == break_node && edge["to"] == outer_exit && edge["branch"] == "break"
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:683:
+         )
+         .unwrap();
+         let (nodes, edges) = super::analyze(&syntax);
+[31m-        let block_exit = nodes.iter().find(|node| {
+[0m[31m-            node["label"].as_str().is_some_and(|label| label == "labeled_block_exit ['done]")
+[0m[31m-        }).unwrap()["id"].as_u64().unwrap() as usize;
+[0m[31m-        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"].as_u64().unwrap() as usize;
+[0m[32m+        let block_exit = nodes
+[0m[32m+            .iter()
+[0m[32m+            .find(|node| {
+[0m[32m+                node["label"]
+[0m[32m+                    .as_str()
+[0m[32m+                    .is_some_and(|label| label == "labeled_block_exit ['done]")
+[0m[32m+            })
+[0m[32m+            .unwrap()["id"]
+[0m[32m+            .as_u64()
+[0m[32m+            .unwrap() as usize;
+[0m[32m+        let break_node = nodes.iter().find(|node| node["label"] == "break").unwrap()["id"]
+[0m[32m+            .as_u64()
+[0m[32m+            .unwrap() as usize;
+[0m         assert!(edges.iter().any(|edge| {
+             edge["from"] == break_node && edge["to"] == block_exit && edge["branch"] == "break"
+         }));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:699:
+         )
+         .unwrap();
+         let (nodes, edges) = super::analyze(&syntax);
+[31m-        assert!(nodes.iter().any(|node| node["label"].as_str()
+[0m[32m+        assert!(nodes.iter().any(|node| node["label"]
+[0m[32m+            .as_str()
+[0m             .is_some_and(|label| label.starts_with("short_circuit:"))));
+         assert!(edges.iter().any(|edge| edge["branch"] == "condition_test"));
+[31m-        assert!(edges.iter().any(|edge| edge["branch"] == "backedge_condition"));
+[0m[32m+        assert!(edges
+[0m[32m+            .iter()
+[0m[32m+            .any(|edge| edge["branch"] == "backedge_condition"));
+[0m         assert!(edges.iter().any(|edge| edge["branch"] == "iterator_ready"));
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:715:
+         let (nodes, edges) = super::analyze(&syntax);
+         let closure_nodes: Vec<_> = nodes
+             .iter()
+[31m-            .filter(|node| node["function"].as_str().is_some_and(|name| name.starts_with("closure:")))
+[0m[32m+            .filter(|node| {
+[0m[32m+                node["function"]
+[0m[32m+                    .as_str()
+[0m[32m+                    .is_some_and(|name| name.starts_with("closure:"))
+[0m[32m+            })
+[0m             .collect();
+         assert!(!closure_nodes.is_empty());
+         let closure_exit = closure_nodes
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:735:
+                 && edge["to"] == closure_exit
+                 && edge["branch"] == "return_exit"
+         }));
+[31m-        assert!(edges.iter().any(|edge| {
+[0m[31m-            edge["to"] == closure_exit && edge["branch"] == "try_residual_return"
+[0m[31m-        }));
+[0m[32m+        assert!(edges
+[0m[32m+            .iter()
+[0m[32m+            .any(|edge| { edge["to"] == closure_exit && edge["branch"] == "try_residual_return" }));
+[0m         let closure_function = closure_nodes
+             .iter()
+             .find(|node| node["id"].as_u64() == Some(closure_exit))
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:785:
+         let (nodes, edges) = super::analyze(&syntax);
+         let async_nodes: Vec<_> = nodes
+             .iter()
+[31m-            .filter(|node| node["function"].as_str().is_some_and(|name| name.starts_with("async_block:")))
+[0m[32m+            .filter(|node| {
+[0m[32m+                node["function"]
+[0m[32m+                    .as_str()
+[0m[32m+                    .is_some_and(|name| name.starts_with("async_block:"))
+[0m[32m+            })
+[0m             .collect();
+         let async_exit = async_nodes
+             .iter()
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:1006:
+                     .as_array()
+                     .is_some_and(|conditions| {
+                         conditions.iter().any(|condition| {
+[31m-                            condition
+[0m[31m-                                .as_str()
+[0m[31m-                                .is_some_and(|value| {
+[0m[31m-                                    value.contains("does_not_match")
+[0m[31m-                                        && value.contains("Some")
+[0m[31m-                                        && value.contains("number")
+[0m[31m-                                })
+[0m[32m+                            condition.as_str().is_some_and(|value| {
+[0m[32m+                                value.contains("does_not_match")
+[0m[32m+                                    && value.contains("Some")
+[0m[32m+                                    && value.contains("number")
+[0m[32m+                            })
+[0m                         })
+                     })
+         }));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:1077:
+             .as_str()
+             .is_some_and(|label| label.starts_with("short_circuit:"))));
+         assert!(edges.iter().any(|edge| edge["branch"] == "evaluate_rhs"
+[31m-            && edge["path_conditions"].as_array().is_some_and(|conditions| {
+[0m[31m-                conditions.iter().any(|condition| condition.as_str()
+[0m[31m-                    .is_some_and(|value| value.contains("value") && value.ends_with("true")))
+[0m[31m-            })));
+[0m[32m+            && edge["path_conditions"]
+[0m[32m+                .as_array()
+[0m[32m+                .is_some_and(|conditions| {
+[0m[32m+                    conditions.iter().any(|condition| {
+[0m[32m+                        condition
+[0m[32m+                            .as_str()
+[0m[32m+                            .is_some_and(|value| value.contains("value") && value.ends_with("true"))
+[0m[32m+                    })
+[0m[32m+                })));
+[0m         assert!(edges.iter().any(|edge| edge["branch"] == "short_circuit"
+[31m-            && edge["path_conditions"].as_array().is_some_and(|conditions| {
+[0m[31m-                conditions.iter().any(|condition| condition.as_str()
+[0m[31m-                    .is_some_and(|value| value.contains("ready") && value.ends_with("true")))
+[0m[31m-            })));
+[0m[32m+            && edge["path_conditions"]
+[0m[32m+                .as_array()
+[0m[32m+                .is_some_and(|conditions| {
+[0m[32m+                    conditions.iter().any(|condition| {
+[0m[32m+                        condition
+[0m[32m+                            .as_str()
+[0m[32m+                            .is_some_and(|value| value.contains("ready") && value.ends_with("true"))
+[0m[32m+                    })
+[0m[32m+                })));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:1095:
+         )
+         .unwrap();
+         let (nodes, edges) = super::analyze(&syntax);
+[31m-        let call_nodes = nodes.iter().filter(|node| node["label"] == "function_call")
+[0m[31m-            .filter_map(|node| node["id"].as_u64()).collect::<Vec<_>>();
+[0m[31m-        let terminal_nodes = nodes.iter().filter(|node| {
+[0m[31m-            node["kind"] == "terminal" && (node["label"] == "return" || node["label"] == "break")
+[0m[31m-        }).filter_map(|node| node["id"].as_u64()).collect::<Vec<_>>();
+[0m[32m+        let call_nodes = nodes
+[0m[32m+            .iter()
+[0m[32m+            .filter(|node| node["label"] == "function_call")
+[0m[32m+            .filter_map(|node| node["id"].as_u64())
+[0m[32m+            .collect::<Vec<_>>();
+[0m[32m+        let terminal_nodes = nodes
+[0m[32m+            .iter()
+[0m[32m+            .filter(|node| {
+[0m[32m+                node["kind"] == "terminal"
+[0m[32m+                    && (node["label"] == "return" || node["label"] == "break")
+[0m[32m+            })
+[0m[32m+            .filter_map(|node| node["id"].as_u64())
+[0m[32m+            .collect::<Vec<_>>();
+[0m         assert_eq!(call_nodes.len(), 2);
+         assert_eq!(terminal_nodes.len(), 2);
+         assert!(edges.iter().any(|edge| edge["branch"] == "return_value"));
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\structured_cfg.rs:1121:
+             .as_str()
+             .is_some_and(|label| label.starts_with("try_operator:"))));
+         assert!(edges.iter().any(|edge| edge["branch"] == "try_success"));
+[31m-        assert!(edges.iter().any(|edge| edge["branch"] == "try_residual_return"
+[0m[31m-            && edge["path_conditions"].as_array().is_some_and(|conditions| {
+[0m[31m-                conditions.iter().any(|condition| condition.as_str()
+[0m[31m-                    .is_some_and(|value| value.contains("residual_return")))
+[0m[31m-            })));
+[0m[32m+        assert!(edges
+[0m[32m+            .iter()
+[0m[32m+            .any(|edge| edge["branch"] == "try_residual_return"
+[0m[32m+                && edge["path_conditions"]
+[0m[32m+                    .as_array()
+[0m[32m+                    .is_some_and(|conditions| {
+[0m[32m+                        conditions.iter().any(|condition| {
+[0m[32m+                            condition
+[0m[32m+                                .as_str()
+[0m[32m+                                .is_some_and(|value| value.contains("residual_return"))
+[0m[32m+                        })
+[0m[32m+                    })));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:1360:
+         .collect();
+     // Resolve ready-task identities in O(1) average time rather than rescanning
+     // the complete project task list for every runnable DAG node.
+[31m-    let tasks_by_id: std::collections::HashMap<&str, &TaskRecord> = tasks
+[0m[31m-        .iter()
+[0m[31m-        .map(|task| (task.id.as_str(), task))
+[0m[31m-        .collect();
+[0m[32m+    let tasks_by_id: std::collections::HashMap<&str, &TaskRecord> =
+[0m[32m+        tasks.iter().map(|task| (task.id.as_str(), task)).collect();
+[0m     let dag = build_agent_task_dag(&tasks);
+     let ready = dag["immediately_runnable_parallel_group"]
+         .as_array()
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:2131:
+         .await
+         .unwrap();
+ 
+[31m-        assert!(renew_dispatch_lease(&db, "valid", "p", "owner-a", 7, 100, 300)
+[0m[31m-            .await.unwrap());
+[0m[32m+        assert!(
+[0m[32m+            renew_dispatch_lease(&db, "valid", "p", "owner-a", 7, 100, 300)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m         assert_eq!(
+             sqlx::query_scalar::<_, i64>(
+                 "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='valid'",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:2139:
+             )
+[31m-            .fetch_one(&db).await.unwrap(),
+[0m[32m+            .fetch_one(&db)
+[0m[32m+            .await
+[0m[32m+            .unwrap(),
+[0m             500,
+             "renewal must never shorten an existing lease"
+         );
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:2144:
+[31m-        assert!(!renew_dispatch_lease(&db, "stale-owner", "p", "owner-a", 7, 100, 300)
+[0m[31m-            .await.unwrap());
+[0m[31m-        assert!(!renew_dispatch_lease(&db, "stale-epoch", "p", "owner-a", 7, 100, 300)
+[0m[31m-            .await.unwrap());
+[0m[31m-        assert!(!renew_dispatch_lease(&db, "expired", "p", "owner-a", 7, 100, 300)
+[0m[31m-            .await.unwrap());
+[0m[31m-        assert!(!renew_dispatch_lease(&db, "terminal", "p", "owner-a", 7, 100, 300)
+[0m[31m-            .await.unwrap());
+[0m[31m-        assert!(renew_dispatch_lease(&db, "longer", "p", "owner-a", 7, 100, 300)
+[0m[31m-            .await.unwrap());
+[0m[32m+        assert!(
+[0m[32m+            !renew_dispatch_lease(&db, "stale-owner", "p", "owner-a", 7, 100, 300)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            !renew_dispatch_lease(&db, "stale-epoch", "p", "owner-a", 7, 100, 300)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            !renew_dispatch_lease(&db, "expired", "p", "owner-a", 7, 100, 300)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            !renew_dispatch_lease(&db, "terminal", "p", "owner-a", 7, 100, 300)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            renew_dispatch_lease(&db, "longer", "p", "owner-a", 7, 100, 300)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m         assert_eq!(
+             sqlx::query_scalar::<_, i64>(
+                 "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='longer'",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:2157:
+             )
+[31m-            .fetch_one(&db).await.unwrap(),
+[0m[32m+            .fetch_one(&db)
+[0m[32m+            .await
+[0m[32m+            .unwrap(),
+[0m             9000
+         );
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:3295:
+         .unwrap();
+         assert_eq!(row.get::<String, _>("status"), "failed");
+         assert_eq!(row.get::<Option<i64>, _>("retry_after_unix"), Some(130));
+[31m-        assert_eq!(row.get::<Option<String>, _>("agent_run_id").as_deref(), Some("run-1"));
+[0m[32m+        assert_eq!(
+[0m[32m+            row.get::<Option<String>, _>("agent_run_id").as_deref(),
+[0m[32m+            Some("run-1")
+[0m[32m+        );
+[0m         db.close().await;
+     }
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\tiered_memory.rs:267:
+ 
+     #[test]
+     fn gpu_weight_budget_is_unknown_when_kv_or_compute_size_is_unknown() {
+[31m-        assert_eq!(available_gpu_for_weights_mib(Some(12_288), 1_024, None, Some(512), 0), None);
+[0m[31m-        assert_eq!(available_gpu_for_weights_mib(Some(12_288), 1_024, Some(512), None, 0), None);
+[0m[32m+        assert_eq!(
+[0m[32m+            available_gpu_for_weights_mib(Some(12_288), 1_024, None, Some(512), 0),
+[0m[32m+            None
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            available_gpu_for_weights_mib(Some(12_288), 1_024, Some(512), None, 0),
+[0m[32m+            None
+[0m[32m+        );
+[0m     }
+ 
+     #[cfg(target_os = "linux")]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\workspace.rs:2411:
+             .expect("remove test directory");
+     }
+ 
+[31m-
+[0m     #[cfg(windows)]
+     #[tokio::test]
+     async fn project_patch_rejects_windows_symlink_escape() {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\workspace.rs:2418:
+         use std::os::windows::fs::symlink_dir;
+ 
+[31m-        let directory = std::env::temp_dir().join(format!("crai-windows-symlink-test-{}", Uuid::new_v4()));
+[0m[32m+        let directory =
+[0m[32m+            std::env::temp_dir().join(format!("crai-windows-symlink-test-{}", Uuid::new_v4()));
+[0m         let root = directory.join("project");
+         let outside = directory.join("outside");
+         tokio::fs::create_dir_all(&root).await.unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\workspace.rs:2424:
+         tokio::fs::create_dir_all(&outside).await.unwrap();
+[31m-        tokio::fs::write(outside.join("secret.txt"), b"outside").await.unwrap();
+[0m[32m+        tokio::fs::write(outside.join("secret.txt"), b"outside")
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m 
+         let link = root.join("escape");
+         if let Err(error) = symlink_dir(&outside, &link) {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\workspace.rs:2435:
+         }
+ 
+         let result = project_patch_file(root.to_str().unwrap(), "escape").await;
+[31m-        assert!(result.is_err(), "a Windows symlink resolving outside the project must be rejected");
+[0m[31m-        assert_eq!(tokio::fs::read(outside.join("secret.txt")).await.unwrap(), b"outside");
+[0m[32m+        assert!(
+[0m[32m+            result.is_err(),
+[0m[32m+            "a Windows symlink resolving outside the project must be rejected"
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            tokio::fs::read(outside.join("secret.txt")).await.unwrap(),
+[0m[32m+            b"outside"
+[0m[32m+        );
+[0m         tokio::fs::remove_dir_all(&directory).await.unwrap();
+     }
+ 
+
+--- STDERR ---
+Result: FAIL (exit 1)
+ [2026-12-06 19:43:16] Backend 의존성 확인 및 cargo check Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path backend/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-98c86827c98844a2a1cda6975a8ec410.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-98c86827c98844a2a1cda6975a8ec410.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+    Checking crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
+error[E0384]: cannot assign twice to immutable variable `_runtime_pool_permit`
+    --> src\agent_execution.rs:5064:17
+     |
+5032 |     let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           -------------------- first assignment to `_runtime_pool_permit`
+...
+5064 |                 _runtime_pool_permit = Some(
+     |                 ^^^^^^^^^^^^^^^^^^^^ cannot assign twice to immutable variable
+     |
+help: consider making this binding mutable
+     |
+5032 |     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           +++
+help: to modify the original value, take a borrow instead
+     |
+5032 |     let (mut runtime_url, ref mut _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           +++++++
+
+error[E0308]: mismatched types
+   --> src\domain_intelligence.rs:210:40
+    |
+210 |       let rules: [(&str, &[&str]); 11] = [
+    |  ________________---------------------___^
+    | |                |
+    | |                expected due to this
+211 | |         (
+212 | |             "identity-directory",
+213 | |             &[
+...   |
+302 | |         ),
+303 | |     ];
+    | |_____^ expected an array with a size of 11, found one with a size of 10
+    |
+    = note: expected array `[(&str, &[&str]); 11]`
+               found array `[(&str, &[&str]); 10]`
+help: consider specifying the actual array length
+    |
+210 -     let rules: [(&str, &[&str]); 11] = [
+210 +     let rules: [(&str, &[&str]); 10] = [
+    |
+
+warning: unreachable expression
+   --> src\pipeline.rs:965:5
+    |
+957 | /         return Ok(output.lines().any(|line| {
+958 | |             line.split(',')
+959 | |                 .nth(1)
+960 | |                 .map(|value| value.trim().trim_matches('"') == pid.to_string())
+961 | |                 .unwrap_or(false)
+962 | |         }));
+    | |___________- any code following this expression is unreachable
+...
+965 |       Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable expression
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0308, E0384.
+For more information about an error, try `rustc --explain E0308`.
+warning: `crai-backend` (bin "crai-backend") generated 1 warning
+error: could not compile `crai-backend` (bin "crai-backend") due to 2 previous errors; 1 warning emitted
+
+Result: FAIL (exit 101)
+ [2026-12-06 19:43:29] Backend 단위 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path backend/Cargo.toml --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-6a81889db3b74248ba10f30210c7341c.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-6a81889db3b74248ba10f30210c7341c.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
+error[E0433]: cannot find type `Instant` in this scope
+   --> src\runtime_manager.rs:896:55
+    |
+896 |         *manager.last_primary_probe.lock().unwrap() = Instant::now()
+    |                                                       ^^^^^^^ use of undeclared type `Instant`
+    |
+help: consider importing one of these structs
+    |
+675 +     use crate::runtime_manager::Instant;
+    |
+675 +     use std::time::Instant;
+    |
+
+error[E0425]: cannot find value `PRIMARY_RECOVERY_PROBE_INTERVAL` in this scope
+   --> src\runtime_manager.rs:897:26
+    |
+897 |             .checked_sub(PRIMARY_RECOVERY_PROBE_INTERVAL)
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this constant
+    |
+675 +     use crate::runtime_manager::PRIMARY_RECOVERY_PROBE_INTERVAL;
+    |
+
+error[E0384]: cannot assign twice to immutable variable `_runtime_pool_permit`
+    --> src\agent_execution.rs:5064:17
+     |
+5032 |     let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           -------------------- first assignment to `_runtime_pool_permit`
+...
+5064 |                 _runtime_pool_permit = Some(
+     |                 ^^^^^^^^^^^^^^^^^^^^ cannot assign twice to immutable variable
+     |
+help: consider making this binding mutable
+     |
+5032 |     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           +++
+help: to modify the original value, take a borrow instead
+     |
+5032 |     let (mut runtime_url, ref mut _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           +++++++
+
+error[E0308]: mismatched types
+   --> src\domain_intelligence.rs:210:40
+    |
+210 |       let rules: [(&str, &[&str]); 11] = [
+    |  ________________---------------------___^
+    | |                |
+    | |                expected due to this
+211 | |         (
+212 | |             "identity-directory",
+213 | |             &[
+...   |
+302 | |         ),
+303 | |     ];
+    | |_____^ expected an array with a size of 11, found one with a size of 10
+    |
+    = note: expected array `[(&str, &[&str]); 11]`
+               found array `[(&str, &[&str]); 10]`
+help: consider specifying the actual array length
+    |
+210 -     let rules: [(&str, &[&str]); 11] = [
+210 +     let rules: [(&str, &[&str]); 10] = [
+    |
+
+warning: unreachable expression
+   --> src\pipeline.rs:965:5
+    |
+957 | /         return Ok(output.lines().any(|line| {
+958 | |             line.split(',')
+959 | |                 .nth(1)
+960 | |                 .map(|value| value.trim().trim_matches('"') == pid.to_string())
+961 | |                 .unwrap_or(false)
+962 | |         }));
+    | |___________- any code following this expression is unreachable
+...
+965 |       Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable expression
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+error[E0308]: mismatched types
+    --> src\compiler_check.rs:1942:59
+     |
+1942 |         let command = build_cargo_command(Path::new("."), COMMAND_ARGS);
+     |                       -------------------                 ^^^^^^^^^^^^ expected `&[String]`, found `&[&str]`
+     |                       |
+     |                       arguments to this function are incorrect
+     |
+     = note: expected reference `&[std::string::String]`
+                found reference `&'static [&'static str]`
+note: function defined here
+    --> src\compiler_check.rs:708:4
+     |
+ 708 | fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
+     |    ^^^^^^^^^^^^^^^^^^^                      -----------------------
+
+error[E0308]: mismatched types
+    --> src\compiler_check.rs:1955:64
+     |
+1955 |         let test_command = build_cargo_command(Path::new("."), CARGO_TEST_ARGS);
+     |                            -------------------                 ^^^^^^^^^^^^^^^ expected `&[String]`, found `&[&str]`
+     |                            |
+     |                            arguments to this function are incorrect
+     |
+     = note: expected reference `&[std::string::String]`
+                found reference `&'static [&'static str]`
+note: function defined here
+    --> src\compiler_check.rs:708:4
+     |
+ 708 | fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
+     |    ^^^^^^^^^^^^^^^^^^^                      -----------------------
+
+error[E0308]: mismatched types
+    --> src\compiler_check.rs:2241:39
+     |
+2241 |             build_cargo_command(root, COMMAND_ARGS),
+     |             -------------------       ^^^^^^^^^^^^ expected `&[String]`, found `&[&str]`
+     |             |
+     |             arguments to this function are incorrect
+     |
+     = note: expected reference `&[std::string::String]`
+                found reference `&'static [&'static str]`
+note: function defined here
+    --> src\compiler_check.rs:708:4
+     |
+ 708 | fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
+     |    ^^^^^^^^^^^^^^^^^^^                      -----------------------
+
+Some errors have detailed explanations: E0308, E0384.
+For more information about an error, try `rustc --explain E0308`.
+warning: `crai-backend` (bin "crai-backend") generated 1 warning
+error: could not compile `crai-backend` (bin "crai-backend") due to 2 previous errors; 1 warning emitted
+warning: build failed, waiting for other jobs to finish...
+Some errors have detailed explanations: E0308, E0384, E0425, E0433.
+warning: `crai-backend` (bin "crai-backend" test) generated 1 warning (1 duplicate)
+error: could not compile `crai-backend` (bin "crai-backend" test) due to 7 previous errors; 1 warning emitted
+
+Result: FAIL (exit 101)
+ [2026-12-06 19:43:51] Backend Release 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe build --manifest-path backend/Cargo.toml --release --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-8808f9dfee364dfab8a50d658b5c762d.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-8808f9dfee364dfab8a50d658b5c762d.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
+error[E0384]: cannot assign twice to immutable variable `_runtime_pool_permit`
+    --> src\agent_execution.rs:5064:17
+     |
+5032 |     let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           -------------------- first assignment to `_runtime_pool_permit`
+...
+5064 |                 _runtime_pool_permit = Some(
+     |                 ^^^^^^^^^^^^^^^^^^^^ cannot assign twice to immutable variable
+     |
+help: consider making this binding mutable
+     |
+5032 |     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           +++
+help: to modify the original value, take a borrow instead
+     |
+5032 |     let (mut runtime_url, ref mut _runtime_pool_permit) = select_agent_runtime_candidate(
+     |                           +++++++
+
+error[E0308]: mismatched types
+   --> src\domain_intelligence.rs:210:40
+    |
+210 |       let rules: [(&str, &[&str]); 11] = [
+    |  ________________---------------------___^
+    | |                |
+    | |                expected due to this
+211 | |         (
+212 | |             "identity-directory",
+213 | |             &[
+...   |
+302 | |         ),
+303 | |     ];
+    | |_____^ expected an array with a size of 11, found one with a size of 10
+    |
+    = note: expected array `[(&str, &[&str]); 11]`
+               found array `[(&str, &[&str]); 10]`
+help: consider specifying the actual array length
+    |
+210 -     let rules: [(&str, &[&str]); 11] = [
+210 +     let rules: [(&str, &[&str]); 10] = [
+    |
+
+warning: unreachable expression
+   --> src\pipeline.rs:965:5
+    |
+957 | /         return Ok(output.lines().any(|line| {
+958 | |             line.split(',')
+959 | |                 .nth(1)
+960 | |                 .map(|value| value.trim().trim_matches('"') == pid.to_string())
+961 | |                 .unwrap_or(false)
+962 | |         }));
+    | |___________- any code following this expression is unreachable
+...
+965 |       Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable expression
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0308, E0384.
+For more information about an error, try `rustc --explain E0308`.
+warning: `crai-backend` (bin "crai-backend") generated 1 warning
+error: could not compile `crai-backend` (bin "crai-backend") due to 2 previous errors; 1 warning emitted
+
+Result: FAIL (exit 101)
+ [2026-12-06 19:44:04] Asset Agent Python 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\AppData\Local\Programs\Python\Launcher\py.exe -3 -m unittest discover -s asset-agent/tests -v stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-1e81fdb020c84b11b6cf6e1843f32b86.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-1e81fdb020c84b11b6cf6e1843f32b86.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+test_boolean_is_not_accepted_as_a_geometry_count (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_boolean_is_not_accepted_as_a_geometry_count) ... ok
+test_estimate_accounts_for_positions_normals_uvs_and_indices (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_estimate_accounts_for_positions_normals_uvs_and_indices) ... ok
+test_index_width_is_explicit (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_index_width_is_explicit) ... ok
+test_invalid_index_width_is_rejected (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_invalid_index_width_is_rejected) ... ok
+test_negative_counts_are_rejected (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_negative_counts_are_rejected) ... ok
+test_uv_bytes_are_zero_without_uv_layer (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_uv_bytes_are_zero_without_uv_layer) ... ok
+test_boolean_budget_is_rejected (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_boolean_budget_is_rejected) ... ok
+test_empty_budget_is_not_reported_as_a_pass (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_empty_budget_is_not_reported_as_a_pass) ... ok
+test_exceeding_configured_budget_is_a_warning_not_a_mutation (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_exceeding_configured_budget_is_a_warning_not_a_mutation) ... ok
+test_missing_budget_is_not_reported_as_a_pass (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_missing_budget_is_not_reported_as_a_pass) ... ok
+test_per_object_triangle_budget_identifies_the_heaviest_mesh (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_per_object_triangle_budget_identifies_the_heaviest_mesh) ... ok
+test_unknown_budget_key_is_rejected (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_unknown_budget_key_is_rejected) ... ok
+test_foot_sliding (test_asset_quality_metrics.AssetQualityMetricsTests.test_foot_sliding) ... ok
+test_lod_triangle_reduction (test_asset_quality_metrics.AssetQualityMetricsTests.test_lod_triangle_reduction) ... ok
+test_skin_weight_metrics (test_asset_quality_metrics.AssetQualityMetricsTests.test_skin_weight_metrics) ... ok
+test_triangle_overlap_area_identical (test_asset_quality_metrics.AssetQualityMetricsTests.test_triangle_overlap_area_identical) ... ok
+test_uv_overlap_detects_duplicate_island (test_asset_quality_metrics.AssetQualityMetricsTests.test_uv_overlap_detects_duplicate_island) ... ok
+test_uv_overlap_ignores_adjacent_topology (test_asset_quality_metrics.AssetQualityMetricsTests.test_uv_overlap_ignores_adjacent_topology) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.006s
+
+OK
+
+Result: PASS (exit 0)
+ [2026-12-06 19:44:05] Asset Agent Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path asset-agent/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-e2e51f67435f4623ae8e0a9b1de6e1e3.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-e2e51f67435f4623ae8e0a9b1de6e1e3.stderr.tmp
+--- STDOUT ---
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:145:
+         .map_err(|error| format!("Windows identity is not valid UTF-8: {error}"))?;
+     let identity = identity.trim();
+     if identity.is_empty() {
+[31m-        return Err("Current Windows identity is empty; refusing to write an unprotected credential file".into());
+[0m[32m+        return Err(
+[0m[32m+            "Current Windows identity is empty; refusing to write an unprotected credential file"
+[0m[32m+                .into(),
+[0m[32m+        );
+[0m     }
+     let grant = format!("{identity}:(F)");
+     let result = Command::new("icacls.exe")
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:186:
+         let _ = fs::remove_file(&tmp);
+         format!("Publish protected agent configuration: {e}")
+     })?;
+[31m-    println!("Agent configuration saved with a restricted ACL: {}", path.display());
+[0m[32m+    println!(
+[0m[32m+        "Agent configuration saved with a restricted ACL: {}",
+[0m[32m+        path.display()
+[0m[32m+    );
+[0m     Ok(())
+ }
+ fn normalize_backend_url(input: &str) -> Result<String, String> {
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:625:
+             0
+         };
+         let data_len = bytes.len().saturating_sub(padding);
+[31m-        if bytes[..data_len].iter().any(|byte| {
+[0m[31m-            !byte.is_ascii_alphanumeric() && !matches!(*byte, b'+' | b'/')
+[0m[31m-        }) || bytes[data_len..].iter().any(|byte| *byte != b'=')
+[0m[32m+        if bytes[..data_len]
+[0m[32m+            .iter()
+[0m[32m+            .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(*byte, b'+' | b'/'))
+[0m[32m+            || bytes[data_len..].iter().any(|byte| *byte != b'=')
+[0m         {
+             return Err("Base64 data URI payload contains invalid characters or padding".into());
+         }
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:985:
+     let digest = validation
+         .get("sha256")
+         .and_then(Value::as_str)
+[31m-        .filter(|digest| {
+[0m[31m-            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+[0m[31m-        })
+[0m[32m+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+[0m         .ok_or("Validated GLB has no valid SHA-256 digest")?;
+     let store_dir = root.join(".crai").join("assets").join("sha256");
+     fs::create_dir_all(&store_dir)
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:1023:
+         drop(destination);
+         let snapshot_validation = validate_glb_file(&snapshot)?;
+         if snapshot_validation.get("sha256").and_then(Value::as_str) != Some(digest) {
+[31m-            return Err("Generated GLB changed after validation; content digest does not match".into());
+[0m[32m+            return Err(
+[0m[32m+                "Generated GLB changed after validation; content digest does not match".into(),
+[0m[32m+            );
+[0m         }
+         Ok(())
+     })();
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:1046:
+     };
+     let _ = fs::remove_file(&snapshot);
+ 
+[31m-    let canonical_stored = fs::canonicalize(&stored)
+[0m[31m-        .map_err(|error| format!("Resolve stored GLB source: {error}"))?;
+[0m[32m+    let canonical_stored =
+[0m[32m+        fs::canonicalize(&stored).map_err(|error| format!("Resolve stored GLB source: {error}"))?;
+[0m     if !canonical_stored.starts_with(&canonical_root) || !canonical_stored.is_file() {
+         return Err("Stored GLB resolves outside the registered project".into());
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:1172:
+     let token = std::env::var("CRAI_3D_PROVIDER_TOKEN").ok();
+     let expected_model = std::env::var("CRAI_3D_PROVIDER_MODEL")
+         .unwrap_or_else(|_| "stabilityai/stable-fast-3d".to_string());
+[31m-    if !matches!(
+[0m[31m-        expected_model.as_str(),
+[0m[31m-        "stabilityai/stable-fast-3d"
+[0m[31m-    ) {
+[0m[32m+    if !matches!(expected_model.as_str(), "stabilityai/stable-fast-3d") {
+[0m         return Err("CRAI_3D_PROVIDER_MODEL is not an approved provider model".into());
+     }
+     let relative = job
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:1458:
+                     .is_some_and(|value| value.to_string_lossy() == "tests")
+             {
+                 if harnesses.len() >= MAX_GAME_E2E_HARNESSES {
+[31m-                    return Err("Game E2E harness discovery exceeded the 16-file safety limit".into());
+[0m[32m+                    return Err(
+[0m[32m+                        "Game E2E harness discovery exceeded the 16-file safety limit".into(),
+[0m[32m+                    );
+[0m                 }
+[31m-                let file = File::open(&path)
+[0m[31m-                    .map_err(|error| format!("Open Game E2E harness {}: {error}", path.display()))?;
+[0m[32m+                let file = File::open(&path).map_err(|error| {
+[0m[32m+                    format!("Open Game E2E harness {}: {error}", path.display())
+[0m[32m+                })?;
+[0m                 let mut bytes = Vec::new();
+                 file.take((MAX_HARNESS_BYTES + 1) as u64)
+                     .read_to_end(&mut bytes)
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:1468:
+[31m-                    .map_err(|error| format!("Read Game E2E harness {}: {error}", path.display()))?;
+[0m[32m+                    .map_err(|error| {
+[0m[32m+                        format!("Read Game E2E harness {}: {error}", path.display())
+[0m[32m+                    })?;
+[0m                 if bytes.len() > MAX_HARNESS_BYTES {
+                     return Err(format!(
+                         "Game E2E harness {} exceeds the 1 MiB per-file limit",
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:1479:
+                     return Err("Game E2E harnesses exceed the 4 MiB total safety limit".into());
+                 }
+                 let source = String::from_utf8(bytes).map_err(|error| {
+[31m-                    format!("Game E2E harness {} is not valid UTF-8: {error}", path.display())
+[0m[32m+                    format!(
+[0m[32m+                        "Game E2E harness {} is not valid UTF-8: {error}",
+[0m[32m+                        path.display()
+[0m[32m+                    )
+[0m                 })?;
+                 let relative = path
+                     .strip_prefix(root)
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:1657:
+         "crai_e2e_deterministic_replay" => body.contains("replay") && body.contains("hash"),
+         "crai_e2e_visual_qa" => {
+             (body.contains("screenshot") || body.contains("capture_frame"))
+[31m-                && [
+[0m[31m-                    "pixel",
+[0m[31m-                    "image_diff",
+[0m[31m-                    "perceptual",
+[0m[31m-                    "ssim",
+[0m[31m-                    "psnr",
+[0m[31m-                    "color",
+[0m[31m-                ]
+[0m[31m-                .iter()
+[0m[31m-                .any(|signal| body.contains(signal))
+[0m[32m+                && ["pixel", "image_diff", "perceptual", "ssim", "psnr", "color"]
+[0m[32m+                    .iter()
+[0m[32m+                    .any(|signal| body.contains(signal))
+[0m         }
+         _ => false,
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:3594:
+ 
+     #[test]
+     fn game_e2e_harness_discovery_rejects_oversized_sources() {
+[31m-        let root = std::env::temp_dir().join(format!(
+[0m[31m-            "crai-game-e2e-oversized-{}",
+[0m[31m-            Uuid::new_v4()
+[0m[31m-        ));
+[0m[32m+        let root = std::env::temp_dir().join(format!("crai-game-e2e-oversized-{}", Uuid::new_v4()));
+[0m         let tests = root.join("crates/game/tests");
+         std::fs::create_dir_all(&tests).unwrap();
+         std::fs::write(tests.join("crai_e2e.rs"), vec![b' '; 1024 * 1024 + 1]).unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:3853:
+             data_uri_payload_length("data:application/octet-stream;base64,AAA=").unwrap(),
+             2
+         );
+[31m-        assert!(data_uri_payload_length("data:application/octet-stream;base64,AB==")
+[0m[31m-            .unwrap_err()
+[0m[31m-            .contains("unused padding bits"));
+[0m[31m-        assert!(data_uri_payload_length("data:application/octet-stream;base64,AAB=")
+[0m[31m-            .unwrap_err()
+[0m[31m-            .contains("unused padding bits"));
+[0m[32m+        assert!(
+[0m[32m+            data_uri_payload_length("data:application/octet-stream;base64,AB==")
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("unused padding bits")
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            data_uri_payload_length("data:application/octet-stream;base64,AAB=")
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("unused padding bits")
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:3940:
+         let first_report = first.join().unwrap().unwrap();
+         let second_report = second.join().unwrap().unwrap();
+         assert_eq!(first_report["sha256"], second_report["sha256"]);
+[31m-        let stored = root.join(".crai/assets/sha256")
+[0m[32m+        let stored = root
+[0m[32m+            .join(".crai/assets/sha256")
+[0m             .join(format!("{}.glb", first_report["sha256"].as_str().unwrap()));
+         let stored_validation = validate_glb_file(&stored).unwrap();
+         assert_eq!(stored_validation["sha256"], first_report["sha256"]);
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:198:
+     }
+ 
+     fn reject_unsupported_strict_mode() -> Result<(), String> {
+[31m-        validate_windows_sandbox_mode(
+[0m[31m-            std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref(),
+[0m[31m-        )
+[0m[32m+        validate_windows_sandbox_mode(std::env::var("CRAI_ASSET_SANDBOX_MODE").ok().as_deref())
+[0m     }
+ 
+     pub fn prepare_async(command: &mut Command) -> Result<(), String> {
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:270:
+                 let memory_limit = memory_limit_bytes()?;
+                 let cpu_rate = cpu_rate()?;
+                 let active_process_limit = active_process_limit()?;
+[31m-                let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+[0m[31m-                    | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+[0m[32m+                let mut flags =
+[0m[32m+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+[0m                 let mut job_memory_limit = 0usize;
+                 if let Some(bytes) = memory_limit {
+                     flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:539:
+                 "Job Object active-process limit is disabled"
+             );
+             assert_eq!(
+[31m-                limits.basic_limit_information.active_process_limit,
+[0m[31m-                guard.active_process_limit,
+[0m[32m+                limits.basic_limit_information.active_process_limit, guard.active_process_limit,
+[0m                 "Job Object active-process limit does not match configured cap"
+             );
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:658:
+                     &mut returned,
+                 )
+             };
+[31m-            assert_ne!(queried, 0, "QueryInformationJobObject(preserved CPU) failed");
+[0m             assert_ne!(
+[32m+                queried, 0,
+[0m[32m+                "QueryInformationJobObject(preserved CPU) failed"
+[0m[32m+            );
+[0m[32m+            assert_ne!(
+[0m                 preserved_cpu.control_flags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+                 0,
+                 "interactive process preservation must retain CPU rate control"
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:677:
+ 
+             drop(guard);
+             assert!(
+[31m-                child.try_wait().expect("check preserved Blender child").is_none(),
+[0m[32m+                child
+[0m[32m+                    .try_wait()
+[0m[32m+                    .expect("check preserved Blender child")
+[0m[32m+                    .is_none(),
+[0m                 "interactive process was terminated when the Agent released its Job Object handle"
+             );
+             child.kill().expect("clean up preserved Windows worker");
+
+--- STDERR ---
+Result: FAIL (exit 1)
+ [2026-12-06 19:44:06] Asset Agent Rust 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-d4b664201423432da6f07731f6ec9937.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-d4b664201423432da6f07731f6ec9937.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+   Compiling crai-asset-agent v0.1.0 (D:\SaveProject\AI\CRAI\asset-agent)
+error[E0425]: cannot find function `data_uri_payload_length` in this scope
+    --> src\main.rs:3849:13
+     |
+3849 |             data_uri_payload_length("data:application/octet-stream;base64,AA==").unwrap(),
+     |             ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+3561 +     use crate::data_uri_payload_length;
+     |
+
+error[E0425]: cannot find function `data_uri_payload_length` in this scope
+    --> src\main.rs:3853:13
+     |
+3853 |             data_uri_payload_length("data:application/octet-stream;base64,AAA=").unwrap(),
+     |             ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+3561 +     use crate::data_uri_payload_length;
+     |
+
+error[E0425]: cannot find function `data_uri_payload_length` in this scope
+    --> src\main.rs:3856:17
+     |
+3856 |         assert!(data_uri_payload_length("data:application/octet-stream;base64,AB==")
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+3561 +     use crate::data_uri_payload_length;
+     |
+
+error[E0425]: cannot find function `data_uri_payload_length` in this scope
+    --> src\main.rs:3859:17
+     |
+3859 |         assert!(data_uri_payload_length("data:application/octet-stream;base64,AAB=")
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this function
+     |
+3561 +     use crate::data_uri_payload_length;
+     |
+
+error[E0599]: no method named `expect` found for type `u32` in the current scope
+   --> src\windows_job.rs:485:53
+    |
+485 |             let guard = JobGuard::attach(child.id().expect("worker PID"))
+    |                                                     ^^^^^^ method not found in `u32`
+
+Some errors have detailed explanations: E0425, E0599.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `crai-asset-agent` (bin "crai-asset-agent" test) due to 5 previous errors
+
+Result: FAIL (exit 101)
+ [2026-12-06 19:44:07] Asset Agent Rust 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-3a363da0c5af4c8c8ad9504d9091bd3c.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-3a363da0c5af4c8c8ad9504d9091bd3c.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+warning: function `QueryInformationJobObject` is never used
+  --> src\windows_job.rs:77:12
+   |
+77 |         fn QueryInformationJobObject(
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `crai-asset-agent` (bin "crai-asset-agent") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+
+Result: PASS (exit 0)
+ [2026-12-06 19:44:08] Frontend npm ci 설치 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd ci --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-3302bf3809194c0f9582ea79540b2ae4.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-3302bf3809194c0f9582ea79540b2ae4.stderr.tmp
+--- STDOUT ---
+
+added 161 packages, and audited 162 packages in 15s
+
+42 packages are looking for funding
+  run `npm fund` for details
+
+2 vulnerabilities (1 low, 1 critical)
+
+To address all issues, run:
+  npm audit fix
+
+Run `npm audit` for details.
+
+--- STDERR ---
+Result: PASS (exit 0)
+ [2026-12-06 19:44:23] Frontend Lint 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run lint --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-fc3a06dcd6c14430990eea7a6faafcaf.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-fc3a06dcd6c14430990eea7a6faafcaf.stderr.tmp
+--- STDOUT ---
+
+> frontend@0.0.0 lint
+> eslint .
+
+
+D:\SaveProject\AI\CRAI\frontend\src\ProjectTracePanel.tsx
+  253:5  error  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+D:\SaveProject\AI\CRAI\frontend\src\ProjectTracePanel.tsx:253:5
+  251 |     traceRequestSequence.current += 1
+  252 |     causalRequestSequence.current += 1
+> 253 |     setTrace(null)
+      |     ^^^^^^^^ Avoid calling setState() directly within an effect
+  254 |     setCausalTrace(null)
+  255 |     setCausalTraceBusy(false)
+  256 |     setLockStatus(null)  react-hooks/set-state-in-effect
+
+??1 problem (1 error, 0 warnings)
+
+
+--- STDERR ---
+Result: FAIL (exit 1)
+ [2026-12-06 19:44:28] Frontend 배포용 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run build --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-af9a8b35e4e64038a9c10dc411a01fae.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-af9a8b35e4e64038a9c10dc411a01fae.stderr.tmp
+--- STDOUT ---
+
+> frontend@0.0.0 build
+> tsc -b && vite build
+
+[36mvite v8.3.6 [32mbuilding client environment for production...[36m[39m
+transforming...
+??28 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.47 kB ??gzip:   0.29 kB
+dist/assets/index-ZTplfVwr.css   59.61 kB ??gzip:  10.53 kB
+dist/assets/index-vvWbiZ07.js   411.73 kB ??gzip: 115.93 kB
+
+[32m??built in 135ms[39m
+
+--- STDERR ---
+Result: PASS (exit 0)
+Run status: FAILED
+Finished: 2026-12-06T19:44:32.0075717+09:00
