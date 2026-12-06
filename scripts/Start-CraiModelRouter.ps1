@@ -296,11 +296,19 @@ try {
         $pathProperty = $Entry.PSObject.Properties['path']
         $nameProperty = $Entry.PSObject.Properties['name']
         $architectureProperty = $Entry.PSObject.Properties['architecture']
+        $id = ""
+        $path = ""
+        $name = ""
+        $architecture = $null
+        if ($idProperty) { $id = [string]$idProperty.Value }
+        if ($pathProperty) { $path = [string]$pathProperty.Value }
+        if ($nameProperty) { $name = [string]$nameProperty.Value }
+        if ($architectureProperty) { $architecture = $architectureProperty.Value }
         return [pscustomobject]@{
-            id = if ($idProperty) { [string]$idProperty.Value } else { "" }
-            path = if ($pathProperty) { [string]$pathProperty.Value } else { "" }
-            name = if ($nameProperty) { [string]$nameProperty.Value } else { "" }
-            architecture = if ($architectureProperty) { $architectureProperty.Value } else { $null }
+            id = $id
+            path = $path
+            name = $name
+            architecture = $architecture
         }
     }
     $routerEntries = @($modelEntries | ForEach-Object { ConvertTo-RouterModelEntry $_ })
