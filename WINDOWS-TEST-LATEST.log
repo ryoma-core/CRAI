@@ -1,0 +1,3 @@
+CRAI Windows Updater
+Run status: INITIALIZED
+This file is the rolling Windows test log target. Update-CRAI.ps1 overwrites this file on each run.
