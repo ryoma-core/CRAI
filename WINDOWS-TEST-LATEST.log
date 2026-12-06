@@ -1,11 +1,11 @@
 CRAI Windows Updater
 Run status: FAILED
-Updated: 2026-12-06T19:44:32.0456224+09:00
+Updated: 2026-12-06T20:37:53.8862111+09:00
 
-========== Update-CRAI-20261206-194310-283.log ==========
+========== Update-CRAI-20261206-194913-080.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261206194310
+시작 시간: 20261206194913
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,15 +21,32 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194310-283.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194913-080.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-
+remote: Enumerating objects: 33, done.
+remote: Counting objects: 100% (33/33), done.
+remote: Compressing objects: 100% (18/18), done.
+remote: Total 18 (delta 14), reused 0 (delta 0), pack-reused 0 (from 0)
+Unpacking objects: 100% (18/18), 33.52 KiB | 42.00 KiB/s, done.
+From https://gitlab.com/jim186918/CRAI
+ * branch              master     -> FETCH_HEAD
+   28938ff6..8ad90f3c  master     -> origin/master
 경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
 [업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
-
+Updating 28938ff6..8ad90f3c
+Fast-forward
+ WINDOWS-TEST-LATEST.log            | 3727 +++++++++++++++++++++++++++++++++++-
+ asset-agent/src/main.rs            |    4 +-
+ asset-agent/src/windows_job.rs     |    2 +-
+ backend/src/agent_execution.rs     |    2 +-
+ backend/src/compiler_check.rs      |    8 +-
+ backend/src/domain_intelligence.rs |    2 +-
+ backend/src/runtime_manager.rs     |    4 +-
+ frontend/src/ProjectTracePanel.tsx |   20 +-
+ 8 files changed, 3719 insertions(+), 50 deletions(-)
 [업데이트 완료] Repository: D:\SaveProject\AI\CRAI
-[현재 버전] HEAD: 28938ff6
+[현재 버전] HEAD: 8ad90f3c
 
 ========== CRAI 검증 메뉴 ==========
    1) 전체 검증 테스트
@@ -53,13 +70,13 @@ SerializationVersion: 1.1.0.1
 Backend Rust 형식 검사: 실패 (종료 코드 1)
 
 ========== 검증: Backend 의존성 확인 및 cargo check ==========
-Backend 의존성 확인 및 cargo check: 실패 (종료 코드 101)
+Backend 의존성 확인 및 cargo check: 성공 (종료 코드 0)
 
 ========== 검증: Backend 단위 테스트 ==========
 Backend 단위 테스트: 실패 (종료 코드 101)
 
 ========== 검증: Backend Release 빌드 ==========
-Backend Release 빌드: 실패 (종료 코드 101)
+Backend Release 빌드: 성공 (종료 코드 0)
 
 ========== 검증: Asset Agent Python 테스트 ==========
 Asset Agent Python 테스트: 성공 (종료 코드 0)
@@ -87,9 +104,9 @@ Frontend 배포용 빌드: 성공 (종료 코드 0)
 Name                               Status ExitCode
 ----                               ------ --------
 Backend Rust 형식 검사             FAIL          1
-Backend 의존성 확인 및 cargo check FAIL        101
+Backend 의존성 확인 및 cargo check PASS          0
 Backend 단위 테스트                FAIL        101
-Backend Release 빌드               FAIL        101
+Backend Release 빌드               PASS          0
 Asset Agent Python 테스트          PASS          0
 Asset Agent Rust 형식 검사         FAIL          1
 Asset Agent Rust 테스트            FAIL        101
@@ -99,17 +116,17 @@ Frontend Lint 검사                 FAIL          1
 Frontend 배포용 빌드               PASS          0
 
 
-성공: 4; 실패: 7
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194310-283.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194310-283.diagnostics.txt
+성공: 6; 실패: 5
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194913-080.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261206-194913-080.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261206194431
+종료 시간: 20261206203753
 **********************
 
-========== Update-CRAI-20261206-194310-283.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-06T19:43:10.2932153+09:00
- [2026-12-06 19:43:14] Backend Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path backend/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-e1955713df36491d9922f5f77ac0479f.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-e1955713df36491d9922f5f77ac0479f.stderr.tmp
+========== Update-CRAI-20261206-194913-080.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-06T19:49:13.0910419+09:00
+ [2026-12-06 19:49:18] Backend Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path backend/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-6d3401fe6c254d909e8c28820b8047e8.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-6d3401fe6c254d909e8c28820b8047e8.stderr.tmp
 --- STDOUT ---
 Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_control.rs:1107:
      }
@@ -1375,6 +1392,45 @@ Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:1821:
 [0m         assert!(is_test);
          assert_eq!(
              requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:1939:
+ 
+     #[test]
+     fn cargo_command_uses_only_fixed_program_arguments_and_sanitized_environment() {
+[31m-        let command_args = COMMAND_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+[0m[32m+        let command_args = COMMAND_ARGS
+[0m[32m+            .iter()
+[0m[32m+            .map(|arg| (*arg).to_string())
+[0m[32m+            .collect::<Vec<_>>();
+[0m         let command = build_cargo_command(Path::new("."), &command_args);
+         assert_eq!(command.get_program(), std::ffi::OsStr::new("cargo"));
+         let args: Vec<String> = command
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:1953:
+                 .map(|arg| arg.to_string())
+                 .collect::<Vec<_>>()
+         );
+[31m-        let test_args_source = CARGO_TEST_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+[0m[32m+        let test_args_source = CARGO_TEST_ARGS
+[0m[32m+            .iter()
+[0m[32m+            .map(|arg| (*arg).to_string())
+[0m[32m+            .collect::<Vec<_>>();
+[0m         let test_command = build_cargo_command(Path::new("."), &test_args_source);
+         let test_args: Vec<String> = test_command
+             .get_args()
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:2240:
+     fn real_cargo_check_is_opt_in_only() {
+         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+         let output = run_bounded_command(
+[31m-            build_cargo_command(root, &COMMAND_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>()),
+[0m[32m+            build_cargo_command(
+[0m[32m+                root,
+[0m[32m+                &COMMAND_ARGS
+[0m[32m+                    .iter()
+[0m[32m+                    .map(|arg| (*arg).to_string())
+[0m[32m+                    .collect::<Vec<_>>(),
+[0m[32m+            ),
+[0m             CHECK_TIMEOUT,
+             STDOUT_LIMIT,
+             STDERR_LIMIT,
 Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:176:
      let Some(causation_id) = causation_id_from_payload(&payload)? else {
          return Ok(None);
@@ -3034,51 +3090,10 @@ Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\workspace.rs:2435:
 
 --- STDERR ---
 Result: FAIL (exit 1)
- [2026-12-06 19:43:16] Backend 의존성 확인 및 cargo check Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path backend/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-98c86827c98844a2a1cda6975a8ec410.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-98c86827c98844a2a1cda6975a8ec410.stderr.tmp
+ [2026-12-06 19:49:22] Backend 의존성 확인 및 cargo check Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path backend/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-99189190eeaa4930a69b8aa3f2926e12.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-99189190eeaa4930a69b8aa3f2926e12.stderr.tmp
 --- STDOUT ---
 --- STDERR ---
     Checking crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
-error[E0384]: cannot assign twice to immutable variable `_runtime_pool_permit`
-    --> src\agent_execution.rs:5064:17
-     |
-5032 |     let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           -------------------- first assignment to `_runtime_pool_permit`
-...
-5064 |                 _runtime_pool_permit = Some(
-     |                 ^^^^^^^^^^^^^^^^^^^^ cannot assign twice to immutable variable
-     |
-help: consider making this binding mutable
-     |
-5032 |     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           +++
-help: to modify the original value, take a borrow instead
-     |
-5032 |     let (mut runtime_url, ref mut _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           +++++++
-
-error[E0308]: mismatched types
-   --> src\domain_intelligence.rs:210:40
-    |
-210 |       let rules: [(&str, &[&str]); 11] = [
-    |  ________________---------------------___^
-    | |                |
-    | |                expected due to this
-211 | |         (
-212 | |             "identity-directory",
-213 | |             &[
-...   |
-302 | |         ),
-303 | |     ];
-    | |_____^ expected an array with a size of 11, found one with a size of 10
-    |
-    = note: expected array `[(&str, &[&str]); 11]`
-               found array `[(&str, &[&str]); 10]`
-help: consider specifying the actual array length
-    |
-210 -     let rules: [(&str, &[&str]); 11] = [
-210 +     let rules: [(&str, &[&str]); 10] = [
-    |
-
 warning: unreachable expression
    --> src\pipeline.rs:965:5
     |
@@ -3095,81 +3110,1164 @@ warning: unreachable expression
     |
     = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
 
-Some errors have detailed explanations: E0308, E0384.
-For more information about an error, try `rustc --explain E0308`.
-warning: `crai-backend` (bin "crai-backend") generated 1 warning
-error: could not compile `crai-backend` (bin "crai-backend") due to 2 previous errors; 1 warning emitted
+warning: function `sandbox_prepare_error` is never used
+   --> src\compiler_check.rs:698:4
+    |
+698 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `is_empty` is never used
+   --> src\embedding.rs:328:12
+    |
+208 | impl EmbeddingStore {
+    | ------------------- method in this implementation
+...
+328 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: function `candidate_score` is never used
+   --> src\knowledge_search.rs:268:4
+    |
+268 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `query_terms` is never used
+   --> src\project_evidence.rs:104:4
+    |
+104 | fn query_terms(question: &str) -> Vec<String> {
+    |    ^^^^^^^^^^^
+
+warning: associated functions `load_latest_with_provider` and `load_generation` are never used
+   --> src\retriever.rs:153:12
+    |
+121 | impl Retriever {
+    | -------------- associated functions in this implementation
+...
+153 |     pub fn load_latest_with_provider(
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+209 |     pub fn load_generation(
+    |            ^^^^^^^^^^^^^^^
+
+warning: method `model_status` is never used
+   --> src\runtime_manager.rs:500:14
+    |
+122 | impl RuntimeManager {
+    | ------------------- method in this implementation
+...
+500 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
+    |              ^^^^^^^^^^^^
+
+warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
+  --> src\runtime_budget.rs:24:12
+   |
+23 | impl RuntimeBudget {
+   | ------------------ associated functions in this implementation
+24 |     pub fn from_environment() -> Self {
+   |            ^^^^^^^^^^^^^^^^
+...
+28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: call to `.clone()` on a reference in this situation does nothing
+   --> src\compiler_check.rs:553:39
+    |
+553 |             "command": command_display.clone(),
+    |                                       ^^^^^^^^ help: remove this redundant call
+    |
+    = note: the type `str` does not implement `Clone`, so calling `clone` on `&str` copies the reference, which does not do anything and can be removed
+    = note: `#[warn(noop_method_call)]` on by default
+
+warning: `crai-backend` (bin "crai-backend") generated 9 warnings (run `cargo fix --bin "crai-backend" -p crai-backend` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.29s
+
+Result: PASS (exit 0)
+ [2026-12-06 19:49:36] Backend 단위 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path backend/Cargo.toml --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-3d92714734f74af887099410d28c63ed.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-3d92714734f74af887099410d28c63ed.stderr.tmp
+--- STDOUT ---
+
+running 867 tests
+test agent_control::audit_hash_tests::legacy_hash_remains_verifiable_for_existing_audit_rows ... ok
+test agent_control::capability_tests::only_enforced_workspace_capabilities_can_be_granted ... ok
+test agent_control::audit_hash_tests::v2_hash_binds_event_identity_actor_and_structured_fields ... ok
+test agent_control::control_auth_tests::control_token_requires_configured_length_and_exact_match ... ok
+test agent_control::cross_system_audit_mapping_tests::maps_runtime_knowledge_and_agent_audit_events_to_ledger_sources ... ok
+test agent_control::cross_system_audit_mapping_tests::query_audit_events_share_the_query_execution_correlation_id ... ok
+test adaptive_rag_query_tests::rewritten_query_ignores_empty_claims_and_respects_character_limit ... ok
+test adaptive_rag_query_tests::rewritten_query_is_case_insensitive_for_duplicates ... ok
+test adaptive_rag_query_tests::rewritten_query_deduplicates_claims_and_keeps_original_question ... ok
+test agent_control::system_permission_audit_hash_tests::system_audit_hash_binds_identity_actor_and_predecessor ... ok
+test agent_control::capability_tests::resource_scopes_match_only_complete_path_prefixes ... ok
+test agent_control::capability_tests::permission_scope_matching_respects_path_boundaries ... ok
+test adaptive_replanning::tests::accepts_valid_dependency_dag ... ok
+test adaptive_replanning::tests::rejects_missing_and_duplicate_dependencies ... ok
+test adaptive_replanning::tests::rejects_dependency_cycles ... ok
+test agent_execution::arbitration_benchmark_tests::empty_longitudinal_arbitration_history_reports_zero_rates ... ok
+test agent_execution::completion_judge_dispatch_policy_tests::unmapped_dispatched_runs_still_require_the_judge ... ok
+test agent_execution::arbitration_benchmark_tests::longitudinal_arbitration_aggregate_preserves_evidence_quality_counts ... ok
+test agent_execution::dynamic_recipient_tests::default_recipient_policy_preserves_existing_fanout ... ok
+test agent_execution::dynamic_recipient_tests::task_configuration_can_select_and_deduplicate_recipients ... ok
+test agent_execution::dynamic_recipient_tests::task_configuration_rejects_unknown_and_self_recipients ... ok
+test agent_execution::tests::accepts_json_fenced_action_envelope_without_changing_protocol_validation ... ok
+test agent_execution::arbitration_benchmark_tests::deterministic_arbitration_fixture_suite_passes_all_safety_cases ... ok
+test agent_execution::tests::action_budget_is_enforced_across_multiple_rounds ... ok
+test agent_execution::tests::agent_action_budget_is_bounded_across_both_rounds ... ok
+test agent_control::audit_order_tests::audit_actor_is_persisted_and_bound_into_v2_hash ... ok
+test agent_execution::inter_agent_dispatch_fence_tests::role_checkpoint_rejects_dispatch_bound_to_another_task ... ok
+test agent_control::audit_order_tests::audit_chain_uses_insertion_order_when_wall_clock_moves_backwards ... ok
+test agent_execution::role_state_atomicity_tests::task_from_another_project_cannot_be_attached_to_current_run ... ok
+test agent_execution::tests::agent_patch_accepts_bounded_exact_text_edits_without_full_file_content ... ok
+test agent_execution::role_state_atomicity_tests::task_state_identity_conflict_rolls_back_global_role_projection ... ok
+test agent_execution::tests::agent_patch_requires_a_valid_inspected_sha256 ... ok
+test agent_execution::tests::agent_policy_stage_tracks_consultation_post_change_and_synthesis_lifecycle ... ok
+test agent_execution::tests::agent_runtime_pool_capacity_is_bounded_and_defaults_safely ... ok
+test agent_execution::tests::arbitration_evaluation_keeps_partial_grounding_metrics_on_invalid_verdicts ... ok
+test agent_execution::inter_agent_context_tests::message_context_is_task_and_recipient_scoped_and_bounded ... ok
+test agent_execution::inter_agent_evidence_resolution_tests::file_evidence_is_root_confined_and_sha256_checked ... ok
+test agent_execution::tests::arbitration_evaluation_reports_grounding_and_deferral_rates ... ok
+test agent_execution::tests::arbitration_must_cover_all_findings_and_resolve_each_conflict ... ok
+test agent_execution::tests::arbitration_section_extraction_is_bounded_by_exact_markers ... ok
+test agent_execution::tests::arbitration_verdict_cannot_borrow_another_specialists_evidence ... ok
+test agent_execution::tests::architecture_action_is_typed_and_requires_no_unbounded_input ... ok
+test agent_execution::inter_agent_delivery_tests::terminal_message_publication_is_idempotent_and_audited ... ok
+test agent_execution::tests::asset_job_action_validation_is_allowlisted_and_path_bounded ... ok
+test agent_execution::tests::asset_repair_success_requires_blender_glb_and_bevy_evidence ... ok
+test agent_execution::tests::compact_action_result_preserves_strict_verification_and_recovery_flags ... ok
+test agent_execution::tests::compact_action_results_prioritize_recent_content_within_the_budget ... ok
+test agent_execution::tests::compact_asset_execution_preserves_qa_signals_without_full_worker_logs ... ok
+test agent_execution::tests::compact_diagnostics_preserve_counts_and_cap_entries ... ok
+test agent_execution::tests::compact_feedback_keeps_compiler_diagnostics_and_patch_lifecycle ... ok
+test agent_execution::tests::compiler_check_action_is_a_bounded_permission_gated_tool ... ok
+test agent_execution::tests::compiler_check_must_start_after_latest_agent_or_patch_update ... ok
+test agent_execution::tests::compiler_check_success_requires_zero_exit_and_complete_output ... ok
+test agent_execution::tests::completion_gate_blocks_failed_review_and_failed_execution ... ok
+test agent_execution::inter_agent_evidence_resolution_tests::specialist_findings_are_verified_against_current_project_file_hashes ... ok
+test agent_execution::tests::completion_gate_requires_review_and_executable_proof_for_applied_patches ... ok
+test agent_execution::tests::deployment_fingerprint_is_bound_to_the_exact_selected_model ... ok
+test agent_execution::tests::developer_arbitration_must_reference_supplied_evidence ... ok
+test agent_execution::tests::developer_policy_stage_tracks_reconciliation_and_repair ... ok
+test agent_execution::tests::evidence_matching_rejects_substring_collisions ... ok
+test agent_execution::tests::execution_plan_has_bounded_stage_budgets_and_terminal_conditions ... FAILED
+test agent_execution::tests::followup_budget_merge_preserves_initial_prompt_policy_metadata ... ok
+test agent_execution::tests::expired_dispatch_lease_cannot_be_finalized_even_before_reclaim ... ok
+test agent_execution::tests::independent_consultation_requires_both_role_requests_to_succeed ... ok
+test agent_execution::tests::inspect_file_action_bounds_chunk_offsets_and_sizes ... ok
+test agent_execution::tests::isolated_runtime_candidates_reject_the_shared_endpoint ... ok
+test agent_execution::tests::model_fingerprint_must_be_a_sha256_hex_digest ... ok
+test agent_execution::tests::only_the_latest_controlled_verification_controls_repair_decisions ... ok
+test agent_execution::tests::manual_resume_claim_accepts_approval_pause_but_not_live_run ... ok
+test agent_execution::tests::parses_versioned_action_envelope_and_removes_protocol_block ... ok
+test agent_execution::tests::patch_action_rejects_duplicate_paths_and_oversized_batches ... ok
+test agent_execution::tests::post_change_review_requires_independent_corroboration_without_unresolved_topics ... ok
+test agent_execution::tests::project_relative_paths_reject_traversal_and_absolute_paths ... ok
+test agent_execution::tests::recovers_action_json_from_preamble_fence_and_trailing_commas ... ok
+test agent_execution::tests::rejects_missing_close_marker_and_excessive_actions ... ok
+test agent_execution::tests::rejects_multiple_action_envelopes_in_one_response ... ok
+test agent_execution::tests::rejects_unknown_action_fields_and_protocol_versions ... ok
+test agent_execution::tests::repair_attempt_budget_is_fingerprint_aware_and_bounded ... ok
+test agent_execution::tests::repair_evidence_records_only_post_failure_success_artifacts_with_hashes ... ok
+test agent_execution::tests::repair_failure_classifier_separates_actionable_error_families ... ok
+test agent_execution::tests::repair_strategy_outcomes_require_successful_evidence_after_the_failure ... ok
+test agent_execution::tests::followup_history_budget_preserves_system_and_latest_user_messages ... ok
+test agent_execution::tests::repair_verification_harness_requires_post_failure_build_and_regression_evidence ... ok
+test agent_execution::tests::resumable_payload_preserves_dag_task_identity_without_leaking_runtime_routes ... ok
+test agent_execution::tests::resume_marks_recovered_orchestration_failures_without_hiding_action_failures ... ok
+test agent_execution::tests::resume_never_reinterprets_a_round_two_only_plan_as_round_one ... ok
+test agent_execution::tests::reviewer_tester_findings_must_reference_tool_feedback ... ok
+test agent_execution::tests::role_model_overrides_require_distinct_runtime_and_deployment_owned_model_fingerprints ... ok
+test agent_execution::tests::resumable_payload_rejects_missing_or_unbounded_instruction_context ... ok
+test agent_execution::tests::runtime_identity_normalizes_equivalent_urls_and_rejects_ambiguous_endpoints ... ok
+test agent_execution::tests::runtime_identity_requires_exact_reported_model_match ... ok
+test agent_execution::tests::runtime_probe_circuit_opens_after_three_failures_and_recovers_on_success ... ok
+test agent_execution::tests::runtime_probe_filter_skips_open_candidates_but_keeps_one_recovery_probe ... ok
+test agent_execution::tests::semantic_navigation_actions_validate_bounded_queries ... ok
+test agent_execution::tests::semantic_query_terms_and_scores_rank_relevant_identifiers ... ok
+test agent_execution::tests::sensitive_path_detection_normalizes_windows_separators ... ok
+test agent_execution::tests::sensitive_project_files_are_excluded_from_agent_actions ... ok
+test agent_execution::tests::shared_independence_helpers_fail_closed_and_normalize_fingerprints ... ok
+test agent_execution::tests::concurrent_dispatch_claims_have_exactly_one_epoch_winner ... ok
+test agent_execution::tests::specialist_arbitration_requires_bounded_unique_evidence_backed_verdicts ... ok
+test agent_execution::tests::same_run_role_context_restores_prior_specialist_findings ... ok
+test agent_execution::tests::specialist_evidence_profile_counts_distinct_artifacts_without_claiming_probability ... ok
+test agent_execution::tests::specialist_evidence_requires_locator_and_digest_from_the_same_tool_artifact ... ok
+test agent_execution::tests::specialist_findings_require_bounded_evidence_and_consensus_surfaces_conflicts ... ok
+test agent_execution::tests::tool_feedback_compaction_keeps_valid_bounded_json ... ok
+test agent_execution::tests::utf8_file_chunks_preserve_character_boundaries_and_offsets ... ok
+test agent_execution::tests::verification_action_is_only_a_request_not_execution ... ok
+test agent_execution::tests::verification_cannot_be_attached_before_patch_approval_is_resolved ... ok
+test agent_execution::tests::verification_does_not_erase_failed_or_pending_approval_run_states ... ok
+test agent_message_bus::tests::evidence_reference_validation_accepts_grounded_refs ... ok
+test agent_message_bus::tests::evidence_reference_validation_rejects_invalid_digest ... ok
+test agent_message_bus::tests::evidence_reference_validation_rejects_unknown_or_unbounded_refs ... ok
+test agent_execution::tests::stale_dispatch_owner_cannot_finalize_reassigned_lease ... ok
+test agent_message_bus::tests::message_list_cursor_requires_complete_scope_specific_keys ... ok
+test agent_message_bus::tests::role_and_message_type_are_closed_sets ... ok
+test ann_artifact::tests::accepts_matching_generation_model_dimensions_and_fingerprint ... ok
+test ann_artifact::tests::rejects_manifest_without_parameters_or_valid_fingerprint ... ok
+test ann_artifact::tests::rejects_stale_generation_model_dimensions_count_and_fingerprint ... ok
+test agent_execution::tests::specialist_role_state_is_durable_revisioned_and_role_scoped ... ok
+test ann_dataset::tests::accepts_unlabeled_bootstrap_query_set_without_claiming_relevance_quality ... ok
+test ann_dataset::tests::rejects_duplicate_query_ids_and_generation_or_model_mismatch ... ok
+test ann_dataset::tests::reviewed_labels_require_existing_chunk_ids_and_rationale ... ok
+test ann_dataset::tests::synthetic_starter_contains_forty_unreviewed_queries ... FAILED
+test ann_evaluation::tests::computes_mrr_and_ndcg_from_reviewed_relevance_labels ... ok
+test ann_evaluation::tests::duplicate_relevance_labels_do_not_inflate_recall_denominator ... ok
+test ann_evaluation::tests::duplicate_result_ids_do_not_inflate_neighbor_recall ... ok
+test ann_evaluation::tests::nearest_rank_percentiles_are_deterministic ... ok
+test ann_evaluation::tests::neighbor_agreement_and_relevance_recall_are_independent_metrics ... ok
+test agent_execution::tests::task_role_state_is_independent_between_tasks_in_one_run ... ok
+test ann_evaluation::tests::rebuild_comparison_requires_same_generation_query_order_and_exact_corpus ... ok
+test ann_evaluation::tests::rejects_blank_chunk_ids_in_results_and_relevance_labels ... ok
+test ann_evaluation::tests::rejects_empty_exact_results_and_duplicate_queries ... ok
+test ann_artifact::tests::writes_new_manifest_without_overwriting_existing_one ... ok
+test ann_hnsw::tests::hnsw_build_vector_budget_uses_checked_raw_payload_estimate ... ok
+test ann_hnsw::tests::hnsw_ef_sweep_rejects_empty_invalid_and_duplicate_values ... ok
+test ann_hnsw::tests::hnsw_search_parameters_require_ef_at_least_top_k ... ok
+test ann_artifact::tests::verifies_graph_and_data_payload_checksums ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_accepts_only_fully_reviewed_supported_claims ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_accepts_supported_knowledge_claims ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_ignores_non_factual_prose_but_rejects_uncited_facts ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_contradicted_claims ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_cross_claim_semantic_contradictions ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_grounding_payload_when_semantic_review_is_missing ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_grounding_payload_with_missing_claim_audit ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_missing_claim_extraction ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_missing_semantic_completeness ... ok
+test ann_hnsw::tests::recovery_removes_only_staging_artifacts ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_project_answer_without_semantic_completeness ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_unsupported_knowledge_claims ... ok
+test answer_benchmark::answer_gate_tests::answer_gate_rejects_unverified_reviewer_identity ... ok
+test answer_benchmark::answer_gate_tests::repeated_benchmark_requires_two_to_ten_runs ... ok
+test answer_benchmark::answer_gate_tests::reviewer_independence_requires_distinct_runtime_model_and_weights ... ok
+test answer_domain_verifier::tests::arithmetic_accepts_percent_equivalent_values ... ok
+test answer_domain_verifier::tests::arithmetic_assertion_scope_prevents_unrelated_number_match ... ok
+test answer_domain_verifier::tests::arithmetic_precedence_and_parentheses ... ok
+test answer_domain_verifier::tests::arithmetic_rejects_wrong_value ... ok
+test ann_hnsw::tests::streamed_chunk_id_validation_normalizes_ids_and_rejects_duplicates ... ok
+test answer_domain_verifier::tests::citation_markers_cannot_satisfy_numeric_domain_checks ... ok
+test answer_domain_verifier::tests::code_execution_requires_expected_output_and_known_runtime ... ok
+test answer_domain_verifier::tests::config_pairs_are_checked ... ok
+test answer_domain_verifier::tests::config_parser_accepts_yaml_toml_and_ini_spacing ... ok
+test answer_domain_verifier::tests::coverage_catalog_matches_dispatch_and_never_claims_general_semantics ... ok
+test answer_domain_verifier::tests::generated_code_compilation_fails_closed_until_isolation_exists ... ok
+test answer_domain_verifier::tests::generated_code_never_executes_without_windows_isolation ... ok
+test answer_domain_verifier::tests::incompatible_units_are_rejected ... ok
+test answer_domain_verifier::tests::invalid_tolerance_is_rejected ... ok
+test answer_domain_verifier::tests::unit_conversion_accepts_explicit_rounding_tolerance ... ok
+test answer_domain_verifier::tests::unit_conversion_is_independently_calculated ... ok
+test answer_evaluation::tests::accepts_independent_claim_reviews_and_reports_hallucination_signals ... ok
+test answer_evaluation::tests::accepts_reviews_keyed_by_stable_observed_claim_ids ... ok
+test answer_evaluation::tests::detects_exclusive_claims_from_lexical_matches_without_model_supplied_ids ... ok
+test answer_evaluation::tests::compares_multiple_models_on_the_same_complete_case_set ... ok
+test answer_evaluation::tests::detects_mutually_exclusive_claims_asserted_together ... ok
+test answer_evaluation::tests::detects_unsupported_premise_propagation_into_supported_conclusion ... ok
+test answer_evaluation::tests::evaluates_claim_coverage_and_citation_structure_without_claiming_semantic_truth ... ok
+test answer_evaluation::tests::evaluates_deterministic_arithmetic_domain_checks ... ok
+test answer_evaluation::tests::evaluates_semantic_reasoning_steps_with_independent_reviews ... ok
+test answer_evaluation::tests::identifies_model_comparison_and_claim_precision ... ok
+test answer_evaluation::tests::lexical_similarity_does_not_treat_empty_claims_as_matches ... ok
+test answer_evaluation::tests::rejects_incomplete_or_self_authored_completeness_reviews ... ok
+test answer_evaluation::tests::rejects_missing_and_duplicate_responses ... ok
+test answer_evaluation::tests::rejects_missing_reviewer_gold_predictions ... ok
+test answer_evaluation::tests::rejects_non_normalized_reviewer_probabilities ... ok
+test answer_evaluation::tests::rejects_reasoning_reviews_for_unknown_steps ... ok
+test answer_evaluation::tests::rejects_reviewer_calibration_with_wrong_gold_verdict_evidence ... ok
+test answer_evaluation::tests::rejects_self_review_from_the_answer_model ... ok
+test answer_evaluation::tests::rejects_supported_review_without_evidence ... ok
+test answer_evaluation::tests::rejects_unbalanced_model_comparison_case_sets ... ok
+test answer_evaluation::tests::rejects_unknown_reasoning_dependencies_and_unknown_claim_links ... ok
+test answer_evaluation::tests::scores_reviewer_against_blind_human_gold_labels ... ok
+test answer_evaluation::tests::semantic_completeness_is_not_averaged_when_any_case_is_unreviewed ... ok
+test answer_evaluation::tests::semantic_completeness_uses_independent_criterion_reviews ... ok
+test answer_evaluation::tests::validates_reasoning_dependency_graph_and_detects_cycles ... ok
+test answer_human_evaluation::tests::exact_accuracy_excludes_ungradable_and_reports_partial_credit ... FAILED
+test answer_human_evaluation::tests::rejects_empty_rationales ... ok
+test answer_human_evaluation::tests::rejects_missing_unknown_duplicate_and_mismatched_labels ... ok
+test answer_statistics::tests::reports_no_sign_test_when_all_pairs_tie ... ok
+test answer_statistics::tests::lower_is_better_calibration_metrics_reverse_win_direction ... ok
+test archive_ingest::tests::accepts_normal_relative_zip_paths ... ok
+test archive_ingest::tests::rejects_zip_path_traversal_and_absolute_paths ... ok
+test asset::asset_lifecycle_policy_tests::conversation_context_is_bounded_by_unicode_characters ... ok
+test asset::asset_lifecycle_policy_tests::queue_aging_eventually_prevents_low_priority_starvation ... ok
+test answer_statistics::tests::compares_models_on_paired_case_ids_and_is_reproducible ... ok
+test answer_statistics::tests::hierarchical_bootstrap_resamples_runs_and_paired_cases ... ok
+test asset::job_result_tests::asset_success_requires_positive_qa_evidence ... ok
+test asset::job_result_tests::base64_encoder_matches_standard_vectors ... ok
+test asset::job_result_tests::infrastructure_or_inconclusive_vision_failures_do_not_trigger_blender_rework ... ok
+test ann_hnsw::tests::build_and_reload_keeps_source_embedding_jsonl_read_only ... ok
+test asset::job_result_tests::job_result_accepts_structured_blender_and_bevy_reports ... ok
+test asset::job_result_tests::job_result_remains_compatible_with_legacy_worker_payloads ... ok
+test asset::job_result_tests::visible_issue_count_fails_closed_when_model_omits_field ... ok
+test asset::job_result_tests::vision_report_requires_explicit_pass_zero_issues_and_confidence ... ok
+test bm25::tests::arm64_token_is_not_duplicated ... ok
+test bm25::tests::average_document_length_is_positive ... ok
+test bm25::tests::camel_case_is_split ... ok
+test bm25::tests::camel_case_preserves_original_identifier ... ok
+test bm25::tests::document_frequency_is_calculated ... ok
+test bm25::tests::document_frequency_lookup_is_case_insensitive_without_changing_postings ... ok
+test bm25::tests::empty_index_returns_no_results ... ok
+test bm25::tests::empty_query_returns_no_results ... ok
+test bm25::tests::korean_partial_matching_uses_bigrams ... ok
+test bm25::tests::korean_query_retrieves_korean_document ... ok
+test bm25::tests::korean_tokens_are_generated ... ok
+test bm25::tests::rare_terms_do_not_hard_filter_other_documents ... ok
+test bm25::tests::repeated_words_preserve_term_frequency ... ok
+test bm25::tests::results_are_sorted_by_score ... ok
+test bm25::tests::snake_case_is_split ... ok
+test bm25::tests::snake_case_parts_are_not_duplicated ... ok
+test bm25::tests::stopwords_are_removed_from_query ... ok
+test bm25::tests::technical_identifier_is_retrievable ... ok
+test bm25::tests::top_k_is_respected ... ok
+test bm25::tests::win32_token_is_not_duplicated ... ok
+test capability_router::tests::asset_agent_never_routes_to_model_runtime ... ok
+test asset::command_claim_tests::atomic_claim_epochs_reject_superseded_worker_completions ... ok
+test capability_router::tests::developer_intent_adds_verification_capability_without_changing_role ... ok
+test capability_router::tests::reviewer_and_tester_are_isolated_capability_routes ... ok
+test capability_router::tests::unknown_roles_are_rejected ... ok
+test cognitive_core::tests::classifies_code_engineering_requests ... ok
+test cognitive_core::tests::classifies_knowledge_lookup_requests ... ok
+test cognitive_core::tests::classifies_technical_analysis_requests ... ok
+test cognitive_core::tests::classifies_troubleshooting_requests ... ok
+test cognitive_core::tests::dynamic_reasoning_plan_keeps_simple_chat_direct ... ok
+test cognitive_core::tests::dynamic_reasoning_plan_recommends_review_for_complex_code_work ... ok
+test cognitive_core::tests::dynamic_reasoning_plan_uses_diagnostic_steps_for_incident_requests ... ok
+test cognitive_core::tests::intent_string_round_trips_for_policy_metadata ... ok
+test cognitive_core::tests::preserves_existing_response_planning ... ok
+test cognitive_core::tests::retrieval_budget_prioritizes_diagnostic_and_code_tasks ... ok
+test ann_hnsw::tests::incremental_build_appends_only_delta_vectors_and_preserves_base_artifact ... ok
+test cognitive_memory::context_tests::archived_lifecycle_maps_to_archival_candidate_without_promotion ... ok
+test cognitive_memory::context_tests::experience_outcomes_separate_reusable_success_from_anti_patterns ... ok
+test cognitive_memory::context_tests::experience_ranking_prefers_verified_outcomes_without_hiding_failures ... ok
+test cognitive_memory::context_tests::experience_relevance_uses_token_boundaries_instead_of_substrings ... ok
+test cognitive_memory::context_tests::experience_relevance_weights_tags_confidence_and_recency ... ok
+test cognitive_memory::context_tests::hierarchy_weight_changes_the_retrieval_score ... ok
+test cognitive_memory::context_tests::identifies_conflicting_verified_outcomes_for_same_context_and_action ... ok
+test cognitive_memory::context_tests::memory_hierarchy_keeps_recent_experience_working_and_flags_stale_weak_memory ... ok
+test cognitive_memory::context_tests::memory_hierarchy_requires_verified_evidence_for_semantic_and_procedural_promotion ... ok
+test cognitive_memory::context_tests::memory_retrieval_prioritizes_verified_procedural_and_semantic_records ... ok
+test cognitive_memory::context_tests::persisted_confidence_is_normalized_before_projection ... ok
+test cognitive_memory::context_tests::query_terms_keep_unicode_words ... ok
+test cognitive_memory::context_tests::verified_success_requires_complete_distinct_run_artifact_provenance ... ok
+test cognitive_memory::independent_verification_runtime_tests::independent_verifier_requires_distinct_runtime_model_and_weights ... ok
+test cognitive_memory::independent_verification_runtime_tests::missing_or_malformed_runtime_fingerprint_fails_closed ... ok
+test cognitive_memory::independent_verification_runtime_tests::same_model_or_same_weights_are_not_independent ... ok
+test cognitive_memory::independent_verification_runtime_tests::same_runtime_is_not_independent_even_when_model_id_and_hash_differ ... ok
+test cognitive_memory::independent_verification_runtime_tests::verifier_must_cite_the_exact_artifact_digest ... ok
+test cognitive_memory::memory_category_tests::category_keys_are_stable_bounded_and_collision_resistant ... ok
+test cognitive_memory::memory_category_tests::consolidation_cursor_requires_a_complete_bounded_pair ... ok
+test cognitive_memory::provenance_gate_tests::memory_promotion_requires_independent_verified_run_and_safe_artifact_lineage ... ok
+test cognitive_memory::retention_score_tests::non_finite_age_is_conservatively_expired ... ok
+test cognitive_memory::retention_score_tests::non_finite_confidence_uses_the_conservative_finite_floor ... ok
+test cognitive_memory::retention_score_tests::retention_decays_with_age_and_respects_evidence_confidence ... ok
+test cognitive_memory::similarity_link_tests::empty_memory_signatures_never_create_similarity_links ... ok
+test cognitive_memory::similarity_link_tests::lexical_similarity_links_related_experiences_without_merging_them ... ok
+test cognitive_memory::verification_weight_tests::only_provenance_verified_success_receives_reuse_ranking_bonus ... ok
+test compiler_check::tests::cargo_command_uses_only_fixed_program_arguments_and_sanitized_environment ... ok
+test compiler_check::tests::compiler_check_and_project_lifecycle_share_one_project_scoped_permit ... ok
+test compiler_check::tests::compiler_execution_rejects_legacy_reusable_or_long_lived_grants ... ok
+test compiler_check::tests::only_fixed_cargo_check_and_test_commands_are_allowed ... ok
+test compiler_check::tests::parser_accepts_empty_output ... ok
+test compiler_check::tests::parser_counts_malformed_lines_and_keeps_valid_diagnostics ... ok
+test compiler_check::tests::parses_cargo_compiler_messages_and_ignores_other_valid_events ... ok
+test compiler_check::tests::permission_evaluation_accepts_only_project_scoped_valid_grants ... ok
+test compiler_check::tests::permission_evaluation_denies_missing_and_expired_grants ... ok
+test compiler_check::tests::permission_evaluation_denies_revoked_consumed_and_out_of_scope_grants ... ok
+test compiler_check::tests::process_runner_child_mode ... ok
+test compiler_check::tests::real_cargo_check_is_opt_in_only ... ignored, executes the real cargo check command in the backend project
+test compiler_check::tests::sanitized_environment_allows_windows_program_files_paths ... ok
+test compiler_check::tests::process_runner_enforces_stderr_limit ... ok
+test compiler_check::tests::windows_job_process_limit_parser_is_bounded ... ok
+test completeness_validator::tests::accepts_heading_with_additional_words_at_word_boundary ... ok
+test compiler_check::tests::process_runner_enforces_stdout_limit ... ok
+test completeness_validator::tests::checks_distinct_sections_even_when_their_numbers_repeat ... ok
+test cognitive_memory::verified_experience_provenance_tests::verified_memory_requires_real_runs_role_identity_and_snapshot_hash ... ok
+test completeness_validator::tests::detects_complete_response ... ok
+test completeness_validator::tests::detects_length_finish_reason ... ok
+test compiler_check::tests::process_runner_closes_inherited_pipes_when_parent_exits_before_descendant ... ok
+test completeness_validator::tests::detects_missing_sections ... ok
+test cognitive_memory::projection_pruning_tests::pruning_removes_inactive_projection_and_only_its_derived_relations ... ok
+test completeness_validator::tests::does_not_accept_substring_heading_collisions ... ok
+test completeness_validator::tests::extracts_markdown_headings ... ok
+test compiler_check::acceptance_auto_link_tests::completed_checks_auto_attach_per_task_and_preserve_stale_state ... FAILED
+test completeness_validator::tests::extracts_numbered_sections ... ok
+test completeness_validator::tests::one_answer_heading_cannot_satisfy_repeated_acceptance_criteria ... ok
+test completeness_validator::tests::owns_finish_reason_before_mutating_response_metadata ... ok
+test completeness_validator::tests::repeated_acceptance_criteria_require_distinct_answer_headings ... ok
+test completeness_validator::tests::reports_truncation_for_unstructured_answers ... ok
+test completeness_validator::tests::skips_unstructured_questions ... ok
+test context_budget::tests::knowledge_is_trimmed_before_project_evidence ... ok
+test context_budget::tests::removes_marked_context_block_and_preserves_surrounding_prompt ... ok
+test context_budget::tests::reports_prompt_section_character_counts_without_exposing_prompt_content ... ok
+test context_builder::citation_tests::citation_validation_reports_weak_lexical_signal_without_claiming_semantic_grounding ... ok
+test context_builder::citation_tests::citation_without_retrieval_is_rejected ... ok
+test context_builder::citation_tests::evidence_gate_flags_substantive_uncited_claim_candidates ... ok
+test context_budget::prompt_token_measurement_tests::reports_raw_tokens_from_the_active_runtime_tokenize_endpoint ... ok
+test context_builder::citation_tests::flags_cited_claims_with_no_lexical_support_from_the_cited_chunk ... ok
+test context_builder::citation_tests::knowledge_context_deduplicates_chunk_ids_not_source_paths ... ok
+test context_builder::citation_tests::knowledge_context_does_not_mislabel_fusion_score_as_bm25 ... ok
+test context_builder::citation_tests::knowledge_context_keeps_multiple_relevant_chunks_from_same_file ... ok
+test context_builder::citation_tests::korean_claim_and_korean_source_share_unicode_evidence_signal ... ok
+test context_builder::citation_tests::unknown_citation_is_rejected ... ok
+test context_builder::citation_tests::valid_citation_is_preserved ... ok
+test context_builder::prompt_policy_tests::cognitive_intent_selects_domain_policy_without_a_second_classifier ... ok
+test context_budget::tests::n_ctx_8192_trims_large_project_evidence_and_reports_metadata ... ok
+test context_builder::prompt_policy_tests::detailed_engineering_policy_is_not_sent_to_architect_or_general_chat ... ok
+test context_builder::prompt_policy_tests::developer_and_reviewer_receive_detailed_engineering_constraints ... ok
+test context_builder::prompt_policy_tests::every_agent_role_receives_model_visible_role_guardrails ... ok
+test context_builder::prompt_policy_tests::execution_stages_receive_model_visible_stage_guardrails ... ok
+test context_builder::prompt_policy_tests::legacy_baseline_keeps_non_engineering_questions_compact ... ok
+test cognitive_memory::verified_experience_schema_migration_tests::adds_provenance_columns_without_changing_legacy_experiences_and_is_idempotent ... ok
+test context_builder::prompt_policy_tests::legacy_baseline_recreates_previous_keyword_policy_and_preserves_request_context ... ok
+test context_builder::prompt_policy_tests::legacy_baseline_selector_matches_the_previous_three_user_turn_rule ... ok
+test context_builder::prompt_policy_tests::policy_ids_are_stable_and_general_questions_stay_compact ... ok
+test context_builder::prompt_policy_tests::policy_resolution_replaces_prior_role_policy_instead_of_accumulating ... ok
+test context_builder::prompt_policy_tests::resolved_policy_exposes_architect_guardrails_to_the_initial_model_request ... ok
+test context_builder::prompt_policy_tests::prompt_policy_regression_dataset_matches_intent_role_and_stage_contracts ... ok
+test context_builder::prompt_policy_tests::role_and_execution_stage_select_distinct_versioned_policies ... ok
+test context_builder::provenance_response_tests::response_citation_metadata_exposes_provenance_without_claiming_full_lineage ... ok
+test context_builder::provenance_response_tests::validated_claims_link_turn_local_citations_to_durable_evidence_ids ... ok
+test crai_path_tests::default_paths_are_derived_from_one_home ... ok
+test crai_path_tests::explicit_path_override_wins_over_home_default ... ok
+test cross_system_ledger::tests::causal_ancestry_reports_cycles_missing_parents_and_depth_limits ... ok
+test cross_system_ledger::tests::causal_descendants_report_depth_and_event_budget_truncation ... ok
+test ann_hnsw::tests::hnsw_reverse_edge_fix_retrieves_every_inserted_vector ... ok
+test cross_system_ledger::tests::causation_id_is_validated_as_a_bounded_payload_identifier ... ok
+test compiler_check::tests::denied_attempt_is_audited_in_its_own_temporary_database ... ok
+test cognitive_memory::relation_schema_migration_tests::migrates_existing_relation_constraint_and_preserves_rows ... ok
+test cross_system_ledger::tests::hash_chain_changes_when_predecessor_or_payload_changes ... ok
+test cross_system_ledger::tests::rejects_future_clock_skew_and_oversized_evidence_lists ... ok
+test cross_system_ledger::tests::rejects_unknown_sources_and_non_object_payloads ... ok
+test cross_system_ledger::tests::validates_supported_producers_and_normalizes_source ... ok
+test cross_system_ledger::tests::verifies_batched_hash_chain_and_detects_payload_tampering ... ok
+test compiler_check::tests::result_and_completion_audit_roll_back_together_on_audit_failure ... ok
+test compiler_check::tests::successful_cargo_test_auto_attaches_fresh_acceptance_evidence ... ok
+test cross_system_ledger::tests::causation_requires_an_existing_parent_in_the_same_project ... ok
+test cross_system_ledger::tests::concurrent_duplicate_event_replay_returns_the_committed_identity ... ok
+test cross_system_ledger::tests::concurrent_distinct_appends_serialize_and_extend_one_hash_chain ... ok
+test compiler_check::tests::process_runner_enforces_timeout ... ok
+test deterministic_claim_evidence_tests::exact_claim_text_is_deterministically_supported ... ok
+test deterministic_claim_evidence_tests::missing_source_is_insufficient_and_never_supported ... ok
+test deterministic_claim_evidence_tests::numeric_mismatch_is_deferred_instead_of_assumed_contradiction ... ok
+test deterministic_claim_evidence_tests::numeric_mismatch_is_deferred_without_semantic_proof ... ok
+test deterministic_claim_evidence_tests::semantic_claims_requiring_interpretation_are_deferred ... ok
+test disk_bm25::tests::ann_mapping_validation_is_streamed_and_reports_missing_ids ... ok
+test disk_bm25::tests::artifact_is_reused_for_unchanged_source ... ok
+test disk_bm25::tests::bm25_cache_budget_is_bounded_and_configurable ... ok
+test agent_execution::tests::resumable_payload_bounds_long_history_and_discards_unneeded_request_fields ... ok
+test disk_bm25::tests::corrupt_artifact_is_preserved_and_rebuilt ... ok
+test agent_execution::tests::action_experience_upsert_replaces_stale_failed_outcome_after_recovery ... ok
+test agent_execution::tests::agent_run_control_helpers_are_project_scoped ... ok
+test agent_execution::tests::cancelled_agent_run_does_not_start_a_new_model_followup ... ok
+test disk_bm25::tests::recovery_removes_only_abandoned_sqlite_staging_files ... ok
+test disk_bm25::tests::source_hash_guard_rejects_changed_chunk_file ... ok
+test domain_intelligence::multi_domain_tests::all_ten_domain_routing_cases_match_expected_packs ... ok
+test domain_intelligence::multi_domain_tests::combines_relevant_domains_without_exceeding_budget ... ok
+test domain_intelligence::multi_domain_tests::does_not_route_generic_questions ... ok
+test domain_intelligence::routing_tests::routes_ai_knowledge_questions ... ok
+test domain_intelligence::routing_tests::routes_identity_and_directory_questions ... ok
+test domain_intelligence::routing_tests::routes_network_and_security_questions ... ok
+test embedding::tests::provider_validates_configuration ... ok
+test embedding::tests::save_records_atomically_replaces_an_existing_checkpoint ... ok
+test embedding::tests::save_records_writes_sorted_checkpoint_without_mutating_input ... ok
+test agent_execution::tests::compiler_check_can_be_linked_to_only_one_agent_run ... ok
+test embedding::tests::store_merges_compatible_cache_without_changing_records ... ok
+test embedding::tests::store_prunes_embeddings_not_present_in_generation ... ok
+test embedding::tests::store_load_rejects_duplicate_chunk_ids_instead_of_silently_overwriting ... ok
+test embedding::tests::store_rejects_duplicate_ids_in_one_batch ... ok
+test embedding::tests::store_rejects_mixed_dimensions_and_non_finite_values ... ok
+test embedding::tests::store_rejects_wrong_model_and_invalid_dimensions ... ok
+test embedding::tests::store_rejects_corrupt_jsonl ... ok
+test embedding::tests::store_reuses_existing_chunk_embeddings ... ok
+test embedding::tests::store_round_trips_jsonl_records ... ok
+test embedding::tests::store_replaces_existing_jsonl_records ... ok
+test embedding::tests::upsert_dimension_failure_does_not_partially_mutate_store ... ok
+test embedding::tests::upsert_rejects_inconsistent_dimensions_within_batch_atomically ... ok
+test embedding_pipeline::tests::adaptive_batch_size_grows_and_shrinks_with_provider_latency ... ok
+test agent_execution::tests::finalization_observes_cancellation_atomically ... ok
+test embedding::tests::store_serialization_is_deterministic_across_insertion_orders ... ok
+test embedding_pipeline::tests::checkpoint_shard_restore_uses_deterministic_path_order_for_overlapping_ids ... FAILED
+test embedding_pipeline::tests::embedding_retry_policy_retries_transient_failures_only ... ok
+test embedding_pipeline::tests::checkpoint_vectors_resume_after_model_path_migration ... FAILED
+test embedding_pipeline::tests::gpu_vram_governor_reduces_batch_size_as_free_memory_falls ... ok
+test embedding_pipeline::tests::parses_chunk_lines_and_skips_blank_lines ... ok
+test agent_execution::tests::cancellation_request_is_atomic_and_visible_to_running_agent ... ok
+test embedding_pipeline::tests::ram_batch_budget_respects_reserve_and_configured_ceiling ... ok
+test embedding_pipeline::tests::rejects_empty_chunk_fields ... ok
+test embedding_pipeline::tests::embedding_checkpoints_survive_reload_and_resume_by_chunk_id ... FAILED
+test embedding_pipeline::tests::secondary_embedding_store_rebuilds_on_model_identity_change ... ok
+test engineering_intelligence::integration_test_target_tests::accepts_only_one_bounded_cargo_integration_test_target ... ok
+test embedding_pipeline::tests::published_generation_embeddings_are_preferred_over_active_generation ... ok
+test engineering_intelligence::tests::acceptance_evidence_must_start_strictly_after_latest_patch ... ok
+test disk_bm25::tests::disk_bm25_matches_in_memory_scores_and_order ... ok
+test engineering_intelligence::tests::completion_judge_enforces_explicit_acceptance_mappings_without_breaking_unmapped_legacy_runs ... ok
+test engineering_intelligence::tests::completion_judge_rejects_sequential_or_unfenced_review ... ok
+test engineering_intelligence::tests::critical_resource_pressure_serializes_agent_dispatch ... ok
+test engineering_intelligence::agent_runtime_observability_tests::role_runtime_events_are_linked_to_the_dispatched_task ... ok
+test engineering_intelligence::controlled_verification_provenance_tests::completion_verification_requires_a_check_attached_to_the_same_run ... ok
+test engineering_intelligence::tests::fault_injection_catalog_is_allowlisted ... ok
+test engineering_intelligence::observability_provenance_tests::observability_context_must_match_project_and_dispatch ... ok
+test engineering_intelligence::tests::memory_lifecycle_classifier_requires_provenance_and_preserves_failure_anti_patterns ... ok
+test engineering_intelligence::tests::resource_scheduler_throttles_under_pressure_and_ignores_stale_samples ... ok
+test engineering_intelligence::tests::stale_acceptance_evidence_is_not_misclassified_as_a_test_failure ... ok
+test evaluation::tests::absolute_knowledge_source_paths_match_portable_dataset_paths ... ok
+test evaluation::tests::dataset_file_name_rejects_traversal_and_non_json_paths ... ok
+test evaluation::tests::dataset_validation_rejects_duplicate_ids ... ok
+test engineering_intelligence::tests::effective_parallelism_uses_latest_persisted_policy_and_telemetry ... ok
+test evaluation::tests::metrics_are_calculated_for_ranked_document_sources ... ok
+test evaluation::tests::missing_relevant_sources_produce_zero_metrics ... ok
+test evaluation::tests::report_comparison_detects_metric_regression ... ok
+test evaluation::tests::report_comparison_rejects_different_dataset_contents_with_same_version ... ok
+test evaluation::tests::report_comparison_rejects_different_dataset_versions ... ok
+test evaluation::tests::report_comparison_rejects_different_knowledge_generations ... ok
+test evaluation::tests::report_comparison_rejects_legacy_reports_without_dataset_fingerprints ... ok
+test evaluation::tests::retrieval_mode_deserializes_supported_modes_and_defaults_to_hybrid ... ok
+test evaluation::tests::save_dataset_creates_immutable_golden_fixture_and_fingerprint ... ok
+test evaluation::tests::source_comparison_is_case_and_separator_insensitive ... ok
+test evidence_contract_atomic_claim_tests::atomic_claim_rejects_evidence_not_attached_to_parent ... ok
+test evidence_contract_atomic_claim_tests::atomic_claim_requires_parent_scoped_citation_and_evidence_ids ... ok
+test evidence_contract_atomic_claim_tests::atomic_uncited_factual_claim_may_only_be_insufficient_or_unverifiable ... ok
+test evidence_envelope::tests::accepts_well_formed_envelope ... ok
+test evidence_envelope::tests::rejects_dangling_citation_and_claim_references ... ok
+test evidence_envelope::tests::rejects_dangling_reviewer_atomic_claim_references ... ok
+test evidence_envelope::tests::rejects_duplicate_evidence_ids ... ok
+test context_budget::prompt_token_measurement_tests::fallback_never_claims_character_estimates_are_exact_tokens ... ok
+test agent_execution::tests::reentering_the_same_execution_stage_does_not_reset_its_budget ... ok
+test execution_risk::tests::empty_metadata_is_not_treated_as_present ... ok
+test execution_risk::tests::risk_levels_are_monotonic ... ok
+test execution_risk::tests::score_is_capped_at_one_hundred ... ok
+test hook_system::engine_completion_tests::engine_completion_events_are_dispatched_only_for_supported_boundaries ... ok
+test hook_system::engine_failure_tests::generation_failure_events_preserve_failure_stage_and_correlation ... ok
+test hook_system::lifecycle_tests::dag_and_parallel_review_are_conditional_recommendations ... ok
+test hook_system::lifecycle_tests::lifecycle_dispatch_emits_one_receipt_per_registered_event_handler ... ok
+test hook_system::lifecycle_tests::lifecycle_receipts_share_request_correlation_id ... ok
+test hook_system::tests::planned_status_never_claims_execution ... ok
+test hook_system::tests::project_code_request_composes_engineering_hooks ... ok
+test hook_system::tests::project_hook_is_not_selected_without_project_context ... ok
+test hook_system::tests::simple_conversation_uses_minimal_hook_chain ... ok
+test intent_evaluation::tests::cognitive_intent_mapping_is_stable_for_all_policy_keys ... ok
+test intent_evaluation::tests::rejects_incomplete_and_invalid_profiles ... ok
+test knowledge_acquisition::source_fetch_limit_tests::source_fetch_concurrency_is_bounded_and_has_a_safe_default ... ok
+test agent_execution::tests::repair_claim_rolls_back_when_audit_persistence_fails ... ok
+test knowledge_acquisition::tests::original_archive_rejects_invalid_ids_and_oversized_payloads ... ok
+test knowledge_acquisition::tests::source_url_validation_accepts_public_https_url ... ok
+test knowledge_acquisition::tests::source_url_validation_rejects_unsafe_destinations ... ok
+test knowledge_acquisition_eval::tests::evidence_evaluation_checks_exact_section_quotes ... ok
+test agent_execution::tests::repair_strategy_memory_waits_for_later_verification_attachment ... ok
+test knowledge_acquisition_eval::tests::evidence_evaluation_rejects_duplicate_case_ids ... ok
+test knowledge_acquisition_eval::tests::evidence_report_records_section_and_quote_fingerprint ... ok
+test knowledge_diff::tests::heading_diff_detects_content_change_and_new_section ... ok
+test knowledge_diff::tests::heading_diff_survives_section_reordering ... ok
+test knowledge_diff::tests::heading_diff_uses_position_only_without_heading_or_anchor ... ok
+test knowledge_acquisition::tests::original_archive_detects_tampered_existing_content ... ok
+test knowledge_extraction::tests::decodes_utf8_and_utf16_bom_sources ... ok
+test knowledge_acquisition::tests::original_archive_is_content_addressed_and_idempotent ... ok
+test knowledge_extraction::tests::extracts_html_without_script_or_style_content ... ok
+test knowledge_extraction::tests::extracts_json_as_normalized_source_content ... ok
+test knowledge_extraction::tests::extracts_markdown_headings_and_paragraphs ... ok
+test knowledge_extraction::tests::markdown_heading_generates_stable_anchor_slug ... ok
+test knowledge_extraction::tests::refuses_to_silently_treat_bomless_utf16_as_utf8 ... ok
+test knowledge_extraction::tests::rejects_binary_and_unsupported_content_types ... ok
+test knowledge_extraction::tests::rejects_pdf_and_zip_office_payloads_explicitly ... ok
+test knowledge_extraction::tests::reports_invalid_encoding_byte_offsets_without_guessing_legacy_pages ... ok
+test knowledge_extraction::tests::sniffs_textual_documents_when_server_uses_octet_stream ... ok
+test knowledge_gap_detection_tests::detects_only_insufficient_or_unverifiable_knowledge_claims ... ok
+test knowledge_gap_detection_tests::ignores_empty_claim_text ... ok
+test knowledge_graph::tests::canonical_key_collapses_whitespace_and_case_for_display_only ... ok
+test knowledge_graph::tests::fuzzy_similarity_ranks_typographical_candidates_without_identity_merge ... ok
+test knowledge_graph::tests::graph_text_validation_rejects_control_characters_and_unbounded_values ... ok
+test knowledge_graph::tests::graph_traversal_returns_bounded_shortest_paths_with_entity_names ... ok
+test knowledge_graph::tests::rejected_claims_cannot_support_edges ... ok
+test evidence_envelope::tests::rejects_oversized_and_unknown_schema_envelopes ... ok
+test agent_execution::tests::pending_patch_state_is_project_scoped_and_tracks_batch_lifecycle ... ok
+test knowledge_graph::tests::temporal_interval_must_be_ordered ... ok
+test knowledge_search::tests::candidate_scoring_prefers_documentation_subdomains ... ok
+test knowledge_search::tests::candidate_scoring_rewards_query_matches ... ok
+test knowledge_search::tests::equal_scoring_candidates_have_a_stable_tie_break_order ... ok
+test knowledge_search::tests::search_result_urls_reject_credentials_and_non_https_schemes ... ok
+test lock_order::tests::detects_opposite_lock_acquisition_orders ... ok
+test lock_order::tests::detects_single_lock_reacquisition_cycle ... ok
+test lock_order::tests::does_not_report_a_cycle_for_consistent_lock_order ... ok
+test lock_order::tests::records_reacquisition_of_held_lock_as_self_deadlock_candidate ... ok
+test lock_order::tests::records_requested_lock_order_before_acquisition_can_block ... ok
+test agent_execution::tests::resume_claim_rolls_back_when_audit_persistence_fails ... ok
+test lock_order::tests::rejects_unmatched_release_and_unknown_operations ... ok
+test lock_order::tests::tracked_mutexes_record_nested_acquisition_order_across_request_scopes ... ok
+test patch_engine::tests::approval_and_hash_are_required ... ok
+test patch_engine::tests::proposal_contains_hashes_and_diff ... ok
+test patch_engine::tests::rejects_unsafe_paths_and_large_payloads ... ok
+test engineering_intelligence::tests::completion_judge_checks_acceptance_links_for_every_dispatched_task ... ok
+test agent_execution::tests::repair_attempt_claim_is_atomic_deduplicated_and_bounded ... ok
+test patch_engine::tests::stale_hash_is_rejected_before_patch_bytes_are_produced ... ok
+test patch_engine::tests::unified_diff_emits_separate_hunks_for_distant_changes ... ok
+test patch_engine::tests::unified_diff_keeps_unchanged_context_without_replacing_the_whole_file ... ok
+test patch_engine::tests::unified_diff_preserves_missing_final_newline ... ok
+test patch_engine::tests::unified_diff_uses_zero_based_empty_file_ranges ... ok
+test patch_engine::tests::valid_patch_path_rejects_posix_absolute_paths ... ok
+test pipeline::content_tests::chunks_respect_size_and_overlap_limits ... ok
+test pipeline::content_tests::decodes_utf8_bom_and_utf16_bom ... ok
+test pipeline::content_tests::empty_content_produces_no_chunks ... ok
+test pipeline::content_tests::flags_bomless_utf16_patterns_without_silently_decoding_them_as_utf8 ... ok
+test pipeline::content_tests::invalid_utf8_uses_lossy_fallback_and_is_reported ... ok
+test engineering_intelligence::tests::pending_memory_scan_quarantines_unverified_success_and_preserves_failures ... ok
+test pipeline::content_tests::metadata_files_are_excluded_case_insensitively ... ok
+test lock_order::tests::observed_lock_order_storage_has_a_strict_global_bound ... ok
+test agent_execution::tests::stale_agent_runs_are_failed_without_replaying_or_deleting_checkpoints ... ok
+test pipeline::content_tests::supported_extensions_are_filtered_correctly ... ok
+test pipeline::content_tests::utf16_with_invalid_surrogate_is_lossy ... ok
+test disk_bm25::tests::lazy_chunk_offsets_are_byte_exact_for_utf8_crlf_and_unterminated_tail ... ok
+test engineering_intelligence::tests::every_fault_scenario_preserves_its_expected_invariant ... ok
+test pipeline::tests::atomic_file_publication_failure_preserves_existing_destination ... ok
+test pipeline::tests::atomic_file_publication_replaces_existing_destination ... ok
+test agent_execution::tests::stale_run_recovery_and_audit_event_commit_atomically ... ok
+test pipeline::tests::checkpoint_journal_group_commits_multiple_document_checkpoints ... ok
+test knowledge_graph::tests::retrieval_graph_paths_preserve_claim_provenance_across_multiple_hops ... ok
+test knowledge_graph::tests::initialize_migrates_legacy_entity_identity_without_losing_rows ... ok
+test knowledge_graph::tests::initialize_backfills_normalized_alias_lookup_index ... ok
+test pipeline::tests::checkpoint_journal_ignores_a_torn_trailing_record ... ok
+test pipeline::tests::checkpoint_journal_recovers_complete_final_record_without_newline ... ok
+test pipeline::content_tests::pipeline_build_continues_with_invalid_utf8_source ... ok
+test pipeline::tests::activation_updates_pointer_and_rejects_invalid_ids ... ok
+test lock_order::tests::rejects_non_monotonic_sequences_and_excessive_held_lock_depth ... ok
+test agent_execution::tests::toolchain_job_results_hydrate_and_action_mapping_is_idempotent ... ok
+test evaluation::tests::four_retrieval_modes_use_the_same_operator_dataset_and_generation ... ok
+test pipeline::content_tests::knowledge_build_lock_excludes_second_writer_and_releases_on_drop ... ok
+test pipeline::content_tests::knowledge_build_lock_recovers_file_owned_by_missing_process ... ok
+test program_analysis::tests::async_block_calls_are_attributed_to_an_independent_scope ... ok
+test program_analysis::tests::backward_slice_does_not_cross_function_boundaries_for_same_variable_names ... ok
+test program_analysis::tests::carries_match_guard_and_let_else_conditions_into_call_sites ... ok
+test program_analysis::tests::closure_taint_and_calls_do_not_leak_into_the_enclosing_function ... ok
+test program_analysis::tests::does_not_resolve_qualified_calls_to_unrelated_local_functions ... ok
+test program_analysis::tests::excludes_explicit_typed_self_from_method_argument_mapping ... ok
+test program_analysis::tests::guarded_match_failure_is_encoded_as_a_disjunction ... ok
+test program_analysis::tests::ignores_qualified_paths_as_local_data_flow_variables ... ok
+test program_analysis::tests::preserves_path_conditions_on_interprocedural_call_edges ... ok
+test program_analysis::tests::records_loop_predicates_for_taint_findings ... ok
+test program_analysis::tests::records_negated_else_predicate_for_interprocedural_calls ... ok
+test pipeline::tests::recovery_removes_stale_pointer_temps_but_keeps_active_pointer ... ok
+test program_analysis::tests::records_path_conditions_for_branch_local_taint_findings ... ok
+test program_analysis::tests::reports_analysis_limits_instead_of_claiming_complete_cfg ... ok
+test program_analysis::tests::refuses_ambiguous_same_named_impl_method_parameter_resolution ... ok
+test program_analysis::tests::resolves_direct_function_argument_edges_for_interprocedural_slicing ... ok
+test program_analysis::tests::resolves_interprocedural_slices_through_unique_impl_methods ... ok
+test program_analysis::tests::retains_same_data_dependency_under_distinct_control_paths ... ok
+test program_analysis::tests::rust_analysis_inventories_unsafe_blocks_functions_and_ffi ... ok
+test program_analysis::tests::sanitizer_candidates_preserve_taint_and_dependency_evidence ... ok
+test program_analysis::tests::short_circuit_rhs_calls_keep_their_interprocedural_path_condition ... ok
+test program_analysis::tests::short_circuit_rhs_taint_findings_keep_the_execution_predicate ... ok
+test program_analysis::tests::summarizes_branches_loops_and_returns ... ok
+test program_analysis::tests::tracks_explicit_reference_aliases_without_claiming_full_points_to_analysis ... ok
+test program_analysis::tests::tracks_taint_through_local_assignments_to_command_sink ... ok
+test project_evidence::tests::accepts_backtick_identifiers_present_in_collected_source ... ok
+test project_evidence::tests::audits_claim_alignment_against_the_cited_source_line ... ok
+test project_evidence::tests::citation_validation_preserves_fenced_and_inline_code ... ok
+test project_evidence::tests::claim_segmentation_does_not_split_paths_urls_decimals_or_inline_code ... ok
+test project_evidence::tests::claim_segmentation_ignores_fenced_code_and_markdown_links ... ok
+test project_evidence::tests::claim_segmentation_splits_sentences_at_the_next_non_whitespace_byte ... ok
+test project_evidence::tests::detects_project_structure_questions ... ok
+test project_evidence::tests::does_not_accept_identifier_as_substring_of_another_word ... ok
+test project_evidence::tests::extracts_api_path_search_term ... ok
+test project_evidence::tests::extracts_korean_only_query_terms ... ok
+test project_evidence::tests::extracts_websocket_search_term ... ok
+test project_evidence::tests::flags_unverified_backtick_identifiers_without_flagging_plain_english ... ok
+test project_evidence::tests::flags_valid_citation_when_source_text_does_not_align_with_claim ... ok
+test project_evidence::tests::leaves_markdown_links_and_non_path_brackets_untouched ... ok
+test project_evidence::tests::marks_grounding_partial_when_filesystem_scan_was_incomplete ... ok
+test pipeline::tests::source_inventory_hash_rejects_stale_scan_metadata ... ok
+test agent_execution::tests::concurrent_repair_claims_respect_the_three_attempt_limit ... ok
+test project_evidence::tests::preserves_markdown_links_whose_labels_look_like_source_paths ... ok
+test pipeline::content_tests::aggregate_jsonl_loads_into_retriever ... FAILED
+test pipeline::tests::document_extraction_checkpoint_survives_restart_and_invalidates_changed_source ... ok
+test project_evidence::tests::project_questions_always_receive_lightweight_evidence ... ok
+test project_evidence::tests::query_term_extraction_is_bounded_and_reports_truncation ... ok
+test project_evidence::tests::non_utf8_source_file_marks_evidence_incomplete ... ok
+test project_evidence::tests::oversized_source_file_marks_evidence_incomplete ... ok
+test project_evidence::tests::reports_sentence_level_citation_coverage_without_claiming_entailment ... ok
+test project_evidence::tests::reports_when_no_project_citations_were_emitted ... ok
+test project_evidence::tests::truncates_evidence_without_splitting_utf8_or_exceeding_byte_budget ... ok
+test project_evidence::tests::validates_project_citations_against_collected_evidence ... ok
+test project_evidence::tests::validates_root_level_file_citations ... ok
+test project_evidence::tests::validates_root_level_path_only_citations ... ok
+test project_trace::tests::trace_contract_keeps_replay_read_only ... ok
+test provenance::tests::empty_or_delimiter_unsafe_chunk_identity_is_rejected ... ok
+test provenance::tests::malformed_lineage_is_rejected ... ok
+test provenance::tests::manifest_lineage_is_included_in_provenance_identity ... ok
+test provenance::tests::partial_lineage_is_explicitly_locator_only ... ok
+test provenance::tests::provenance_id_changes_when_chunk_content_changes ... ok
+test provenance::tests::provenance_id_is_stable_for_the_same_retrieved_chunk ... ok
+test provenance::tests::source_hash_is_case_canonicalized_before_identity_is_computed ... ok
+test provenance::tests::unavailable_source_and_generation_metadata_are_not_invented ... ok
+test project_evidence::tests::lists_actual_src_tree_entries ... ok
+test query_planner::tests::adaptive_retrieval_expands_diagnostic_and_focuses_short_lookup ... ok
+test query_planner::tests::adaptive_retrieval_expands_temporal_questions ... ok
+test query_planner::tests::adaptive_retrieval_selects_multi_part_strategy ... ok
+test query_planner::tests::decomposes_bulleted_items_and_ignores_duplicates ... ok
+test project_evidence::tests::project_evidence_does_not_drop_nested_ignored_source_files ... ok
+test query_planner::tests::decomposes_explicit_numbered_items ... ok
+test project_evidence::tests::reports_no_match_for_missing_websocket_code ... ok
+test query_planner::tests::exact_subquery_budget_is_not_reported_as_truncated ... ok
+test database::tests::acquisition_schema_is_created_only_in_agent_database ... ok
+test database::tests::cognitive_schema_is_created_only_in_agent_database ... ok
+test query_planner::tests::ignores_non_list_lines ... ok
+test query_planner::tests::independent_complexity_signals_expand_candidate_budget ... ok
+test query_planner::tests::keeps_full_question_as_primary_query ... ok
+test pipeline::tests::staging_recovery_never_deletes_interrupted_generation_data ... ok
+test project_evidence::tests::reports_real_source_line_and_line_number ... ok
+test query_planner::tests::limits_subqueries_to_twelve ... ok
+test query_planner::tests::reports_when_explicit_subqueries_are_truncated_by_the_budget ... ok
+test query_planner::tests::route_plan_json_distinguishes_recommendation_from_execution ... ok
+test agent_execution::tests::in_flight_model_followup_is_dropped_after_run_cancellation ... ok
+test query_planner::tests::route_plan_keeps_bm25_and_marks_ann_unavailable ... ok
+test query_planner::tests::route_plan_only_recommends_symbol_for_project_code_questions ... ok
+test query_planner::tests::route_plan_recommends_graph_and_temporal_for_scoped_questions ... ok
+test database::tests::execution_audit_schema_is_agent_only_and_append_only ... ok
+test query_planner::tests::route_plan_selects_secondary_ann_when_primary_is_unavailable ... ok
+test refresh_schedule_tests::refresh_interval_accepts_one_hour_and_thirty_days ... ok
+test refresh_schedule_tests::refresh_interval_rejects_values_outside_supported_range ... ok
+test database::tests::scheduler_dispatch_partial_indexes_are_created ... ok
+test agent_execution::tests::stale_run_recovery_survives_database_close_and_process_restart ... ok
+test response_planner::tests::async_runtime_question_uses_maximum_analysis_budget ... ok
+test response_planner::tests::deep_analysis_question ... ok
+test pipeline::tests::generation_validation_audits_same_size_artifact_modification ... ok
+test response_planner::tests::http_api_inventory_uses_maximum_analysis_budget ... ok
+test response_planner::tests::long_document_question ... ok
+test database::tests::evidence_envelope_column_migrates_existing_messages_without_data_loss ... ok
+test response_planner::tests::numbered_request ... ok
+test response_planner::tests::objective_senior_engineer_assessment_uses_deep_analysis_budget ... ok
+test response_planner::tests::project_structure_question_uses_maximum_analysis_budget ... ok
+test response_planner::tests::simple_question ... ok
+test response_planner::tests::technical_question ... ok
+test response_planner::tests::websocket_implementation_question_uses_maximum_analysis_budget ... ok
+test response_prompt::tests::deep_analysis_includes_completeness_requirement ... ok
+test response_prompt::tests::existing_user_messages_are_preserved ... ok
+test response_prompt::tests::korean_and_english_queries_receive_the_same_readability_contract ... ok
+test pipeline::tests::generation_validation_rejects_chunk_id_content_or_metadata_drift ... ok
+test response_prompt::tests::missing_system_message_returns_error ... ok
+test response_prompt::tests::simple_prompt_is_injected ... ok
+test retriever::tests::channel_metrics_report_mrr_and_keep_native_score_units_separate ... ok
+test pipeline::tests::build_generation_resumes_partial_staging_generation_after_restart ... FAILED
+test database::tests::query_execution_and_retrieval_run_are_independently_persisted_and_linked ... ok
+test runtime_manager::runtime_budget::tests::budget_json_is_explicit_about_missing_live_telemetry_and_weights ... ok
+test runtime_manager::runtime_budget::tests::complete_budget_includes_weights_kv_and_compute_buffers ... ok
+test runtime_manager::runtime_budget::tests::constrained_threshold_preserves_ordering_for_large_values ... ok
+test runtime_manager::runtime_budget::tests::kv_cache_estimate_accounts_for_key_and_value_tensors ... ok
+test runtime_manager::runtime_budget::tests::kv_cache_estimate_rejects_zero_dimensions ... ok
+test runtime_manager::runtime_budget::tests::kv_cache_estimate_returns_unknown_when_arithmetic_or_result_overflows ... FAILED
+test runtime_manager::runtime_budget::tests::moe_gpu_cache_is_included_in_vram_requirement ... ok
+test runtime_manager::runtime_budget::tests::vram_estimate_overflow_is_unknown_not_a_false_fit ... ok
+test runtime_manager::tests::exposes_stable_profile_names ... ok
+test runtime_manager::tests::parses_nested_router_model_status ... ok
+test runtime_manager::tests::parses_only_supported_runtime_profiles ... ok
+test runtime_manager::tests::primary_recovery_probe_is_throttled_and_can_be_rearmed ... ok
+test runtime_manager::tests::rejects_failed_router_model_status ... ok
+test runtime_manager::tests::runtime_admission_configuration_is_bounded ... ok
+test runtime_manager::tests::failed_target_load_keeps_previous_profile_after_rollback ... ok
+test runtime_manager::tests::failover_transition_is_emitted_once_and_primary_recovery_is_detected ... ok
+test runtime_manager::tiered_memory::tests::arithmetic_is_bounded_by_subtraction_and_never_underflows ... ok
+test runtime_manager::tiered_memory::tests::gpu_weight_budget_is_unknown_when_kv_or_compute_size_is_unknown ... ok
+test runtime_manager::tiered_memory::tests::gpu_weight_budget_reserves_kv_compute_and_moe_cache ... ok
+test runtime_manager::tiered_memory::tests::keeps_weights_gpu_resident_when_they_fit ... ok
+test runtime_manager::tiered_memory::tests::missing_capacity_is_unknown_not_zero_or_a_false_fit ... ok
+test database::tests::existing_patch_batch_schema_adds_agent_idempotency_columns ... ok
+test runtime_manager::tiered_memory::tests::reports_unplaced_weights_instead_of_claiming_a_fit ... ok
+test runtime_manager::tiered_memory::tests::spills_weights_to_system_ram_after_gpu_capacity_is_exhausted ... ok
+test runtime_manager::tiered_memory::tests::uses_nvme_only_after_gpu_and_system_ram ... ok
+test runtime_model_memory_tests::exposes_memory_only_for_the_exact_model_id ... ok
+test runtime_model_memory_tests::rejects_missing_model_and_invalid_response_shapes ... ok
+test runtime_model_memory_tests::reports_unsupported_memory_field_without_fabricating_usage ... ok
+test semantic_analysis::tests::distinguishes_system_headers_from_workspace_includes ... ok
+test semantic_analysis::tests::extracts_symbols_and_nested_module_names ... ok
+test semantic_analysis::tests::extracts_use_dependencies ... ok
+test semantic_analysis::tests::parses_cpp_ast_declarations_and_includes ... ok
+test semantic_analysis::tests::parses_graphics_shader_and_c_sources ... ok
+test semantic_analysis::tests::parses_javascript_jsx_and_rejects_malformed_typescript ... ok
+test semantic_analysis::tests::parses_python_json_and_toml ... ok
+test semantic_analysis::tests::parses_typescript_exports_classes_methods_and_module_dependencies ... ok
+test semantic_analysis::tests::parses_yaml_and_xml_structure ... ok
+test semantic_analysis::tests::parses_wgsl_modules_and_entry_points ... ok
+test semantic_analysis::tests::records_callers_and_import_targets_for_graph_resolution ... ok
+test semantic_analysis::tests::rejects_invalid_cpp_syntax ... ok
+test disk_bm25::tests::disk_bm25_connection_pool_serves_concurrent_readers_without_losing_results ... ok
+test semantic_analysis::tests::rejects_invalid_rust_and_unsupported_extensions ... ok
+test snapshot::tests::manifest_hash_detects_serialized_content_changes ... ok
+test snapshot::tests::blob_path_rejects_invalid_hashes ... ok
+test semantic_repair_lineage::tests::repair_lineage_connects_batches_and_records_actual_repair_id ... ok
+test snapshot::tests::safe_relative_path_rejects_parent_and_absolute_paths ... ok
+test pipeline::tests::concurrent_generation_builds_are_excluded_and_published_result_is_reused ... ok
+test snapshot::tests::rollback_keeps_backup_when_original_cannot_be_restored ... ok
+test snapshot::tests::rollback_restores_original_when_replacement_was_never_placed ... ok
+test source_filter::tests::catalog_extensions_include_document_formats ... ok
+test source_filter::tests::common_build_directories_are_excluded ... ok
+test source_filter::tests::internal_crai_directory_is_excluded_from_project_scans ... ok
+test source_filter::tests::metadata_files_are_detected ... ok
+test source_filter::tests::nasm_travis_is_excluded ... ok
+test source_filter::tests::supported_extensions_are_case_insensitive ... ok
+test source_filter::tests::unsupported_extensions_are_rejected ... ok
+test source_filter::tests::useful_source_directories_are_preserved ... ok
+test structured_cfg::tests::async_block_has_an_independent_return_boundary ... ok
+test structured_cfg::tests::closure_return_and_try_operator_use_the_closure_exit ... ok
+test snapshot::tests::verify_blob_detects_corrupted_content ... ok
+test structured_cfg::tests::emits_branch_labeled_edges_and_join_nodes ... ok
+test structured_cfg::tests::emits_let_else_success_and_divergence_edges ... ok
+test structured_cfg::tests::emits_loop_backedges_and_terminal_return_nodes ... FAILED
+test structured_cfg::tests::evaluates_return_and_break_values_before_their_terminal_edges ... ok
+test structured_cfg::tests::labeled_block_break_targets_the_block_exit ... ok
+test structured_cfg::tests::labeled_break_and_continue_target_the_named_outer_loop ... ok
+test pipeline::tests::incremental_sync_without_source_changes_keeps_active_generation ... ok
+test structured_cfg::tests::models_let_else_initializer_before_pattern_branch ... ok
+test structured_cfg::tests::models_match_pattern_fallthrough_and_guard_failure_edges ... ok
+test structured_cfg::tests::models_short_circuit_rhs_execution_as_path_sensitive_branches ... ok
+test structured_cfg::tests::models_try_operator_success_and_early_residual_return_paths ... ok
+test structured_cfg::tests::nested_execution_scopes_receive_distinct_cfg_identities ... ok
+test structured_cfg::tests::preserves_if_predicates_and_match_patterns_in_cfg_labels ... ok
+test structured_cfg::tests::preserves_match_guard_predicates_in_path_conditions ... ok
+test snapshot::tests::store_blob_creates_content_addressed_blob ... ok
+test structured_cfg::tests::propagates_guard_failure_into_fallback_arm_path_conditions ... ok
+test structured_cfg::tests::records_nested_path_conditions_on_cfg_nodes_and_edges ... ok
+test structured_cfg::tests::while_and_for_headers_include_condition_and_iterator_evaluation ... ok
+test studio_workflow::tests::agent_task_dag_builds_parallel_waves_and_validates_role_assignments ... ok
+test studio_workflow::tests::agent_task_dag_does_not_unlock_dependents_of_failed_or_cancelled_tasks ... ok
+test studio_workflow::tests::agent_task_dag_surfaces_cycles_and_missing_dependencies_without_dispatch ... ok
+test runtime_manager::tests::active_lease_drains_before_profile_switch ... ok
+test studio_workflow::tests::all_nine_task_lifecycle_states_are_counted_without_loss ... ok
+test studio_workflow::tests::active_dispatch_constraint_prevents_duplicate_task_claims ... ok
+test studio_workflow::tests::blocked_count_includes_explicit_and_dependency_blocked_tasks ... ok
+test studio_workflow::tests::catalog_preserves_roadmap_and_conservative_gate_states ... ok
+test studio_workflow::tests::agent_context_uses_real_scan_and_task_sqlite_schema ... ok
+test studio_workflow::tests::downstream_impact_ignores_terminal_and_non_runnable_dependents ... ok
+test studio_workflow::tests::dispatch_attempt_history_is_scoped_to_its_project ... ok
+test studio_workflow::tests::existing_in_progress_task_is_recommended_before_new_planned_work ... ok
+test studio_workflow::tests::dispatch_lease_renewal_only_extends_live_claims ... ok
+test studio_workflow::tests::dispatch_lease_renewal_is_fenced_and_never_shortens_a_lease ... ok
+test studio_workflow::tests::expired_agent_run_lease_receives_retry_deadline_for_resume ... ok
+test studio_workflow::tests::malformed_dependency_metadata_is_reported_not_silently_ignored ... ok
+test studio_workflow::tests::malformed_task_details_never_enter_the_execution_queue ... ok
+test studio_workflow::tests::failed_dispatch_recovery_claim_is_compare_and_swap ... ok
+test studio_workflow::tests::next_step_requires_project_scan_and_respects_scan_quality ... ok
+test snapshot::tests::store_blob_deduplicates_identical_content ... ok
+test studio_workflow::tests::only_verified_or_completed_dependencies_unlock_tasks ... ok
+test studio_workflow::tests::scheduler_capacity_is_bounded_across_repeated_dispatch_requests ... ok
+test studio_workflow::tests::scheduler_capacity_excludes_non_expiring_approval_waits ... ok
+test studio_workflow::tests::scheduler_distinguishes_cycle_members_from_downstream_blocked_tasks ... ok
+test studio_workflow::tests::scheduler_orders_ready_tasks_by_priority_and_unlock_impact ... ok
+test studio_workflow::tests::scheduler_prefers_active_work_then_priority_then_unblock_impact ... ok
+test studio_workflow::tests::scheduler_reports_cycle_members_and_downstream_dependents ... ok
+test studio_workflow::tests::scheduler_lease_epoch_rejects_stale_worker_after_reclaim ... ok
+test studio_workflow::tests::scheduler_retry_backoff_grows_exponentially_and_caps_at_fifteen_minutes ... ok
+test studio_workflow::tests::task_analysis_exposes_verification_and_failure_work ... ok
+test database::tests::startup_recovers_active_repair_run_as_interrupted_without_replaying_it ... ok
+test studio_workflow::tests::scheduler_reserves_slots_for_ready_agent_run_recovery ... FAILED
+test studio_workflow::tests::scheduler_recovery_claim_enforces_capacity_inside_the_atomic_update ... ok
+test studio_workflow::tests::task_analysis_respects_dependencies_priority_and_terminal_states ... ok
+test studio_workflow::tests::unknown_dependencies_are_never_treated_as_satisfied ... ok
+test studio_workflow::tests::unknown_task_status_is_visible_and_prevents_false_completion ... ok
+test studio_workflow::tests::verification_precedes_new_implementation_work ... ok
+test studio_workflow::tests::work_package_bounds_large_task_context_fields ... ok
+test studio_workflow::tests::work_package_contains_task_intent_and_supervised_execution_policy ... ok
+test studio_workflow::tests::workflow_profiles_have_non_empty_required_checks ... ok
+test studio_workflow::tests::workflow_stage_order_is_stable ... ok
+test vector_search::tests::cosine_search_is_stable_for_large_and_small_finite_values ... ok
+test vector_search::tests::cosine_search_ranks_similar_vectors_first ... ok
+test vector_search::tests::index_rejects_duplicate_ids ... ok
+test retriever::tests::malformed_embeddings_disable_ann_but_keep_bm25_generation_loadable ... ok
+test retriever::tests::ann_disabled_policy_does_not_build_or_load_artifacts ... ok
+test vector_search::tests::index_rejects_mixed_dimensions_and_non_finite_values ... ok
+test vector_search::tests::reciprocal_rank_fusion_combines_rankings ... ok
+test vector_search::tests::reciprocal_rank_fusion_ignores_duplicates_per_list_without_penalizing_later_candidates ... ok
+test vector_search::tests::search_keeps_only_top_k_and_uses_deterministic_tie_breaking ... ok
+test knowledge_graph::tests::exact_entity_and_alias_lookup_remain_available_after_two_thousand_rows ... FAILED
+test vector_search::tests::search_rejects_invalid_query_vectors ... ok
+test workspace::scheduler_diagnostics_tests::accepts_acyclic_graph_and_ignores_missing_dependency_for_cycle_test ... ok
+test workspace::scheduler_diagnostics_tests::counts_missing_dependencies_without_misclassifying_them_as_cycles ... ok
+test snapshot::tests::restore_preflight_rejects_corrupt_blob_without_modifying_project ... ok
+test workspace::scheduler_diagnostics_tests::detects_dependency_cycle_in_legacy_graph ... ok
+test workspace::tests::batch_rollback_refuses_changed_file_or_tampered_stored_hashes ... ok
+test workspace::tests::archive_restore_never_detaches_a_project_conversation ... ok
+test workspace::tests::dag_wave_dispatch_requires_verified_dependency_state ... ok
+test workspace::tests::exact_text_edits_require_unique_matches_and_preserve_unmodified_content ... ok
+test snapshot::tests::restore_overlay_preserves_untracked_files_and_backs_up_overwritten_files ... ok
+test workspace::tests::failed_task_can_be_requeued_for_a_bounded_scheduler_retry ... ok
+test workspace::tests::patch_batch_idempotency_hash_is_stable_and_payload_sensitive ... ok
+test workspace::tests::project_conversations_are_always_archive_owned ... ok
+test workspace::tests::project_file_paths_must_be_normalized_and_relative ... ok
+test retriever::tests::traced_hybrid_search_records_bm25_rank_and_ann_fallback_reason ... ok
+test retriever::tests::korean_and_exact_identifier_queries_retrieve_expected_chunks ... ok
+test retriever::tests::windows_queries_keep_cross_domain_knowledge_candidates ... ok
+test workspace::tests::rejected_patch_fingerprint_blocks_identical_or_subset_retries_only ... ok
+test workspace::tests::task_status_supports_user_verification_lifecycle ... ok
+test workspace::tests::task_title_accepts_200_korean_characters ... ok
+test workspace::tests::task_title_rejects_empty_or_whitespace_only_values ... ok
+test workspace::tests::task_title_rejects_more_than_200_characters ... ok
+test workspace::tests::task_transitions_follow_backend_allowlist_including_failed_retry ... ok
+test database::tests::legacy_import_is_idempotent_and_supports_older_columns ... ok
+test workspace::tests::verification_evidence_must_be_non_empty_and_bounded ... ok
+test workspace_evaluation::tests::dependency_scoring_reports_false_positives_and_false_negatives ... ok
+test pipeline::tests::full_rebuild_processes_all_current_documents ... ok
+test workspace_evaluation::tests::empty_expected_dependencies_do_not_hide_unexpected_edges ... ok
+test workspace_evaluation::tests::dependency_fixtures_score_call_and_module_resolution ... ok
+test project_evidence::tests::project_evidence_recurses_beyond_thirty_two_directory_levels ... ok
+test workspace_evaluation::tests::scoring_deduplicates_expected_and_actual_symbols ... ok
+test workspace_evaluation::tests::scoring_handles_perfect_partial_and_empty_sets ... ok
+test workspace_evaluation::tests::language_fixtures_have_measurable_symbol_recall ... ok
+test workspace_intelligence::tests::acyclic_graph_has_no_dependency_cycles ... ok
+test workspace_intelligence::tests::cycle_reporting_respects_result_limit ... ok
+test workspace::tests::batch_apply_preflight_is_all_or_none_when_later_file_is_stale ... ok
+test workspace_intelligence::tests::dependency_file_resolution_handles_cpp_import_and_rust_module_paths ... ok
+test workspace_intelligence::tests::dependency_matching_avoids_prefix_collisions ... ok
+test workspace_intelligence::tests::detects_direct_and_indirect_dependency_cycles ... ok
+test workspace_intelligence::tests::impact_risk_tier_uses_bounded_fanout_thresholds ... ok
+test workspace_intelligence::tests::matches_qualified_and_short_names ... ok
+test workspace_intelligence::tests::transitive_impact_follows_reverse_file_dependencies_without_cycles ... ok
+test snapshot::tests::restore_rolls_back_earlier_files_when_a_later_target_is_invalid ... ok
+test workspace::tests::project_patch_rejects_windows_symlink_escape ... ok
+test workspace_planning::memory_ranking_tests::project_memory_search_prefers_matching_keys_and_recent_records ... ok
+test workspace_scanner::tests::detects_common_engineering_and_graphics_source_languages ... ok
+test workspace_scanner::tests::resolves_call_sources_and_qualified_member_targets ... ok
+test workspace_scanner::tests::resolves_source_relative_import_include_and_module_files ... ok
+test workspace::tests::atomic_patch_replace_and_hash_guard_restore_files ... ok
+test workspace_scanner::tests::symbol_resolution_prefers_exact_qualified_name ... ok
+test workspace_scanner::tests::symbol_resolution_preserves_namespace_ambiguity ... ok
+test workspace_scanner::tests::symbol_resolution_supports_namespace_suffix_and_crate_prefix ... ok
+test workspace_scanner::tests::typescript_imports_resolve_relative_extensions_and_index_files ... ok
+test pipeline::tests::incremental_build_tracks_document_changes ... ok
+test retriever::tests::partial_embedding_coverage_keeps_ann_available ... ok
+test retriever::tests::hybrid_retrieval_finds_semantic_match_without_bm25_match ... ok
+test workspace_intelligence::tests::handles_deep_dependency_chains_without_recursive_stack_growth ... ok
+test database::tests::prior_split_user_database_agent_runs_migrate_idempotently ... ok
+test workspace::tests::patch_lock_contention_allows_exactly_one_owner ... ok
+test workspace_scanner::tests::scanner_reports_empty_and_excluded_workspace_states_explicitly ... ok
+test retriever::tests::stale_embedding_chunk_ids_disable_only_ann_not_bm25 ... ok
+test workspace_scanner::tests::scanner_does_not_silently_drop_files_from_nested_ignore_rules ... ok
+test database::tests::startup_marks_incomplete_query_executions_as_interrupted ... ok
+test workspace_scanner::tests::scanner_semantically_analyzes_typescript_and_javascript_sources ... ok
+test pipeline::tests::incremental_sync_accounts_for_modified_deleted_and_renamed_sources ... ok
+test pipeline::tests::source_inventory_cache_reuses_stable_metadata_and_rehashes_modified_source ... ok
+test studio_workflow::tests::persistent_worker_scan_cursor_prevents_projects_beyond_limit_from_starving ... ok
+test retriever::tests::secondary_ann_is_loaded_and_fused_as_an_independent_retrieval_channel ... ok
+test retriever::tests::planned_queries_are_embedded_as_one_batch_and_reach_both_retrievers ... ok
+test workspace_scanner::tests::scanner_recurses_through_deep_directories_and_reports_depth ... ok
+test workspace_scanner::tests::scanner_collects_rust_semantics_and_reports_invalid_or_skipped_files ... ok
+test studio_workflow::tests::scheduler_cycle_detection_handles_deep_dependency_graphs_iteratively ... ok
+test runtime_manager::tests::primary_recovery_during_fallback_check_prevents_stale_activation ... ok
+test workspace_scanner::tests::patch_lifecycle_audit_and_operation_lock_are_consistent ... ok
+test workspace_scanner::tests::scanner_does_not_compare_different_workspace_roots ... ok
+test workspace_scanner::tests::scanner_persists_semantics_and_latest_scan_is_queryable ... ok
+test workspace_patch_batch_http_tests::patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle ... ok
+test disk_bm25::tests::disk_bm25_matches_in_memory_order_and_scores_across_ten_thousand_chunks ... ok
+test runtime_manager::tests::general_lease_uses_loaded_failover_runtime_when_primary_is_unreachable ... ok
+
+failures:
+
+---- agent_execution::tests::execution_plan_has_bounded_stage_budgets_and_terminal_conditions stdout ----
+
+thread 'agent_execution::tests::execution_plan_has_bounded_stage_budgets_and_terminal_conditions' (35744) panicked at src\agent_execution.rs:12648:9:
+assertion `left == right` failed
+  left: ["http://127.0.0.1:8084", "http://127.0.0.1:8085"]
+ right: ["http://127.0.0.1:8084", "http://127.0.0.1:8085", "http://127.0.0.1:8086", "http://127.0.0.1:8087"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- ann_dataset::tests::synthetic_starter_contains_forty_unreviewed_queries stdout ----
+
+thread 'ann_dataset::tests::synthetic_starter_contains_forty_unreviewed_queries' (7036) panicked at src\ann_dataset.rs:337:9:
+assertion `left == right` failed
+  left: 35
+ right: 40
+
+---- answer_human_evaluation::tests::exact_accuracy_excludes_ungradable_and_reports_partial_credit stdout ----
+
+thread 'answer_human_evaluation::tests::exact_accuracy_excludes_ungradable_and_reports_partial_credit' (34184) panicked at src\answer_human_evaluation.rs:432:9:
+assertion `left == right` failed
+  left: 4
+ right: 6
+
+---- compiler_check::acceptance_auto_link_tests::completed_checks_auto_attach_per_task_and_preserve_stale_state stdout ----
+
+thread 'compiler_check::acceptance_auto_link_tests::completed_checks_auto_attach_per_task_and_preserve_stale_state' (11336) panicked at src\compiler_check.rs:2324:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+
+---- embedding_pipeline::tests::checkpoint_shard_restore_uses_deterministic_path_order_for_overlapping_ids stdout ----
+
+thread 'embedding_pipeline::tests::checkpoint_shard_restore_uses_deterministic_path_order_for_overlapping_ids' (36948) panicked at src\embedding_pipeline.rs:1375:82:
+called `Result::unwrap()` on an `Err` value: "Embedding store replacement failed: 吏?뺣맂 寃쎈줈瑜?李얠쓣 ???놁뒿?덈떎. (os error 3); source=C:\\Users\\jackB\\AppData\\Local\\Temp\\crai-embedding-checkpoint-order-5b6b0459-5034-4f7b-9ece-02db454805a6\\Knowledge\\State\\EmbeddingCheckpoints\\61f401bc2506c75bd117f8cca1e6ccac192632cb3019e57dbe43eb5e1b69c0a1\\f73966a42fbed63868e89671d036a6d1f31429e32e36d23a3cd45431ecf2c292.jsonl.807a61fb-d9a9-4304-9c89-0b858c58f12e.tmp (exists=true); target=C:\\Users\\jackB\\AppData\\Local\\Temp\\crai-embedding-checkpoint-order-5b6b0459-5034-4f7b-9ece-02db454805a6\\Knowledge\\State\\EmbeddingCheckpoints\\61f401bc2506c75bd117f8cca1e6ccac192632cb3019e57dbe43eb5e1b69c0a1\\f73966a42fbed63868e89671d036a6d1f31429e32e36d23a3cd45431ecf2c292.jsonl (exists=false)"
+
+---- embedding_pipeline::tests::checkpoint_vectors_resume_after_model_path_migration stdout ----
+
+thread 'embedding_pipeline::tests::checkpoint_vectors_resume_after_model_path_migration' (25468) panicked at src\embedding_pipeline.rs:1428:83:
+called `Result::unwrap()` on an `Err` value: "Embedding store replacement failed: 吏?뺣맂 寃쎈줈瑜?李얠쓣 ???놁뒿?덈떎. (os error 3); source=C:\\Users\\jackB\\AppData\\Local\\Temp\\crai-embedding-path-migration-3909a549-b68f-4a41-92c8-174004c8af23\\knowledge\\State\\EmbeddingCheckpoints\\ee50e88cd78d2f5b4e58480c838040a6e0688785ab260a7bff3791aa37bdf2c2\\4e7f080e680143999f3414e472d8ccd4a573bf0248eb89efa66965664d423302.jsonl.d7ea201f-3e2f-4806-9e2a-afe7ce25d4d6.tmp (exists=true); target=C:\\Users\\jackB\\AppData\\Local\\Temp\\crai-embedding-path-migration-3909a549-b68f-4a41-92c8-174004c8af23\\knowledge\\State\\EmbeddingCheckpoints\\ee50e88cd78d2f5b4e58480c838040a6e0688785ab260a7bff3791aa37bdf2c2\\4e7f080e680143999f3414e472d8ccd4a573bf0248eb89efa66965664d423302.jsonl (exists=false)"
+
+---- embedding_pipeline::tests::embedding_checkpoints_survive_reload_and_resume_by_chunk_id stdout ----
+
+thread 'embedding_pipeline::tests::embedding_checkpoints_survive_reload_and_resume_by_chunk_id' (21496) panicked at src\embedding_pipeline.rs:1315:82:
+called `Result::unwrap()` on an `Err` value: "Embedding store replacement failed: 吏?뺣맂 寃쎈줈瑜?李얠쓣 ???놁뒿?덈떎. (os error 3); source=C:\\Users\\jackB\\AppData\\Local\\Temp\\crai-embedding-checkpoints-dea86a6e-2a31-40e6-88f9-e09c79e06725\\Knowledge\\State\\EmbeddingCheckpoints\\61f401bc2506c75bd117f8cca1e6ccac192632cb3019e57dbe43eb5e1b69c0a1\\7bf11eb95f272428b70a0894ed4e27c6e81acbdf2ddd6939b20d3904d8ecad9a.jsonl.70591e14-ebb3-4f7a-beed-f9dc732381b0.tmp (exists=true); target=C:\\Users\\jackB\\AppData\\Local\\Temp\\crai-embedding-checkpoints-dea86a6e-2a31-40e6-88f9-e09c79e06725\\Knowledge\\State\\EmbeddingCheckpoints\\61f401bc2506c75bd117f8cca1e6ccac192632cb3019e57dbe43eb5e1b69c0a1\\7bf11eb95f272428b70a0894ed4e27c6e81acbdf2ddd6939b20d3904d8ecad9a.jsonl (exists=false)"
+
+---- pipeline::content_tests::aggregate_jsonl_loads_into_retriever stdout ----
+Knowledge inventory complete: files=1, hashes_computed=1, hashes_reused=0, elapsed_ms=9
+Knowledge extraction started: files=1, workers=1, mode=full-rebuild, resumed_stage=C:\Users\jackB\AppData\Local\Temp\crai-aggregate-test-1a385b90-3b96-41ff-abf1-a779b6972599\Knowledge\Generations\.resume-generation-8a8b9fb8c19ab7dfbc46e6ac4c520ca4c9cb3f500b1ab471947798305d7533d3
+Knowledge checkpoint journal group committed: records=1
+Knowledge extraction workers complete: files=1, elapsed_ms=11
+Knowledge generation validation complete: chunks=1, elapsed_ms=0
+Knowledge aggregate write complete: elapsed_ms=3
+Knowledge extraction complete: generation=generation-62600884ca6296ea09a6049de5bb982a58ed185abffff90ae0eddfd272c3b81f, scanned=1, resumed=0, chunks=1, source_bytes=73, hash_bytes_read=73, cache_hits=0, cache_misses=1, artifact_bytes=394, inventory_ms=9, extraction_ms=11, validation_ms=0, aggregate_ms=3, total_ms=38
+
+thread 'pipeline::content_tests::aggregate_jsonl_loads_into_retriever' (38460) panicked at src\pipeline.rs:3449:53:
+called `Result::unwrap()` on an `Err` value: "BM25 query connection open failed: unable to open database file: C:\\Users\\jackB\\AppData\\Local\\Temp\\crai-aggregate-test-1a385b90-3b96-41ff-abf1-a779b6972599\\Knowledge\\Generations\\generation-62600884ca6296ea09a6049de5bb982a58ed185abffff90ae0eddfd272c3b81f\\bm25-v3-7a8f62a0478475295a60e088ec037e50d2de99497d3b43783c85595d4eb9f487.sqlite"
+
+---- pipeline::tests::build_generation_resumes_partial_staging_generation_after_restart stdout ----
+Knowledge checkpoint journal group committed: records=1
+Knowledge inventory complete: files=2, hashes_computed=2, hashes_reused=0, elapsed_ms=10
+Knowledge extraction started: files=2, workers=2, mode=full-rebuild, resumed_stage=C:\Users\jackB\AppData\Local\Temp\crai-pipeline-test-7dafb0f7-13bf-4564-9970-269ec11617ad\Knowledge\Generations\.resume-generation-aea9d4c71c1584b8563d77c5e5c7975ce071908f3a9c6b6b6e2e7b59b7dbff4c
+Knowledge checkpoint journal group committed: records=1
+Knowledge extraction workers complete: files=2, elapsed_ms=189
+Knowledge generation validation complete: chunks=2, elapsed_ms=0
+Knowledge aggregate write complete: elapsed_ms=14
+
+thread 'pipeline::tests::build_generation_resumes_partial_staging_generation_after_restart' (40472) panicked at src\pipeline.rs:3066:10:
+called `Result::unwrap()` on an `Err` value: "Generation staging publication failed: ?≪꽭?ㅺ? 嫄곕??섏뿀?듬땲?? (os error 5)"
+
+---- runtime_manager::runtime_budget::tests::kv_cache_estimate_returns_unknown_when_arithmetic_or_result_overflows stdout ----
+
+thread 'runtime_manager::runtime_budget::tests::kv_cache_estimate_returns_unknown_when_arithmetic_or_result_overflows' (19908) panicked at src\runtime_budget.rs:206:9:
+assertion `left == right` failed
+  left: Some(36028797018963968)
+ right: None
+
+---- structured_cfg::tests::emits_loop_backedges_and_terminal_return_nodes stdout ----
+
+thread 'structured_cfg::tests::emits_loop_backedges_and_terminal_return_nodes' (16472) panicked at src\structured_cfg.rs:1135:9:
+assertion failed: edges.iter().any(|edge| edge["branch"] == "backedge")
+
+---- studio_workflow::tests::scheduler_reserves_slots_for_ready_agent_run_recovery stdout ----
+
+thread 'studio_workflow::tests::scheduler_reserves_slots_for_ready_agent_run_recovery' (10620) panicked at src\studio_workflow.rs:2434:9:
+assertion `left == right` failed
+  left: 4
+ right: 3
+
+---- knowledge_graph::tests::exact_entity_and_alias_lookup_remain_available_after_two_thousand_rows stdout ----
+
+thread 'knowledge_graph::tests::exact_entity_and_alias_lookup_remain_available_after_two_thousand_rows' (17252) panicked at src\knowledge_graph.rs:1534:33:
+called `Result::unwrap()` on an `Err` value: RowNotFound
+
+
+failures:
+    agent_execution::tests::execution_plan_has_bounded_stage_budgets_and_terminal_conditions
+    ann_dataset::tests::synthetic_starter_contains_forty_unreviewed_queries
+    answer_human_evaluation::tests::exact_accuracy_excludes_ungradable_and_reports_partial_credit
+    compiler_check::acceptance_auto_link_tests::completed_checks_auto_attach_per_task_and_preserve_stale_state
+    embedding_pipeline::tests::checkpoint_shard_restore_uses_deterministic_path_order_for_overlapping_ids
+    embedding_pipeline::tests::checkpoint_vectors_resume_after_model_path_migration
+    embedding_pipeline::tests::embedding_checkpoints_survive_reload_and_resume_by_chunk_id
+    knowledge_graph::tests::exact_entity_and_alias_lookup_remain_available_after_two_thousand_rows
+    pipeline::content_tests::aggregate_jsonl_loads_into_retriever
+    pipeline::tests::build_generation_resumes_partial_staging_generation_after_restart
+    runtime_manager::runtime_budget::tests::kv_cache_estimate_returns_unknown_when_arithmetic_or_result_overflows
+    structured_cfg::tests::emits_loop_backedges_and_terminal_return_nodes
+    studio_workflow::tests::scheduler_reserves_slots_for_ready_agent_run_recovery
+
+test result: FAILED. 853 passed; 13 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.83s
+
+
+--- STDERR ---
+   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
+warning: unreachable expression
+   --> src\pipeline.rs:965:5
+    |
+957 | /         return Ok(output.lines().any(|line| {
+958 | |             line.split(',')
+959 | |                 .nth(1)
+960 | |                 .map(|value| value.trim().trim_matches('"') == pid.to_string())
+961 | |                 .unwrap_or(false)
+962 | |         }));
+    | |___________- any code following this expression is unreachable
+...
+965 |       Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable expression
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `sandbox_prepare_error` is never used
+   --> src\compiler_check.rs:698:4
+    |
+698 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `is_empty` is never used
+   --> src\embedding.rs:328:12
+    |
+208 | impl EmbeddingStore {
+    | ------------------- method in this implementation
+...
+328 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: function `candidate_score` is never used
+   --> src\knowledge_search.rs:268:4
+    |
+268 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `query_terms` is never used
+   --> src\project_evidence.rs:104:4
+    |
+104 | fn query_terms(question: &str) -> Vec<String> {
+    |    ^^^^^^^^^^^
+
+warning: associated functions `load_latest_with_provider` and `load_generation` are never used
+   --> src\retriever.rs:153:12
+    |
+121 | impl Retriever {
+    | -------------- associated functions in this implementation
+...
+153 |     pub fn load_latest_with_provider(
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+209 |     pub fn load_generation(
+    |            ^^^^^^^^^^^^^^^
+
+warning: method `model_status` is never used
+   --> src\runtime_manager.rs:500:14
+    |
+122 | impl RuntimeManager {
+    | ------------------- method in this implementation
+...
+500 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
+    |              ^^^^^^^^^^^^
+
+warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
+  --> src\runtime_budget.rs:24:12
+   |
+23 | impl RuntimeBudget {
+   | ------------------ associated functions in this implementation
+24 |     pub fn from_environment() -> Self {
+   |            ^^^^^^^^^^^^^^^^
+...
+28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: call to `.clone()` on a reference in this situation does nothing
+   --> src\compiler_check.rs:553:39
+    |
+553 |             "command": command_display.clone(),
+    |                                       ^^^^^^^^ help: remove this redundant call
+    |
+    = note: the type `str` does not implement `Clone`, so calling `clone` on `&str` copies the reference, which does not do anything and can be removed
+    = note: `#[warn(noop_method_call)]` on by default
+
+warning: `crai-backend` (bin "crai-backend") generated 9 warnings (run `cargo fix --bin "crai-backend" -p crai-backend` to apply 1 suggestion)
+warning: `crai-backend` (bin "crai-backend" test) generated 6 warnings (6 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 15s
+     Running unittests src\main.rs (backend\target\debug\build\crai-backend/24f5c09f82a08562\out\crai_backend-24f5c09f82a08562.exe)
+error: test failed, to rerun pass `--bin crai-backend`
 
 Result: FAIL (exit 101)
- [2026-12-06 19:43:29] Backend 단위 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path backend/Cargo.toml --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-6a81889db3b74248ba10f30210c7341c.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-6a81889db3b74248ba10f30210c7341c.stderr.tmp
+ [2026-12-06 20:05:52] Backend Release 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe build --manifest-path backend/Cargo.toml --release --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-399d49c55c4f4d84abb06434a22204bd.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-399d49c55c4f4d84abb06434a22204bd.stderr.tmp
 --- STDOUT ---
 --- STDERR ---
    Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
-error[E0433]: cannot find type `Instant` in this scope
-   --> src\runtime_manager.rs:896:55
-    |
-896 |         *manager.last_primary_probe.lock().unwrap() = Instant::now()
-    |                                                       ^^^^^^^ use of undeclared type `Instant`
-    |
-help: consider importing one of these structs
-    |
-675 +     use crate::runtime_manager::Instant;
-    |
-675 +     use std::time::Instant;
-    |
-
-error[E0425]: cannot find value `PRIMARY_RECOVERY_PROBE_INTERVAL` in this scope
-   --> src\runtime_manager.rs:897:26
-    |
-897 |             .checked_sub(PRIMARY_RECOVERY_PROBE_INTERVAL)
-    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
-    |
-help: consider importing this constant
-    |
-675 +     use crate::runtime_manager::PRIMARY_RECOVERY_PROBE_INTERVAL;
-    |
-
-error[E0384]: cannot assign twice to immutable variable `_runtime_pool_permit`
-    --> src\agent_execution.rs:5064:17
-     |
-5032 |     let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           -------------------- first assignment to `_runtime_pool_permit`
-...
-5064 |                 _runtime_pool_permit = Some(
-     |                 ^^^^^^^^^^^^^^^^^^^^ cannot assign twice to immutable variable
-     |
-help: consider making this binding mutable
-     |
-5032 |     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           +++
-help: to modify the original value, take a borrow instead
-     |
-5032 |     let (mut runtime_url, ref mut _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           +++++++
-
-error[E0308]: mismatched types
-   --> src\domain_intelligence.rs:210:40
-    |
-210 |       let rules: [(&str, &[&str]); 11] = [
-    |  ________________---------------------___^
-    | |                |
-    | |                expected due to this
-211 | |         (
-212 | |             "identity-directory",
-213 | |             &[
-...   |
-302 | |         ),
-303 | |     ];
-    | |_____^ expected an array with a size of 11, found one with a size of 10
-    |
-    = note: expected array `[(&str, &[&str]); 11]`
-               found array `[(&str, &[&str]); 10]`
-help: consider specifying the actual array length
-    |
-210 -     let rules: [(&str, &[&str]); 11] = [
-210 +     let rules: [(&str, &[&str]); 10] = [
-    |
-
 warning: unreachable expression
    --> src\pipeline.rs:965:5
     |
@@ -3186,132 +4284,81 @@ warning: unreachable expression
     |
     = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
 
-error[E0308]: mismatched types
-    --> src\compiler_check.rs:1942:59
-     |
-1942 |         let command = build_cargo_command(Path::new("."), COMMAND_ARGS);
-     |                       -------------------                 ^^^^^^^^^^^^ expected `&[String]`, found `&[&str]`
-     |                       |
-     |                       arguments to this function are incorrect
-     |
-     = note: expected reference `&[std::string::String]`
-                found reference `&'static [&'static str]`
-note: function defined here
-    --> src\compiler_check.rs:708:4
-     |
- 708 | fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
-     |    ^^^^^^^^^^^^^^^^^^^                      -----------------------
+warning: function `sandbox_prepare_error` is never used
+   --> src\compiler_check.rs:698:4
+    |
+698 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-error[E0308]: mismatched types
-    --> src\compiler_check.rs:1955:64
-     |
-1955 |         let test_command = build_cargo_command(Path::new("."), CARGO_TEST_ARGS);
-     |                            -------------------                 ^^^^^^^^^^^^^^^ expected `&[String]`, found `&[&str]`
-     |                            |
-     |                            arguments to this function are incorrect
-     |
-     = note: expected reference `&[std::string::String]`
-                found reference `&'static [&'static str]`
-note: function defined here
-    --> src\compiler_check.rs:708:4
-     |
- 708 | fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
-     |    ^^^^^^^^^^^^^^^^^^^                      -----------------------
-
-error[E0308]: mismatched types
-    --> src\compiler_check.rs:2241:39
-     |
-2241 |             build_cargo_command(root, COMMAND_ARGS),
-     |             -------------------       ^^^^^^^^^^^^ expected `&[String]`, found `&[&str]`
-     |             |
-     |             arguments to this function are incorrect
-     |
-     = note: expected reference `&[std::string::String]`
-                found reference `&'static [&'static str]`
-note: function defined here
-    --> src\compiler_check.rs:708:4
-     |
- 708 | fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
-     |    ^^^^^^^^^^^^^^^^^^^                      -----------------------
-
-Some errors have detailed explanations: E0308, E0384.
-For more information about an error, try `rustc --explain E0308`.
-warning: `crai-backend` (bin "crai-backend") generated 1 warning
-error: could not compile `crai-backend` (bin "crai-backend") due to 2 previous errors; 1 warning emitted
-warning: build failed, waiting for other jobs to finish...
-Some errors have detailed explanations: E0308, E0384, E0425, E0433.
-warning: `crai-backend` (bin "crai-backend" test) generated 1 warning (1 duplicate)
-error: could not compile `crai-backend` (bin "crai-backend" test) due to 7 previous errors; 1 warning emitted
-
-Result: FAIL (exit 101)
- [2026-12-06 19:43:51] Backend Release 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe build --manifest-path backend/Cargo.toml --release --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-8808f9dfee364dfab8a50d658b5c762d.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-8808f9dfee364dfab8a50d658b5c762d.stderr.tmp
---- STDOUT ---
---- STDERR ---
-   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
-error[E0384]: cannot assign twice to immutable variable `_runtime_pool_permit`
-    --> src\agent_execution.rs:5064:17
-     |
-5032 |     let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           -------------------- first assignment to `_runtime_pool_permit`
+warning: method `is_empty` is never used
+   --> src\embedding.rs:328:12
+    |
+208 | impl EmbeddingStore {
+    | ------------------- method in this implementation
 ...
-5064 |                 _runtime_pool_permit = Some(
-     |                 ^^^^^^^^^^^^^^^^^^^^ cannot assign twice to immutable variable
-     |
-help: consider making this binding mutable
-     |
-5032 |     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           +++
-help: to modify the original value, take a borrow instead
-     |
-5032 |     let (mut runtime_url, ref mut _runtime_pool_permit) = select_agent_runtime_candidate(
-     |                           +++++++
+328 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
 
-error[E0308]: mismatched types
-   --> src\domain_intelligence.rs:210:40
+warning: function `candidate_score` is never used
+   --> src\knowledge_search.rs:268:4
     |
-210 |       let rules: [(&str, &[&str]); 11] = [
-    |  ________________---------------------___^
-    | |                |
-    | |                expected due to this
-211 | |         (
-212 | |             "identity-directory",
-213 | |             &[
-...   |
-302 | |         ),
-303 | |     ];
-    | |_____^ expected an array with a size of 11, found one with a size of 10
-    |
-    = note: expected array `[(&str, &[&str]); 11]`
-               found array `[(&str, &[&str]); 10]`
-help: consider specifying the actual array length
-    |
-210 -     let rules: [(&str, &[&str]); 11] = [
-210 +     let rules: [(&str, &[&str]); 10] = [
-    |
+268 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    |    ^^^^^^^^^^^^^^^
 
-warning: unreachable expression
-   --> src\pipeline.rs:965:5
+warning: function `query_terms` is never used
+   --> src\project_evidence.rs:104:4
     |
-957 | /         return Ok(output.lines().any(|line| {
-958 | |             line.split(',')
-959 | |                 .nth(1)
-960 | |                 .map(|value| value.trim().trim_matches('"') == pid.to_string())
-961 | |                 .unwrap_or(false)
-962 | |         }));
-    | |___________- any code following this expression is unreachable
+104 | fn query_terms(question: &str) -> Vec<String> {
+    |    ^^^^^^^^^^^
+
+warning: associated functions `load_latest_with_provider` and `load_generation` are never used
+   --> src\retriever.rs:153:12
+    |
+121 | impl Retriever {
+    | -------------- associated functions in this implementation
 ...
-965 |       Err("Knowledge build lock recovery is supported only on Windows; refusing to steal the lock".into())
-    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable expression
+153 |     pub fn load_latest_with_provider(
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+209 |     pub fn load_generation(
+    |            ^^^^^^^^^^^^^^^
+
+warning: method `model_status` is never used
+   --> src\runtime_manager.rs:500:14
     |
-    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+122 | impl RuntimeManager {
+    | ------------------- method in this implementation
+...
+500 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
+    |              ^^^^^^^^^^^^
 
-Some errors have detailed explanations: E0308, E0384.
-For more information about an error, try `rustc --explain E0308`.
-warning: `crai-backend` (bin "crai-backend") generated 1 warning
-error: could not compile `crai-backend` (bin "crai-backend") due to 2 previous errors; 1 warning emitted
+warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
+  --> src\runtime_budget.rs:24:12
+   |
+23 | impl RuntimeBudget {
+   | ------------------ associated functions in this implementation
+24 |     pub fn from_environment() -> Self {
+   |            ^^^^^^^^^^^^^^^^
+...
+28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Result: FAIL (exit 101)
- [2026-12-06 19:44:04] Asset Agent Python 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\AppData\Local\Programs\Python\Launcher\py.exe -3 -m unittest discover -s asset-agent/tests -v stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-1e81fdb020c84b11b6cf6e1843f32b86.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-1e81fdb020c84b11b6cf6e1843f32b86.stderr.tmp
+warning: call to `.clone()` on a reference in this situation does nothing
+   --> src\compiler_check.rs:553:39
+    |
+553 |             "command": command_display.clone(),
+    |                                       ^^^^^^^^ help: remove this redundant call
+    |
+    = note: the type `str` does not implement `Clone`, so calling `clone` on `&str` copies the reference, which does not do anything and can be removed
+    = note: `#[warn(noop_method_call)]` on by default
+
+warning: `crai-backend` (bin "crai-backend") generated 9 warnings (run `cargo fix --bin "crai-backend" -p crai-backend` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 1m 19s
+
+Result: PASS (exit 0)
+ [2026-12-06 20:22:10] Asset Agent Python 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\AppData\Local\Programs\Python\Launcher\py.exe -3 -m unittest discover -s asset-agent/tests -v stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-507673cfcb394071a62f9d7bd353bba3.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-507673cfcb394071a62f9d7bd353bba3.stderr.tmp
 --- STDOUT ---
 --- STDERR ---
 test_boolean_is_not_accepted_as_a_geometry_count (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_boolean_is_not_accepted_as_a_geometry_count) ... ok
@@ -3339,7 +4386,7 @@ Ran 18 tests in 0.006s
 OK
 
 Result: PASS (exit 0)
- [2026-12-06 19:44:05] Asset Agent Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path asset-agent/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-e2e51f67435f4623ae8e0a9b1de6e1e3.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-e2e51f67435f4623ae8e0a9b1de6e1e3.stderr.tmp
+ [2026-12-06 20:22:11] Asset Agent Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path asset-agent/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-fb5a9de038724a7e894beaabfd7bdb77.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-fb5a9de038724a7e894beaabfd7bdb77.stderr.tmp
 --- STDOUT ---
 Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:145:
          .map_err(|error| format!("Windows identity is not valid UTF-8: {error}"))?;
@@ -3548,6 +4595,17 @@ Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:270:
 [0m                 let mut job_memory_limit = 0usize;
                  if let Some(bytes) = memory_limit {
                      flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:482:
+             command.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
+             prepare_std(&mut command).expect("prepare suspended Windows worker");
+             let mut child = command.spawn().expect("spawn suspended Windows worker");
+[31m-            let guard = JobGuard::attach(child.id())
+[0m[31m-                .expect("assign worker to a configured Job Object");
+[0m[32m+            let guard =
+[0m[32m+                JobGuard::attach(child.id()).expect("assign worker to a configured Job Object");
+[0m             assert!(
+                 guard.memory_limit.is_some(),
+                 "Windows worker must have a finite memory cap"
 Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:539:
                  "Job Object active-process limit is disabled"
              );
@@ -3586,68 +4644,60 @@ Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:677:
 
 --- STDERR ---
 Result: FAIL (exit 1)
- [2026-12-06 19:44:06] Asset Agent Rust 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-d4b664201423432da6f07731f6ec9937.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-d4b664201423432da6f07731f6ec9937.stderr.tmp
+ [2026-12-06 20:22:12] Asset Agent Rust 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-a4c74e62d9db4e01aced06ddb80fd4d6.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-a4c74e62d9db4e01aced06ddb80fd4d6.stderr.tmp
 --- STDOUT ---
+
+running 21 tests
+test toolchain_policy_tests::blender_bevy_pipeline_accepts_only_supported_generation_stages ... ok
+test toolchain_policy_tests::data_uri_base64_requires_canonical_padding_bits ... ok
+test toolchain_policy_tests::game_e2e_harness_ignores_comments_strings_and_ignored_tests ... ok
+test toolchain_policy_tests::game_e2e_visual_qa_requires_capture_and_image_assertions ... ok
+test toolchain_policy_tests::glb_validator_rejects_ambiguous_image_sources ... ok
+test toolchain_policy_tests::glb_validator_accepts_valid_v2_json_container_and_rejects_length_mismatch ... ok
+test toolchain_policy_tests::glb_validator_rejects_invalid_binary_chunk_padding ... ok
+test toolchain_policy_tests::glb_validator_rejects_malformed_or_length_mismatched_data_uris ... ok
+test toolchain_policy_tests::glb_validator_rejects_missing_buffer_view_index_and_bad_alignment ... ok
+test toolchain_policy_tests::glb_validator_rejects_orphan_binary_chunk ... ok
+test toolchain_policy_tests::glb_validator_rejects_truncated_and_unaligned_chunks ... ok
+test toolchain_policy_tests::toolchain_dispatch_is_an_explicit_allowlist ... ok
+test toolchain_policy_tests::glb_validator_rejects_unbundled_texture_and_dangling_material_texture ... ok
+test windows_job::platform::tests::strict_sandbox_mode_fails_closed_on_windows ... ok
+test toolchain_policy_tests::content_addressed_glb_store_rejects_untrusted_digest_paths ... ok
+test toolchain_policy_tests::game_e2e_harness_rejects_missing_runtime_coverage ... ok
+test windows_job::platform::tests::suspended_child_receives_configured_windows_job_object_limits ... FAILED
+test toolchain_policy_tests::game_e2e_harness_requires_startup_scene_input_and_interaction_tests ... ok
+test toolchain_policy_tests::game_e2e_harness_discovery_rejects_oversized_sources ... ok
+test toolchain_policy_tests::concurrent_content_addressed_publication_never_exposes_partial_files ... ok
+test toolchain_policy_tests::content_addressed_glb_store_reuses_existing_digest ... ok
+
+failures:
+
+---- windows_job::platform::tests::suspended_child_receives_configured_windows_job_object_limits stdout ----
+
+thread 'windows_job::platform::tests::suspended_child_receives_configured_windows_job_object_limits' (38020) panicked at src\windows_job.rs:642:13:
+assertion `left == right` failed: interactive process preservation changed the configured memory ceiling
+  left: 50852028416
+ right: 50852029440
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    windows_job::platform::tests::suspended_child_receives_configured_windows_job_object_limits
+
+test result: FAILED. 20 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
 --- STDERR ---
    Compiling crai-asset-agent v0.1.0 (D:\SaveProject\AI\CRAI\asset-agent)
-error[E0425]: cannot find function `data_uri_payload_length` in this scope
-    --> src\main.rs:3849:13
-     |
-3849 |             data_uri_payload_length("data:application/octet-stream;base64,AA==").unwrap(),
-     |             ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
-     |
-help: consider importing this function
-     |
-3561 +     use crate::data_uri_payload_length;
-     |
-
-error[E0425]: cannot find function `data_uri_payload_length` in this scope
-    --> src\main.rs:3853:13
-     |
-3853 |             data_uri_payload_length("data:application/octet-stream;base64,AAA=").unwrap(),
-     |             ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
-     |
-help: consider importing this function
-     |
-3561 +     use crate::data_uri_payload_length;
-     |
-
-error[E0425]: cannot find function `data_uri_payload_length` in this scope
-    --> src\main.rs:3856:17
-     |
-3856 |         assert!(data_uri_payload_length("data:application/octet-stream;base64,AB==")
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
-     |
-help: consider importing this function
-     |
-3561 +     use crate::data_uri_payload_length;
-     |
-
-error[E0425]: cannot find function `data_uri_payload_length` in this scope
-    --> src\main.rs:3859:17
-     |
-3859 |         assert!(data_uri_payload_length("data:application/octet-stream;base64,AAB=")
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
-     |
-help: consider importing this function
-     |
-3561 +     use crate::data_uri_payload_length;
-     |
-
-error[E0599]: no method named `expect` found for type `u32` in the current scope
-   --> src\windows_job.rs:485:53
-    |
-485 |             let guard = JobGuard::attach(child.id().expect("worker PID"))
-    |                                                     ^^^^^^ method not found in `u32`
-
-Some errors have detailed explanations: E0425, E0599.
-For more information about an error, try `rustc --explain E0425`.
-error: could not compile `crai-asset-agent` (bin "crai-asset-agent" test) due to 5 previous errors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.41s
+     Running unittests src\main.rs (asset-agent\target\debug\build\crai-asset-agent/57ec401b9dd0371e\out\crai_asset_agent-57ec401b9dd0371e.exe)
+error: test failed, to rerun pass `--bin crai-asset-agent`
 
 Result: FAIL (exit 101)
- [2026-12-06 19:44:07] Asset Agent Rust 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-3a363da0c5af4c8c8ad9504d9091bd3c.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-3a363da0c5af4c8c8ad9504d9091bd3c.stderr.tmp
+ [2026-12-06 20:37:24] Asset Agent Rust 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-3a3d16ab9dd447cf9a5877d5036c02f7.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-3a3d16ab9dd447cf9a5877d5036c02f7.stderr.tmp
 --- STDOUT ---
 --- STDERR ---
+    Checking crai-asset-agent v0.1.0 (D:\SaveProject\AI\CRAI\asset-agent)
 warning: function `QueryInformationJobObject` is never used
   --> src\windows_job.rs:77:12
    |
@@ -3657,13 +4707,13 @@ warning: function `QueryInformationJobObject` is never used
    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 warning: `crai-asset-agent` (bin "crai-asset-agent") generated 1 warning
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.09s
 
 Result: PASS (exit 0)
- [2026-12-06 19:44:08] Frontend npm ci 설치 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd ci --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-3302bf3809194c0f9582ea79540b2ae4.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-3302bf3809194c0f9582ea79540b2ae4.stderr.tmp
+ [2026-12-06 20:37:26] Frontend npm ci 설치 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd ci --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-ee2fe2d6ce444bae8904a5a7ba838aa4.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-ee2fe2d6ce444bae8904a5a7ba838aa4.stderr.tmp
 --- STDOUT ---
 
-added 161 packages, and audited 162 packages in 15s
+added 161 packages, and audited 162 packages in 18s
 
 42 packages are looking for funding
   run `npm fund` for details
@@ -3677,7 +4727,7 @@ Run `npm audit` for details.
 
 --- STDERR ---
 Result: PASS (exit 0)
- [2026-12-06 19:44:23] Frontend Lint 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run lint --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-fc3a06dcd6c14430990eea7a6faafcaf.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-fc3a06dcd6c14430990eea7a6faafcaf.stderr.tmp
+ [2026-12-06 20:37:45] Frontend Lint 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run lint --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-58be6c7c8b7f4d5aa11b3f7b36de4459.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-58be6c7c8b7f4d5aa11b3f7b36de4459.stderr.tmp
 --- STDOUT ---
 
 > frontend@0.0.0 lint
@@ -3685,7 +4735,7 @@ Result: PASS (exit 0)
 
 
 D:\SaveProject\AI\CRAI\frontend\src\ProjectTracePanel.tsx
-  253:5  error  Error: Calling setState synchronously within an effect can trigger cascading renders
+  254:5  error  Error: Calling setState synchronously within an effect can trigger cascading renders
 
 Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
 * Update external systems with the latest state from React.
@@ -3693,21 +4743,21 @@ Effects are intended to synchronize state between React and external systems suc
 
 Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
 
-D:\SaveProject\AI\CRAI\frontend\src\ProjectTracePanel.tsx:253:5
-  251 |     traceRequestSequence.current += 1
+D:\SaveProject\AI\CRAI\frontend\src\ProjectTracePanel.tsx:254:5
   252 |     causalRequestSequence.current += 1
-> 253 |     setTrace(null)
-      |     ^^^^^^^^ Avoid calling setState() directly within an effect
-  254 |     setCausalTrace(null)
-  255 |     setCausalTraceBusy(false)
-  256 |     setLockStatus(null)  react-hooks/set-state-in-effect
+  253 |     // Stale responses are hidden by their project IDs; avoid synchronous state resets in this effect.
+> 254 |     setExpanded(null)
+      |     ^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  255 |     setReplayIndex(null)
+  256 |     setReplayPlaying(false)
+  257 |     const task = window.setTimeout(() => { void refresh() }, 0)  react-hooks/set-state-in-effect
 
 ??1 problem (1 error, 0 warnings)
 
 
 --- STDERR ---
 Result: FAIL (exit 1)
- [2026-12-06 19:44:28] Frontend 배포용 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run build --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-af9a8b35e4e64038a9c10dc411a01fae.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-af9a8b35e4e64038a9c10dc411a01fae.stderr.tmp
+ [2026-12-06 20:37:50] Frontend 배포용 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run build --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-7f19d8585b874f1f8e3b9faaf88ea606.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-7f19d8585b874f1f8e3b9faaf88ea606.stderr.tmp
 --- STDOUT ---
 
 > frontend@0.0.0 build
@@ -3718,13 +4768,13 @@ transforming...
 ??28 modules transformed.
 rendering chunks...
 computing gzip size...
-dist/index.html                   0.47 kB ??gzip:   0.29 kB
+dist/index.html                   0.47 kB ??gzip:   0.30 kB
 dist/assets/index-ZTplfVwr.css   59.61 kB ??gzip:  10.53 kB
-dist/assets/index-vvWbiZ07.js   411.73 kB ??gzip: 115.93 kB
+dist/assets/index-CEA_G7SF.js   411.74 kB ??gzip: 115.95 kB
 
-[32m??built in 135ms[39m
+[32m??built in 137ms[39m
 
 --- STDERR ---
 Result: PASS (exit 0)
 Run status: FAILED
-Finished: 2026-12-06T19:44:32.0075717+09:00
+Finished: 2026-12-06T20:37:53.8491788+09:00
