@@ -93,14 +93,18 @@ if ($resolvedVisionModel) {
 }
 $textModelWeightsMiB = [uint64][Math]::Ceiling($textModelBytes / 1MB)
 $visionModelWeightsMiB = if ($resolvedVisionModel) { [uint64][Math]::Ceiling($visionModelBytes / 1MB) } else { [uint64]0 }
-$relativeTextModel = $resolvedTextModel.Substring($resolvedModels.TrimEnd('\').Length).TrimStart('\')
-$relativeTextModelForward = $relativeTextModel -replace '\\', '/'
-$resolvedTextModelForward = $resolvedTextModel -replace '\\', '/'
-if ($resolvedVisionModel) {
-    $relativeVisionModel = $resolvedVisionModel.Substring($resolvedModels.TrimEnd('\').Length).TrimStart('\')
-    $relativeVisionModelForward = $relativeVisionModel -replace '\\', '/'
-    $resolvedVisionModelForward = $resolvedVisionModel -replace '\\', '/'
+function Get-RouterCanonicalModelId([string]$ModelPath, [string]$ModelsRoot) {
+    $parentName = [IO.Path]::GetFileName((Split-Path -Parent $ModelPath))
+    if (-not [string]::IsNullOrWhiteSpace($parentName) -and
+        -not [string]::Equals((Split-Path -Parent $ModelPath), $ModelsRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        return $parentName
+    }
+    return [IO.Path]::GetFileNameWithoutExtension($ModelPath)
 }
+$textModelCanonicalId = Get-RouterCanonicalModelId -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels
+$visionModelCanonicalId = if ($resolvedVisionModel) {
+    Get-RouterCanonicalModelId -ModelPath $resolvedVisionModel -ModelsRoot $resolvedModels
+} else { $null }
 
 $helpText = (& $resolvedServer --help 2>&1 | Out-String)
 $requiredOptions = @("--models-dir", "--models-preset", "--models-max", "--no-models-autoload")
@@ -180,42 +184,14 @@ $presetLines = @(
     $storagePreset,
     "parallel = $MaxParallel",
     "",
-    "[$resolvedTextModel]",
-    "ctx-size = $TextContextSize",
-    $textMoePreset,
-    "",
-    "[$resolvedTextModelForward]",
-    "ctx-size = $TextContextSize",
-    $textMoePreset,
-    "",
-    "[$([IO.Path]::GetFileName($resolvedTextModel))]",
-    "ctx-size = $TextContextSize",
-    $textMoePreset,
-    "",
-    "[$relativeTextModel]",
-    "ctx-size = $TextContextSize",
-    $textMoePreset,
-    "",
-    "[$relativeTextModelForward]",
+    "[$textModelCanonicalId]",
     "ctx-size = $TextContextSize",
     $textMoePreset
 )
 if ($resolvedVisionModel) {
     $presetLines += @(
         "",
-        "[$resolvedVisionModel]",
-        "ctx-size = $VisionContextSize",
-        "",
-        "[$resolvedVisionModelForward]",
-        "ctx-size = $VisionContextSize",
-        "",
-        "[$([IO.Path]::GetFileName($resolvedVisionModel))]",
-        "ctx-size = $VisionContextSize",
-        "",
-        "[$relativeVisionModel]",
-        "ctx-size = $VisionContextSize",
-        "",
-        "[$relativeVisionModelForward]",
+        "[$visionModelCanonicalId]",
         "ctx-size = $VisionContextSize"
     )
 }
@@ -325,13 +301,11 @@ try {
                 $normalizedName = Normalize-ModelPath ([string]$entry.name)
                 $score = 0
 
-                # Prefer a full relative path. A directory or filename-only ID
-                # is weaker because it can refer to another GGUF in the tree.
-                if ($normalizedId -and [string]::Equals($normalizedId, $relativeTarget, [StringComparison]::OrdinalIgnoreCase)) {
-                    $score = 400
-                }
-                elseif ($normalizedId -and [string]::Equals($normalizedId, $normalizedTarget, [StringComparison]::OrdinalIgnoreCase)) {
-                    $score = 400
+                # llama.cpp models-dir assigns the containing model directory
+                # as its canonical ID. Prefer that ID so the preset configures
+                # the actual discovered model instead of creating alias entries.
+                if ($normalizedId -and [string]::Equals($normalizedId, $directoryName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 500
                 }
                 elseif ($normalizedPath -and (
                     [string]::Equals($normalizedPath, $normalizedTarget, [StringComparison]::OrdinalIgnoreCase) -or
@@ -339,16 +313,19 @@ try {
                 )) {
                     $score = 400
                 }
-                elseif ($normalizedName -and [string]::Equals($normalizedName, $fileName, [StringComparison]::OrdinalIgnoreCase)) {
-                    $score = 300
-                }
-                elseif ($normalizedId -and [string]::Equals($normalizedId, $fileName, [StringComparison]::OrdinalIgnoreCase)) {
-                    $score = 300
+                elseif ($normalizedId -and (
+                    [string]::Equals($normalizedId, $relativeTarget, [StringComparison]::OrdinalIgnoreCase) -or
+                    [string]::Equals($normalizedId, $normalizedTarget, [StringComparison]::OrdinalIgnoreCase)
+                )) {
+                    $score = 400
                 }
                 elseif ($normalizedName -and [string]::Equals($normalizedName, $directoryName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $score = 300
+                }
+                elseif ($normalizedName -and [string]::Equals($normalizedName, $fileName, [StringComparison]::OrdinalIgnoreCase)) {
                     $score = 200
                 }
-                elseif ($normalizedId -and [string]::Equals($normalizedId, $directoryName, [StringComparison]::OrdinalIgnoreCase)) {
+                elseif ($normalizedId -and [string]::Equals($normalizedId, $fileName, [StringComparison]::OrdinalIgnoreCase)) {
                     $score = 200
                 }
 
