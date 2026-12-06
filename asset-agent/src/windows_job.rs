@@ -482,7 +482,7 @@ mod platform {
             command.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
             prepare_std(&mut command).expect("prepare suspended Windows worker");
             let mut child = command.spawn().expect("spawn suspended Windows worker");
-            let guard = JobGuard::attach(child.id().expect("worker PID"))
+            let guard = JobGuard::attach(child.id())
                 .expect("assign worker to a configured Job Object");
             assert!(
                 guard.memory_limit.is_some(),

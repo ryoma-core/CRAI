@@ -1939,7 +1939,8 @@ mod tests {
 
     #[test]
     fn cargo_command_uses_only_fixed_program_arguments_and_sanitized_environment() {
-        let command = build_cargo_command(Path::new("."), COMMAND_ARGS);
+        let command_args = COMMAND_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+        let command = build_cargo_command(Path::new("."), &command_args);
         assert_eq!(command.get_program(), std::ffi::OsStr::new("cargo"));
         let args: Vec<String> = command
             .get_args()
@@ -1952,7 +1953,8 @@ mod tests {
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>()
         );
-        let test_command = build_cargo_command(Path::new("."), CARGO_TEST_ARGS);
+        let test_args_source = CARGO_TEST_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+        let test_command = build_cargo_command(Path::new("."), &test_args_source);
         let test_args: Vec<String> = test_command
             .get_args()
             .map(|value| value.to_string_lossy().into_owned())
@@ -2238,7 +2240,7 @@ mod tests {
     fn real_cargo_check_is_opt_in_only() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let output = run_bounded_command(
-            build_cargo_command(root, COMMAND_ARGS),
+            build_cargo_command(root, &COMMAND_ARGS.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>()),
             CHECK_TIMEOUT,
             STDOUT_LIMIT,
             STDERR_LIMIT,

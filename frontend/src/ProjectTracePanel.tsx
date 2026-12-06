@@ -116,7 +116,7 @@ type TraceResponse = {
 export default function ProjectTracePanel({ projectId }: { projectId: string }) {
   const [trace, setTrace] = useState<TraceResponse | null>(null)
   const [causalTrace, setCausalTrace] = useState<CausalTraceResponse | null>(null)
-  const [causalTraceBusy, setCausalTraceBusy] = useState(false)
+  const [causalTraceBusyProjectId, setCausalTraceBusyProjectId] = useState<string | null>(null)
   const [lockStatus, setLockStatus] = useState<LockOrderStatus | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -159,7 +159,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
     if (!projectId || !eventId) return
     const requestSequence = ++causalRequestSequence.current
     const requestedProjectId = projectId
-    setCausalTraceBusy(true)
+    setCausalTraceBusyProjectId(requestedProjectId)
     setError('')
     try {
       const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
@@ -193,7 +193,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
         setError(cause instanceof Error ? cause.message : 'Causal trace load failed')
       }
     } finally {
-      if (requestSequence === causalRequestSequence.current) setCausalTraceBusy(false)
+      if (requestSequence === causalRequestSequence.current) setCausalTraceBusyProjectId(null)
     }
   }, [projectId, recordUiEvent])
 
@@ -250,14 +250,10 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
     // Invalidate in-flight work immediately when switching projects.
     traceRequestSequence.current += 1
     causalRequestSequence.current += 1
-    setTrace(null)
-    setCausalTrace(null)
-    setCausalTraceBusy(false)
-    setLockStatus(null)
+    // Stale responses are hidden by their project IDs; avoid synchronous state resets in this effect.
     setExpanded(null)
     setReplayIndex(null)
     setReplayPlaying(false)
-    setError('')
     const task = window.setTimeout(() => { void refresh() }, 0)
     return () => window.clearTimeout(task)
   }, [refresh])
@@ -313,7 +309,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
         <button type="button" onClick={() => { void recordUiEvent('ui.project_trace.refresh_requested', { visible_event_count: events.length }); void refresh() }} disabled={busy}>{busy ? '불러오는 중…' : '새로고침'}</button>
       </div>
       {error && <div className="project-engineering-error">{error}</div>}
-      {trace && (
+      {trace?.project_id === projectId && (
         <>
           <div className="project-trace-summary">
             <strong>{events.length.toLocaleString()} / {trace.event_count.toLocaleString()} events</strong>
@@ -372,7 +368,7 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
               <span>이 재생은 저장된 증거 이벤트만 시간순으로 보여주며 명령 실행이나 프로젝트 변경은 수행하지 않습니다.</span>
             </div>
           )}
-          {causalTrace && <div className="project-trace-replay">
+          {causalTrace?.project_id === projectId && <div className="project-trace-replay">
             <div>
               <strong>CAUSAL EVENT NEIGHBORHOOD · {causalTrace.event_count} EVENTS</strong>
               <button type="button" onClick={() => setCausalTrace(null)}>닫기</button>
@@ -414,8 +410,8 @@ export default function ProjectTracePanel({ projectId }: { projectId: string }) 
                     Arbitration · {event.output.arbitration.status ?? 'unknown'} · grounded {((event.output.arbitration.summary?.evidence_grounding_rate ?? 0) * 100).toFixed(0)}% · deferred {((event.output.arbitration.summary?.deferral_rate ?? 0) * 100).toFixed(0)}% · blocked {event.output.arbitration.automatic_actions_blocked ? 'yes' : 'no'}
                   </small>}
                   {event.kind === 'cross_system_event' && <div className="project-trace-event-actions">
-                    <button type="button" disabled={causalTraceBusy} onClick={() => { void loadCausalTrace(event.id) }}>
-                      {causalTraceBusy ? '인과관계 조회 중…' : '인과관계 추적'}
+                    <button type="button" disabled={causalTraceBusyProjectId === projectId} onClick={() => { void loadCausalTrace(event.id) }}>
+                      {causalTraceBusyProjectId === projectId ? '인과관계 조회 중…' : '인과관계 추적'}
                     </button>
                   </div>}
                   <div className="project-trace-event-actions">

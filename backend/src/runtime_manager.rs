@@ -721,7 +721,7 @@ mod tests {
         );
     }
 
-    use super::RuntimeManager;
+    use super::{RuntimeManager, PRIMARY_RECOVERY_PROBE_INTERVAL};
     use axum::{
         extract::State,
         http::StatusCode,
@@ -734,7 +734,7 @@ mod tests {
         collections::HashSet,
         net::SocketAddr,
         sync::{Arc, Mutex},
-        time::Duration,
+        time::{Duration, Instant},
     };
     use tokio::net::TcpListener;
 

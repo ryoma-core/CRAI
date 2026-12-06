@@ -5029,7 +5029,7 @@ async fn run_tool_followup_inner(
         })
         .unwrap_or("");
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
-    let (mut runtime_url, _runtime_pool_permit) = select_agent_runtime_candidate(
+    let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
         &state.client,
         role,
         request_payload,

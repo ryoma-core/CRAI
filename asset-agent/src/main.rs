@@ -3559,8 +3559,8 @@ async fn main() {
 #[cfg(test)]
 mod toolchain_policy_tests {
     use super::{
-        collect_game_e2e_harnesses, is_toolchain_job_type, store_content_addressed_glb,
-        validate_glb_bytes, validate_glb_file,
+        collect_game_e2e_harnesses, data_uri_payload_length, is_toolchain_job_type,
+        store_content_addressed_glb, validate_glb_bytes, validate_glb_file,
     };
     use uuid::Uuid;
 

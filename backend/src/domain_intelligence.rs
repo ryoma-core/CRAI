@@ -207,7 +207,7 @@ pub async fn get_domain(
 /// injection only; it does not claim the model has acquired specialist skills.
 pub fn contexts_for_question(question: &str) -> Vec<String> {
     let q = question.to_lowercase();
-    let rules: [(&str, &[&str]); 11] = [
+    let rules: [(&str, &[&str]); 10] = [
         (
             "identity-directory",
             &[
