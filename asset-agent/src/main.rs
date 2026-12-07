@@ -338,6 +338,42 @@ fn restrict_config_file_acl(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn publish_config_file(temporary: &Path, destination: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing_name: *const u16, new_name: *const u16, flags: u32) -> i32;
+    }
+
+    let existing: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+    let new_name: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+    let moved = unsafe {
+        MoveFileExW(
+            existing.as_ptr(),
+            new_name.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        return Err(format!(
+            "Atomically replace protected agent configuration: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn publish_config_file(temporary: &Path, destination: &Path) -> Result<(), String> {
+    fs::rename(temporary, destination)
+        .map_err(|error| format!("Publish agent configuration: {error}"))
+}
+
 fn save_config(config: &Config) -> Result<(), String> {
     let path = config_path()?;
     let tmp = path.with_extension("tmp");
@@ -351,10 +387,10 @@ fn save_config(config: &Config) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
-    fs::rename(&tmp, &path).map_err(|e| {
+    if let Err(error) = publish_config_file(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
-        format!("Publish DPAPI-protected agent configuration: {e}")
-    })?;
+        return Err(error);
+    }
     println!(
         "Agent configuration saved with current-user DPAPI encryption and a restricted ACL: {}",
         path.display()
@@ -3747,6 +3783,23 @@ mod windows_dpapi_tests {
         assert!(serde_json::from_slice::<serde_json::Value>(&ciphertext).is_err());
     }
 }
+
+    #[test]
+    fn protected_config_migration_atomically_replaces_an_existing_file() {
+        use std::{fs, path::PathBuf};
+        let root = std::env::temp_dir().join(format!("crai-dpapi-replace-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let temporary = root.join("asset-agent.tmp");
+        let destination = root.join("asset-agent.json");
+        fs::write(&temporary, b"new-protected-config").unwrap();
+        fs::write(&destination, b"legacy-plaintext-config").unwrap();
+
+        super::publish_config_file(&temporary, &destination).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"new-protected-config");
+        assert!(!PathBuf::from(&temporary).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
 #[cfg(test)]
 mod toolchain_policy_tests {
