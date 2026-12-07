@@ -41,15 +41,27 @@ if ($modelEntry.Count -ne 1) {
     throw "Configured Qwen4 model ID was not found exactly once in GET /models: $textModelId"
 }
 
-$modalities = @($modelEntry[0].architecture.input_modalities)
+$modalities = @()
+$hasModalityMetadata = $null -ne $modelEntry[0].architecture -and
+    $null -ne $modelEntry[0].architecture.input_modalities
+if ($hasModalityMetadata) {
+    $modalities = @($modelEntry[0].architecture.input_modalities)
+}
+if ($modalities.Count -gt 0 -and $modalities -notcontains "image") {
+    throw "The configured Qwen4 model explicitly reports no image input. Verify the installed llama.cpp build and model support."
+}
 if ($modalities -notcontains "image") {
-    throw "The configured Qwen4 model does not advertise image input. Verify the installed llama.cpp build and model support."
+    Write-Warning "GET /models did not expose image input metadata. A real image inference request is required to verify support."
 }
 
 Write-Host "Router: $RouterUrl"
 Write-Host "Unified Qwen4 model: $textModelId"
 Write-Host "Model status: $($modelEntry[0].status.value)"
-Write-Host "Input modalities: $($modalities -join ', ')"
+if ($modalities -contains "image") {
+    Write-Host "Input modalities: $($modalities -join ', ')"
+} else {
+    Write-Host "Input modalities: not exposed by this llama.cpp build"
+}
 
 $profile = Invoke-RestMethod -Method Get -Uri "$BackendUrl/api/runtime/profile" -TimeoutSec 15
 $previousProfile = [string]$profile.active_profile
@@ -68,11 +80,25 @@ if (-not $shouldSwitch) {
 }
 
 try {
+    Write-Host "Warming the unified model through the General profile..."
+    $generalResult = Invoke-ProfileSwitch "general"
+    if ($generalResult.active_profile -ne "general" -or
+        $generalResult.status -ne "ready" -or
+        $generalResult.model_id -ne $textModelId) {
+        throw "General profile did not load the expected Qwen4 model. Response: $($generalResult | ConvertTo-Json -Depth 8 -Compress)"
+    }
+
     Write-Host "Switching Backend Runtime Manager to Asset profile..."
     $switchResult = Invoke-ProfileSwitch "asset"
-    if ($switchResult.active_profile -ne "asset" -or $switchResult.status -ne "ready") {
-        throw "Asset profile did not become ready. Response: $($switchResult | ConvertTo-Json -Depth 8 -Compress)"
+    if ($switchResult.active_profile -ne "asset" -or
+        $switchResult.status -ne "ready" -or
+        $switchResult.model_id -ne $textModelId) {
+        throw "Asset profile did not become ready on the unified Qwen4 model. Response: $($switchResult | ConvertTo-Json -Depth 8 -Compress)"
     }
+    if ($switchResult.model_reused -ne $true) {
+        throw "Asset profile did not report model_reused=true after General warmed the same model. This may indicate an unnecessary unload/reload or a RuntimeManager regression."
+    }
+    Write-Host "Unified model reuse confirmed: no model swap required between General and Asset profiles."
 
     if (-not [string]::IsNullOrWhiteSpace($ImagePath)) {
         $resolvedImage = (Resolve-Path -LiteralPath $ImagePath -ErrorAction Stop).Path

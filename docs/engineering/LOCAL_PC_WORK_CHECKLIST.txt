@@ -46,10 +46,10 @@ Required local checks:
 [ ] Inspect port 8081 and identify its owning PID before starting/replacing a Runtime.
 [ ] Start scripts/Start-CraiModelRouter.ps1 using the actual llama-server.exe path.
 [ ] Verify GET http://127.0.0.1:8081/health and GET /models.
-[ ] Confirm the Qwen4 model advertises image in architecture.input_modalities.
+[ ] If GET /models exposes input_modalities, confirm image is listed; otherwise rely on the real image inference test.
 [ ] Confirm GET /api/runtime/profile reports the same Qwen4 model ID for General and Asset.
 [ ] Restart CRAI Backend and verify both Runtime Profile IDs are identical.
-[ ] Run scripts/Test-CraiVisionRuntime.ps1 -RunSwitchTest.
+[ ] Run scripts/Test-CraiVisionRuntime.ps1 -RunSwitchTest and confirm model_reused=true.
 [ ] Run scripts/Test-CraiVisionRuntime.ps1 -ImagePath '<real image path>' and preserve output.
 [ ] Measure VRAM, host RAM, startup latency, image inference latency, and failures.
 [ ] Confirm Qwen3-Embedding-0.6B remains independently available on port 8082.

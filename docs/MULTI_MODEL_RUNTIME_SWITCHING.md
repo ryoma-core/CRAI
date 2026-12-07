@@ -28,7 +28,7 @@ The repository helper is scripts/Start-CraiModelRouter.ps1. Its default context 
 3. Refuses to take over an already-listening port.
 4. Starts the router with one model preset and --models-max 1.
 5. Discovers the selected model through GET /models.
-6. Requires architecture.input_modalities to contain image. If the model/build does not advertise image input, startup is rolled back.
+6. Rejects an explicit non-image modality declaration. If this llama.cpp build omits architecture.input_modalities, startup warns and leaves final image verification to a real inference request.
 7. Writes the discovered model ID and weight/MoE budget values to the primary CRAI_TEXT_* settings. Backend derives the Asset profile model ID from this same primary ID.
 
 Example:
@@ -77,9 +77,9 @@ The test requires:
 
 - Router health to return status=ok.
 - Exactly one discovered Qwen4 model entry.
-- The model to advertise image input.
+- If GET /models exposes input modalities, the model must include image; otherwise a real image inference request is mandatory.
 - Backend General and Asset model IDs to match.
-- Asset profile readiness and restoration of the previously active profile.
+- Asset profile readiness, reuse of the already-loaded Qwen4 model, and restoration of the previously active profile.
 - For image tests, a completed Asset API response using the same Qwen4 model ID.
 
 A successful preflight does not replace a real image inference test. Record the llama.cpp version, model shard hashes, request result, startup logs, VRAM, host RAM, and inference latency.

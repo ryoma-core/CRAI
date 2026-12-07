@@ -90,7 +90,7 @@ Router 시작에 성공하면 다음 작업을 수행한다.
 1. `http://127.0.0.1:8081/health` 응답 확인
 2. `http://127.0.0.1:8081/models`에서 모델 ID 확인
 3. Text 모델이 정확히 한 항목으로 식별되는지 확인
-4. Qwen4 모델의 `architecture.input_modalities`에 `image`가 포함되는지 확인. 미포함이면 이미지 추론을 지원한다고 간주하지 않는다.
+4. GET /models가 `architecture.input_modalities`를 제공하면 `image` 포함 여부를 확인한다. 메타데이터가 없으면 실제 이미지 추론 테스트로 검증한다.
 5. `CRAI_TEXT_MODEL_ID`가 Qwen4의 실제 Router model ID인지 확인
 6. CRAI Backend를 재시작해 변경된 사용자 환경 변수를 반영
 

@@ -323,9 +323,17 @@ try {
     }
 
     $textEntry = Find-RouterModelEntry -Entries $routerEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Generation"
-    $visionModalities = @($textEntry.architecture.input_modalities)
+    $visionModalities = @()
+    $hasModalityMetadata = $null -ne $textEntry.architecture -and
+        $null -ne $textEntry.architecture.input_modalities
+    if ($hasModalityMetadata) {
+        $visionModalities = @($textEntry.architecture.input_modalities)
+    }
+    if ($visionModalities.Count -gt 0 -and $visionModalities -notcontains "image") {
+        throw "The configured Qwen4 model explicitly reports no image input. Router startup was rolled back; verify the llama.cpp build and model support."
+    }
     if ($visionModalities -notcontains "image") {
-        throw "The configured Qwen4 model does not advertise image input. Router startup was rolled back; verify the llama.cpp build and model support."
+        Write-Warning "GET /models did not expose image input metadata. Router startup will continue, but image support is NOT verified; run Test-CraiVisionRuntime.ps1 with a real image."
     }
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "User")
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "Process")
