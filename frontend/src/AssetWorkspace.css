@@ -27,7 +27,7 @@
 
 .asset-job-info{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}
 .asset-preview{display:block;width:min(100%,360px);height:auto;max-height:300px;object-fit:contain;align-self:flex-start;border:1px solid #d9d0bb;border-radius:8px;background:#f4f0e5}
-.asset-download{align-self:flex-start;color:#245e9a;font-size:11px;font-weight:850;text-decoration:underline}
+.asset-download{align-self:flex-start;border:0;background:transparent;padding:0;color:#245e9a;font-family:inherit;font-size:11px;font-weight:850;text-decoration:underline;cursor:pointer}
 
 
 .asset-vision-panel {
