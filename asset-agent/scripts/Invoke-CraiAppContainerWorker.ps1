@@ -195,7 +195,9 @@ public static class CraiNativeAppContainer
     public static void DeleteProfile(string name)
     {
         int hr = DeleteAppContainerProfile(name);
-        if (hr != 0 && unchecked((uint)hr) != 0x80070002) Marshal.ThrowExceptionForHR(hr);
+        uint result = unchecked((uint)hr);
+        if (hr != 0 && result != 0x80070002 && result != 0x80070490)
+            Marshal.ThrowExceptionForHR(hr);
     }
 
     private static string Quote(string value)
