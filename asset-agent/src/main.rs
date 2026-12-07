@@ -3497,7 +3497,9 @@ async fn run_job_internal(
         .directories
         .get(&config.asset_project_id)
         .ok_or("No local directory registered. Request directory registration in CRAI first.")?;
-    let root = PathBuf::from(root);
+    let root = PathBuf::from(root)
+        .canonicalize()
+        .map_err(|error| format!("Resolve Asset Project root: {error}"))?;
     let work = safe_job_dir(&root, &job.id)?;
     // A retried job must not inherit successful artifacts from an earlier attempt.
     for filename in [
@@ -3527,7 +3529,9 @@ async fn run_job_internal(
         .map(PathBuf::from)
         .filter(|p| p.is_file())
         .or_else(find_blender)
-        .ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?;
+        .ok_or("Blender executable not found. Install Blender or set BLENDER_EXE.")?
+        .canonicalize()
+        .map_err(|error| format!("Resolve Blender executable: {error}"))?;
     let output_glb = work.join("asset.glb");
     if job.job_type == "image_to_3d" {
         generate_image_to_3d(client, config, &job, &root, &output_glb).await?;
@@ -3634,12 +3638,55 @@ async fn run_job_internal(
     let stderr_path = work.join("blender.stderr.log");
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
-    let mut sandbox_read_paths = env::var_os("CRAI_ASSET_SANDBOX_READ_PATHS")
-        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
-        .unwrap_or_default();
-    sandbox_read_paths.push(root.clone());
+    let blender_directory = blender
+        .parent()
+        .ok_or("Blender executable has no parent directory")?
+        .canonicalize()
+        .map_err(|error| format!("Resolve Blender installation directory: {error}"))?;
+    let mut sandbox_read_paths = vec![root.clone(), blender_directory.clone()];
+    let app_data = env::var_os("APPDATA").map(PathBuf::from);
+    let default_blender_user_root = app_data
+        .as_ref()
+        .map(|path| path.join("Blender Foundation").join("Blender"));
+    if let Some(path) = default_blender_user_root.as_ref().filter(|path| path.is_dir()) {
+        sandbox_read_paths.push(path.canonicalize().map_err(|error| {
+            format!("Resolve Blender user extension directory: {error}")
+        })?);
+    }
+    let user_blender_root = default_blender_user_root
+        .as_ref()
+        .and_then(|path| path.canonicalize().ok());
+    let mut inherited_blender_paths = Vec::new();
+    for (variable, user_path) in [
+        ("BLENDER_USER_CONFIG", true),
+        ("BLENDER_USER_SCRIPTS", true),
+        ("BLENDER_USER_DATAFILES", true),
+        ("BLENDER_SYSTEM_SCRIPTS", false),
+        ("BLENDER_SYSTEM_DATAFILES", false),
+    ] {
+        if let Some(value) = env::var_os(variable) {
+            let path = PathBuf::from(value)
+                .canonicalize()
+                .map_err(|error| format!("Resolve {variable}: {error}"))?;
+            let allowed_root = if user_path {
+                user_blender_root.as_ref().unwrap_or(&root)
+            } else {
+                &blender_directory
+            };
+            if !path.starts_with(allowed_root) {
+                return Err(format!(
+                    "{variable} must be beneath the approved Blender extension root {}",
+                    allowed_root.display()
+                ));
+            }
+            sandbox_read_paths.push(path.clone());
+            inherited_blender_paths.push((variable, path));
+        }
+    }
+    sandbox_read_paths.sort();
+    sandbox_read_paths.dedup();
     let sandbox_read_paths = env::join_paths(sandbox_read_paths)
-        .map_err(|error| format!("Build Blender sandbox read grants: {error}"))?;
+        .map_err(|error| format!("Build validated Blender sandbox read grants: {error}"))?;
     let strict_appcontainer = env::var("CRAI_ASSET_SANDBOX_MODE")
         .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "required" | "strict"))
         .unwrap_or(false);
@@ -3683,6 +3730,14 @@ async fn run_job_internal(
                 .arg("900")
                 .env("CRAI_ASSET_MANIFEST", &manifest)
                 .env("CRAI_ASSET_SANDBOX_READ_PATHS", &sandbox_read_paths)
+                .env_remove("BLENDER_USER_CONFIG")
+                .env_remove("BLENDER_USER_SCRIPTS")
+                .env_remove("BLENDER_USER_DATAFILES")
+                .env_remove("BLENDER_SYSTEM_SCRIPTS")
+                .env_remove("BLENDER_SYSTEM_DATAFILES")
+                .env("PATH", format!("{};{}", env::var("WINDIR").unwrap_or_default() + r"\System32", blender_directory.display()))
+                .env("APPDATA", app_data.as_ref().map(|path| path.as_os_str()).unwrap_or_default())
+                .envs(inherited_blender_paths.iter().map(|(key, value)| (*key, value)))
                 .current_dir(&work)
                 .stdout(Stdio::from(stdout_file))
                 .stderr(Stdio::from(stderr_file))
