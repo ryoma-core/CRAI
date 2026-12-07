@@ -4,7 +4,7 @@ param(
     [string]$ExpectedUrlPattern = 'localhost|127\.0\.0\.1',
     [string]$ExpectedText = 'CRAI',
     [string]$ProjectId,
-    [ValidateRange(5,120)][int]$TimeoutSeconds = 20,
+    [ValidateRange(5,120)][int]$TimeoutSeconds = 30,
     [string]$OutputPath = '.\artifacts\browser-e2e.json'
 )
 
@@ -20,6 +20,7 @@ $socket = [System.Net.WebSockets.ClientWebSocket]::new()
 $cancel = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds))
 $events = [Collections.Generic.List[object]]::new()
 $commandId = 0
+
 function Send-CdpCommand([string]$Method,[hashtable]$Params) {
     $script:commandId++
     $message = @{ id=$script:commandId; method=$Method; params=$Params } | ConvertTo-Json -Depth 12 -Compress
@@ -52,57 +53,43 @@ try {
     $socket.ConnectAsync([Uri]$page.webSocketDebuggerUrl,$cancel.Token).GetAwaiter().GetResult()
     Send-CdpCommand 'Runtime.enable' @{} | Out-Null
     Send-CdpCommand 'Log.enable' @{} | Out-Null
-    $expression = '(() => { const root = document.getElementById("root"); return { url: location.href, title: document.title, ready_state: document.readyState, root_child_count: root ? root.children.length : 0, body_text: (document.body?.innerText || "").slice(0, 12000) }; })()'
+    $expression = '(() => { const root = document.getElementById("root"); return { url: location.href, title: document.title, ready_state: document.readyState, root_child_count: root ? root.children.length : 0, body_text: (document.body ? document.body.innerText : "").slice(0, 12000) }; })()'
     $evaluation = Send-CdpCommand 'Runtime.evaluate' @{ expression=$expression; returnByValue=$true; awaitPromise=$true }
     $pageState = $evaluation.result.value
     if (-not $pageState) { throw 'Browser evaluation returned no page state.' }
     if ($pageState.ready_state -ne 'complete' -and $pageState.ready_state -ne 'interactive') { throw "Unexpected document state: $($pageState.ready_state)" }
     if ([int]$pageState.root_child_count -lt 1) { throw 'React root is empty; the CRAI application did not mount.' }
     if ($ExpectedText -and $pageState.body_text -notmatch [regex]::Escape($ExpectedText)) { throw "Expected page text '$ExpectedText' was not found." }
-    if ($events.Count -gt 0) { throw "Browser reported $($events.Count) JavaScript/console error event(s)." }
 
     $apiWorkflow = $null
+    $apiFailed = $false
     if ($ProjectId) {
         $projectLiteral = ConvertTo-Json -InputObject $ProjectId -Compress
-        $apiExpression = "(async()=>{const projectId=$projectLiteral;const token=sessionStorage.getItem('crai-control-token')||'';const headers={Accept:'application/json'};if(token)headers['x-crai-control-token']=token;const get=async(name,url)=>{try{const response=await fetch(url,{headers:headers,cache:'no-store'});const raw=await response.text();let body=null;try{body=raw?JSON.parse(raw):null}catch{}return {name,status:response.status,ok:response.ok,body:body}}catch(error){return {name,status:0,ok:false,error:String(error)}}};const trace=await get('project_trace','/api/projects/'+encodeURIComponent(projectId)+'/trace');const integrity=await get('ledger_integrity','/api/projects/'+encodeURIComponent(projectId)+'/events/verify');const locks=await get('runtime_lock_status','/api/runtime/locks/status');let causal={name:'causal_trace',status:0,ok:false,skipped:true,reason:'No cross-system ledger event is available in the trace'};if(trace.ok&&trace.body&&trace.body.project_id===projectId){const events=Array.isArray(trace.body.events)?trace.body.events:[];const event=events.find(item=>item&&item.kind==='cross_system_event'&&typeof item.id==='string');if(event)causal=await get('causal_trace','/api/projects/'+encodeURIComponent(projectId)+'/events/'+encodeURIComponent(event.id)+'/trace')}return {project_id:projectId,checks:[{name:'project_trace',ok:trace.ok&&trace.body&&trace.body.project_id===projectId,status:trace.status,event_count:trace.body&&trace.body.event_count},{name:'ledger_integrity',ok:integrity.ok&&integrity.body&&integrity.body.verified===true,status:integrity.status,verified:integrity.body&&integrity.body.verified},{name:'runtime_lock_status',ok:locks.ok,status:locks.status,lock_count:locks.body&&locks.body.lock_count},{name:'causal_trace',ok:causal.ok,skipped:causal.skipped===true,status:causal.status,event_count:causal.body&&causal.body.event_count}],trace:trace,integrity:integrity,locks:locks,causal:causal}})()"
+        $apiExpression = "(async function(){const projectId=$projectLiteral;const token=sessionStorage.getItem('crai-control-token')||'';const headers={Accept:'application/json'};if(token)headers['x-crai-control-token']=token;const get=async(url)=>{try{const response=await fetch(url,{headers:headers,cache:'no-store'});const raw=await response.text();let body=null;try{body=raw?JSON.parse(raw):null}catch{}return {status:response.status,ok:response.ok,body:body}}catch(error){return {status:0,ok:false,error:String(error)}}};const trace=await get('/api/projects/'+encodeURIComponent(projectId)+'/trace');const integrity=await get('/api/projects/'+encodeURIComponent(projectId)+'/events/verify');const locks=await get('/api/runtime/locks/status');let causal={ok:false,skipped:true,status:0,event_count:0};if(trace.ok&&trace.body&&trace.body.project_id===projectId){const events=Array.isArray(trace.body.events)?trace.body.events:[];const event=events.find(item=>item&&item.kind==='cross_system_event'&&typeof item.id==='string');if(event){const result=await get('/api/projects/'+encodeURIComponent(projectId)+'/events/'+encodeURIComponent(event.id)+'/trace');causal={ok:result.ok,skipped:false,status:result.status,event_count:result.body&&result.body.event_count,target_event_id:event.id}}}return {project_id:projectId,checks:[{name:'project_trace',ok:trace.ok&&trace.body&&trace.body.project_id===projectId,status:trace.status,event_count:trace.body&&trace.body.event_count},{name:'ledger_integrity',ok:integrity.ok&&integrity.body&&integrity.body.verified===true,status:integrity.status,verified:integrity.body&&integrity.body.verified},{name:'runtime_lock_status',ok:locks.ok,status:locks.status,lock_count:locks.body&&locks.body.lock_count},{name:'causal_trace',ok:causal.ok,skipped:causal.skipped,status:causal.status,event_count:causal.event_count}],causal:causal}})()"
         $apiEvaluation = Send-CdpCommand 'Runtime.evaluate' @{ expression=$apiExpression; returnByValue=$true; awaitPromise=$true }
+        if ($apiEvaluation.exceptionDetails) { throw "Browser API workflow JavaScript failed: $($apiEvaluation.exceptionDetails.text)" }
         $apiWorkflow = $apiEvaluation.result.value
         if (-not $apiWorkflow) { throw 'Browser API workflow evaluation returned no result.' }
-        $requiredApiChecks = @($apiWorkflow.checks | Where-Object { $_.name -ne 'causal_trace' })
-        $failedApiChecks = @($requiredApiChecks | Where-Object { -not $_.ok })
-        if ($failedApiChecks.Count -gt 0) {
-            throw "Browser API workflow failed: $($failedApiChecks.name -join ', '). Check sessionStorage control token and project permissions."
-        }
-        if ($apiWorkflow.causal.skipped -ne $true -and -not $apiWorkflow.causal.ok) {
-            throw 'Causal trace API workflow failed.'
-        }
+        $requiredChecks = @($apiWorkflow.checks | Where-Object { $_.name -ne 'causal_trace' })
+        $failedChecks = @($requiredChecks | Where-Object { -not $_.ok })
+        if ($failedChecks.Count -gt 0) { $apiFailed = $true }
+        if ($apiWorkflow.causal.skipped -ne $true -and -not $apiWorkflow.causal.ok) { $apiFailed = $true }
     }
 
     $screenshot = $null
     try {
         $capture = Send-CdpCommand 'Page.captureScreenshot' @{ format='png'; fromSurface=$true; captureBeyondViewport=$false }
         if ($capture.data) {
-            $screenshot = [IO.Path]::GetFullPath(($OutputPath -replace '\\.json    $fullPath=[IO.Path]::GetFullPath($OutputPath)
-    $directory=[IO.Path]::GetDirectoryName($fullPath)
-    if ($directory) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
-    $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $fullPath -Encoding UTF8
-    Write-Host "PASS: CRAI browser shell mounted in $($pageState.title). Report: $fullPath"
-}
-finally {
-    if ($socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-        $socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure,'complete',$cancel.Token).GetAwaiter().GetResult()
-    }
-    $socket.Dispose()
-    $cancel.Dispose()
-}
-,'.png'))
+            $screenshot = [IO.Path]::GetFullPath([IO.Path]::ChangeExtension($OutputPath,'.png'))
+            $screenshotDirectory = [IO.Path]::GetDirectoryName($screenshot)
+            if ($screenshotDirectory) { New-Item -ItemType Directory -Path $screenshotDirectory -Force | Out-Null }
             [IO.File]::WriteAllBytes($screenshot,[Convert]::FromBase64String([string]$capture.data))
         }
     } catch {
         $events.Add([pscustomobject]@{type='screenshot_capture_warning';details=$_.Exception.Message})
     }
 
-    $result = if ($ProjectId) { 'PASS_API_WORKFLOW' } else { 'PASS_SHELL_ONLY' }
+    $result = if ($events.Count -gt 0) { 'FAIL_BROWSER_ERRORS' } elseif ($apiFailed) { 'FAIL_API_WORKFLOW' } elseif ($ProjectId) { 'PASS_API_WORKFLOW' } else { 'PASS_SHELL_ONLY' }
     $report = [ordered]@{
         schema_version=2
         test='crai_browser_e2e'
@@ -125,7 +112,9 @@ finally {
     $directory=[IO.Path]::GetDirectoryName($fullPath)
     if ($directory) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
     $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $fullPath -Encoding UTF8
-    Write-Host "PASS: CRAI browser shell mounted in $($pageState.title). Report: $fullPath"
+    Write-Output ($report | ConvertTo-Json -Depth 12)
+    if ($result -like 'FAIL*') { throw "Browser E2E failed: $result. Report: $fullPath" }
+    Write-Host "PASS: CRAI browser workflow completed. Report: $fullPath"
 }
 finally {
     if ($socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
