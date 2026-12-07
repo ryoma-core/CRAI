@@ -401,10 +401,6 @@ $journalFile = Join-Path $journalRoot ($ProfileName + '.json')
 $profileCreated = $false
 $exitCode = 1
 try {
-    $sidText = [CraiNativeAppContainer]::EnsureProfileAndGetSid($ProfileName)
-    $profileCreated = $true
-    $packageSid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
-
     $accessTargets = [ordered]@{}
     $accessTargets[$workspace] = 'Modify'
     $readPaths = @()
@@ -452,6 +448,11 @@ try {
     $temporaryJournal = $journalFile + '.tmp'
     $journal | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $temporaryJournal -Encoding UTF8
     Move-Item -LiteralPath $temporaryJournal -Destination $journalFile -Force
+
+    # The durable journal precedes profile creation and every DACL mutation.
+    $sidText = [CraiNativeAppContainer]::EnsureProfileAndGetSid($ProfileName)
+    $profileCreated = $true
+    $packageSid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
 
     foreach ($target in $accessTargets.Keys) {
         $targetAcl = Get-Acl -LiteralPath $target
