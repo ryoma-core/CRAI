@@ -1,7 +1,7 @@
 # CRAI 12-Domain Completion Matrix
 
 **Target platform:** Windows 10/11 x64, Rust MSVC, local llama.cpp, NVIDIA CUDA, Blender, and Bevy.  
-**Branch policy:** changes are committed directly to \`master\`.  
+**Branch policy:** changes are committed directly to `master`.  
 **Evidence policy:** implementation, unit tests, Windows verification, and connected-system E2E are separate states.
 
 This matrix is the acceptance contract for the twelve CRAI capability areas. A domain is not complete merely because its source files or UI panels exist.
@@ -30,14 +30,14 @@ This matrix is the acceptance contract for the twelve CRAI capability areas. A d
 | 9 | Runtime Optimization | VRAM budget, KV-cache estimate, model routing, primary/failover leases, Windows sequential inference benchmark | Live per-process VRAM accounting; runtime-reported KV metadata validation; queue-aware routing; memory-pressure and failover soak report with p50/p95/p99 |
 | 10 | Game E2E | Project-owned Cargo harness contract, GLB/Bevy loading checks, animation runtime helpers | Real gameplay assertions; two-peer multiplayer; replication and reconnect; deterministic input replay/state hash; screenshot-based visual QA; physics checks |
 | 11 | Unified UI | Intelligence, Asset, Evaluation, Project Engineering and Trace workspaces; Cognitive Memory export and Producer Event Reconciliation controls | Browser E2E for critical workflows; one correlated timeline; trace-to-artifact navigation; safe replay and explicit approval for reruns |
-| 12 | Cross-System Intelligence | Append-only hash-chained event ledger, idempotency, causation links, evidence references, bounded read-only producer reconciliation | Producer reconciliation; durable projection checkpoints/rebuild; global policy enforcement; cross-domain conflict handling and causal completeness |
+| 12 | Cross-System Intelligence | Append-only hash-chained event ledger, idempotency, causation links, evidence references, bounded read-only producer reconciliation | Reconciliation coverage across all producers; durable projection checkpoints/rebuild; global policy enforcement; cross-domain conflict handling and causal completeness |
 
 ## Current known boundaries
 
 1. Knowledge graph confidence weights are policy weights, not calibrated probabilities. Entity extraction is upstream; fuzzy candidates are not automatically merged.
 2. Project Engineering analysis is parser-derived. It is not compiler-grade C++/Rust semantic analysis and does not provide complete heap/alias, macro, template, or trait-dispatch resolution.
-3. Runtime pool semaphores and circuit breakers are process-local and reset on backend restart. Separate role prompts do not prove independent inference.
-4. Windows Job Objects constrain process trees and resource use. They do not restrict filesystem or network access. Strict sandbox mode must remain fail-closed until an actual isolation mechanism is implemented and tested.
+3. Runtime circuit health and half-open recovery leases are persisted in SQLite. Semaphore capacity remains process-local, and separate role prompts do not prove independent inference.
+4. Windows Job Objects constrain process trees and resource use. They do not restrict filesystem or network access. Do not describe the current worker boundary as a strict filesystem/network sandbox until an actual isolation mechanism is implemented and tested.
 5. The Game E2E harness checks project-owned tests. Test names or non-empty screenshots alone are not meaningful gameplay or visual assertions.
 6. Runtime performance is not a source-code property. It requires measurements on the target machine and configured models.
 7. Event Ledger records evidence and causality. It does not execute recorded actions or automatically enforce every global policy.
@@ -62,13 +62,13 @@ To include a real game workspace:
 .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies -GameProjectPath 'D:\Path\To\Game'
 ~~~
 
-The runner checks backend formatting/tests/release build, Asset Agent formatting/tests/release build, and frontend lint/production build when dependencies are available. Runtime inference measurements are collected separately with scripts/Measure-CraiRuntimePerformance.ps1 and docs/engineering/RUNTIME_PERFORMANCE_BENCHMARK.md. It can optionally run the project-owned \`crai_e2e\` integration target. The JSON report records the Git HEAD, working-tree state, command exit codes, elapsed times, output tails, and domain-level evidence boundaries.
+The runner checks repository PowerShell syntax, backend formatting/tests/release build, Asset Agent formatting/tests/release build, and frontend lint/production build when dependencies are available. Runtime inference measurements are collected separately with scripts/Measure-CraiRuntimePerformance.ps1 and docs/engineering/RUNTIME_PERFORMANCE_BENCHMARK.md. It can optionally run the project-owned `crai_e2e` integration target. The JSON report records the Git HEAD, working-tree state, command exit codes, elapsed times, output tails, and domain-level evidence boundaries.
 
-\`PASS\` means every requested command completed successfully. \`PARTIAL\` means a requested optional surface (frontend dependencies or real game project) was not run. \`FAIL\` means an executed acceptance command failed. A backend suite pass is not independent certification of all six backend domains. Runtime Performance, Blender pairing, Windows sandboxing, and browser/game E2E remain separate gates.
+`PASS` means every requested command completed successfully. `PARTIAL` means a requested optional surface (frontend dependencies or real game project) was not run. `FAIL` means an executed acceptance command failed. A backend suite pass is not independent certification of all six backend domains. Runtime Performance, Blender pairing, Windows sandboxing, and browser/game E2E remain separate gates.
 
 ## Completion policy
 
-- Never convert \`NOT_RUN\`, \`SKIPPED\`, \`NOT_MEASURED\`, or \`PENDING_WINDOWS_VALIDATION\` into \`PASS\`.
+- Never convert `NOT_RUN`, `SKIPPED`, `NOT_MEASURED`, or `PENDING_WINDOWS_VALIDATION` into `PASS`.
 - Never claim independent Multi-Agent reasoning from role names or prompts alone.
 - Never describe Job Objects as a filesystem/network sandbox.
 - Never claim Asset Production complete before a linked-project GLB re-import succeeds.
