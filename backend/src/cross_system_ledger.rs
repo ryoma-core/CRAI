@@ -379,6 +379,8 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
         for row in rows {
             last_rowid = row.get("ledger_rowid");
             let id: String = row.get("id");
+            let payload_json: String = row.get("payload_json");
+            let evidence_refs_json: String = row.get("evidence_refs_json");
             let event = ValidatedEvent {
                 source: row.get("source"),
                 event_type: row.get("event_type"),
@@ -387,8 +389,9 @@ pub async fn verify_project_ledger(pool: &SqlitePool, project_id: &str) -> Resul
                 actor: row.get("actor"),
                 occurred_at_unix: row.get("occurred_at_unix"),
                 occurred_at_explicit: true,
-                payload_json: row.get("payload_json"),
-                evidence_refs_json: row.get("evidence_refs_json"),
+                payload_sha256: event_payload_sha256(&payload_json, &evidence_refs_json),
+                payload_json,
+                evidence_refs_json,
             };
             let stored_previous: Option<String> = row.get("previous_hash");
             let stored_hash: String = row.get("event_hash");
@@ -836,12 +839,17 @@ pub async fn ingest_event(
                 })),
             ));
         }
+        let projection = match rebuild_project_projection(&state.agent_db, &project_id).await {
+            Ok(report) => json!({"status":"applied","report":report}),
+            Err(error) => json!({"status":"pending","error":error}),
+        };
         return Ok(Json(json!({
             "success":true,
             "id":id,
             "event_hash":hash,
             "idempotent_replay":true,
-            "append_only":true
+            "append_only":true,
+            "projection_consumer":projection
         })));
     }
 
@@ -1133,6 +1141,7 @@ mod projection_checkpoint_tests {
             occurred_at_explicit: true,
             payload_json: "{}".into(),
             evidence_refs_json: "[]".into(),
+            payload_sha256: event_payload_sha256("{}", "[]"),
         };
         let hash = event_hash(id, "projection-project", &event, previous, received);
         sqlx::query(
