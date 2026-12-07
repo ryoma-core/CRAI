@@ -252,7 +252,7 @@ mod tests {
             event_type: "scene.export.completed".into(),
             payload_sha256: "a".repeat(64),
         };
-        identity.external_event_id = "bad\\nidentity".into();
+        identity.external_event_id = "bad\nidentity".into();
         assert!(identity.validate().unwrap_err().contains("GP-PRODUCER-002"));
         identity.external_event_id = "export-42".into();
         identity.payload_sha256 = "not-a-digest".into();
