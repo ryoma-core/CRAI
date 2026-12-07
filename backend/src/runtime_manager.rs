@@ -1145,6 +1145,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_runtime_admission_waiters_are_served_in_fifo_order() {
+        use super::acquire_distributed_admission;
+        use sqlx::sqlite::SqlitePoolOptions;
+        use tokio::sync::OnceCell;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let first_schema = OnceCell::new();
+        let first = acquire_distributed_admission(
+            &pool,
+            "fifo-runtime",
+            1,
+            Duration::from_secs(5),
+            &first_schema,
+        )
+        .await
+        .unwrap();
+
+        async fn wait_for_waiters(pool: &sqlx::SqlitePool, expected: i64) {
+            for _ in 0..200 {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key='fifo-runtime'",
+                )
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if count == expected {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("runtime admission queue did not reach {expected} waiters");
+        }
+
+        let order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let second_pool = pool.clone();
+        let second_order = order.clone();
+        let mut second = tokio::spawn(async move {
+            let schema = OnceCell::new();
+            let lease = acquire_distributed_admission(
+                &second_pool,
+                "fifo-runtime",
+                1,
+                Duration::from_secs(5),
+                &schema,
+            )
+            .await?;
+            second_order.lock().unwrap().push("second".to_string());
+            Ok::<_, String>(lease)
+        });
+        wait_for_waiters(&pool, 1).await;
+
+        let third_pool = pool.clone();
+        let third_order = order.clone();
+        let mut third = tokio::spawn(async move {
+            let schema = OnceCell::new();
+            let lease = acquire_distributed_admission(
+                &third_pool,
+                "fifo-runtime",
+                1,
+                Duration::from_secs(5),
+                &schema,
+            )
+            .await?;
+            third_order.lock().unwrap().push("third".to_string());
+            Ok::<_, String>(lease)
+        });
+        wait_for_waiters(&pool, 2).await;
+
+        drop(first);
+        let second_lease = tokio::time::timeout(Duration::from_secs(2), &mut second)
+            .await
+            .expect("the first queued waiter should acquire the released slot")
+            .expect("second waiter task should not panic")
+            .unwrap();
+        assert_eq!(order.lock().unwrap().as_slice(), ["second"]);
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut third)
+                .await
+                .is_err(),
+            "the third waiter must not bypass the second while its lease is held"
+        );
+        drop(second_lease);
+
+        let third_lease = tokio::time::timeout(Duration::from_secs(2), third)
+            .await
+            .expect("the third waiter should acquire after the second releases")
+            .expect("third waiter task should not panic")
+            .unwrap();
+        assert_eq!(order.lock().unwrap().as_slice(), ["second", "third"]);
+        drop(third_lease);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn expired_or_replaced_admission_lease_cannot_be_resurrected() {
         use super::renew_distributed_admission_lease;
         use sqlx::sqlite::SqlitePoolOptions;
