@@ -86,15 +86,20 @@ function Invoke-CraiAssetApi {
 try {
     $projectList = Invoke-CraiAssetApi -Method 'GET' -Path '/api/asset-projects'
     if ($projectList.status -ne 200) { throw "Unable to read Asset Projects (HTTP $($projectList.status))." }
-    $project = @($projectList.body.items) | Where-Object { $_.id -eq $AssetProjectId } | Select-Object -First 1
-    if (-not $project) { throw "Asset Project '$AssetProjectId' was not found." }
-    if (-not $project.target_project_id) { throw 'Asset Project must be linked to its Bevy Game Project before running the full pipeline.' }
-    if (-not $project.agent -or $project.agent.status -ne 'online') {
-        throw 'A paired Asset Agent must be online before creating the Blender-to-Bevy E2E job.'
+    $projectRows = @($projectList.body.items) | Where-Object { $_.id -eq $AssetProjectId }
+    if ($projectRows.Count -eq 0) { throw "Asset Project '$AssetProjectId' was not found." }
+    $project = $projectRows | Where-Object { $_.target_project_id } | Select-Object -First 1
+    if (-not $project) { throw 'Asset Project must be linked to its Bevy Game Project before running the full pipeline.' }
+    # list_projects returns one row per paired Agent. Select a live Agent explicitly;
+    # a revoked disposable Agent from the pairing lifecycle probe must never mask it.
+    $onlineAgentRow = $projectRows |
+        Where-Object { $_.agent -and $_.agent.status -eq 'online' -and $_.agent.blender_version } |
+        Sort-Object { [long]$_.agent.last_seen_unix } -Descending |
+        Select-Object -First 1
+    if (-not $onlineAgentRow) {
+        throw 'A paired online Asset Agent with a reported Blender version is required before creating the Blender-to-Bevy E2E job.'
     }
-    if ([string]::IsNullOrWhiteSpace([string]$project.agent.blender_version)) {
-        throw 'The paired Agent has not reported a Blender version.'
-    }
+    $agent = $onlineAgentRow.agent
 
     $title = "CRAI Asset Pipeline E2E $($runId.Substring(0,12))"
     $brief = "Acceptance-only asset. Generate one simple low-poly test prop with clean topology, a single material, applied transforms, and a valid GLB export. This asset is disposable and exists only to verify the Blender, GLB validation, and linked Bevy reload pipeline. Do not create production content."
@@ -187,8 +192,8 @@ $report = [ordered]@{
     backend_base_url = $base
     asset_project_id = $AssetProjectId
     target_game_project_id = if ($project) { $project.target_project_id } else { $null }
-    agent_id = if ($project -and $project.agent) { $project.agent.id } else { $null }
-    agent_blender_version = if ($project -and $project.agent) { $project.agent.blender_version } else { $null }
+    agent_id = if ($agent) { $agent.id } else { $null }
+    agent_blender_version = if ($agent) { $agent.blender_version } else { $null }
     job_id = $jobId
     job_status = if ($lastJob) { $lastJob.status } else { $null }
     blender_job_type = $BlenderJobType
