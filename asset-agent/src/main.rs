@@ -135,10 +135,10 @@ mod windows_dpapi {
         let output = if blob.cb_data == 0 {
             Vec::new()
         } else {
-            slice::from_raw_parts(blob.pb_data, blob.cb_data as usize).to_vec()
+            unsafe { slice::from_raw_parts(blob.pb_data, blob.cb_data as usize) }.to_vec()
         };
         if !blob.pb_data.is_null() {
-            let _ = LocalFree(blob.pb_data.cast());
+            let _ = unsafe { LocalFree(blob.pb_data.cast()) };
             blob.pb_data = ptr::null_mut();
         }
         Ok(output)
