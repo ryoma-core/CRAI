@@ -224,7 +224,7 @@ public static class CraiNativeAppContainer
         }
     }
 
-    [DllImport("advapi32.dll", SetLastError=true)]
+    [DllImport("advapi32.dll", EntryPoint="ConvertSidToStringSidW", SetLastError=true, ExactSpelling=true)]
     private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr stringSid);
 
     public static void DeleteProfile(string name)
