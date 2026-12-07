@@ -350,7 +350,7 @@ $cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
 $cmdDirectory = Split-Path -Parent $cmd
 $cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-$report = [ordered]@{ concurrent_startup_recovery = $false; corrupt_journal_fail_closed = $false; normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
+$report = [ordered]@{ concurrent_startup_recovery = $false; corrupt_journal_fail_closed = $false; normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; worker_network_capabilities_absent = $false; original_acl_restored = $false }
 $journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
 $corruptJournalFile = $null
 $raceProfile = $null
@@ -536,6 +536,7 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     $report.project_source_read_only = $true
     $report.runtime_acl_unchanged = $true
     $report.worker_token_identity_verified = $true
+    $report.worker_network_capabilities_absent = $true
 
     $abnormalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $abnormalProfile @('/d','/c','exit 17') $TimeoutSeconds),$root)
