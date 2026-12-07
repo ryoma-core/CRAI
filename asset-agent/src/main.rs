@@ -128,6 +128,22 @@ fn appcontainer_supervisor_script_path() -> Result<PathBuf, String> {
 
 #[cfg(windows)]
 fn recover_appcontainer_acl_journal() -> Result<(), String> {
+    let journal_directory = dirs::data_local_dir()
+        .ok_or("Could not resolve LOCALAPPDATA for AppContainer ACL recovery")?
+        .join("CRAI")
+        .join("AssetAgent")
+        .join("AclRecovery");
+    let entries = match fs::read_dir(&journal_directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Inspect AppContainer ACL recovery directory: {error}")),
+    };
+    let has_pending_journal = entries.filter_map(Result::ok).any(|entry| {
+        entry.path().extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    });
+    if !has_pending_journal {
+        return Ok(());
+    }
     let script = appcontainer_supervisor_script_path()?;
     let executable = powershell_executable()?;
     let output = Command::new(executable)
