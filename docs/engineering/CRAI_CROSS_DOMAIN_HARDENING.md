@@ -130,6 +130,32 @@ The schema example is in
 \`docs/engineering/GAME_E2E_EVIDENCE_SCHEMA.json\`. The runner validates evidence;
 it does not fabricate it or create game-engine assertions.
 
+## Asset Studio mutation authorization and audit (2026-12-07)
+
+All Asset Studio write endpoints now require the configured
+`CRAI_CONTROL_TOKEN` in `x-crai-control-token`. When an Asset Project is
+linked to a Game Project, its user mutations additionally require a
+project-scoped `workspace.write` grant for that linked Game Project. The
+frontend forwards the current Intelligence Workspace session token and shows
+a setup warning when no token is present.
+
+The protected surface includes Asset Project creation/link changes, pairing
+code issuance, directory-registration commands, Job creation/revision/
+approval/cancellation/priority changes, conversation writes, promotion, and
+Agent revocation. Agent-to-Backend operations remain authenticated with the
+paired Agent token and are not replaced by the operator control token.
+
+Job approval/cancellation, Revision creation, priority changes, Agent
+revocation, and promotion/retry requests record audit and cross-system ledger
+events in the same SQLite transaction as the corresponding state transition
+when a linked Game Project exists. Promotion retries now have distinct
+idempotency/audit event IDs. The backend fails closed when the control token
+is missing or invalid.
+
+These source changes have not yet been exercised against the user's Windows
+Backend/UI runtime. The Asset Studio UI must receive the same session token
+that is configured in the Backend environment.
+
 ## Global policy execution-boundary expansion (2026-12-07)
 
 The shared policy module is now called by Agent action validation and by

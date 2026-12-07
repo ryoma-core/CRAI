@@ -349,6 +349,10 @@ Repository baseline:
 - The AppContainer probe is diagnostic; it is not production isolation.
 
 Asset Production / Windows boundary:
+[ ] Configure CRAI_CONTROL_TOKEN in Backend environment (32-256 characters) and apply the same token in Intelligence Workspace > Security & Agent Control for the current browser session.
+[ ] Confirm Asset Studio sends x-crai-control-token and that missing/invalid tokens fail closed with HTTP 401/503.
+[ ] For linked Game Projects, confirm create/approve/cancel/revision/promotion actions also require a project-scoped workspace.write grant.
+[ ] Verify approval, cancellation, revision, priority, Agent revocation, and promotion/retry produce audit and cross-system ledger events in the same transaction.
 [ ] Run .\\asset-agent\\scripts\\Test-AppContainerBoundary.ps1 -OutputPath '.\\artifacts\\appcontainer-probe.json' and preserve the report.
 [ ] Confirm appcontainer_token_verified=true, allowed_workspace_read_succeeded=true, allowed_workspace_write_succeeded=true, private_file_read_denied=true, and network_loopback_denied=true.
 [ ] Record network_isolation and worker_runtime_integration separately; do not
