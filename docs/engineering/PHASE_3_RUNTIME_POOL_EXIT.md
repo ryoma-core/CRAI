@@ -14,8 +14,8 @@ This exit record closes the third implementation slice focused on multi-endpoint
 - Runtime probe health uses a SQLite-persisted circuit breaker: three consecutive unsuccessful/non-responsive probes open the circuit for 30 seconds, and the state survives backend restarts and is visible to other backend processes.
 - A responsive endpoint resets transport-health failures even if its model identity does not match the requested model. Identity mismatch still prevents selection where identity verification is required.
 - Persisted circuit-health rows are bounded to 128 endpoint URLs. Semaphore registries remain process-local and bounded to 128 endpoints.
-- If every candidate circuit is open, one configured endpoint is eligible for a recovery probe.
-- Runtime Pool behavior and process-local lifecycle are documented in `AGENT_RUNTIME_POOLS.md`.
+- If every candidate circuit is open, a 10-second SQLite lease allows one backend process per endpoint to perform a recovery probe. A crashed process releases the endpoint after the lease expires.
+- Runtime Pool behavior, persisted circuit state, and process-local semaphore limits are documented in `AGENT_RUNTIME_POOLS.md`.
 
 ## Source-level regression coverage
 
@@ -48,7 +48,7 @@ Also run the runtime-pool integration checks against independent Architect, Deve
 ## Explicit limitations carried forward
 
 - Circuit health is persisted in the Agent SQLite database. Semaphore permits remain process-local and are not shared across multiple backend processes.
-- The all-circuits-open fallback is a bounded candidate selection policy, not a distributed half-open lease. Concurrent backend processes may probe the same recovery endpoint.
+- The all-circuits-open fallback uses a persisted per-endpoint half-open lease. The same endpoint has at most one active recovery probe until the lease expires, although separate endpoints can be probed concurrently.
 - Transport health is advisory and distinct from requested-model identity.
 - A model endpoint that responds but reports an unexpected model remains transport-responsive; identity policy still controls whether it can be selected.
 - The pool does not replace RuntimeManager's primary/failover lifecycle.
