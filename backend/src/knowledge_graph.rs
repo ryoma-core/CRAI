@@ -1954,10 +1954,10 @@ mod tests {
         let rows = vec![
             assertion("r1", "A", 10, Some(20), "primary_dc"),
             assertion("r2", "B", 15, Some(25), "primary_dc"),
-            assertion("r3", "C", 21, Some(30), "primary_dc"),
+            assertion("r3", "C", 26, Some(30), "primary_dc"),
             assertion("r4", "D", 10, Some(20), "has_role"),
             assertion("r5", "E", 10, Some(20), "has_role"),
-            assertion("r6", "A", 10, Some(20), "primary_dc"),
+            assertion("r6", "A", 31, Some(40), "primary_dc"),
         ];
         let exclusive = BTreeSet::from(["primary_dc".to_string()]);
         let conflicts = super::find_temporal_relation_conflicts(&rows, &exclusive);
