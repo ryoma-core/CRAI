@@ -425,11 +425,35 @@ if (-not ('CraiNativeAppContainer' -as [type])) {
     Add-Type -TypeDefinition $nativeSource -Language CSharp
 }
 
-function Restore-Journal([string]$journalFile) {
+function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
     $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
     if ($record.schema_version -notin @(1, 2) -or -not $record.entries -or
         $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') {
         throw "Invalid ACL recovery journal: $journalFile"
+    }
+
+    if ($FromStartup -and $record.schema_version -eq 2 -and $record.supervisor_pid) {
+        $owner = Get-Process -Id ([int]$record.supervisor_pid) -ErrorAction SilentlyContinue
+        if ($null -ne $owner) {
+            # A live supervisor owns this journal. Do not let another Asset Agent
+            # instance tear down its ACLs/profile while its Worker is still active.
+            if (-not $record.supervisor_start_time_utc) { return $false }
+            try {
+                $actualStart = $owner.StartTime.ToUniversalTime()
+                $journalStart = [DateTime]::Parse(
+                    [string]$record.supervisor_start_time_utc,
+                    [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::RoundtripKind
+                ).ToUniversalTime()
+                if ([Math]::Abs(($actualStart - $journalStart).TotalSeconds) -lt 2) {
+                    return $false
+                }
+            } catch {
+                # If process identity cannot be verified, fail closed and leave
+                # the journal for a later recovery attempt.
+                return $false
+            }
+        }
     }
 
     $packageSid = $null
@@ -477,7 +501,7 @@ function Restore-Journal([string]$journalFile) {
     Remove-Item -LiteralPath $journalFile -Force
 }
 if ($RecoverOnly) {
-    Get-ChildItem -LiteralPath $journalRoot -Filter '*.json' -File | ForEach-Object { Restore-Journal $_.FullName }
+    Get-ChildItem -LiteralPath $journalRoot -Filter '*.json' -File | ForEach-Object { [void](Restore-Journal $_.FullName -FromStartup) }
     exit 0
 }
 
@@ -545,6 +569,8 @@ try {
         entries = $entries
         profile_name = $ProfileName
         appcontainer_sid = $null
+        supervisor_pid = $PID
+        supervisor_start_time_utc = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
         created_utc = [DateTime]::UtcNow.ToString('o')
     }
     $temporaryJournal = $journalFile + '.tmp'

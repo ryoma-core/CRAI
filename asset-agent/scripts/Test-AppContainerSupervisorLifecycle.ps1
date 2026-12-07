@@ -405,6 +405,60 @@ try {
             [CraiNativeAppContainer]::DeleteProfile($overlapProfileA)
         }
     }
+    # A second Asset Agent instance must not recover a journal still owned
+    # by a live supervisor process. PID reuse is guarded by the recorded start time.
+    $activeProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $activeSid = [CraiNativeAppContainer]::EnsureProfileAndGetSid($activeProfile)
+    $activeAcl = Get-Acl -LiteralPath $workspace
+    $activeRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        [System.Security.Principal.SecurityIdentifier]::new($activeSid),
+        [System.Security.AccessControl.FileSystemRights]::Read,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$activeAcl.AddAccessRule($activeRule)
+    Set-Acl -LiteralPath $workspace -AclObject $activeAcl
+    $activeJournalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
+    $activeJournalFile = Join-Path $activeJournalRoot ($activeProfile + '.json')
+    $activeRecord = [ordered]@{
+        schema_version = 2
+        entries = @(@{ path = $workspace })
+        profile_name = $activeProfile
+        appcontainer_sid = $activeSid
+        supervisor_pid = $PID
+        supervisor_start_time_utc = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+        created_utc = [DateTime]::UtcNow.ToString('o')
+    }
+    $activeRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $activeJournalFile -Encoding UTF8
+    $recoveryLine = (@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$SupervisorScript,'-RecoverOnly') | ForEach-Object { [CraiSupervisorLifecycleTest]::QuoteArgument($_) }) -join ' '
+    $activeRecovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
+    if ($activeRecovery.ExitCode -ne 0) { throw 'Recovery process failed while checking a live supervisor journal.' }
+    if (-not (Test-Path -LiteralPath $activeJournalFile -PathType Leaf)) {
+        throw 'Startup recovery removed a journal owned by a live supervisor.'
+    }
+    if (-not [CraiSupervisorLifecycleTest]::ProfileExists($activeProfile)) {
+        throw 'Startup recovery deleted a live supervisor AppContainer profile.'
+    }
+    $liveAcl = Get-Acl -LiteralPath $workspace
+    if (@($liveAcl.Access | Where-Object { $_.IdentityReference.Value -eq $activeSid }).Count -eq 0) {
+        throw 'Startup recovery removed a live supervisor workspace ACE.'
+    }
+    $report.active_worker_journal_preserved = $true
+    $staleRecord = Get-Content -LiteralPath $activeJournalFile -Raw | ConvertFrom-Json
+    $staleRecord.supervisor_pid = 2147483647
+    $staleRecord.supervisor_start_time_utc = [DateTime]::UtcNow.AddDays(-1).ToString('o')
+    $staleRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $activeJournalFile -Encoding UTF8
+    $staleRecovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
+    if ($staleRecovery.ExitCode -ne 0) { throw 'Recovery process failed to restore a stale supervisor journal.' }
+    if (Test-Path -LiteralPath $activeJournalFile -PathType Leaf) { throw 'Stale supervisor journal was not removed.' }
+    if ([CraiSupervisorLifecycleTest]::ProfileExists($activeProfile)) { throw 'Stale supervisor profile was not deleted.' }
+    $afterStaleAcl = Get-Acl -LiteralPath $workspace
+    if (@($afterStaleAcl.Access | Where-Object { $_.IdentityReference.Value -eq $activeSid }).Count -ne 0) {
+        throw 'Stale supervisor ACE was not removed.'
+    }
+    $report.stale_worker_journal_recovered = $true
+
     $report.result = 'PASS'
     $report.workspace = $workspace
     $report.checks = 'normal exit; abnormal exit; timeout process-tree termination; supervisor Job Object termination; exact ACL recovery; profile and journal cleanup'
