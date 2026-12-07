@@ -369,6 +369,7 @@ Runtime Optimization:
     target model, concurrency 4, and at least 300 seconds.
 [ ] Record per-device VRAM, compute-process memory, p50/p95/p99, throughput,
     completion tokens/sec, and error rate.
+[ ] Run scripts\\Test-CraiRuntimeFailoverContinuity.ps1 with concurrency 2-4 and representative prompts; manually stop and restore only the primary runtime when prompted.
 [ ] Run scripts\\Test-CraiRuntimeFailover.ps1. While it waits, manually stop
     or isolate the primary runtime; restore it after failover activation.
 [ ] Verify failover activation and primary recovery are both observed.

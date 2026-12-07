@@ -71,3 +71,19 @@ Run `scripts/Measure-CraiRuntimeTelemetry.ps1` alongside an active llama.cpp ser
 .\\scripts\\Measure-CraiRuntimeTelemetry.ps1 -RuntimeBaseUrl 'http://127.0.0.1:8081' -DurationSeconds 300 -SampleIntervalSeconds 2 -ExpectedModelId $env:CRAI_TEXT_MODEL_ID -OutputPath '.\\artifacts\\runtime-telemetry.json'
 ```
 
+
+## Failover request-continuity test
+
+Run this while the primary and fallback runtimes are configured:
+
+~~~powershell
+.\\scripts\\Test-CraiRuntimeFailoverContinuity.ps1 -BackendBaseUrl 'http://127.0.0.1:1869' -QueriesFile '.\\runtime-queries.txt' -Concurrency 2 -DurationSeconds 300 -OutputPath '.\\artifacts\\runtime-failover-continuity.json'
+~~~
+
+The harness sends concurrent requests through Backend `/api/chat`, while
+sampling `/api/runtime/status`. When prompted, manually stop/isolate the
+primary llama.cpp process, wait for failover activation, then restore it.
+The script does not stop processes. PASS requires both transitions and at
+least 95% successful non-empty responses; inspect request errors and latency
+before treating the runtime as operationally resilient.
+
