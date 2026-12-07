@@ -1,0 +1,278 @@
+[CmdletBinding()]
+param(
+    [string]$OutputPath
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows -and $env:OS -ne 'Windows_NT') {
+    throw 'This probe requires Windows 10/11.'
+}
+
+$source = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CraiAppContainerProbe
+{
+    private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+    private const uint CREATE_SUSPENDED = 0x00000004;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const int PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009;
+    private const int TOKEN_QUERY = 0x0008;
+    private const int TokenIsAppContainer = 29;
+    private const uint WAIT_OBJECT_0 = 0;
+    private const uint WAIT_TIMEOUT = 0x102;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STARTUPINFO
+    {
+        public int cb;
+        public IntPtr lpReserved, lpDesktop, lpTitle;
+        public uint dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public ushort wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STARTUPINFOEX
+    {
+        public STARTUPINFO StartupInfo;
+        public IntPtr lpAttributeList;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess, hThread;
+        public uint dwProcessId, dwThreadId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_CAPABILITIES
+    {
+        public IntPtr AppContainerSid;
+        public IntPtr Capabilities;
+        public uint CapabilityCount;
+        public uint Reserved;
+    }
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int CreateAppContainerProfile(
+        string pszAppContainerName, string pszDisplayName, string pszDescription,
+        IntPtr pCapabilities, uint dwCapabilityCount, out IntPtr ppSid);
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(
+        string pszAppContainerName, out IntPtr ppSid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern IntPtr FreeSid(IntPtr pSid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool InitializeProcThreadAttributeList(
+        IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool UpdateProcThreadAttribute(
+        IntPtr lpAttributeList, uint dwFlags, IntPtr Attribute, IntPtr lpValue,
+        IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateProcessW(
+        string lpApplicationName, StringBuilder lpCommandLine,
+        IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles,
+        uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
+        ref STARTUPINFOEX lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr ProcessHandle, int DesiredAccess, out IntPtr TokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(
+        IntPtr TokenHandle, int TokenInformationClass, out int TokenInformation,
+        int TokenInformationLength, out int ReturnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr hThread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    public static int RunReadProbe(string appContainerName, string commandPath, string filePath,
+        out bool appContainerTokenVerified, out bool timedOut)
+    {
+        appContainerTokenVerified = false;
+        timedOut = false;
+        IntPtr sid = IntPtr.Zero;
+        IntPtr attributeList = IntPtr.Zero;
+        IntPtr securityCapabilities = IntPtr.Zero;
+        IntPtr token = IntPtr.Zero;
+        PROCESS_INFORMATION process = new PROCESS_INFORMATION();
+
+        try
+        {
+            int hr = CreateAppContainerProfile(appContainerName, appContainerName,
+                "CRAI worker isolation verification profile", IntPtr.Zero, 0, out sid);
+            if (hr != 0)
+            {
+                if (unchecked((uint)hr) == 0x800700B7)
+                    hr = DeriveAppContainerSidFromAppContainerName(appContainerName, out sid);
+                if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            }
+            if (sid == IntPtr.Zero) throw new InvalidOperationException("AppContainer SID is null.");
+
+            IntPtr requiredSize = IntPtr.Zero;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref requiredSize);
+            if (requiredSize == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            attributeList = Marshal.AllocHGlobal(requiredSize);
+            if (!InitializeProcThreadAttributeList(attributeList, 1, 0, ref requiredSize))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            SECURITY_CAPABILITIES capabilities = new SECURITY_CAPABILITIES();
+            capabilities.AppContainerSid = sid;
+            capabilities.Capabilities = IntPtr.Zero;
+            capabilities.CapabilityCount = 0;
+            capabilities.Reserved = 0;
+            securityCapabilities = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)));
+            Marshal.StructureToPtr(capabilities, securityCapabilities, false);
+
+            if (!UpdateProcThreadAttribute(attributeList, 0,
+                new IntPtr(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES),
+                securityCapabilities,
+                new IntPtr(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))),
+                IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            STARTUPINFOEX startup = new STARTUPINFOEX();
+            startup.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+            startup.lpAttributeList = attributeList;
+
+            string args = "\"" + commandPath + "\" /d /c type \"" + filePath + "\"";
+            StringBuilder commandLine = new StringBuilder(args);
+            if (!CreateProcessW(commandPath, commandLine, IntPtr.Zero, IntPtr.Zero, false,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                IntPtr.Zero, Environment.GetFolderPath(Environment.SpecialFolder.System),
+                ref startup, out process))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            if (!OpenProcessToken(process.hProcess, TOKEN_QUERY, out token))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            int tokenValue, returned;
+            if (!GetTokenInformation(token, TokenIsAppContainer, out tokenValue,
+                sizeof(int), out returned))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            appContainerTokenVerified = tokenValue == 1;
+            if (!appContainerTokenVerified)
+                throw new InvalidOperationException("Child process token is not an AppContainer token.");
+
+            if (ResumeThread(process.hThread) == 0xFFFFFFFF)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            uint wait = WaitForSingleObject(process.hProcess, 30000);
+            if (wait == WAIT_TIMEOUT)
+            {
+                timedOut = true;
+                TerminateProcess(process.hProcess, 124);
+                WaitForSingleObject(process.hProcess, 5000);
+                return 124;
+            }
+            if (wait != WAIT_OBJECT_0) throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            uint exitCode;
+            if (!GetExitCodeProcess(process.hProcess, out exitCode))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return unchecked((int)exitCode);
+        }
+        finally
+        {
+            if (token != IntPtr.Zero) CloseHandle(token);
+            if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
+            if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
+            if (attributeList != IntPtr.Zero)
+            {
+                DeleteProcThreadAttributeList(attributeList);
+                Marshal.FreeHGlobal(attributeList);
+            }
+            if (securityCapabilities != IntPtr.Zero) Marshal.FreeHGlobal(securityCapabilities);
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
+}
+'@
+
+$probeRoot = Join-Path $env:TEMP ("crai-appcontainer-probe-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probeRoot -Force | Out-Null
+$filePath = Join-Path $probeRoot 'private-canary.txt'
+Set-Content -LiteralPath $filePath -Value 'CRAI_APP_CONTAINER_PRIVATE_CANARY' -NoNewline
+
+try {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        $currentSid,
+        [System.Security.AccessControl.FileSystemRights]::FullControl,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$acl.AddAccessRule($rule)
+    Set-Acl -LiteralPath $probeRoot -AclObject $acl
+
+    Add-Type -TypeDefinition $source -Language CSharp
+    $commandPath = Join-Path $env:WINDIR 'System32\cmd.exe'
+    $tokenVerified = $false
+    $timedOut = $false
+    $exitCode = [CraiAppContainerProbe]::RunReadProbe(
+        'CRAI.AssetAgent.Worker.Probe',
+        $commandPath,
+        $filePath,
+        [ref]$tokenVerified,
+        [ref]$timedOut
+    )
+
+    $readDenied = $exitCode -ne 0 -and -not $timedOut
+    $report = [ordered]@{
+        schema_version = 1
+        appcontainer_profile = 'CRAI.AssetAgent.Worker.Probe'
+        appcontainer_token_verified = $tokenVerified
+        private_file_exists_before_launch = (Test-Path -LiteralPath $filePath -PathType Leaf)
+        private_file_read_denied = $readDenied
+        child_exit_code = $exitCode
+        child_timed_out = $timedOut
+        network_isolation = 'NOT_VERIFIED'
+        worker_runtime_integration = 'NOT_IMPLEMENTED'
+        result = if ($tokenVerified -and $readDenied) { 'APP_CONTAINER_FILESYSTEM_PROBE_PASS' } else { 'FAIL' }
+    }
+
+    $json = $report | ConvertTo-Json -Depth 5
+    if ($OutputPath) {
+        $parent = Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))
+        if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+        Set-Content -LiteralPath $OutputPath -Value $json -Encoding UTF8
+    }
+    Write-Output $json
+
+    if ($report.result -ne 'APP_CONTAINER_FILESYSTEM_PROBE_PASS') {
+        throw 'AppContainer token or filesystem-denial probe failed. Do not enable strict worker mode.'
+    }
+}
+finally {
+    Remove-Item -LiteralPath $probeRoot -Recurse -Force -ErrorAction SilentlyContinue
+}

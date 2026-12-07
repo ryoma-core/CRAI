@@ -1,23 +1,43 @@
 # Windows Process Isolation Status
 
-Updated: 2026-12-04
+Updated: 2026-12-07
 
 CRAI's supported execution platform is Windows 10/11 x64. The product uses Windows-native process isolation and resource controls only.
 
-## Current Windows boundary
+## Current production worker boundary
 
 - Asset Agent workers are created suspended and assigned to a Windows Job Object before resume.
 - Job Objects enforce configured CPU and memory ceilings and terminate descendants when the job is closed or cancelled.
 - Backend Toolchain execution fails closed if Job Object creation, configuration, assignment, or resume fails, even when optional CPU/memory quotas are unset. A suspended child is terminated rather than resumed outside the Job Object.
 - Job Objects are not a filesystem or network sandbox.
-- AppContainer/restricted-token isolation remains future work and must be validated against Blender, Cargo, Bevy, and Python workflows before being enabled.
+- AppContainer worker launch is not integrated into the production Asset Agent execution path. Do not enable `CRAI_ASSET_SANDBOX_MODE=required` until the production launcher applies and verifies an AppContainer/restricted token for every worker type.
+
+## AppContainer boundary probe
+
+A Windows-only smoke probe is available:
+
+```powershell
+.\asset-agent\scripts\Test-AppContainerBoundary.ps1 -OutputPath .\artifacts\appcontainer-probe.json
+```
+
+The probe creates or reuses a dedicated AppContainer profile, launches a suspended `cmd.exe` with an AppContainer security capability attribute and no additional capabilities, verifies `TokenIsAppContainer`, then attempts to read a canary file whose directory ACL grants access only to the invoking user. It reports the token and filesystem results separately.
+
+This probe is diagnostic only. It does not change the Asset Agent worker launcher, does not prove network egress denial, and does not prove Blender/Cargo/Bevy/Python compatibility. A passing probe must never be reported as production worker isolation.
+
+## Required production work
+
+1. Integrate AppContainer/restricted-token creation into the single worker-launch path before any worker code executes.
+2. Preserve Job Object assignment before resume and fail closed if either security boundary cannot be applied.
+3. Define per-job filesystem grants for project input, toolchain binaries/libraries, temporary workspace, and output; deny unrelated user data and credential locations.
+4. Define network policy separately. Start with no network capabilities and add only explicit, reviewed capabilities or brokered access.
+5. Validate Blender, Cargo, Bevy, Python, npm, child processes, DLL loading, temporary files, and interactive review under the selected boundary.
+6. Add hostile-child tests for denied file reads/writes, denied network access, process-tree escape, cancellation, and cleanup.
+7. Run the Windows MSVC build and complete Rust test suites on the target workstation.
 
 ## Required validation
 
-1. Run the Windows MSVC build and complete Rust test suites on the target workstation.
-2. Verify Job Object setup/assignment failure always fails closed, including when optional quotas are unset.
-3. Verify cancellation terminates descendants and closes inherited output pipes.
-4. Verify CPU and memory limits with bounded child-process fixtures.
-5. Run Blender-to-GLB-to-Bevy E2E on Windows and record exact commit, commands, exit codes, and logs.
-
-Do not treat cross-target compilation as proof of Windows runtime enforcement.
+- Verify Job Object setup/assignment failure always fails closed, including when optional CPU/memory quotas are unset.
+- Verify cancellation terminates descendants and closes inherited output pipes.
+- Verify CPU and memory limits with bounded child-process fixtures.
+- Run Blender-to-GLB-to-Bevy E2E on Windows and record exact commit, commands, exit codes, and logs.
+- Do not treat cross-target compilation or the AppContainer probe as proof of production worker enforcement.
