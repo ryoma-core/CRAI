@@ -12,7 +12,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'The CRAI AppContainer supervisor requires Windows.' }
 
-$journalRoot = Join-Path $env:LOCALAPPDATA 'CRAI\AssetAgent\AclRecovery'
+$localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+if (-not $localAppData) { throw 'Could not resolve the current-user LocalApplicationData folder.' }
+$journalRoot = Join-Path $localAppData 'CRAI\AssetAgent\AclRecovery'
 New-Item -ItemType Directory -Path $journalRoot -Force | Out-Null
 $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $journalAcl = New-Object System.Security.AccessControl.DirectorySecurity
