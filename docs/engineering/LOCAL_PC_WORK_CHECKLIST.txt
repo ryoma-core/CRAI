@@ -344,9 +344,11 @@ Status: PENDING / USER WINDOWS VALIDATION
 Repository baseline:
 - Latest implementation commits are on master. Pull the latest master before
   building or running these checks.
-- Do not enable strict Asset Agent sandbox mode until production AppContainer
-  worker integration is explicitly marked complete in the matrix.
-- The AppContainer probe is diagnostic; it is not production isolation.
+- Strict AppContainer integration is now wired for background Blender asset
+  jobs only. Do not enable required mode for Cargo/npm/Python, Bevy checks, or
+  interactive Blender review; those generic launch paths still fail closed.
+- Do not treat source integration as Windows acceptance. Run the lifecycle
+  acceptance and one real Blender job before marking Asset Production verified.
 
 Asset Production / Windows boundary:
 [ ] Configure CRAI_CONTROL_TOKEN in Backend environment (32-256 characters) and apply the same token in Intelligence Workspace > Security & Agent Control for the current browser session.
@@ -354,12 +356,15 @@ Asset Production / Windows boundary:
 [ ] Confirm Asset Studio sends x-crai-control-token and that missing/invalid tokens fail closed with HTTP 401/503.
 [ ] For linked Game Projects, confirm create/approve/cancel/revision/promotion actions also require a project-scoped workspace.write grant.
 [ ] Verify approval, cancellation, revision, priority, Agent revocation, and promotion/retry produce audit and cross-system ledger events in the same transaction.
+[ ] Pull the latest master and record the exact Git HEAD.
 [ ] Run .\\asset-agent\\scripts\\Test-AppContainerBoundary.ps1 -OutputPath '.\\artifacts\\appcontainer-probe.json' and preserve the report.
-[ ] Confirm appcontainer_token_verified=true and all four Job Object assignment fields are true before resume; confirm KILL_ON_JOB_CLOSE cleanup.
-[ ] Confirm allowed_workspace_read_succeeded=true, allowed_workspace_write_succeeded=true, private_file_read_denied=true, and network_loopback_denied=true.
-[ ] Record network_isolation and worker_runtime_integration separately; do not
-    mark either PASS unless the report proves it.
-[ ] Build Asset Agent for x86_64-pc-windows-msvc and run its unit tests.
+[ ] Run .\\asset-agent\\scripts\\Test-AppContainerSupervisorLifecycle.ps1 and preserve its JSON output.
+[ ] Confirm normal exit, abnormal exit, timeout, forced supervisor termination,
+    exact DACL restoration, and per-job AppContainer profile deletion all pass.
+[ ] Build Asset Agent for x86_64-pc-windows-msvc; run cargo fmt --check,
+    cargo test, and cargo build --release for the asset-agent package.
+[ ] Set CRAI_ASSET_SANDBOX_MODE=required only for a disposable background
+    Blender asset job. Confirm generic toolchain/interactive jobs fail closed.
 [ ] Run one approved Blender static_prop job in a dedicated disposable folder.
 [ ] Confirm the worker's Job Object limits and cancellation behavior.
 [ ] Confirm asset.blend, preview.png, QA report, and asset.glb are created.
