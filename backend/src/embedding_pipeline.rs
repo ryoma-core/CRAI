@@ -101,6 +101,14 @@ fn query_available_ram_mib() -> Option<u64> {
         child.stdout.take()?.read_to_string(&mut output).ok()?;
         return output.trim().parse::<u64>().ok();
     }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        // RAM telemetry is currently implemented with the Windows CIM provider.
+        // Keep the configured conservative budget on other targets until a native
+        // provider is added rather than failing compilation or guessing capacity.
+        None
+    }
 }
 
 fn configured_embedding_batch_ceiling() -> usize {
