@@ -581,12 +581,52 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
         if ([CraiSupervisorLifecycleTest]::ProfileExists($overlapProfileA)) {
             throw 'Recovery left worker A AppContainer profile behind.'
         }
+
+        # Legacy schema-1 journals must also remove only their own SID, not
+        # replay a full DACL snapshot over another worker's live grant.
+        $legacyProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+        $legacySid = [CraiSupervisorLifecycleTest]::EnsureProfileAndGetSid($legacyProfile)
+        $legacyAcl = Get-Acl -LiteralPath $workspace
+        $legacyRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            [System.Security.Principal.SecurityIdentifier]::new($legacySid),
+            [System.Security.AccessControl.FileSystemRights]::Read,
+            ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$legacyAcl.AddAccessRule($legacyRule)
+        Set-Acl -LiteralPath $workspace -AclObject $legacyAcl
+        $legacyRecord = [ordered]@{
+            schema_version = 1
+            entries = @(@{ path = $workspace; original_dacl_sddl = $originalSddl })
+            profile_name = $legacyProfile
+        }
+        $legacyFile = Join-Path $overlapJournal ($legacyProfile + '.json')
+        $legacyRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $legacyFile -Encoding UTF8
+        $legacyRecovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
+        if ($legacyRecovery.ExitCode -ne 0) { throw 'Legacy schema-1 ACL recovery returned a non-zero exit code.' }
+        $afterLegacyAcl = Get-Acl -LiteralPath $workspace
+        if (@($afterLegacyAcl.Access | Where-Object { $_.IdentityReference.Value -eq $legacySid }).Count -ne 0) {
+            throw 'Legacy recovery left its AppContainer SID ACE behind.'
+        }
+        if (@($afterLegacyAcl.Access | Where-Object { $_.IdentityReference.Value -eq $overlapSidB }).Count -eq 0) {
+            throw 'Legacy snapshot recovery erased the concurrent worker B ACE.'
+        }
+        if (Test-Path -LiteralPath $legacyFile -PathType Leaf) {
+            throw 'Legacy schema-1 recovery did not remove its journal.'
+        }
+        if ([CraiSupervisorLifecycleTest]::ProfileExists($legacyProfile)) {
+            throw 'Legacy schema-1 recovery did not delete its AppContainer profile.'
+        }
         $report.concurrent_acl_isolation = $true
     } finally {
         $cleanupAcl = Get-Acl -LiteralPath $workspace
         $cleanupAcl.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]::new($overlapSidB))
         Set-Acl -LiteralPath $workspace -AclObject $cleanupAcl
         [CraiSupervisorLifecycleTest]::DeleteProfile($overlapProfileB)
+        if ($legacyProfile -and [CraiSupervisorLifecycleTest]::ProfileExists($legacyProfile)) {
+            [CraiNativeAppContainer]::DeleteProfile($legacyProfile)
+        }
         if ([CraiSupervisorLifecycleTest]::ProfileExists($overlapProfileA)) {
             [CraiNativeAppContainer]::DeleteProfile($overlapProfileA)
         }
