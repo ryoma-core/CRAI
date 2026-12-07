@@ -10,6 +10,7 @@ if (-not (Test-Path -LiteralPath $SupervisorScript -PathType Leaf)) { throw "Sup
 
 $source = @'
 using System;
+using System.IO;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -102,12 +103,16 @@ public static class CraiSupervisorLifecycleTest
     private static extern int DeleteAppContainerProfile(string name);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetAppContainerFolderPath(string sidText, out IntPtr path);
     [DllImport("advapi32.dll", EntryPoint="ConvertSidToStringSidW", SetLastError=true, ExactSpelling=true)]
     private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr text);
     [DllImport("advapi32.dll")]
     private static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
+    [DllImport("ole32.dll")]
+    private static extern void CoTaskMemFree(IntPtr memory);
 
     private static string Quote(string value)
     {
@@ -249,13 +254,23 @@ public static class CraiSupervisorLifecycleTest
     }
     public static bool ProfileExists(string name)
     {
-        IntPtr sid = IntPtr.Zero;
+        IntPtr sid = IntPtr.Zero, text = IntPtr.Zero, path = IntPtr.Zero;
         try
         {
-            return DeriveAppContainerSidFromAppContainerName(name, out sid) == 0 && sid != IntPtr.Zero;
+            int hr = DeriveAppContainerSidFromAppContainerName(name, out sid);
+            if (hr != 0 || sid == IntPtr.Zero) return false;
+            if (!ConvertSidToStringSid(sid, out text))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            string sidText = Marshal.PtrToStringUni(text);
+            hr = GetAppContainerFolderPath(sidText, out path);
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            string folder = Marshal.PtrToStringUni(path);
+            return !String.IsNullOrEmpty(folder) && Directory.Exists(folder);
         }
         finally
         {
+            if (path != IntPtr.Zero) CoTaskMemFree(path);
+            if (text != IntPtr.Zero) LocalFree(text);
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
     }
