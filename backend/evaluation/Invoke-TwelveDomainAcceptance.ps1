@@ -15,9 +15,18 @@ param(
     [string]$ControlToken = $env:CRAI_CONTROL_TOKEN,
     [ValidateRange(1,65535)][int]$BrowserDevToolsPort = 9222,
     [switch]$RunRuntimeSoak,
+    [switch]$RunRuntimeTelemetry,
+    [switch]$RunRuntimeFailoverContinuity,
+    [switch]$RunRuntimeMemoryPressure,
     [string]$RuntimeQueriesFile,
     [string]$RuntimeModelId,
     [string]$RuntimeBaseUrl = 'http://127.0.0.1:8081',
+    [string]$RuntimeCacheTypeK,
+    [string]$RuntimeCacheTypeV,
+    [ValidateRange(0,1048576)][int]$RuntimeExpectedContextTokens = 0,
+    [ValidateRange(-1,1000)][int]$RuntimeExpectedGpuLayers = -1,
+    [ValidateRange(16,2048)][int]$RuntimeMemoryPressureMiB = 256,
+    [string]$RuntimeBackendBaseUrl = 'http://127.0.0.1:1869',
     [ValidateRange(1,16)][int]$RuntimeSoakConcurrency = 4,
     [ValidateRange(10,3600)][int]$RuntimeSoakDurationSeconds = 300,
     [int]$RuntimeProcessId = 0
@@ -41,9 +50,11 @@ if (($RunAssetAgentLifecycle -or $RunAssetStudioE2E) -and -not $AssetProjectId) 
 if ($RunAssetAgentLifecycle -and -not $ControlToken) {
     throw '-RunAssetAgentLifecycle requires -ControlToken or CRAI_CONTROL_TOKEN.'
 }
-if ($RunRuntimeSoak) {
-    if (-not $RuntimeModelId) { throw '-RunRuntimeSoak requires -RuntimeModelId.' }
-    if (-not $RuntimeQueriesFile) { throw '-RunRuntimeSoak requires -RuntimeQueriesFile.' }
+if ($RunRuntimeSoak -and -not $RuntimeModelId) { throw '-RunRuntimeSoak requires -RuntimeModelId.' }
+if (($RunRuntimeSoak -or $RunRuntimeFailoverContinuity -or $RunRuntimeMemoryPressure) -and -not $RuntimeQueriesFile) {
+    throw 'Runtime soak, failover continuity, and memory pressure tests require -RuntimeQueriesFile.'
+}
+if ($RuntimeQueriesFile) {
     $RuntimeQueriesFile = [IO.Path]::GetFullPath($RuntimeQueriesFile)
     if (-not (Test-Path -LiteralPath $RuntimeQueriesFile -PathType Leaf)) { throw "Runtime queries file missing: $RuntimeQueriesFile" }
 }
@@ -260,6 +271,9 @@ try {
     }
 
     $runtimeSoakStatus = 'NOT_REQUESTED'
+    $runtimeTelemetryStatus = 'NOT_REQUESTED'
+    $runtimeFailoverContinuityStatus = 'NOT_REQUESTED'
+    $runtimeMemoryPressureStatus = 'NOT_REQUESTED'
     if ($RunRuntimeSoak) {
         if (-not $powerShell) { Add-SkippedCommand 'Runtime concurrent soak' 'PowerShell executable was not found.'; $runtimeSoakStatus = 'SKIPPED' }
         else {
@@ -270,6 +284,58 @@ try {
             if ($RuntimeProcessId -gt 0) { $soakArgs += @('-RuntimeProcessId',[string]$RuntimeProcessId) }
             $soakRun = Invoke-CraiCommand 'Runtime concurrent soak' $powerShell.Source $soakArgs $RepositoryRoot
             $runtimeSoakStatus = $soakRun.status
+        }
+    }
+
+    if ($RunRuntimeTelemetry) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Runtime telemetry verification' 'PowerShell executable was not found.'
+            $runtimeTelemetryStatus = 'SKIPPED'
+        } else {
+            $telemetryScript = Join-Path $RepositoryRoot 'scripts\Measure-CraiRuntimeTelemetry.ps1'
+            if (-not (Test-Path -LiteralPath $telemetryScript -PathType Leaf)) { throw "Runtime telemetry script missing: $telemetryScript" }
+            $telemetryOutput = Join-Path $temp 'runtime-telemetry.json'
+            $telemetryArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$telemetryScript,'-RuntimeBaseUrl',$RuntimeBaseUrl,'-OutputPath',$telemetryOutput)
+            if ($RuntimeModelId) { $telemetryArgs += @('-ExpectedModelId',$RuntimeModelId) }
+            if ($RuntimeExpectedContextTokens -gt 0) { $telemetryArgs += @('-ExpectedContextTokens',[string]$RuntimeExpectedContextTokens) }
+            if ($RuntimeCacheTypeK) { $telemetryArgs += @('-ExpectedCacheTypeK',$RuntimeCacheTypeK) }
+            if ($RuntimeCacheTypeV) { $telemetryArgs += @('-ExpectedCacheTypeV',$RuntimeCacheTypeV) }
+            if ($RuntimeExpectedGpuLayers -ge 0) { $telemetryArgs += @('-ExpectedGpuLayers',[string]$RuntimeExpectedGpuLayers) }
+            if ($RuntimeProcessId -gt 0) { $telemetryArgs += @('-RuntimeProcessId',[string]$RuntimeProcessId) }
+            $telemetryRun = Invoke-CraiCommand 'Runtime telemetry verification' $powerShell.Source $telemetryArgs $RepositoryRoot
+            $runtimeTelemetryStatus = $telemetryRun.status
+        }
+    }
+
+    if ($RunRuntimeFailoverContinuity) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Runtime failover continuity' 'PowerShell executable was not found.'
+            $runtimeFailoverContinuityStatus = 'SKIPPED'
+        } else {
+            $continuityScript = Join-Path $RepositoryRoot 'scripts\Test-CraiRuntimeFailoverContinuity.ps1'
+            if (-not (Test-Path -LiteralPath $continuityScript -PathType Leaf)) { throw "Runtime failover continuity script missing: $continuityScript" }
+            $continuityOutput = Join-Path $temp 'runtime-failover-continuity.json'
+            $continuityArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$continuityScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-Concurrency',[string]([Math]::Min(8,$RuntimeSoakConcurrency)),'-DurationSeconds',[string]$RuntimeSoakDurationSeconds,'-OutputPath',$continuityOutput)
+            if ($RuntimeModelId) { $continuityArgs += @('-Model',$RuntimeModelId) }
+            if ($ControlToken) { $continuityArgs += @('-ControlToken',$ControlToken) }
+            $continuityRun = Invoke-CraiCommand 'Runtime failover continuity' $powerShell.Source $continuityArgs $RepositoryRoot
+            $runtimeFailoverContinuityStatus = $continuityRun.status
+        }
+    }
+
+    if ($RunRuntimeMemoryPressure) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Runtime bounded memory pressure' 'PowerShell executable was not found.'
+            $runtimeMemoryPressureStatus = 'SKIPPED'
+        } else {
+            $memoryScript = Join-Path $RepositoryRoot 'scripts\Test-CraiRuntimeMemoryPressure.ps1'
+            if (-not (Test-Path -LiteralPath $memoryScript -PathType Leaf)) { throw "Runtime memory pressure script missing: $memoryScript" }
+            $memoryOutput = Join-Path $temp 'runtime-memory-pressure.json'
+            $memoryArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$memoryScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-MemoryPressureMiB',[string]$RuntimeMemoryPressureMiB,'-DurationSeconds',[string]$RuntimeSoakDurationSeconds,'-OutputPath',$memoryOutput,'-Confirm:$false')
+            if ($RuntimeModelId) { $memoryArgs += @('-Model',$RuntimeModelId) }
+            if ($ControlToken) { $memoryArgs += @('-ControlToken',$ControlToken) }
+            $memoryRun = Invoke-CraiCommand 'Runtime bounded memory pressure' $powerShell.Source $memoryArgs $RepositoryRoot
+            $runtimeMemoryPressureStatus = $memoryRun.status
         }
     }
 
@@ -296,7 +362,7 @@ try {
 
     $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build','Game E2E SDK Rust format','Game E2E SDK conformance tests','Game E2E SDK release build')
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','CRAI browser E2E','Asset Studio browser E2E','Runtime concurrent soak')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','CRAI browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -309,6 +375,9 @@ try {
     if ($assetAgentLifecycleStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Asset Agent pairing/heartbeat/revocation lifecycle has not passed.') }
     if ($appContainerSupervisorLifecycleStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Windows AppContainer Supervisor lifecycle acceptance has not passed.') }
     if ($runtimeSoakStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Live runtime concurrent soak has not passed.') }
+    if ($runtimeTelemetryStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Runtime telemetry and model/cache metadata verification has not passed.') }
+    if ($runtimeFailoverContinuityStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Backend API failover continuity has not passed.') }
+    if ($runtimeMemoryPressureStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Bounded runtime memory-pressure continuity has not passed.') }
     if ($game.status -ne 'PASS') { $fullAcceptanceGaps.Add('Project-owned Bevy/Game E2E has not passed.') }
     if ($browserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend and both browser E2E suites have not passed.') }
     $fullAcceptanceGaps.Add('Live Blender generation and exact GLB-to-Bevy re-import are not yet integrated into this acceptance runner.')
@@ -324,7 +393,8 @@ try {
         full_acceptance_complete=$fullAcceptanceComplete;full_acceptance_gaps=@($fullAcceptanceGaps);game_e2e=$game
         appcontainer_probe_status=$appContainerProbeStatus;appcontainer_supervisor_lifecycle_status=$appContainerSupervisorLifecycleStatus
         asset_agent_lifecycle_status=$assetAgentLifecycleStatus;browser_e2e_status=$browserE2EStatus;asset_studio_e2e_status=$assetStudioE2EStatus
-        runtime_soak_status=$runtimeSoakStatus
+        runtime_soak_status=$runtimeSoakStatus;runtime_telemetry_status=$runtimeTelemetryStatus
+        runtime_failover_continuity_status=$runtimeFailoverContinuityStatus;runtime_memory_pressure_status=$runtimeMemoryPressureStatus
         domain_status=[ordered]@{
             knowledge_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             query_reasoning=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
@@ -334,7 +404,7 @@ try {
             cognitive_memory=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             asset_mcp=if ($assetAgentLifecycleStatus -eq 'PASS' -and $assetPass) {'PAIRING_HEARTBEAT_REPLAY_DENIAL_AND_REVOCATION_API_PASS_LOCAL_AGENT_RECONNECT_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_PAIRING_LIFECYCLE_PENDING'} else {'NOT_VERIFIED'}
             asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_AND_FULL_NETWORK_BOUNDARY_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
-            runtime_optimization=if ($runtimeSoakStatus -eq 'PASS') {'DIRECT_RUNTIME_CONCURRENT_SOAK_PASS_BACKEND_ADMISSION_AND_FAILOVER_E2E_PENDING'} else {'NOT_MEASURED_REQUIRES_LIVE_RUNTIME_WORKLOAD'}
+            runtime_optimization=if ($runtimeSoakStatus -eq 'PASS' -and $runtimeTelemetryStatus -eq 'PASS' -and $runtimeFailoverContinuityStatus -eq 'PASS' -and $runtimeMemoryPressureStatus -eq 'PASS') {'RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE_PASS_PRIORITY_CLASS_SCHEDULING_PENDING'} else {'NOT_FULLY_MEASURED_REQUIRES_RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE'}
             game_e2e=$game.status
             unified_ui=if ($browserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_AND_BROWSER_WORKFLOWS_PASS_DISPOSABLE_WRITE_AND_REPLAY_PENDING'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
             cross_system_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
