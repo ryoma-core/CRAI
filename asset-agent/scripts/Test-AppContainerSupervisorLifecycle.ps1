@@ -268,14 +268,27 @@ function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [
 
 try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
-    [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $normalProfile @('/d','/c','exit 0') $TimeoutSeconds),$root)
+    [CraiSupervisorLifecycleTest]::Start(
+        $powerShell,
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
+        $root
+    )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
     if ([CraiSupervisorLifecycleTest]::ExitCode() -ne 0) { throw 'Normal AppContainer worker returned a non-zero exit code.' }
     [CraiSupervisorLifecycleTest]::Close()
+    $writeProbe = Join-Path $workspace 'appcontainer-write-probe.txt'
+    if (-not (Test-Path -LiteralPath $writeProbe -PathType Leaf)) {
+        throw 'AppContainer worker could not create a file in its explicitly granted workspace.'
+    }
+    if ((Get-Content -LiteralPath $writeProbe -Raw).Trim() -ne 'crai-appcontainer-write') {
+        throw 'AppContainer workspace write probe content did not match.'
+    }
+    Remove-Item -LiteralPath $writeProbe -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
     Assert-WorkerCleanup $normalProfile
     $report.normal_exit = $true
+    $report.workspace_write = $true
 
     $abnormalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $abnormalProfile @('/d','/c','exit 17') $TimeoutSeconds),$root)
