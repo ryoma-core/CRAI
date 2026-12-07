@@ -133,7 +133,7 @@ public static class CraiNativeAppContainer
         IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern void DeleteProcThreadAttributeList(IntPtr list);
-    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode), ExactSpelling=true]
     private static extern bool CreateProcessW(string application, StringBuilder commandLine,
         IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags,
         IntPtr environment, string currentDirectory, ref STARTUPINFOEX startup, out PROCESS_INFORMATION process);
@@ -141,7 +141,7 @@ public static class CraiNativeAppContainer
     private static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int length, out int returned);
-    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode), ExactSpelling=true]
     private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref EXTENDED_LIMIT info, uint size);
