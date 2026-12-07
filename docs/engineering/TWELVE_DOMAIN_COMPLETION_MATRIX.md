@@ -33,7 +33,10 @@ Example:
 $AssetProjectId = 'YOUR_EXISTING_ASSET_PROJECT_ID'
 $RuntimeModelId = 'YOUR_RUNTIME_MODEL_ID'
 $RuntimeQueriesFile = 'D:\RYOMA-AI\Config\acceptance-queries.txt'
-$env:CRAI_CONTROL_TOKEN = Read-Host 'CRAI control token'
+$secureToken = Read-Host 'CRAI control token' -AsSecureString
+$tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
+try { $env:CRAI_CONTROL_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPointer) }
+finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenPointer); $secureToken.Dispose() }
 
 .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 `
     -Full `
