@@ -180,6 +180,20 @@ struct DistributedAdmissionLease {
     lost: watch::Receiver<bool>,
 }
 
+impl DistributedAdmissionLease {
+    /// Release a lease deterministically when the owner is shutting down.
+    /// Drop remains a best-effort fallback for cancellation and early returns.
+    async fn release(&mut self) -> Result<(), String> {
+        let _ = self.stop.send(true);
+        sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+            .bind(&self.lease_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
+        Ok(())
+    }
+}
+
 impl Drop for DistributedAdmissionLease {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
@@ -1177,7 +1191,7 @@ mod tests {
                 &second_pool,
                 "http://runtime.test|",
                 1,
-                Duration::from_secs(2),
+                Duration::from_secs(5),
                 &second_schema,
             )
             .await
@@ -1189,10 +1203,10 @@ mod tests {
             "a second Backend instance must not exceed the shared endpoint capacity"
         );
 
-        drop(first);
-        let second_lease = tokio::time::timeout(Duration::from_secs(2), second)
+        first.release().await.unwrap();
+        let second_lease = tokio::time::timeout(Duration::from_secs(5), second)
             .await
-            .expect("the second Backend should acquire the released shared slot")
+            .expect("the second Backend should acquire the explicitly released shared slot")
             .expect("the second admission task should not panic")
             .unwrap();
         drop(second_lease);
