@@ -3647,7 +3647,13 @@ async fn run_job_internal(
         .canonicalize()
         .map_err(|error| format!("Resolve Blender installation directory: {error}"))?;
     let mut sandbox_read_paths = vec![root.clone(), blender_directory.clone()];
-    let app_data = env::var_os("APPDATA").map(PathBuf::from);
+    let app_data = dirs::config_dir()
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            path.canonicalize()
+                .map_err(|error| format!("Resolve current-user Blender configuration root: {error}"))
+        })
+        .transpose()?;
     let mut inherited_blender_paths = Vec::new();
     if strict_appcontainer {
         let default_blender_user_root = app_data
