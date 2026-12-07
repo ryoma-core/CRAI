@@ -976,6 +976,19 @@ mod tests {
         .await
         .unwrap();
 
+        let capacity_mismatch = acquire_distributed_admission(
+            &pool,
+            "http://runtime.test|",
+            2,
+            Duration::from_secs(1),
+            &second_schema,
+        )
+        .await;
+        assert!(matches!(
+            capacity_mismatch,
+            Err(error) if error.contains("capacity mismatch")
+        ));
+
         let second_pool = pool.clone();
         let mut second = tokio::spawn(async move {
             acquire_distributed_admission(
@@ -1001,6 +1014,29 @@ mod tests {
             .expect("the second admission task should not panic")
             .unwrap();
         drop(second_lease);
+
+        let now = super::unix_time_seconds().unwrap();
+        sqlx::query(
+            "INSERT INTO runtime_admission_leases (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix) VALUES(?,?,?,?,?)",
+        )
+        .bind("stale-endpoint")
+        .bind(0i64)
+        .bind("crashed-backend-lease")
+        .bind(now - 1)
+        .bind(now - 301)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let recovered = acquire_distributed_admission(
+            &pool,
+            "stale-endpoint",
+            1,
+            Duration::from_secs(1),
+            &first_schema,
+        )
+        .await
+        .expect("expired lease from a crashed Backend must be reclaimed");
+        drop(recovered);
         pool.close().await;
     }
 
