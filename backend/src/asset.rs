@@ -1872,7 +1872,7 @@ pub async fn create_asset_revision(
     Json(request): Json<CreateAssetRevision>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let target_project_id = require_asset_project_write(&state, &project_id).await?;
     let brief = request.brief.trim();
     if brief.is_empty() || brief.len() > 4000 {
         return Err(err(
@@ -2049,6 +2049,30 @@ pub async fn create_asset_revision(
          VALUES(?,?,?,'user',?,?)"
     ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&id).bind(brief).bind(timestamp)
      .execute(&mut *tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            target_id,
+            "asset.job.revision_created",
+            Some(&id),
+            json!({"asset_project_id":project_id,"source_job_id":parent_job_id,"revision_number":next_revision,"sha256":source_digest}),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.job.revision_created".into(),
+                external_event_id:format!("{id}:revision_created"),
+                correlation_id:Some(parent_job_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(timestamp),
+                payload:json!({"asset_project_id":project_id,"job_id":id,"source_job_id":parent_job_id,"revision_number":next_revision,"source_glb_sha256":source_digest}),
+                evidence_refs:vec![format!("asset-job:{parent_job_id}"),format!("asset-job:{id}")],
+            },
+            timestamp,
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
     tx.commit()
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2167,22 +2191,24 @@ pub async fn update_job_priority(
     Json(request): Json<UpdateAssetJobPriority>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let target_project_id = require_asset_project_write(&state, &project_id).await?;
     if !(0..=100).contains(&request.priority) {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "priority must be between 0 and 100",
         ));
     }
+    let timestamp = now();
+    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let changed = sqlx::query(
         "UPDATE asset_jobs SET priority=?,updated_at_unix=?
          WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued')",
     )
     .bind(request.priority)
-    .bind(now())
+    .bind(timestamp)
     .bind(&job_id)
     .bind(&project_id)
-    .execute(&state.agent_db)
+    .execute(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if changed.rows_affected() == 0 {
@@ -2191,7 +2217,32 @@ pub async fn update_job_priority(
             "Only awaiting-approval or queued jobs can be reprioritized",
         ));
     }
-    Ok(Json(json!({"job_id":job_id,"priority":request.priority})))
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            target_id,
+            "asset.job.priority_changed",
+            Some(&job_id),
+            json!({"asset_project_id":project_id,"priority":request.priority}),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.job.priority_changed".into(),
+                external_event_id:format!("{job_id}:priority:{timestamp}:{}",Uuid::new_v4()),
+                correlation_id:Some(job_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(timestamp),
+                payload:json!({"asset_project_id":project_id,"job_id":job_id,"priority":request.priority}),
+                evidence_refs:vec![format!("asset-job:{job_id}")],
+            },
+            timestamp,
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"job_id":job_id,"priority":request.priority,"audit_recorded":target_project_id.is_some()})))
 }
 
 pub async fn list_conversation(
@@ -3508,6 +3559,21 @@ pub async fn promote_asset(
     )
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    crate::cross_system_ledger::append_trusted_event_in_transaction(
+        &mut *tx,
+        &game_project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source:"asset".into(),
+            event_type:"asset.promotion.requested".into(),
+            external_event_id:format!("{promotion_id}:requested"),
+            correlation_id:Some(job_id.clone()),
+            actor:Some("asset-workspace".into()),
+            occurred_at_unix:Some(timestamp),
+            payload:json!({"asset_project_id":project_id,"promotion_id":promotion_id,"job_id":job_id,"sha256":digest,"destination_relative_path":destination}),
+            evidence_refs:vec![format!("asset-job:{job_id}"),format!("asset-promotion:{promotion_id}")],
+        },
+        timestamp,
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query(
         "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
          VALUES(?,?,?,'promote_asset',?,?)"
@@ -3610,7 +3676,7 @@ pub async fn revoke_agent(
         .bind(&agent_id).fetch_optional(&state.agent_db).await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let asset_project_id = asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
-    let _target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
+    let target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
     let timestamp = now();
     let mut tx = state
         .agent_db
@@ -3666,6 +3732,31 @@ pub async fn revoke_agent(
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .rows_affected();
+
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            target_id,
+            "asset.agent.revoked",
+            Some(&agent_id),
+            json!({"asset_project_id":asset_project_id,"released_jobs":released_jobs,"failed_commands":failed_commands}),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.agent.revoked".into(),
+                external_event_id:format!("{agent_id}:revoked:{timestamp}"),
+                correlation_id:Some(asset_project_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(timestamp),
+                payload:json!({"asset_project_id":asset_project_id,"agent_id":agent_id,"released_jobs":released_jobs,"failed_commands":failed_commands}),
+                evidence_refs:vec![format!("asset-agent:{agent_id}")],
+            },
+            timestamp,
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
 
     tx.commit()
         .await

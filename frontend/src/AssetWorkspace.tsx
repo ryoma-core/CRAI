@@ -40,6 +40,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export default function AssetWorkspace() {
+  const [hasControlToken] = useState(() => Boolean(window.sessionStorage.getItem('crai-control-token')))
   const [projects, setProjects] = useState<AssetProject[]>([])
   const [gameProjects, setGameProjects] = useState<GameProject[]>([])
   const [jobs, setJobs] = useState<Record<string, AssetJob[]>>({})
@@ -423,6 +424,7 @@ export default function AssetWorkspace() {
       <div className="workspace-page-heading">
         <div><span className="welcome-eyebrow">LOCAL DCC PRODUCTION</span><h1>Asset Studio</h1><p>Blender 기반 3D Asset 작업 공간. 실행은 페어링된 Windows Agent가 담당합니다.</p></div>
       </div>
+      {!hasControlToken && <div className="project-notice" role="alert">Asset Studio의 생성·승인·취소·Agent 관리 작업에는 관리자 인증이 필요합니다. Intelligence Workspace의 Security & Agent Control에서 CRAI_CONTROL_TOKEN을 현재 세션에 적용한 뒤 다시 시도해 주세요.</div>}
       {notice && <div className="project-notice" role="status">{notice}</div>}
       <AssetVisionInspection />
       <form className="asset-create-form" onSubmit={(event) => void createProject(event)}>
