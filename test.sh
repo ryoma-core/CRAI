@@ -172,7 +172,7 @@ run_step() {
     shift
     TOTAL=$((TOTAL + 1))
     log ""
-    log "========== $name ======="
+    log "========== $name =========="
     local metric_file="$LOG_DIR/step-${TOTAL}.time"
     local status=0
     if declare -F "$1" >/dev/null 2>&1; then
@@ -271,13 +271,13 @@ fi
 
 # CI 및 스크립트 자동화에서는 기존 기본 동작(all + fast)을 그대로 사용한다.
 CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
-CRAI_TEST_FILTER="${CRAI_TEST_FILTER}"
+CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
 CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
 
 if [ "$SHOW_TEST_MENU" -eq 1 ]; then
     while true; do
         printf '\n'
-        printf '%s\n' '=========== CRAI 테스트 멬는 ==========='
+        printf '%s\n' '========== CRAI 테스트 메뉴 =========='
         printf '%s\n' '  1) 전체 기본 검증'
         printf '%s\n' '  2) Backend Cargo Check'
         printf '%s\n' '  3) Backend Unit Tests'
