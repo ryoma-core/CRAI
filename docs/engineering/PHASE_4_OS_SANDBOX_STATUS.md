@@ -65,7 +65,7 @@ This exercises the actual supervisor with disposable worker processes and verifi
 - read-only access to a declared project-local source .blend file and its parent traversal chain;
 - denial of writes to the Asset Project root and read-only extension paths;
 - preservation of live supervisor journals and recovery of stale journals;
-- AppContainer-private LOCALAPPDATA, APPDATA, USERPROFILE, HOME, TEMP, and TMP mappings, with actual writes into private APPDATA and TEMP.
+- AppContainer-private LOCALAPPDATA, APPDATA, USERPROFILE, HOME, TEMP, and TMP mappings, with actual writes into private APPDATA and TEMP; bounded PATH and COMSPEC restricted to the worker directory and Windows runtime.
 
 The acceptance script is wired into the twelve-domain runner with:
 
