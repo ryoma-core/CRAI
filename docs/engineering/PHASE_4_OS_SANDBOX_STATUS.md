@@ -46,7 +46,7 @@ This probe is diagnostic only. It does not change the Asset Agent worker launche
 
 The Windows diagnostic probe now verifies three distinct facts:
 - the child token is an AppContainer token with zero explicit capabilities;
-- the child can read and write an explicitly AppContainer-ACL-granted workspace directory;
+- the child can read and write an explicitly AppContainer-SID-ACL-granted workspace directory;
 - the child cannot read a separate canary protected by the invoking user's DACL;
 - a child in the same AppContainer cannot connect to a parent-owned loopback TCP listener.
 
