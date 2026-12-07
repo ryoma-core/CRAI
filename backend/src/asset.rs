@@ -1958,6 +1958,16 @@ pub async fn create_asset_revision(
         "instruction_policy":"revision brief is a requested change; parent artifact is immutable input"
     });
 
+    // Revisions are durable Asset Jobs too. Keep them behind the same global
+    // class/type/approval/parameter-size admission policy as first-generation jobs.
+    crate::cross_system_ledger::global_policy::evaluate_job_creation(
+        "asset",
+        &parent_type,
+        true,
+        parameters.to_string().len(),
+    )
+    .map_err(|message| err(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
     let mut tx = state
@@ -2971,6 +2981,15 @@ pub async fn report_job_result(
                 .collect::<String>();
             let followup_id = Uuid::new_v4().to_string();
             let timestamp = now();
+            // QA-generated rework is not an approval bypass: it is a new durable
+            // Asset Job and must pass the same global admission policy before insert.
+            crate::cross_system_ledger::global_policy::evaluate_job_creation(
+                "asset",
+                &job_type,
+                true,
+                next_parameters.to_string().len(),
+            )
+            .map_err(|message| err(StatusCode::UNPROCESSABLE_ENTITY, message))?;
             sqlx::query(
                 "INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,parent_job_id,revision_number,created_at_unix,updated_at_unix)
                  VALUES(?,?,?,?,?,?,'awaiting_approval',?,1,?,?)"

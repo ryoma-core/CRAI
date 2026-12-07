@@ -175,6 +175,19 @@ mod tests {
     }
 
     #[test]
+    fn asset_and_toolchain_job_classes_are_isolated_at_the_policy_boundary() {
+        assert!(evaluate_job_creation("asset", "bevy_reload_check", true, 16 * 1024).is_ok());
+        assert!(evaluate_job_creation("asset", "asset_pipeline_e2e", true, 16 * 1024).is_ok());
+        assert!(evaluate_job_creation("toolchain", "npm_build", true, 16 * 1024).is_ok());
+        assert!(evaluate_job_creation("toolchain", "humanoid_character", true, 128)
+            .unwrap_err().contains("GP-JOB-002"));
+        assert!(evaluate_job_creation("asset", "cargo_test", true, 128)
+            .unwrap_err().contains("GP-JOB-002"));
+        assert!(evaluate_job_creation("asset", "static_prop", true, 16 * 1024 + 1)
+            .unwrap_err().contains("GP-JOB-004"));
+    }
+
+    #[test]
     fn agent_execution_actions_are_allowlisted_and_approval_gated() {
         assert!(evaluate_agent_action("inspect_project_file", false).is_ok());
         assert!(evaluate_agent_action("request_toolchain_job", false)
