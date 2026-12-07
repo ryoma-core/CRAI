@@ -1851,12 +1851,85 @@ fn mask_rust_comments_and_literals(source: &str) -> String {
     String::from_utf8(masked).expect("masking preserves valid UTF-8")
 }
 
+fn has_nontrivial_game_e2e_assertion(body: &str) -> bool {
+    fn split_top_level_arguments(value: &str) -> Vec<&str> {
+        let bytes = value.as_bytes();
+        let mut arguments = Vec::new();
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        for (index, byte) in bytes.iter().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b',' if depth == 0 => {
+                    arguments.push(value[start..index].trim());
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        arguments.push(value[start..].trim());
+        arguments
+    }
+
+    fn has_runtime_identifier(expression: &str) -> bool {
+        expression
+            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .filter(|token| !token.is_empty())
+            .any(|token| {
+                !matches!(token, "true" | "false" | "None" | "null")
+                    && !token.chars().all(|character| character.is_ascii_digit())
+            })
+    }
+
+    for (macro_name, required_arguments) in
+        [("assert!", 1usize), ("assert_eq!", 2usize), ("assert_ne!", 2usize)]
+    {
+        let mut cursor = 0usize;
+        while let Some(relative) = body[cursor..].find(macro_name) {
+            let start = cursor + relative + macro_name.len();
+            if body.as_bytes().get(start) != Some(&b'(') {
+                cursor = start;
+                continue;
+            }
+            let mut depth = 1usize;
+            let mut end = start + 1;
+            while end < body.len() && depth > 0 {
+                match body.as_bytes()[end] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+            if depth != 0 {
+                break;
+            }
+            let arguments = split_top_level_arguments(&body[start + 1..end - 1]);
+            if arguments.len() >= required_arguments {
+                let left_is_runtime = has_runtime_identifier(arguments[0]);
+                if required_arguments == 1 && left_is_runtime {
+                    return true;
+                }
+                if required_arguments == 2 {
+                    let right_is_runtime = has_runtime_identifier(arguments[1]);
+                    if left_is_runtime
+                        && right_is_runtime
+                        && arguments[0] != arguments[1]
+                    {
+                        return true;
+                    }
+                }
+            }
+            cursor = end;
+        }
+    }
+    false
+}
+
 fn game_e2e_body_is_meaningful(category: &str, body: &str) -> bool {
     let body = body.to_ascii_lowercase();
-    let has_assertion = ["assert!(", "assert_eq!(", "assert_ne!("]
-        .iter()
-        .any(|assertion| body.contains(assertion));
-    if !has_assertion {
+    if !has_nontrivial_game_e2e_assertion(&body) {
         return false;
     }
     match category {
@@ -3919,6 +3992,20 @@ mod toolchain_policy_tests {
             !found.contains("crai_e2e_visual_qa"),
             "visual QA must inspect image dimensions or pixels, not merely capture a frame"
         );
+    }
+
+    #[test]
+    fn game_e2e_rejects_constant_and_self_comparison_assertions() {
+        let fake = r#"
+            #[test]
+            fn crai_e2e_startup_only_asserts_true() { let app = create_app(); assert!(true); }
+            #[test]
+            fn crai_e2e_scene_spawn_compares_constants() { let entity = world.spawn(); assert_eq!(1, 1); }
+            #[test]
+            fn crai_e2e_player_input_compares_value_to_itself() { let input = read_input(); assert_eq!(input, input); }
+        "#;
+        let found = super::required_game_e2e_test_functions(fake);
+        assert!(found.is_empty(), "constant and tautological assertions are not meaningful E2E evidence");
     }
 
     #[test]
