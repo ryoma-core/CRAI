@@ -358,7 +358,7 @@ function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [
 
 try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
-$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & echo %APPDATA% > appcontainer-appdata-probe.txt & echo %USERPROFILE% > appcontainer-userprofile-probe.txt & echo %HOMEDRIVE%%HOMEPATH% > appcontainer-home-probe.txt & echo crai-appdata-write > "%APPDATA%\appdata-write-probe.txt" & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & echo forbidden > "{1}\project-root-write-denied.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt & timeout.exe /t 2 /nobreak > nul' -f $projectSource,$root
+$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & echo %APPDATA% > appcontainer-appdata-probe.txt & echo %USERPROFILE% > appcontainer-userprofile-probe.txt & echo %HOMEDRIVE%%HOMEPATH% > appcontainer-home-probe.txt & echo %PATH% > appcontainer-path-probe.txt & echo %COMSPEC% > appcontainer-comspec-probe.txt & echo crai-appdata-write > "%APPDATA%\appdata-write-probe.txt" & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & echo forbidden > "{1}\project-root-write-denied.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt & timeout.exe /t 2 /nobreak > nul' -f $projectSource,$root
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
         (New-SupervisorArguments $normalProfile @('/d','/c',$normalCommand) $TimeoutSeconds),
@@ -409,6 +409,23 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     $appDataWriteFile = Join-Path $workerAppData 'appdata-write-probe.txt'
     if ((Get-Content -LiteralPath $appDataWriteFile -Raw).Trim() -ne 'crai-appdata-write') {
         throw 'AppContainer worker could not write to its private APPDATA directory.'
+    }
+    $workerPath = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-path-probe.txt') -Raw).Trim()
+    $workerPathEntries = @($workerPath.Split(';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $allowedWorkerPath = @(
+        [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32')).TrimEnd('\'),
+        [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\')
+    )
+    foreach ($pathEntry in $workerPathEntries) {
+        $normalizedPathEntry = [IO.Path]::GetFullPath($pathEntry).TrimEnd('\')
+        if (-not ($allowedWorkerPath | Where-Object { $_.Equals($normalizedPathEntry, [StringComparison]::OrdinalIgnoreCase) })) {
+            throw "Worker PATH contains an unapproved host path: $pathEntry"
+        }
+    }
+    $workerComSpec = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-comspec-probe.txt') -Raw).Trim()
+    $expectedComSpec = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\\cmd.exe'))
+    if (-not $workerComSpec.Equals($expectedComSpec, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Worker COMSPEC was not redirected to the Windows system cmd.exe.'
     }
     $nestedOutput = Join-Path $nestedWorkspace 'worker-output-probe.txt'
     if ((Get-Content -LiteralPath $nestedOutput -Raw).Trim() -ne 'crai-existing-workspace-input') {
@@ -465,6 +482,8 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
         (Join-Path $workspace 'appcontainer-appdata-probe.txt'),
         (Join-Path $workspace 'appcontainer-userprofile-probe.txt'),
         (Join-Path $workspace 'appcontainer-home-probe.txt'),
+        (Join-Path $workspace 'appcontainer-path-probe.txt'),
+        (Join-Path $workspace 'appcontainer-comspec-probe.txt'),
         $nestedOutput,
         $extensionOutput,
         $projectSourceOutput,
