@@ -284,11 +284,14 @@ $projectRootOriginalSddl = (Get-Acl -LiteralPath $root).GetSecurityDescriptorSdd
 $extensionRootOriginalSddl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $extensionNestedOriginalSddl = (Get-Acl -LiteralPath $extensionNested).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $extensionInputOriginalSddl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-$projectSource = Join-Path $root 'source.blend'
+$projectSource = Join-Path $root 'source-assets\models\source.blend'
+$projectSourceDirectory = Split-Path -Parent $projectSource
+New-Item -ItemType Directory -Path $projectSourceDirectory -Force | Out-Null
 Set-Content -LiteralPath $projectSource -Value 'crai-project-source' -NoNewline
+$projectSourceDirectoryOriginalSddl = (Get-Acl -LiteralPath $projectSourceDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $projectSourceOriginalSddl = (Get-Acl -LiteralPath $projectSource).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $manifestPath = Join-Path $workspace 'manifest.json'
-@{ asset_project_root = $root; parameters = @{ source_blend = 'source.blend' } } | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+@{ asset_project_root = $root; parameters = @{ source_blend = 'source-assets\models\source.blend' } } | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $manifestPath -Encoding UTF8
 $tempWriteScript = Join-Path $workspace 'temp-write-probe.cmd'
 Set-Content -LiteralPath $tempWriteScript -Value @(
     '@echo off',
@@ -380,9 +383,11 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     if (Test-Path -LiteralPath (Join-Path $root 'project-root-write-denied.txt')) {
         throw 'AppContainer worker created a file in the read-only Asset Project root.'
     }
+    $projectSourceDirectoryAcl = (Get-Acl -LiteralPath $projectSourceDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     $projectSourceAcl = (Get-Acl -LiteralPath $projectSource).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-    if ($projectSourceAcl -ne $projectSourceOriginalSddl) {
-        throw 'Project source file ACL was not restored exactly.'
+    if ($projectSourceDirectoryAcl -ne $projectSourceDirectoryOriginalSddl -or
+        $projectSourceAcl -ne $projectSourceOriginalSddl) {
+        throw 'Project source directory/file ACLs were not restored exactly.'
     }
     $extensionRootAcl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     $extensionInputAcl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
