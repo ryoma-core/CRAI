@@ -606,6 +606,43 @@ pub struct EnrollRequest {
     blender_path: Option<String>,
     blender_version: Option<String>,
 }
+/// Consumes one pairing code inside the caller's BEGIN IMMEDIATE transaction.
+/// The conditional update is retained as a second guard even though the immediate
+/// transaction serializes competing enrollments across backend processes.
+async fn consume_pairing_code(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    code_hash: &str,
+    timestamp: i64,
+) -> Result<Option<String>, sqlx::Error> {
+    let project_id = sqlx::query_scalar::<_, String>(
+        "SELECT asset_project_id FROM asset_pairing_codes
+         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?",
+    )
+    .bind(code_hash)
+    .bind(timestamp)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let Some(project_id) = project_id else {
+        return Ok(None);
+    };
+
+    let consumed = sqlx::query(
+        "UPDATE asset_pairing_codes SET consumed_at_unix=?
+         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?",
+    )
+    .bind(timestamp)
+    .bind(code_hash)
+    .bind(timestamp)
+    .execute(&mut **tx)
+    .await?;
+
+    if consumed.rows_affected() != 1 {
+        return Ok(None);
+    }
+    Ok(Some(project_id))
+}
+
 pub async fn enroll_agent(
     State(state): State<Arc<AppState>>,
     Json(p): Json<EnrollRequest>,
@@ -638,19 +675,15 @@ pub async fn enroll_agent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let row=sqlx::query("SELECT asset_project_id FROM asset_pairing_codes WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?")
-        .bind(hash(&code)).bind(timestamp).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::UNAUTHORIZED,"Pairing code is invalid, expired, or already used"))?;
-    let project_id: String = row.get("asset_project_id");
-    let consumed = sqlx::query("UPDATE asset_pairing_codes SET consumed_at_unix=? WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?")
-        .bind(timestamp).bind(hash(&code)).bind(timestamp)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if consumed.rows_affected() != 1 {
-        return Err(err(
-            StatusCode::UNAUTHORIZED,
-            "Pairing code was consumed or expired during enrollment",
-        ));
-    }
+    let project_id = consume_pairing_code(&mut tx, &hash(&code), timestamp)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| {
+            err(
+                StatusCode::UNAUTHORIZED,
+                "Pairing code is invalid, expired, or already used",
+            )
+        })?;
     let device_id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO asset_agents(id,asset_project_id,name,os,token_hash,blender_path,blender_version,last_seen_unix,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
@@ -4120,3 +4153,84 @@ mod asset_lifecycle_policy_tests {
         assert_eq!(bounded_context_text("short", 100), "short");
     }
 }
+
+#[cfg(test)]
+mod pairing_code_lifecycle_tests {
+    use super::consume_pairing_code;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn test_database() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE asset_pairing_codes(
+                code_hash TEXT PRIMARY KEY,
+                asset_project_id TEXT NOT NULL,
+                expires_at_unix INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                consumed_at_unix INTEGER
+             )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn pairing_code_can_be_consumed_only_once() {
+        let pool = test_database().await;
+        sqlx::query(
+            "INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix)
+             VALUES('code-hash','project-1',200,10)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut first = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert_eq!(
+            consume_pairing_code(&mut first, "code-hash", 100).await.unwrap(),
+            Some("project-1".to_string())
+        );
+        first.commit().await.unwrap();
+
+        let mut second = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert_eq!(
+            consume_pairing_code(&mut second, "code-hash", 100).await.unwrap(),
+            None
+        );
+        second.commit().await.unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn expired_or_unknown_pairing_codes_are_not_consumed() {
+        let pool = test_database().await;
+        sqlx::query(
+            "INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix)
+             VALUES('expired-hash','project-1',99,10)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert_eq!(consume_pairing_code(&mut tx, "expired-hash", 100).await.unwrap(), None);
+        assert_eq!(consume_pairing_code(&mut tx, "unknown-hash", 100).await.unwrap(), None);
+        tx.commit().await.unwrap();
+
+        let consumed_at: Option<i64> = sqlx::query_scalar(
+            "SELECT consumed_at_unix FROM asset_pairing_codes WHERE code_hash='expired-hash'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(consumed_at, None);
+        pool.close().await;
+    }
+}
+
