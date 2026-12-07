@@ -72,6 +72,9 @@ if (($RunAssetAgentLifecycle -or $RunAssetPipelineE2E) -and -not $ControlToken) 
 if ($RunAssetPipelineE2E -and -not $ConfirmAssetPipelineExecution) {
     throw '-RunAssetPipelineE2E is state-changing; supply -ConfirmAssetPipelineExecution only for a disposable Asset Project.'
 }
+if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
+    throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
+}
 if ($Full -and (-not $AssetProjectId -or -not $ControlToken -or -not $RuntimeModelId -or -not $RuntimeQueriesFile)) {
     throw '-Full requires -AssetProjectId, -ControlToken (or CRAI_CONTROL_TOKEN), -RuntimeModelId, and -RuntimeQueriesFile.'
 }
@@ -279,7 +282,7 @@ try {
             $pipelineArgs = @(
                 '-NoProfile','-ExecutionPolicy','Bypass','-File',$pipelineScript,
                 '-AssetProjectId',$AssetProjectId,'-BackendBaseUrl',$BackendBaseUrl,
-                '-ConfirmAssetPipelineExecution','-OutputPath',$pipelineOutput
+                '-ConfirmAssetPipelineExecution','-TimeoutSeconds',[string]([Math]::Min(3600,$CommandTimeoutSeconds - 60)),'-OutputPath',$pipelineOutput
             )
             if ($ControlToken) { $pipelineArgs += @('-ControlToken',$ControlToken) }
             $pipelineRun = Invoke-CraiCommand 'Asset Pipeline Blender GLB Bevy E2E' $powerShell.Source $pipelineArgs $RepositoryRoot
