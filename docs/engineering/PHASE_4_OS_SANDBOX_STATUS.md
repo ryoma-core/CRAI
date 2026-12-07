@@ -20,7 +20,7 @@ A Windows-only smoke probe is available:
 .\asset-agent\scripts\Test-AppContainerBoundary.ps1 -OutputPath .\artifacts\appcontainer-probe.json
 ```
 
-The probe creates or reuses a dedicated AppContainer profile, launches a suspended `cmd.exe` with an AppContainer security capability attribute and no additional capabilities, verifies `TokenIsAppContainer`, then attempts to read a canary file whose directory ACL grants access only to the invoking user. It reports the token and filesystem results separately.
+The probe creates or reuses a dedicated AppContainer profile, launches a suspended child with an AppContainer security capability attribute and zero additional capabilities, verifies `TokenIsAppContainer`, attempts to read a canary file whose directory ACL grants access only to the invoking user, and attempts to connect to a parent-owned loopback TCP listener. It reports file and loopback results separately; loopback denial is not full network certification.
 
 This probe is diagnostic only. It does not change the Asset Agent worker launcher, does not prove network egress denial, and does not prove Blender/Cargo/Bevy/Python compatibility. A passing probe must never be reported as production worker isolation.
 

@@ -119,3 +119,18 @@ within the declared limit. Missing or incomplete evidence fails acceptance.
 The schema example is in
 \`docs/engineering/GAME_E2E_EVIDENCE_SCHEMA.json\`. The runner validates evidence;
 it does not fabricate it or create game-engine assertions.
+
+## Global policy execution-boundary expansion (2026-12-07)
+
+The shared policy module is now called by Agent action validation and by
+Asset/Toolchain job admission paths. It maintains a fixed Agent action allowlist,
+requires approval-gated flows for patch proposals and durable Asset/Toolchain
+jobs, validates the job class/type allowlist, and caps serialized job parameters
+at 16 KiB. The Asset Workspace direct job endpoint and Agent-created Asset/
+Toolchain requests both pass through the central admission policy before
+persisting a job as `awaiting_approval`.
+
+This is a request-admission control, not a replacement for the existing
+project-scoped workspace permissions, one-time `process.execute` grants,
+Asset job approval, OS process isolation, or worker-side validation. Every
+execution boundary must retain its own permission and approval checks.

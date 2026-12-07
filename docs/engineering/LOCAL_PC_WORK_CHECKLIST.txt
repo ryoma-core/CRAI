@@ -351,7 +351,7 @@ Repository baseline:
 Asset Production / Windows boundary:
 [ ] Run .\\asset-agent\\scripts\\Test-AppContainerBoundary.ps1 and preserve
     appcontainer-probe.json.
-[ ] Confirm appcontainer_token_verified=true and private_file_read_denied=true.
+[ ] Confirm appcontainer_token_verified=true, private_file_read_denied=true, and network_loopback_denied=true.
 [ ] Record network_isolation and worker_runtime_integration separately; do not
     mark either PASS unless the report proves it.
 [ ] Build Asset Agent for x86_64-pc-windows-msvc and run its unit tests.
@@ -363,13 +363,13 @@ Asset Production / Windows boundary:
 [ ] Preserve job ID, Git HEAD, logs, report JSON, and artifact SHA-256 values.
 
 Runtime Optimization:
-[ ] Run scripts\\Measure-CraiRuntimeTelemetry.ps1 for at least 300 seconds and preserve runtime-telemetry.json.
+[ ] Run scripts\Measure-CraiRuntimeTelemetry.ps1 for at least 300 seconds and preserve runtime-telemetry.json.
 [ ] Inspect runtime-reported KV fields; do not treat n_ctx as KV usage.
 [ ] Run scripts\\Measure-CraiRuntimeSoak.ps1 with representative prompts,
     target model, concurrency 4, and at least 300 seconds.
 [ ] Record per-device VRAM, compute-process memory, p50/p95/p99, throughput,
     completion tokens/sec, and error rate.
-[ ] Run scripts\\Test-CraiRuntimeFailoverContinuity.ps1 with concurrency 2-4 and representative prompts; manually stop and restore only the primary runtime when prompted.
+[ ] Run scripts\Test-CraiRuntimeFailoverContinuity.ps1 with concurrency 2-4 and representative prompts; manually stop and restore only the primary runtime when prompted.
 [ ] Run scripts\\Test-CraiRuntimeFailover.ps1. While it waits, manually stop
     or isolate the primary runtime; restore it after failover activation.
 [ ] Verify failover activation and primary recovery are both observed.
@@ -381,7 +381,7 @@ Runtime Optimization:
 
 Game E2E:
 [ ] Link the real game workspace and run the project-owned crai_e2e target.
-[ ] Run scripts\\Test-CraiGameE2E.ps1 -GameProjectPath 'D:\\Path\\To\\Game' and preserve game-e2e-acceptance.json.
+[ ] Run scripts\Test-CraiGameE2E.ps1 -GameProjectPath 'D:\Path\To\Game' and preserve game-e2e-acceptance.json.
 [ ] Make the game harness write target\\crai-e2e-evidence.json using docs\\engineering\\GAME_E2E_EVIDENCE_SCHEMA.json.
 [ ] Verify two independent peers, replication convergence, disconnect/reconnect,
     deterministic input replay/state hash, screenshot pixel/perceptual checks,
@@ -390,7 +390,7 @@ Game E2E:
 
 Unified UI:
 [ ] Start Edge or Chrome with --remote-debugging-port=9222 and open CRAI.
-[ ] Run scripts\\Test-CraiBrowserE2E.ps1 -ProjectId '<project-id>' and preserve browser-e2e.json plus browser screenshot.
+[ ] Run scripts\Test-CraiBrowserE2E.ps1 -ProjectId '<project-id>' and preserve browser-e2e.json plus browser screenshot.
 [ ] Exercise project selection, timeline filtering, event details, causal trace,
     producer reconciliation, and read-only evidence playback in the browser.
 [ ] Verify approvals are required before any action replay or rerun.
