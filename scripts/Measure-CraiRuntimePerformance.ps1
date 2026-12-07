@@ -92,19 +92,21 @@ $warmupResults = @()
 $results = [Collections.Generic.List[object]]::new()
 $gpuBefore = Get-CraiGpuSnapshot
 $processBefore = if ($RuntimeProcessId -gt 0) { Get-Process -Id $RuntimeProcessId -ErrorAction SilentlyContinue } else { $null }
-$wall = [Diagnostics.Stopwatch]::StartNew()
+$wall = $null
 try {
     for ($i=0; $i -lt $WarmupRequests; $i++) {
         $warmup = Invoke-CraiInference $queries[$i % $queries.Count] $client
         $warmupResults += $warmup
         if (-not $warmup.success) { Write-Warning "Warm-up request $($i+1) failed: $($warmup.error)" }
     }
+    $wall = [Diagnostics.Stopwatch]::StartNew()
     for ($i=0; $i -lt $Requests; $i++) {
         $query = $queries[$i % $queries.Count]
         $gpu = Get-CraiGpuSnapshot
         $result = Invoke-CraiInference $query $client
         $gpuAfter = Get-CraiGpuSnapshot
-        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($query))).ToLowerInvariant()
+        $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($query))
+        $hash = [BitConverter]::ToString($digest).Replace('-','').ToLowerInvariant()
         $results.Add([pscustomobject]@{
             request_index=$i+1;query_sha256=$hash;success=$result.success;status_code=$result.status_code
             latency_ms=$result.latency_ms;prompt_tokens=$result.prompt_tokens;completion_tokens=$result.completion_tokens
@@ -114,7 +116,7 @@ try {
         Write-Host ("[{0}/{1}] {2} {3:N1} ms" -f ($i+1),$Requests,$label,$result.latency_ms)
     }
 } finally {
-    $wall.Stop()
+    if ($wall) { $wall.Stop() }
     $client.Dispose()
 }
 $gpuAfterRun = Get-CraiGpuSnapshot
@@ -141,8 +143,8 @@ $report = [ordered]@{
         status=if($failed.Count -eq 0){'PASS'}else{'DEGRADED'}
         successful_requests=$successful.Count;failed_requests=$failed.Count
         error_rate=[Math]::Round($failed.Count/$Requests,4)
-        wall_time_seconds=[Math]::Round($wall.Elapsed.TotalSeconds,3)
-        throughput_requests_per_second=if($wall.Elapsed.TotalSeconds -gt 0){[Math]::Round($successful.Count/$wall.Elapsed.TotalSeconds,3)}else{0}
+        wall_time_seconds=if($wall){[Math]::Round($wall.Elapsed.TotalSeconds,3)}else{0}
+        throughput_requests_per_second=if($wall -and $wall.Elapsed.TotalSeconds -gt 0){[Math]::Round($successful.Count/$wall.Elapsed.TotalSeconds,3)}else{0}
         latency_ms=[ordered]@{
             p50=(Get-Percentile $latencies 0.50);p95=(Get-Percentile $latencies 0.95);p99=(Get-Percentile $latencies 0.99)
             min=if($latencies.Count){($latencies|Measure-Object -Minimum).Minimum}else{$null}
