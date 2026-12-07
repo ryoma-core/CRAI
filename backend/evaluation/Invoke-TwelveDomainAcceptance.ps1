@@ -57,7 +57,17 @@ function Invoke-CraiCommand {
     $processId = $null
     try {
         $argumentLine = (@($Arguments | ForEach-Object { ConvertTo-WindowsArgument $_ }) -join ' ')
-        $process = Start-Process -FilePath $Executable -ArgumentList $argumentLine -WorkingDirectory $WorkingDirectory -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $launchExecutable = $Executable
+        if ([IO.Path]::GetExtension($Executable) -in @('.cmd','.bat')) {
+            $commandInterpreter = Join-Path $env:WINDIR 'System32\cmd.exe'
+            if (-not (Test-Path -LiteralPath $commandInterpreter -PathType Leaf)) {
+                throw "Windows command interpreter not found: $commandInterpreter"
+            }
+            $commandText = (ConvertTo-WindowsArgument $Executable) + ' ' + $argumentLine
+            $argumentLine = '/d /s /c "' + $commandText + '"'
+            $launchExecutable = $commandInterpreter
+        }
+        $process = Start-Process -FilePath $launchExecutable -ArgumentList $argumentLine -WorkingDirectory $WorkingDirectory -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
         $processId = $process.Id
         if (-not $process.WaitForExit($CommandTimeoutSeconds * 1000)) {
             $timedOut = $true
@@ -94,11 +104,8 @@ function Get-CommandStatus([string]$Name) {
 try {
     $head = (& git -C $RepositoryRoot rev-parse HEAD 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { $head = $null }
-    $dirty = $false
-    & git -C $RepositoryRoot diff --quiet 2>$null
-    if ($LASTEXITCODE -ne 0) { $dirty = $true }
-    & git -C $RepositoryRoot diff --cached --quiet 2>$null
-    if ($LASTEXITCODE -ne 0) { $dirty = $true }
+    $gitStatus = (& git -C $RepositoryRoot status --porcelain --untracked-files=normal 2>$null | Out-String)
+    $dirty = -not [string]::IsNullOrWhiteSpace($gitStatus)
     Write-Host "CRAI twelve-domain acceptance: $runId"
     Write-Host "Git HEAD: $head"
 
