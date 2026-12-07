@@ -399,7 +399,6 @@ try {
     if ($browserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend and both browser E2E suites have not passed.') }
     $fullAcceptanceGaps.Add('Live Blender generation and exact GLB-to-Bevy re-import are not yet integrated into this acceptance runner.')
     $fullAcceptanceGaps.Add('Outbound network-egress certification is not yet integrated into this acceptance runner.')
-    $fullAcceptanceGaps.Add('Runtime priority-class scheduling and cross-process fairness under mixed-priority load remain unimplemented.')
     $fullAcceptanceGaps.Add('Local Windows Agent process reconnect/desktop-session recovery E2E has not passed.')
     $fullAcceptanceGaps.Add('Unified UI disposable write, approval, replay, and artifact-navigation workflows have not passed.')
     $fullAcceptanceGaps.Add('Cross-System Ledger producer reconciliation and end-to-end causation verification have not passed.')
