@@ -219,11 +219,30 @@ async fn acquire_distributed_admission(
             .execute(pool)
             .await
             .map_err(|error| format!("Initialize shared runtime admission limits: {error}"))?;
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS runtime_admission_waiters (\\
+                    waiter_id TEXT PRIMARY KEY,\\
+                    endpoint_key TEXT NOT NULL,\\
+                    expires_at_unix INTEGER NOT NULL\\
+                )",
+            )
+            .execute(pool)
+            .await
+            .map_err(|error| format!("Initialize shared runtime admission wait queue: {error}"))?;
             Ok::<(), String>(())
         })
         .await?;
 
     let deadline = tokio::time::Instant::now() + timeout;
+    let waiter_id = Uuid::new_v4().to_string();
+    let waiter_expires_at = unix_time_seconds()?.saturating_add(timeout.as_secs() as i64).saturating_add(30);
+    sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix) VALUES(?,?,?)")
+        .bind(&waiter_id)
+        .bind(endpoint_key)
+        .bind(waiter_expires_at)
+        .execute(pool)
+        .await
+        .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
     loop {
         let now = unix_time_seconds()?;
         let lease_id = Uuid::new_v4().to_string();
@@ -236,6 +255,19 @@ async fn acquire_distributed_admission(
             .execute(&mut *transaction)
             .await
             .map_err(|error| format!("Expire stale runtime admission leases: {error}"))?;
+        sqlx::query("DELETE FROM runtime_admission_waiters WHERE expires_at_unix <= ?")
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| format!("Expire stale runtime admission waiters: {error}"))?;
+        let queue_head = sqlx::query_scalar::<_, String>(
+            "SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY rowid LIMIT 1",
+        )
+        .bind(endpoint_key)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| format!("Read shared runtime admission queue head: {error}"))?;
+        let is_queue_head = queue_head.as_deref() == Some(waiter_id.as_str());
 
         let persisted_limit = sqlx::query_scalar::<_, i64>(
             "SELECT max_in_flight FROM runtime_admission_limits WHERE endpoint_key = ?",
@@ -285,6 +317,7 @@ async fn acquire_distributed_admission(
         }
 
         let mut acquired = false;
+        if is_queue_head {
         for slot_index in 0..limit {
             let result = sqlx::query(
                 "INSERT OR IGNORE INTO runtime_admission_leases \
@@ -303,6 +336,14 @@ async fn acquire_distributed_admission(
                 acquired = true;
                 break;
             }
+        }
+        if acquired {
+            sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
+                .bind(&waiter_id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| format!("Remove admitted runtime waiter: {error}"))?;
+        }
         }
         transaction
             .commit()
@@ -355,6 +396,10 @@ async fn acquire_distributed_admission(
         }
 
         if tokio::time::Instant::now() >= deadline {
+            let _ = sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
+                .bind(&waiter_id)
+                .execute(pool)
+                .await;
             return Err(format!(
                 "Shared runtime admission queue is full; no cross-process slot became available within {} seconds",
                 timeout.as_secs()
