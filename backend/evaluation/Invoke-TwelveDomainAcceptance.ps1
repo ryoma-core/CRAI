@@ -315,7 +315,7 @@ try {
             $continuityScript = Join-Path $RepositoryRoot 'scripts\Test-CraiRuntimeFailoverContinuity.ps1'
             if (-not (Test-Path -LiteralPath $continuityScript -PathType Leaf)) { throw "Runtime failover continuity script missing: $continuityScript" }
             $continuityOutput = Join-Path $temp 'runtime-failover-continuity.json'
-            $continuityArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$continuityScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-Concurrency',[string]([Math]::Min(8,$RuntimeSoakConcurrency)),'-DurationSeconds',[string]$RuntimeSoakDurationSeconds,'-OutputPath',$continuityOutput)
+            $continuityArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$continuityScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-Concurrency',[string]([Math]::Min(8,$RuntimeSoakConcurrency)),'-DurationSeconds',[string]([Math]::Max(60,$RuntimeSoakDurationSeconds)),'-OutputPath',$continuityOutput)
             if ($RuntimeModelId) { $continuityArgs += @('-Model',$RuntimeModelId) }
             if ($ControlToken) { $continuityArgs += @('-ControlToken',$ControlToken) }
             $continuityRun = Invoke-CraiCommand 'Runtime failover continuity' $powerShell.Source $continuityArgs $RepositoryRoot
@@ -331,7 +331,7 @@ try {
             $memoryScript = Join-Path $RepositoryRoot 'scripts\Test-CraiRuntimeMemoryPressure.ps1'
             if (-not (Test-Path -LiteralPath $memoryScript -PathType Leaf)) { throw "Runtime memory pressure script missing: $memoryScript" }
             $memoryOutput = Join-Path $temp 'runtime-memory-pressure.json'
-            $memoryArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$memoryScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-MemoryPressureMiB',[string]$RuntimeMemoryPressureMiB,'-DurationSeconds',[string]$RuntimeSoakDurationSeconds,'-OutputPath',$memoryOutput,'-Confirm:$false')
+            $memoryArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$memoryScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-MemoryPressureMiB',[string]$RuntimeMemoryPressureMiB,'-DurationSeconds',[string]([Math]::Max(30,$RuntimeSoakDurationSeconds)),'-OutputPath',$memoryOutput,'-Confirm:$false')
             if ($RuntimeModelId) { $memoryArgs += @('-Model',$RuntimeModelId) }
             if ($ControlToken) { $memoryArgs += @('-ControlToken',$ControlToken) }
             $memoryRun = Invoke-CraiCommand 'Runtime bounded memory pressure' $powerShell.Source $memoryArgs $RepositoryRoot
