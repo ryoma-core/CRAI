@@ -53,6 +53,7 @@ function Invoke-CraiCommand {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $exitCode = -1
     $timedOut = $false
+    $terminationConfirmed = $true
     $errorText = $null
     $processId = $null
     try {
@@ -72,7 +73,14 @@ function Invoke-CraiCommand {
         if (-not $process.WaitForExit($CommandTimeoutSeconds * 1000)) {
             $timedOut = $true
             & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
-            $process.WaitForExit()
+            $terminationConfirmed = $process.WaitForExit(10000)
+            if (-not $terminationConfirmed) {
+                try { Stop-Process -Id $process.Id -Force -ErrorAction Stop } catch { }
+                $terminationConfirmed = $process.WaitForExit(5000)
+            }
+            if (-not $terminationConfirmed) {
+                $errorText = 'Timed-out process did not exit after taskkill and Stop-Process fallback.'
+            }
         } else { $exitCode = $process.ExitCode }
     } catch { $errorText = $_.Exception.Message }
     $watch.Stop()
@@ -82,7 +90,7 @@ function Invoke-CraiCommand {
     $item = [pscustomobject]@{
         name=$Name; status=$status; executable=$Executable; arguments=@($Arguments)
         working_directory=$WorkingDirectory; process_id=$processId; exit_code=$exitCode
-        timed_out=$timedOut; elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,3)
+        timed_out=$timedOut; process_termination_confirmed=$terminationConfirmed; elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,3)
         stdout_tail=(($stdout -split '\r?\n' | Select-Object -Last 60) -join [Environment]::NewLine)
         stderr_tail=(($stderr -split '\r?\n' | Select-Object -Last 60) -join [Environment]::NewLine)
         error=$errorText
