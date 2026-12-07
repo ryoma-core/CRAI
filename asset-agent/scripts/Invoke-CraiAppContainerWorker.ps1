@@ -290,7 +290,16 @@ $workspace = [IO.Path]::GetFullPath($WorkspacePath)
 if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw "Worker executable not found: $worker" }
 if (-not (Test-Path -LiteralPath $working -PathType Container)) { throw "Worker working directory not found: $working" }
 if (-not (Test-Path -LiteralPath $workspace -PathType Container)) { throw "Workspace ACL target not found: $workspace" }
-if ($ProfileName -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}
+if ($ProfileName -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') { throw 'ProfileName must be a CRAI-generated per-job profile identifier.' }
+$workspaceItem = Get-Item -LiteralPath $workspace -Force
+$workingItem = Get-Item -LiteralPath $working -Force
+if (($workspaceItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($workingItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw 'Workspace and working directory cannot be reparse points.'
+}
+if (-not $working.StartsWith($workspace.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase) -and $working -ne $workspace) {
+    throw 'Working directory must be the workspace or a descendant of it.'
+}
+$arguments = @($ArgumentsJson | ConvertFrom-Json)
 if ($arguments | Where-Object { $_ -isnot [string] }) { throw 'Worker arguments must be a JSON array of strings.' }
 
 $journalFile = Join-Path $journalRoot ($ProfileName + '.json')
