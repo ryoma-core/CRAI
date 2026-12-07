@@ -41,3 +41,15 @@ This probe is diagnostic only. It does not change the Asset Agent worker launche
 - Verify CPU and memory limits with bounded child-process fixtures.
 - Run Blender-to-GLB-to-Bevy E2E on Windows and record exact commit, commands, exit codes, and logs.
 - Do not treat cross-target compilation or the AppContainer probe as proof of production worker enforcement.
+
+## AppContainer loopback probe extension (2026-12-07)
+
+The Windows diagnostic probe now verifies three distinct facts:
+- the child token is an AppContainer token with zero explicit capabilities;
+- the child cannot read a canary protected by the invoking user's DACL;
+- a child in the same AppContainer cannot connect to a parent-owned loopback TCP listener.
+
+The network result is intentionally named \`LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION\`.
+A loopback denial is evidence for the tested boundary, not a complete proof
+against every Windows networking path. Production worker integration remains
+\`NOT_IMPLEMENTED\`; strict Asset Agent mode must remain fail-closed.

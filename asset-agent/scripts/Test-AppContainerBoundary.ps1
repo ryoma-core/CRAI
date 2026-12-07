@@ -112,7 +112,7 @@ public static class CraiAppContainerProbe
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
-    public static int RunReadProbe(string appContainerName, string commandPath, string filePath,
+    public static int RunReadProbe(string appContainerName, string commandPath, string commandArguments,
         out bool appContainerTokenVerified, out bool timedOut)
     {
         appContainerTokenVerified = false;
@@ -162,7 +162,7 @@ public static class CraiAppContainerProbe
             startup.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
             startup.lpAttributeList = attributeList;
 
-            string args = "\"" + commandPath + "\" /d /c type \"" + filePath + "\"";
+            string args = "\"" + commandPath + "\" " + commandArguments;
             StringBuilder commandLine = new StringBuilder(args);
             if (!CreateProcessW(commandPath, commandLine, IntPtr.Zero, IntPtr.Zero, false,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
@@ -244,23 +244,49 @@ try {
     $exitCode = [CraiAppContainerProbe]::RunReadProbe(
         'CRAI.AssetAgent.Worker.Probe',
         $commandPath,
-        $filePath,
+        ('/d /c type "' + $filePath + '"'),
         [ref]$tokenVerified,
         [ref]$timedOut
     )
 
     $readDenied = $exitCode -ne 0 -and -not $timedOut
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try {
+        $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+        $networkScript = 'try { $client = New-Object System.Net.Sockets.TcpClient; $client.Connect(''127.0.0.1'',' + $port + '); $client.Close(); exit 0 } catch { exit 42 }'
+        $encodedNetworkScript = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($networkScript))
+        $powershellPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $networkTokenVerified = $false
+        $networkTimedOut = $false
+        $networkExitCode = [CraiAppContainerProbe]::RunReadProbe(
+            'CRAI.AssetAgent.Worker.Probe',
+            $powershellPath,
+            ('-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $encodedNetworkScript),
+            [ref]$networkTokenVerified,
+            [ref]$networkTimedOut
+        )
+        $networkLoopbackDenied = $networkTokenVerified -and $networkExitCode -eq 42 -and -not $networkTimedOut
+        $networkProbe = if ($networkLoopbackDenied) { 'LOOPBACK_DENIED' } elseif ($networkTokenVerified -and $networkExitCode -eq 0) { 'LOOPBACK_ALLOWED' } else { 'NOT_VERIFIED' }
+    }
+    finally {
+        $listener.Stop()
+    }
+
     $report = [ordered]@{
-        schema_version = 1
+        schema_version = 2
         appcontainer_profile = 'CRAI.AssetAgent.Worker.Probe'
         appcontainer_token_verified = $tokenVerified
+        capability_count = 0
         private_file_exists_before_launch = (Test-Path -LiteralPath $filePath -PathType Leaf)
         private_file_read_denied = $readDenied
         child_exit_code = $exitCode
         child_timed_out = $timedOut
-        network_isolation = 'NOT_VERIFIED'
+        network_loopback_probe = $networkProbe
+        network_loopback_denied = $networkLoopbackDenied
+        network_isolation = 'LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION'
         worker_runtime_integration = 'NOT_IMPLEMENTED'
-        result = if ($tokenVerified -and $readDenied) { 'APP_CONTAINER_FILESYSTEM_PROBE_PASS' } else { 'FAIL' }
+        result = if ($tokenVerified -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
     }
 
     $json = $report | ConvertTo-Json -Depth 5
@@ -271,8 +297,8 @@ try {
     }
     Write-Output $json
 
-    if ($report.result -ne 'APP_CONTAINER_FILESYSTEM_PROBE_PASS') {
-        throw 'AppContainer token or filesystem-denial probe failed. Do not enable strict worker mode.'
+    if ($report.result -ne 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS') {
+        throw 'AppContainer token, filesystem-denial, or loopback-isolation probe failed. Do not enable strict worker mode.'
     }
 }
 finally {
