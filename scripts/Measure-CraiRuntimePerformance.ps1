@@ -110,8 +110,13 @@ try {
         $gpu = Get-CraiGpuSnapshot
         $result = Invoke-CraiInference $query $client
         $gpuAfter = Get-CraiGpuSnapshot
-        $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($query))
-        $hash = [BitConverter]::ToString($digest).Replace('-','').ToLowerInvariant()
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($query))
+            $hash = [BitConverter]::ToString($digest).Replace('-','').ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
         $results.Add([pscustomobject]@{
             request_index=$i+1;query_sha256=$hash;success=$result.success;status_code=$result.status_code
             latency_ms=$result.latency_ms;prompt_tokens=$result.prompt_tokens;completion_tokens=$result.completion_tokens
