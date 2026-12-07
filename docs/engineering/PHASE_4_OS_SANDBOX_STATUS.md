@@ -60,6 +60,7 @@ This probe is diagnostic only. It does not change the Asset Agent worker launche
 ## Required validation
 
 - Verify Job Object setup/assignment failure always fails closed, including when optional CPU/memory quotas are unset.
+- Run the Windows-only `closing_job_guard_terminates_the_suspended_worker_process` test and confirm KILL_ON_JOB_CLOSE terminates a suspended worker after Job Object assignment.
 - Verify cancellation terminates descendants and closes inherited output pipes.
 - Verify CPU and memory limits with bounded child-process fixtures.
 - Run Blender-to-GLB-to-Bevy E2E on Windows and record exact commit, commands, exit codes, and logs.
