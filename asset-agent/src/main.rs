@@ -108,6 +108,7 @@ fn appcontainer_supervisor_script_path() -> Result<PathBuf, String> {
         .map_err(|error| format!("Create AppContainer supervisor directory: {error}"))?;
     let destination = directory.join("Invoke-CraiAppContainerWorker.ps1");
     if fs::read(&destination).ok().as_deref() == Some(APPCONTAINER_SUPERVISOR_SCRIPT.as_bytes()) {
+        restrict_config_file_acl(&destination)?;
         return Ok(destination);
     }
     let temporary = destination.with_extension("ps1.tmp");
