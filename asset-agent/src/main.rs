@@ -547,6 +547,13 @@ fn api(client: &Client, config: &Config, path: &str) -> reqwest::RequestBuilder 
         .get(format!("{}{path}", config.backend_url))
         .header("x-crai-agent-token", &config.token)
 }
+
+fn is_authentication_failure(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    )
+}
 async fn post_json(
     client: &Client,
     config: &Config,
@@ -3656,6 +3663,7 @@ async fn run() -> Result<(), String> {
             .await
         {
             Ok(r) if r.status().is_success() => {}
+            Ok(r) if is_authentication_failure(r.status()) => return Err(format!("Asset Agent credentials were rejected by the backend (HTTP {}). Revoke/re-pair this workstation before retrying.", r.status())),
             Ok(r) => eprintln!("Heartbeat rejected: HTTP {}", r.status()),
             Err(e) => eprintln!("Heartbeat failed: {e}"),
         }
@@ -3681,6 +3689,7 @@ async fn run() -> Result<(), String> {
                     }
                 }
             }
+            Ok(r) if is_authentication_failure(r.status()) => return Err(format!("Asset Agent command polling was denied (HTTP {}). The paired credential may be revoked or unauthorized; re-pair this workstation.", r.status())),
             Ok(r) => eprintln!("Command poll rejected: HTTP {}", r.status()),
             Err(e) => eprintln!("Command poll failed: {e}"),
         }
@@ -3730,6 +3739,7 @@ async fn run() -> Result<(), String> {
                     }
                 }
             }
+            Ok(r) if is_authentication_failure(r.status()) => return Err(format!("Asset Agent job polling was denied (HTTP {}). The paired credential may be revoked or unauthorized; re-pair this workstation.", r.status())),
             Ok(r) => eprintln!("Job poll rejected: HTTP {}", r.status()),
             Err(e) => eprintln!("Job poll failed: {e}"),
         }
@@ -3800,6 +3810,25 @@ mod windows_dpapi_tests {
         assert!(!PathBuf::from(&temporary).exists());
         fs::remove_dir_all(root).unwrap();
     }
+
+#[cfg(test)]
+mod agent_authentication_tests {
+    #[test]
+    fn revoked_or_unauthorized_agent_credentials_are_terminal() {
+        assert!(super::is_authentication_failure(
+            reqwest::StatusCode::UNAUTHORIZED
+        ));
+        assert!(super::is_authentication_failure(
+            reqwest::StatusCode::FORBIDDEN
+        ));
+        assert!(!super::is_authentication_failure(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ));
+        assert!(!super::is_authentication_failure(
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        ));
+    }
+}
 
 #[cfg(test)]
 mod toolchain_policy_tests {
