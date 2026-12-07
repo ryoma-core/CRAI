@@ -154,6 +154,9 @@ try {
     }
     const auditResponse = await fetch('/api/projects/' + encodeURIComponent(projectId) + '/execution-audit/verify', { credentials: 'same-origin', cache: 'no-store' });
     const auditBody = await auditResponse.json().catch(() => null);
+    if (!auditResponse.ok || auditBody?.valid !== true) {
+      throw new Error('Project execution audit verification failed: HTTP ' + auditResponse.status + ', valid=' + String(auditBody?.valid));
+    }
     return {
       result: 'PASS',
       project_id: projectId,
@@ -166,7 +169,7 @@ try {
         applied_bytes_match_proposal: true,
         rollback: true,
         original_bytes_restored: true,
-        audit_verify_http_ok: auditResponse.ok
+        audit_verify_valid: auditBody.valid === true
       },
       audit: { status: auditResponse.status, body: auditBody },
       limitation: 'Run only against a disposable project with a project-scoped workspace.write grant. This exercises the actual Project Engineering browser controls; it does not substitute for process-crash or filesystem fault-injection tests.'
