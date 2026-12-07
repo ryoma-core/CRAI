@@ -687,12 +687,14 @@ try {
         $sourceBlendRelative = [string]$manifestData.parameters.source_blend
     }
     if (-not [string]::IsNullOrWhiteSpace($sourceBlendRelative)) {
-        $normalizedSourceBlendRelative = $sourceBlendRelative.Replace('/', '\')
-        if ([IO.Path]::IsPathRooted($sourceBlendRelative) -or
-            $normalizedSourceBlendRelative -match '(^|[\\/])\.\.([\\/]|$)') {
-            throw 'The manifest source_blend must be a project-relative path without parent traversal.'
+        if ([IO.Path]::IsPathRooted($sourceBlendRelative)) {
+            $sourceBlendPath = [IO.Path]::GetFullPath($sourceBlendRelative)
+        } else {
+            $sourceBlendPath = [IO.Path]::GetFullPath((Join-Path $projectRoot $sourceBlendRelative))
         }
-        $sourceBlendPath = [IO.Path]::GetFullPath((Join-Path $projectRoot $normalizedSourceBlendRelative))
+        if (-not (Test-PathWithinRoot $sourceBlendPath $projectRoot)) {
+            throw 'The manifest source_blend must resolve inside the registered Asset Project root.'
+        }
         if (-not (Test-PathWithinRoot $sourceBlendPath $projectRoot) -or
             -not [IO.Path]::GetExtension($sourceBlendPath).Equals('.blend', [StringComparison]::OrdinalIgnoreCase) -or
             -not (Test-Path -LiteralPath $sourceBlendPath -PathType Leaf)) {
