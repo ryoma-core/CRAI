@@ -70,7 +70,7 @@ This exercises the actual supervisor with disposable worker processes and verifi
 The acceptance script is wired into the twelve-domain runner with:
 
 ~~~powershell
-.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -RunAppContainerSupervisorLifecycle
+.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -RunAppContainerProbe -RunAppContainerSupervisorLifecycle
 ~~~
 
 ## Remaining gates
