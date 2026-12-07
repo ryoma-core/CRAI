@@ -310,7 +310,7 @@ $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
 $cmdDirectory = Split-Path -Parent $cmd
 $cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
+$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
 $journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
 function Assert-WorkerCleanup([string]$profileName) {
     if ([CraiSupervisorLifecycleTest]::ProfileExists($profileName)) {
@@ -421,6 +421,11 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     $report.normal_exit = $true
     $report.workspace_write = $true
     $report.private_profile_temp = $true
+    $report.nested_workspace_access = $true
+    $report.extension_read_only = $true
+    $report.project_source_read_only = $true
+    $report.runtime_acl_unchanged = $true
+    $report.worker_token_identity_verified = $true
 
     $abnormalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $abnormalProfile @('/d','/c','exit 17') $TimeoutSeconds),$root)
@@ -593,7 +598,7 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
 
     $report.result = 'PASS'
     $report.workspace = $workspace
-    $report.checks = 'normal exit; abnormal exit; timeout process-tree termination; supervisor Job Object termination; exact ACL recovery; profile and journal cleanup'
+    $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private TEMP write; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation; live-journal preservation; stale-journal recovery; exact ACL restoration; profile and journal cleanup'
     $report | ConvertTo-Json -Depth 8
 }
 finally {
