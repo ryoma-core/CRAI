@@ -265,12 +265,13 @@ fi
 # 환경변수가 없고 터미널에서 직접 실행한 경우 한국어 선택 메뉴를 표시한다.
 # 기본값을 대입하기 전에 환경변수의 명시적 설정 여부를 확인한다.
 SHOW_TEST_MENU=0
-if [ -t 0 ] && [ -z "${CRAI_TEST_GROUP+x}" ] && [ -z "${CRAI_TEST_MODE+x}" ]; then
+# Interactive selection is opt-in only. A plain ./test.sh always runs the full suite.
+if [ "${CRAI_TEST_INTERACTIVE:-0}" = "1" ] && [ -t 0 ] && [ -z "${CRAI_TEST_GROUP+x}" ] && [ -z "${CRAI_TEST_MODE+x}" ]; then
     SHOW_TEST_MENU=1
 fi
 
-# CI 및 스크립트 자동화에서는 기존 기본 동작(all + fast)을 그대로 사용한다.
-CRAI_TEST_MODE="${CRAI_TEST_MODE:-fast}"
+# 기본 실행은 전체 검증이다. 빠른 개발 검증은 CRAI_TEST_MODE=fast ./test.sh로 명시한다.
+CRAI_TEST_MODE="${CRAI_TEST_MODE:-full}"
 CRAI_TEST_FILTER="${CRAI_TEST_FILTER:-}"
 CRAI_TEST_GROUP="${CRAI_TEST_GROUP:-all}"
 
@@ -278,7 +279,7 @@ if [ "$SHOW_TEST_MENU" -eq 1 ]; then
     while true; do
         printf '\n'
         printf '%s\n' '========== CRAI 테스트 메뉴 =========='
-        printf '%s\n' '  1) 전체 기본 검증'
+        printf '%s\n' '  1) 전체 검증 (Backend/Agent/SDK/Python/Frontend/Docker)'
         printf '%s\n' '  2) Backend Cargo Check'
         printf '%s\n' '  3) Backend Unit Tests'
         printf '%s\n' '  4) Backend Integration Tests'
@@ -295,7 +296,7 @@ if [ "$SHOW_TEST_MENU" -eq 1 ]; then
         fi
 
         case "$choice" in
-            1) CRAI_TEST_GROUP="all"; CRAI_TEST_MODE="fast"; break ;;
+            1) CRAI_TEST_GROUP="all"; CRAI_TEST_MODE="full"; break ;;
             2) CRAI_TEST_GROUP="backend-check"; CRAI_TEST_MODE="fast"; break ;;
             3) CRAI_TEST_GROUP="backend-unit"; CRAI_TEST_MODE="fast"; break ;;
             4) CRAI_TEST_GROUP="backend-integration"; CRAI_TEST_MODE="fast"; break ;;
@@ -334,7 +335,7 @@ else
 fi
 
 # Keep Rust compilation within the memory budget of the OCI instance.
-# Development validation is fast by default. Use full for release validation.
+# Full validation is the default. Use fast only for an explicitly shortened development pass.
 case "$CRAI_TEST_MODE" in
     fast|targeted|full) ;;
     *)
@@ -429,8 +430,9 @@ if run_group backend-check; then
     # Check the production binary in every mode; cargo test compiles a test
     # harness and is not a substitute for checking the non-test target.
     run_step "Backend Cargo Check (automatic lockfile diagnosis and reproducible check)" backend_cargo_check_with_lock_recovery
+    run_step "Backend Rust Formatting" cargo fmt --manifest-path "$ROOT_DIR/backend/Cargo.toml" --all -- --check
 else
-    record_skip "Backend Cargo Check" "group $CRAI_TEST_GROUP selected"
+    record_skip "Backend Cargo Check and Formatting" "group $CRAI_TEST_GROUP selected"
 fi
 
 # Keep test compilation and execution memory constrained on OCI.
@@ -443,7 +445,7 @@ log "[INFO] Rust test threads: $CARGO_TEST_THREADS"
 
 if [ "$CRAI_TEST_GROUP" = "all" ]; then
     if [ "$CRAI_TEST_MODE" = "full" ]; then
-        run_step "Backend Cargo Test (full suite, locked, memory constrained)" cargo test --locked --manifest-path backend/Cargo.toml -- --test-threads="$CARGO_TEST_THREADS"
+        run_step "Backend Cargo Test (all targets, full suite, locked)" cargo test --locked --manifest-path "$ROOT_DIR/backend/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
     elif [ "$CRAI_TEST_MODE" = "targeted" ]; then
         log "[INFO] Running Rust tests matching filter: $CRAI_TEST_FILTER"
         run_step "Backend Cargo Test (targeted: $CRAI_TEST_FILTER)" cargo test --locked --manifest-path backend/Cargo.toml "$CRAI_TEST_FILTER" -- --test-threads="$CARGO_TEST_THREADS"
@@ -453,9 +455,20 @@ if [ "$CRAI_TEST_GROUP" = "all" ]; then
 elif [ "$CRAI_TEST_GROUP" = "backend-unit" ]; then
     run_step "Backend Rust Unit Tests" cargo test --locked --manifest-path backend/Cargo.toml --bin crai-backend -- --test-threads="$CARGO_TEST_THREADS"
 elif [ "$CRAI_TEST_GROUP" = "backend-integration" ]; then
-    run_step "Backend Rust Integration Tests" cargo test --locked --manifest-path backend/Cargo.toml --test fault_recovery -- --test-threads="$CARGO_TEST_THREADS"
+    run_step "Backend Rust Integration Tests" cargo test --locked --manifest-path "$ROOT_DIR/backend/Cargo.toml" --test fault_recovery -- --test-threads="$CARGO_TEST_THREADS"
 else
     record_skip "Backend Cargo Test" "group $CRAI_TEST_GROUP selected"
+fi
+
+# These are separate Rust packages, not members of the Backend manifest.
+if [ "$CRAI_TEST_GROUP" = "all" ] && [ "$CRAI_TEST_MODE" = "full" ]; then
+    run_step "Asset Agent Rust Formatting" cargo fmt --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" --all -- --check
+    run_step "Asset Agent Cargo Test (all targets)" cargo test --locked --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+    run_step "Game E2E SDK Rust Formatting" cargo fmt --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" --all -- --check
+    run_step "Game E2E SDK Cargo Test (all targets)" cargo test --locked --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+else
+    record_skip "Asset Agent Rust suite" "full all-domain mode not selected"
+    record_skip "Game E2E SDK Rust suite" "full all-domain mode not selected"
 fi
 
 if run_group asset-python && command -v python3 >/dev/null 2>&1 && [ -d "$ROOT_DIR/asset-agent/tests" ]; then
@@ -495,6 +508,14 @@ else
 fi
 
 log ""
+if command -v pwsh >/dev/null 2>&1; then
+    run_step "PowerShell Script Syntax Validation" pwsh -NoLogo -NoProfile -File "$ROOT_DIR/scripts/Test-CraiPowerShellSyntax.ps1" -RepositoryRoot "$ROOT_DIR"
+else
+    record_skip "PowerShell Script Syntax Validation" "pwsh is unavailable on this OCI host; run the Windows acceptance runner on Windows"
+fi
+
+run_step "Git Diff Whitespace Validation" git diff --check HEAD
+
 log "=================================================="
 log "CRAI PIPELINE SUMMARY"
 log "=================================================="
