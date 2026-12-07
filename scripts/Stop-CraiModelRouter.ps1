@@ -39,7 +39,7 @@ if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
     }
     $legacyPresetPath = Join-Path $runtimeRoot "models.ini"
     $legacyCommandLine = [string]$legacyProcess.CommandLine
-    $legacyPortPattern = "(?i)--port\\s+$Port(?:\\s|$)"
+    $legacyPortPattern = "(?i)--port\s+$Port(?:\s|$)"
     if (-not (Test-Path -LiteralPath $legacyPresetPath -PathType Leaf) -or
         $legacyCommandLine.IndexOf($legacyPresetPath, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
         $legacyCommandLine -notmatch $legacyPortPattern) {
