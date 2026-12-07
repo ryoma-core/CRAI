@@ -442,18 +442,18 @@ if (-not ('CraiNativeAppContainer' -as [type])) {
 
 function Invoke-WithAclLock([string]$Path, [scriptblock]$Action) {
     $canonical = [IO.Path]::GetFullPath($Path).ToUpperInvariant()
-    $sha = [Security.Cryptography.SHA256]::Create()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
-        $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '')
+        $digest = [BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '')
     } finally {
         $sha.Dispose()
     }
-    $mutex = [Threading.Mutex]::new($false, "Local\CRAI.AssetAgent.Acl.$digest")
+    $mutex = [System.Threading.Mutex]::new($false, "Global\CRAI.AssetAgent.Acl.$digest")
     $acquired = $false
     try {
         try {
             $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
-        } catch [Threading.AbandonedMutexException] {
+        } catch [System.Threading.AbandonedMutexException] {
             $acquired = $true
         }
         if (-not $acquired) { throw "Timed out waiting for the per-directory ACL lock: $Path" }
