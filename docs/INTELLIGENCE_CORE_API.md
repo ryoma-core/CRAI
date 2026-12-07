@@ -9,7 +9,7 @@ This document describes the current implementation contract for the six engineer
 | GET | `/api/cognitive/profile` | Read the user-authored Personality, Philosophy, Communication and Boundaries profile |
 | PUT | `/api/cognitive/profile` | Replace the four profile sections; each must be a JSON object up to 8 KiB |
 | GET | `/api/cognitive/experiences?limit=100` | List recorded experiences |
-| GET | `/api/cognitive/memory/export?limit=25&after_id=...` | Export source experiences, profile and bounded lifecycle/deletion audit (control-token protected; page size 1-50, default 25) |
+| GET | `/api/cognitive/memory/export?limit=25&after_created_at=...&after_id=...` | Export source experiences, profile and bounded lifecycle/deletion audit (control-token protected; page size 1-50, default 25) |
 | POST | `/api/cognitive/experiences` | Record situation, decision, rationale, outcome, tags and confidence |
 
 Chat context includes the saved profile and up to three lexically relevant experience examples. Confidence affects ranking, but examples are explicitly treated as contextual evidence rather than universal rules. No personality inference or automatic profile mutation is performed.

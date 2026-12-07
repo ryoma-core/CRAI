@@ -1378,20 +1378,30 @@ pub async fn list_experiences(
 
 #[derive(Deserialize)]
 pub struct MemoryExportQuery {
+    pub after_created_at: Option<String>,
     pub after_id: Option<String>,
     pub limit: Option<usize>,
 }
 
 fn validate_memory_export_query(
+    after_created_at: Option<&str>,
     after_id: Option<&str>,
     limit: Option<usize>,
-) -> Result<(usize, Option<&str>), &'static str> {
-    if after_id.is_some_and(|cursor| {
-        cursor.trim().is_empty() || cursor.len() > 128 || cursor.trim() != cursor
-    }) {
-        return Err("after_id must be a non-empty, trimmed identifier of at most 128 bytes");
+) -> Result<(usize, Option<&str>, Option<&str>), &'static str> {
+    match (after_created_at, after_id) {
+        (None, None) => Ok((limit.unwrap_or(25).clamp(1, 50), None, None)),
+        (Some(created_at), Some(id))
+            if !created_at.trim().is_empty()
+                && created_at.len() <= 64
+                && created_at.trim() == created_at
+                && !id.trim().is_empty()
+                && id.len() <= 128
+                && id.trim() == id =>
+        {
+            Ok((limit.unwrap_or(25).clamp(1, 50), Some(created_at), Some(id)))
+        }
+        _ => Err("after_created_at and after_id must be supplied together as bounded, trimmed cursor values"),
     }
-    Ok((limit.unwrap_or(25).clamp(1, 50), after_id))
 }
 
 /// Exports source-of-truth cognitive memory and its lifecycle/audit history.
@@ -1402,9 +1412,12 @@ pub async fn export_memories(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let (limit, after_id) =
-        validate_memory_export_query(query.after_id.as_deref(), query.limit)
-            .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let (limit, after_created_at, after_id) = validate_memory_export_query(
+        query.after_created_at.as_deref(),
+        query.after_id.as_deref(),
+        query.limit,
+    )
+    .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
 
     let mut tx = state
         .agent_db
@@ -1416,11 +1429,13 @@ pub async fn export_memories(
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
                 verified_at_unix,verification_status
          FROM cognitive_experiences
-         WHERE (? IS NULL OR id > ?)
-         ORDER BY id
+         WHERE (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
+         ORDER BY created_at,id
          LIMIT ?",
     )
-    .bind(after_id)
+    .bind(after_created_at)
+    .bind(after_created_at)
+    .bind(after_created_at)
     .bind(after_id)
     .bind((limit + 1) as i64)
     .fetch_all(&mut *tx)
@@ -1431,11 +1446,18 @@ pub async fn export_memories(
     if has_more {
         let _ = rows.pop();
     }
-    let next_after_id = if has_more {
-        rows.last().map(|row| row.get::<String, _>("id"))
+    let next_cursor = if has_more {
+        rows.last().map(|row| {
+            (
+                row.get::<String, _>("created_at"),
+                row.get::<String, _>("id"),
+            )
+        })
     } else {
         None
     };
+    let next_after_created_at = next_cursor.as_ref().map(|(created_at, _)| created_at.clone());
+    let next_after_id = next_cursor.map(|(_, id)| id);
 
     let mut experiences = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1557,6 +1579,7 @@ pub async fn export_memories(
         "scope":"cognitive_memory_source_of_truth",
         "profile":profile,
         "experiences":experiences,
+        "next_after_created_at":next_after_created_at,
         "next_after_id":next_after_id,
         "has_more":has_more,
         "deletion_audit":deletion_audit,
@@ -2154,17 +2177,37 @@ fn apply_experience_verification_weight(score: f64, outcome_class: &str) -> f64 
 mod memory_export_tests {
     #[test]
     fn export_cursor_and_page_size_are_bounded() {
-        let (limit, cursor) = super::validate_memory_export_query(None, None).unwrap();
+        let (limit, created_cursor, id_cursor) =
+            super::validate_memory_export_query(None, None, None).unwrap();
         assert_eq!(limit, 25);
-        assert_eq!(cursor, None);
-        let (limit, cursor) =
-            super::validate_memory_export_query(Some("memory-100"), Some(500)).unwrap();
+        assert_eq!(created_cursor, None);
+        assert_eq!(id_cursor, None);
+
+        let (limit, created_cursor, id_cursor) = super::validate_memory_export_query(
+            Some("2026-12-07 12:00:00"),
+            Some("memory-100"),
+            Some(500),
+        )
+        .unwrap();
         assert_eq!(limit, 50);
-        assert_eq!(cursor, Some("memory-100"));
-        assert!(super::validate_memory_export_query(Some(" "), None).is_err());
-        assert!(super::validate_memory_export_query(Some(" padded "), None).is_err());
-        assert!(super::validate_memory_export_query(Some(&"x".repeat(129)[..]), None).is_err());
-        assert_eq!(super::validate_memory_export_query(None, Some(0)).unwrap().0, 1);
+        assert_eq!(created_cursor, Some("2026-12-07 12:00:00"));
+        assert_eq!(id_cursor, Some("memory-100"));
+
+        assert!(super::validate_memory_export_query(Some(" "), None, None).is_err());
+        assert!(super::validate_memory_export_query(None, Some("memory-1"), None).is_err());
+        assert!(super::validate_memory_export_query(Some("padded "), Some("id"), None).is_err());
+        assert!(super::validate_memory_export_query(
+            Some("2026-12-07"),
+            Some(&"x".repeat(129)[..]),
+            None
+        )
+        .is_err());
+        assert_eq!(
+            super::validate_memory_export_query(None, None, Some(0))
+                .unwrap()
+                .0,
+            1
+        );
     }
 }
 
