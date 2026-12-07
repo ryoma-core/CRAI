@@ -7,6 +7,15 @@ type Experience = { id: string; category: string; situation: string; decision: s
 type DomainPack = { id: string; name: string; description: string; focus: string[]; source_policy: string[]; evaluation: string[]; instructions: string }
 type Grant = { id: string; capability: string; resource_scope: string; expires_at_unix: number | null; one_time: boolean; consumed_at_unix: number | null; revoked_at_unix: number | null }
 type AuditEvent = { id: string; event_type: string; resource_id: string | null; actor: string; event_hash: string; created_at_unix: number }
+type MemoryExportPage = {
+  profile: Profile | null
+  experiences: Record<string, unknown>[]
+  next_after_created_at: string | null
+  next_after_id: string | null
+  has_more: boolean
+  deletion_audit: Record<string, unknown>[]
+  deletion_audit_truncated: boolean
+}
 type MemoryHierarchy = {
   tiers: { tier: string; node_count: number; mean_confidence: number | null; latest_update_unix: number | null }[]
   memories: { id: string; tier: string; category: string; confidence: number; outcome_class: string; content: { retention?: { score?: number } } }[]
@@ -40,7 +49,7 @@ const emptyProfile: Profile = {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   if (init?.body) headers.set('Content-Type', 'application/json')
-  if (path.includes('/permission-grants') || path.includes('/execution-audit')) {
+  if (path.includes('/permission-grants') || path.includes('/execution-audit') || path.includes('/cognitive/memory/export')) {
     const token = window.sessionStorage.getItem('crai-control-token') || ''
     if (token) headers.set('x-crai-control-token', token)
   }
@@ -208,6 +217,68 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     finally { setBusy(false) }
   }
 
+  const exportMemory = async () => {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const experiences: Record<string, unknown>[] = []
+      let profile: Profile | null = null
+      let deletionAudit: Record<string, unknown>[] = []
+      let deletionAuditTruncated = false
+      let afterCreatedAt: string | null = null
+      let afterId: string | null = null
+      let pageCount = 0
+      while (true) {
+        pageCount += 1
+        if (pageCount > 1000) throw new Error('Memory export exceeded the 1,000-page safety limit.')
+        const query = new URLSearchParams({ limit: '50' })
+        if (afterCreatedAt && afterId) {
+          query.set('after_created_at', afterCreatedAt)
+          query.set('after_id', afterId)
+        }
+        const page = await request<MemoryExportPage>('/cognitive/memory/export?' + query.toString())
+        if (pageCount === 1) {
+          profile = page.profile
+          deletionAudit = page.deletion_audit || []
+          deletionAuditTruncated = page.deletion_audit_truncated
+        }
+        experiences.push(...(page.experiences || []))
+        if (!page.has_more) break
+        if (!page.next_after_created_at || !page.next_after_id) {
+          throw new Error('Memory export returned an incomplete pagination cursor.')
+        }
+        if (page.next_after_created_at === afterCreatedAt && page.next_after_id === afterId) {
+          throw new Error('Memory export cursor did not advance.')
+        }
+        afterCreatedAt = page.next_after_created_at
+        afterId = page.next_after_id
+      }
+
+      const payload = {
+        schema_version: 1,
+        exported_at_utc: new Date().toISOString(),
+        scope: 'cognitive_memory_source_of_truth',
+        profile,
+        experience_count: experiences.length,
+        experiences,
+        deletion_audit: deletionAudit,
+        deletion_audit_truncated: deletionAuditTruncated,
+        export_pages: pageCount,
+      }
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+      const objectUrl = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = objectUrl
+      anchor.download = 'crai-cognitive-memory-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      setNotice('Cognitive Memory ' + experiences.length + '개 Export 완료' + (deletionAuditTruncated ? ' · 삭제 감사 기록은 최근 1,000건만 포함' : ''))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Cognitive Memory export failed')
+    } finally { setBusy(false) }
+  }
+
   const consolidateMemory = async () => {
     setBusy(true); setError(''); setNotice('')
     try {
@@ -362,7 +433,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         <article className="intelligence-panel">
           <div className="project-management-heading">계층형 Cognitive Memory</div>
           <p className="intelligence-help">검증된 경험은 Semantic/Procedural로 승격하고, 관련 경험은 원본 증거를 합치지 않은 관계 링크로 연결해. Retention 점수는 우선순위 메타데이터이며 검증 상태를 바꾸지 않아.</p>
-          <button className="new-chat-button" onClick={() => void consolidateMemory()} disabled={busy}>메모리 통합 실행</button>
+          <div className="intelligence-action-row"><button className="new-chat-button" onClick={() => void consolidateMemory()} disabled={busy}>메모리 통합 실행</button><button className="secondary-button" onClick={() => void exportMemory()} disabled={busy}>메모리 Export</button></div>
           <div className="intelligence-record-list">
             {(memoryHierarchy?.tiers ?? []).map((tier) => <article key={tier.tier}>
               <strong>{tier.tier} · {tier.node_count}</strong>
