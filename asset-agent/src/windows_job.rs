@@ -203,7 +203,9 @@ mod platform {
 
     pub fn prepare_async(command: &mut Command) -> Result<(), String> {
         reject_unsupported_strict_mode()?;
-        command.as_std_mut().creation_flags(0x00000004);
+        const CREATE_SUSPENDED: u32 = 0x00000004;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.as_std_mut().creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         Ok(())
     }
 
