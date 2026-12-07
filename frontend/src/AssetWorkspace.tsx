@@ -12,9 +12,15 @@ type AssetPromotion = { id: string; status: 'queued' | 'completed' | 'failed'; d
 type AssetJob = { id: string; title: string; brief: string; status: string; job_type: string; priority?: number; effective_priority?: number; parent_job_id?: string | null; revision_number?: number; revision_child_count?: number; promotion?: AssetPromotion | null; created_at_unix: number; result: { output_files?: string[]; error?: string | null; blender_version?: string | null; verification_report?: Record<string, unknown> | null } | null; artifacts?: AssetArtifact[] }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
   const response = await fetch(`${API}${path}`, {
     ...init,
-    headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
+    headers: {
+      Accept: 'application/json',
+      ...(controlToken ? { 'x-crai-control-token': controlToken } : {}),
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
   })
   const raw = await response.text()
   let body: unknown

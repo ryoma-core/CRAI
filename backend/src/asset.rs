@@ -28,6 +28,24 @@ fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
+async fn require_asset_project_write(
+    state: &AppState,
+    asset_project_id: &str,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
+        .bind(asset_project_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
+    let target_project_id: Option<String> = row.get("target_project_id");
+    if let Some(project_id) = target_project_id.as_deref() {
+        crate::agent_control::require_permission(state, project_id, "workspace.write", "project")
+            .await?;
+    }
+    Ok(target_project_id)
+}
+
 fn queue_priority_score(priority: i64, created_at_unix: i64, now_unix: i64) -> i64 {
     let age_bonus = now_unix.saturating_sub(created_at_unix).max(0) / 300;
     priority.clamp(0, 100) + age_bonus.clamp(0, 100)
@@ -444,8 +462,10 @@ pub struct CreateAssetProject {
 }
 pub async fn create_project(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(p): Json<CreateAssetProject>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
     let name = p.name.trim();
     if name.is_empty() || name.len() > 120 {
         return Err(err(
@@ -454,6 +474,9 @@ pub async fn create_project(
         ));
     }
     let target_project_id = validate_target_project(&state, p.target_project_id).await?;
+    if let Some(project_id) = target_project_id.as_deref() {
+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+    }
     let id = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
@@ -503,9 +526,14 @@ pub struct UpdateAssetProjectTarget {
 pub async fn update_target_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(request): Json<UpdateAssetProjectTarget>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = validate_target_project(&state, request.target_project_id).await?;
+    if let Some(project_id) = target_project_id.as_deref() {
+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+    }
     let changed = sqlx::query(
         "UPDATE asset_projects
          SET target_project_id=?, updated_at=CURRENT_TIMESTAMP
@@ -529,7 +557,10 @@ pub async fn update_target_project(
 pub async fn create_pairing_code(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_write(&state, &id).await?;
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
         .bind(&id)
         .fetch_one(&state.agent_db)
@@ -631,7 +662,10 @@ pub async fn heartbeat_agent(
 pub async fn request_directory_registration(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_write(&state, &id).await?;
     let mut tx = state
         .agent_db
         .begin_with("BEGIN IMMEDIATE")
@@ -653,7 +687,10 @@ pub async fn request_directory_registration(
 pub async fn request_game_project_directory_registration(
     State(state): State<Arc<AppState>>,
     Path(asset_project_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let linked_project = require_asset_project_write(&state, &asset_project_id).await?;
     let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
         .bind(&asset_project_id)
         .fetch_optional(&state.agent_db)
@@ -990,8 +1027,11 @@ pub struct CreateJob {
 pub async fn create_job(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(p): Json<CreateJob>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_write(&state, &id).await?;
     if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len() > 16000 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1828,8 +1868,11 @@ pub struct CreateAssetRevision {
 pub async fn create_asset_revision(
     State(state): State<Arc<AppState>>,
     Path((project_id, parent_job_id)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(request): Json<CreateAssetRevision>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_write(&state, &project_id).await?;
     let brief = request.brief.trim();
     if brief.is_empty() || brief.len() > 4000 {
         return Err(err(
@@ -2120,8 +2163,11 @@ pub struct UpdateAssetJobPriority {
 pub async fn update_job_priority(
     State(state): State<Arc<AppState>>,
     Path((project_id, job_id)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(request): Json<UpdateAssetJobPriority>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_write(&state, &project_id).await?;
     if !(0..=100).contains(&request.priority) {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -2192,8 +2238,11 @@ pub struct AddConversationMessage {
 pub async fn add_conversation_message(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
+    headers: HeaderMap,
     Json(request): Json<AddConversationMessage>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_write(&state, &project_id).await?;
     let content = request.content.trim();
     if content.is_empty() || content.len() > 8000 {
         return Err(err(
@@ -2245,7 +2294,11 @@ pub async fn add_conversation_message(
 pub async fn approve_job(
     State(state): State<Arc<AppState>>,
     Path((project_id, job_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
         .bind(now()).bind(&job_id).bind(&project_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if result.rows_affected() == 0 {
@@ -2254,7 +2307,32 @@ pub async fn approve_job(
             "Job not found or is not awaiting approval",
         ));
     }
-    Ok(Json(json!({"id":job_id,"status":"queued"})))
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            target_id,
+            "asset.job.approved",
+            Some(&job_id),
+            json!({"asset_project_id":project_id,"approval":"explicit_user_action"}),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.job.approved".into(),
+                external_event_id:format!("{job_id}:approved"),
+                correlation_id:Some(job_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(now()),
+                payload:json!({"asset_project_id":project_id,"job_id":job_id,"status":"queued"}),
+                evidence_refs:vec![format!("asset-job:{job_id}")],
+            },
+            now(),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()})))
 }
 pub async fn next_job(
     State(state): State<Arc<AppState>>,
@@ -3170,7 +3248,10 @@ pub async fn report_job_result(
 pub async fn promote_asset(
     State(state): State<Arc<AppState>>,
     Path((project_id, job_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_write(&state, &project_id).await?;
     let job = sqlx::query(
         "SELECT j.status,j.result_json,p.target_project_id
          FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
@@ -3358,6 +3439,28 @@ pub async fn promote_asset(
              VALUES(?,?,?,'promote_asset',?,?)"
         ).bind(&retry_command_id).bind(&project_id).bind(&agent_id).bind(retry_payload.to_string()).bind(now())
          .execute(&mut *retry_tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        crate::agent_control::record_event_in_transaction(
+            &mut *retry_tx,
+            &game_project_id,
+            "asset.promotion.retry_requested",
+            Some(&existing_id),
+            json!({"asset_project_id":project_id,"job_id":job_id,"sha256":digest,"destination_relative_path":existing_destination}),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *retry_tx,
+            &game_project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.promotion.retry_requested".into(),
+                external_event_id:format!("{existing_id}:retry:{}",now()),
+                correlation_id:Some(job_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(now()),
+                payload:json!({"promotion_id":existing_id,"job_id":job_id,"sha256":digest,"destination_relative_path":existing_destination}),
+                evidence_refs:vec![format!("asset-promotion:{existing_id}")],
+            },
+            now(),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         retry_tx
             .commit()
             .await
@@ -3427,7 +3530,11 @@ pub async fn promote_asset(
 pub async fn cancel_job(
     State(state): State<Arc<AppState>>,
     Path((project_id, job_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let changed = sqlx::query(
         "UPDATE asset_jobs SET status='cancelled', updated_at_unix=?
          WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued','running')",
@@ -3435,7 +3542,7 @@ pub async fn cancel_job(
     .bind(now())
     .bind(&job_id)
     .bind(&project_id)
-    .execute(&state.agent_db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if changed.rows_affected() == 0 {
@@ -3444,9 +3551,32 @@ pub async fn cancel_job(
             "Job not found or already finished",
         ));
     }
-    Ok(Json(
-        json!({"job_id":job_id,"status":"cancelled","worker_stop":"requested"}),
-    ))
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            &mut *tx,
+            target_id,
+            "asset.job.cancelled",
+            Some(&job_id),
+            json!({"asset_project_id":project_id,"cancelled_by":"asset-workspace"}),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.job.cancelled".into(),
+                external_event_id:format!("{job_id}:cancelled"),
+                correlation_id:Some(job_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(now()),
+                payload:json!({"asset_project_id":project_id,"job_id":job_id,"status":"cancelled"}),
+                evidence_refs:vec![format!("asset-job:{job_id}")],
+            },
+            now(),
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"job_id":job_id,"status":"cancelled","worker_stop":"requested","audit_recorded":target_project_id.is_some()})))
 }
 
 pub async fn job_cancel_status(
@@ -3473,7 +3603,14 @@ pub async fn job_cancel_status(
 pub async fn revoke_agent(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let asset_project_id: Option<String> = sqlx::query_scalar("SELECT asset_project_id FROM asset_agents WHERE id=?")
+        .bind(&agent_id).fetch_optional(&state.agent_db).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let asset_project_id = asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
+    let _target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
     let timestamp = now();
     let mut tx = state
         .agent_db
