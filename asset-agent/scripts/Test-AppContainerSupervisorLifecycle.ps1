@@ -263,7 +263,13 @@ public static class CraiSupervisorLifecycleTest
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             string sidText = Marshal.PtrToStringUni(text);
             hr = GetAppContainerFolderPath(sidText, out path);
-            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            uint folderResult = unchecked((uint)hr);
+            if (hr != 0)
+            {
+                if (folderResult == 0x80070002 || folderResult == 0x80070003 || folderResult == 0x80070490)
+                    return false;
+                Marshal.ThrowExceptionForHR(hr);
+            }
             string folder = Marshal.PtrToStringUni(path);
             return !String.IsNullOrEmpty(folder) && Directory.Exists(folder);
         }
