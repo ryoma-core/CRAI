@@ -179,6 +179,16 @@ async fn acquire_distributed_admission(
             .execute(pool)
             .await
             .map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS runtime_admission_limits (\\
+                    endpoint_key TEXT PRIMARY KEY,\\
+                    max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),\\
+                    updated_at_unix INTEGER NOT NULL\\
+                )",
+            )
+            .execute(pool)
+            .await
+            .map_err(|error| format!("Initialize shared runtime admission limits: {error}"))?;
             Ok::<(), String>(())
         })
         .await?;
@@ -196,6 +206,53 @@ async fn acquire_distributed_admission(
             .execute(&mut *transaction)
             .await
             .map_err(|error| format!("Expire stale runtime admission leases: {error}"))?;
+
+        let persisted_limit = sqlx::query_scalar::<_, i64>(
+            "SELECT max_in_flight FROM runtime_admission_limits WHERE endpoint_key = ?",
+        )
+        .bind(endpoint_key)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| format!("Read shared runtime admission capacity: {error}"))?;
+        match persisted_limit {
+            None => {
+                sqlx::query(
+                    "INSERT INTO runtime_admission_limits (endpoint_key,max_in_flight,updated_at_unix) VALUES(?,?,?)",
+                )
+                .bind(endpoint_key)
+                .bind(limit as i64)
+                .bind(now)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| format!("Persist shared runtime admission capacity: {error}"))?;
+            }
+            Some(existing) if existing != limit as i64 => {
+                let active_leases = sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM runtime_admission_leases WHERE endpoint_key = ? AND expires_at_unix > ?",
+                )
+                .bind(endpoint_key)
+                .bind(now)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|error| format!("Count active shared runtime admission leases: {error}"))?;
+                if active_leases > 0 {
+                    return Err(format!(
+                        "Runtime admission capacity mismatch for endpoint '{}': database={}, process={}; stop all Backend instances before changing CRAI_RUNTIME_MAX_IN_FLIGHT",
+                        endpoint_key, existing, limit
+                    ));
+                }
+                sqlx::query(
+                    "UPDATE runtime_admission_limits SET max_in_flight = ?, updated_at_unix = ? WHERE endpoint_key = ?",
+                )
+                .bind(limit as i64)
+                .bind(now)
+                .bind(endpoint_key)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| format!("Update shared runtime admission capacity: {error}"))?;
+            }
+            Some(_) => {}
+        }
 
         let mut acquired = false;
         for slot_index in 0..limit {
