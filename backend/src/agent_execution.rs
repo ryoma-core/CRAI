@@ -4870,8 +4870,8 @@ async fn runtime_probe_candidates(
         return Ok(filter_runtime_probe_candidates(candidates, &health, now));
     }
 
-    // A durable short lease allows only one backend process to perform the
-    // all-circuits-open recovery probe. A crashed probe releases itself by TTL.
+    // A durable short lease allows only one backend process per endpoint to
+    // perform an all-circuits-open recovery probe. A crashed probe releases itself by TTL.
     for candidate in candidates {
         let lease_until = now_unix.saturating_add(10);
         let claimed = sqlx::query(
