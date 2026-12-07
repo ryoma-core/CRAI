@@ -465,108 +465,111 @@ function Invoke-WithAclLock([string]$Path, [scriptblock]$Action) {
 }
 
 function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
-    $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
-    if ($record.schema_version -notin @(1, 2) -or -not $record.entries -or
-        $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') {
-        throw "Invalid ACL recovery journal: $journalFile"
-    }
-
-    if ($FromStartup -and $record.schema_version -eq 2 -and $record.supervisor_pid) {
-        $owner = Get-Process -Id ([int]$record.supervisor_pid) -ErrorAction SilentlyContinue
-        if ($null -ne $owner) {
-            # A live supervisor owns this journal. Do not let another Asset Agent
-            # instance tear down its ACLs/profile while its Worker is still active.
-            if (-not $record.supervisor_start_time_utc) { return $false }
-            try {
-                $actualStart = $owner.StartTime.ToUniversalTime()
-                $journalStart = [DateTime]::Parse(
-                    [string]$record.supervisor_start_time_utc,
-                    [Globalization.CultureInfo]::InvariantCulture,
-                    [Globalization.DateTimeStyles]::RoundtripKind
-                ).ToUniversalTime()
-                if ([Math]::Abs(($actualStart - $journalStart).TotalSeconds) -lt 2) {
+    Invoke-WithAclLock $journalFile {
+        if (-not (Test-Path -LiteralPath $journalFile -PathType Leaf)) { return }
+        $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
+        if ($record.schema_version -notin @(1, 2) -or -not $record.entries -or
+            $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') {
+            throw "Invalid ACL recovery journal: $journalFile"
+        }
+    
+        if ($FromStartup -and $record.schema_version -eq 2 -and $record.supervisor_pid) {
+            $owner = Get-Process -Id ([int]$record.supervisor_pid) -ErrorAction SilentlyContinue
+            if ($null -ne $owner) {
+                # A live supervisor owns this journal. Do not let another Asset Agent
+                # instance tear down its ACLs/profile while its Worker is still active.
+                if (-not $record.supervisor_start_time_utc) { return $false }
+                try {
+                    $actualStart = $owner.StartTime.ToUniversalTime()
+                    $journalStart = [DateTime]::Parse(
+                        [string]$record.supervisor_start_time_utc,
+                        [Globalization.CultureInfo]::InvariantCulture,
+                        [Globalization.DateTimeStyles]::RoundtripKind
+                    ).ToUniversalTime()
+                    if ([Math]::Abs(($actualStart - $journalStart).TotalSeconds) -lt 2) {
+                        return $false
+                    }
+                } catch {
+                    # If process identity cannot be verified, fail closed and leave
+                    # the journal for a later recovery attempt.
                     return $false
                 }
-            } catch {
-                # If process identity cannot be verified, fail closed and leave
-                # the journal for a later recovery attempt.
-                return $false
             }
         }
-    }
-
-    $packageSid = $null
-    if ($record.schema_version -eq 2 -and $record.appcontainer_sid) {
-        $packageSid = [System.Security.Principal.SecurityIdentifier]::new([string]$record.appcontainer_sid)
-    }
-
-    foreach ($entry in @($record.entries)) {
-        if (-not $entry.path) {
-            throw "Invalid ACL recovery entry in journal: $journalFile"
+    
+        $packageSid = $null
+        if ($record.schema_version -eq 2 -and $record.appcontainer_sid) {
+            $packageSid = [System.Security.Principal.SecurityIdentifier]::new([string]$record.appcontainer_sid)
         }
-        if ($record.schema_version -eq 1 -and -not $entry.original_dacl_sddl) {
-            throw "Invalid legacy ACL recovery entry in journal: $journalFile"
-        }
-
-        $target = [IO.Path]::GetFullPath([string]$entry.path)
-        Invoke-WithAclLock $target {
-            if (Test-Path -LiteralPath $target) {
-                $item = Get-Item -LiteralPath $target -Force
-                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                    throw "ACL recovery target is no longer a safe filesystem object: $target"
-                }
-                if ($record.schema_version -eq 1 -and -not $item.PSIsContainer) {
-                    throw "Legacy ACL recovery target is no longer a directory: $target"
-                }
-                if ($record.schema_version -eq 2 -and $null -ne $entry.is_directory -and
-                    [bool]$entry.is_directory -ne [bool]$item.PSIsContainer) {
-                    throw "ACL recovery target type changed since the journal was written: $target"
-                }
-
-                $acl = Get-Acl -LiteralPath $target
-                if ($record.schema_version -eq 1) {
-                    # Preserve compatibility with journals written by the previous
-                    # snapshot-based recovery implementation.
-                    $acl.SetSecurityDescriptorSddlForm(
-                        [string]$entry.original_dacl_sddl,
-                        [System.Security.AccessControl.AccessControlSections]::Access
-                    )
-                } elseif ($null -ne $packageSid) {
-                    # Remove only this job's unique AppContainer SID. Replacing the
-                    # whole DACL can erase another concurrent worker's ACE or replay
-                    # a stale ACE from its snapshot.
-                    $acl.PurgeAccessRules($packageSid)
-                }
-                Set-Acl -LiteralPath $target -AclObject $acl
-
-                if ($record.schema_version -eq 2 -and $entry.recursive -and $item.PSIsContainer -and $null -ne $packageSid) {
-                    # Also clean files and directories created by the Worker after
-                    # the journal was written. They may have inherited the job SID.
-                    $pending = [Collections.Generic.Stack[string]]::new()
-                    $pending.Push($target)
-                    while ($pending.Count -gt 0) {
-                        $directory = $pending.Pop()
-                        foreach ($child in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
-                            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                                throw "Refusing to traverse a reparse point during ACL recovery: $($child.FullName)"
+    
+        foreach ($entry in @($record.entries)) {
+            if (-not $entry.path) {
+                throw "Invalid ACL recovery entry in journal: $journalFile"
+            }
+            if ($record.schema_version -eq 1 -and -not $entry.original_dacl_sddl) {
+                throw "Invalid legacy ACL recovery entry in journal: $journalFile"
+            }
+    
+            $target = [IO.Path]::GetFullPath([string]$entry.path)
+            Invoke-WithAclLock $target {
+                if (Test-Path -LiteralPath $target) {
+                    $item = Get-Item -LiteralPath $target -Force
+                    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                        throw "ACL recovery target is no longer a safe filesystem object: $target"
+                    }
+                    if ($record.schema_version -eq 1 -and -not $item.PSIsContainer) {
+                        throw "Legacy ACL recovery target is no longer a directory: $target"
+                    }
+                    if ($record.schema_version -eq 2 -and $null -ne $entry.is_directory -and
+                        [bool]$entry.is_directory -ne [bool]$item.PSIsContainer) {
+                        throw "ACL recovery target type changed since the journal was written: $target"
+                    }
+    
+                    $acl = Get-Acl -LiteralPath $target
+                    if ($record.schema_version -eq 1) {
+                        # Preserve compatibility with journals written by the previous
+                        # snapshot-based recovery implementation.
+                        $acl.SetSecurityDescriptorSddlForm(
+                            [string]$entry.original_dacl_sddl,
+                            [System.Security.AccessControl.AccessControlSections]::Access
+                        )
+                    } elseif ($null -ne $packageSid) {
+                        # Remove only this job's unique AppContainer SID. Replacing the
+                        # whole DACL can erase another concurrent worker's ACE or replay
+                        # a stale ACE from its snapshot.
+                        $acl.PurgeAccessRules($packageSid)
+                    }
+                    Set-Acl -LiteralPath $target -AclObject $acl
+    
+                    if ($record.schema_version -eq 2 -and $entry.recursive -and $item.PSIsContainer -and $null -ne $packageSid) {
+                        # Also clean files and directories created by the Worker after
+                        # the journal was written. They may have inherited the job SID.
+                        $pending = [Collections.Generic.Stack[string]]::new()
+                        $pending.Push($target)
+                        while ($pending.Count -gt 0) {
+                            $directory = $pending.Pop()
+                            foreach ($child in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
+                                if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                                    throw "Refusing to traverse a reparse point during ACL recovery: $($child.FullName)"
+                                }
+                                Invoke-WithAclLock $child.FullName {
+                                    $childAcl = Get-Acl -LiteralPath $child.FullName
+                                    $childAcl.PurgeAccessRules($packageSid)
+                                    Set-Acl -LiteralPath $child.FullName -AclObject $childAcl
+                                }
+                                if ($child.PSIsContainer) { $pending.Push($child.FullName) }
                             }
-                            Invoke-WithAclLock $child.FullName {
-                                $childAcl = Get-Acl -LiteralPath $child.FullName
-                                $childAcl.PurgeAccessRules($packageSid)
-                                Set-Acl -LiteralPath $child.FullName -AclObject $childAcl
-                            }
-                            if ($child.PSIsContainer) { $pending.Push($child.FullName) }
                         }
                     }
                 }
             }
         }
+    
+        # A crash may occur after the profile has already been deleted but before
+        # the journal is removed. DeleteProfile treats that state as recovered.
+        [CraiNativeAppContainer]::DeleteProfile([string]$record.profile_name)
+        Remove-Item -LiteralPath $journalFile -Force
     }
-
-    # A crash may occur after the profile has already been deleted but before
-    # the journal is removed. DeleteProfile treats that state as recovered.
-    [CraiNativeAppContainer]::DeleteProfile([string]$record.profile_name)
-    Remove-Item -LiteralPath $journalFile -Force
 }
 if ($RecoverOnly) {
     Get-ChildItem -LiteralPath $journalRoot -Filter '*.json' -File | ForEach-Object { [void](Restore-Journal $_.FullName -FromStartup) }
