@@ -399,6 +399,8 @@ Game E2E:
 Unified UI:
 [ ] Start Edge or Chrome with --remote-debugging-port=9222, open CRAI, select the target project, and navigate to its Engineering workspace so Unified execution trace is mounted.
 [ ] Run scripts\Test-CraiBrowserE2E.ps1 -ProjectId '<project-id>' and preserve browser-e2e.json plus browser screenshot.
+[ ] Open Asset Studio in the same CDP-enabled browser and run scripts\Test-CraiAssetStudioE2E.ps1 -AssetProjectId '<asset-project-id>'; preserve asset-studio-e2e.json.
+[ ] For the approval/cancel UI test, prepare a disposable awaiting_approval job in a project with no Agent or a revoked Agent, then run scripts\Test-CraiAssetStudioE2E.ps1 -AssetProjectId '<asset-project-id>' -ApprovalJobId '<job-id>' -ConfirmApproval. The runner refuses projects with an online or offline paired Agent and cancels the test job after approval.
 [ ] Verify Asset Studio GET /api/asset-projects, /jobs, /conversation, and /artifacts reject missing/invalid x-crai-control-token; verify the React artifact download button succeeds with the session token.
 [ ] Verify linked Game Project reads require workspace.read and mutations require workspace.write; projects without a linked Game Project still require the CRAI control token.
 [ ] Require result=PASS_API_WORKFLOW; PARTIAL means event data or screenshot evidence was insufficient and must not be counted as complete.

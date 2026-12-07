@@ -182,7 +182,7 @@ that is configured in the Backend environment.
   continuity and optional GPU telemetry, and never terminates/reconfigures
   a CRAI runtime. It does not claim to inject allocations into llama-server.
 
-## Global policy execution-boundary expansion (2026-12-07)
+
 
 The shared policy module is now called by Agent action validation and by
 Asset/Toolchain job admission paths. It maintains a fixed Agent action allowlist,
