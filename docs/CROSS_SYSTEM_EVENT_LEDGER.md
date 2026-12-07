@@ -41,7 +41,7 @@ control token.
 Fields:
 
 - `source`: one of `blender`, `game`, `ui`, `runtime`, `asset`,
-  `agent`, or `knowledge`.
+  `agent`, `knowledge`, or `policy`.
 - `event_type`: 1 to 128 ASCII letters, digits, dots, underscores, colons,
   or hyphens.
 - `external_event_id`: producer-stable idempotency key, unique per project
