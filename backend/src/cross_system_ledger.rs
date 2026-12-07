@@ -1043,6 +1043,97 @@ pub async fn rebuild_projection(State(state): State<Arc<AppState>>, Path(project
     Ok(Json(report))
 }
 
+
+#[cfg(test)]
+mod projection_checkpoint_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn projection_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE cross_system_events(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,source TEXT NOT NULL,event_type TEXT NOT NULL,
+                external_event_id TEXT NOT NULL,correlation_id TEXT,actor TEXT NOT NULL,occurred_at_unix INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,evidence_refs_json TEXT NOT NULL,previous_hash TEXT,event_hash TEXT NOT NULL,
+                received_at_unix INTEGER NOT NULL,UNIQUE(project_id,source,external_event_id)
+            )"
+        ).execute(&pool).await.unwrap();
+        pool
+    }
+
+    async fn append_test_event(pool: &SqlitePool, id: &str, external_id: &str, previous: Option<&str>, received: i64) -> String {
+        let event = ValidatedEvent {
+            source: "game".into(),
+            event_type: "test.event".into(),
+            external_event_id: external_id.into(),
+            correlation_id: None,
+            actor: "test".into(),
+            occurred_at_unix: 100,
+            occurred_at_explicit: true,
+            payload_json: "{}".into(),
+            evidence_refs_json: "[]".into(),
+        };
+        let hash = event_hash(id, "projection-project", &event, previous, received);
+        sqlx::query(
+            "INSERT INTO cross_system_events(
+                id,project_id,source,event_type,external_event_id,correlation_id,actor,occurred_at_unix,
+                payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        ).bind(id).bind("projection-project").bind(&event.source).bind(&event.event_type)
+         .bind(&event.external_event_id).bind(&event.correlation_id).bind(&event.actor)
+         .bind(event.occurred_at_unix).bind(&event.payload_json).bind(&event.evidence_refs_json)
+         .bind(previous).bind(&hash).bind(received).execute(pool).await.unwrap();
+        hash
+    }
+
+    #[tokio::test]
+    async fn projection_checkpoint_supports_incremental_rebuild_and_full_recovery() {
+        let pool = projection_pool().await;
+        let first_hash = append_test_event(&pool, "event-1", "external-1", None, 101).await;
+
+        let first = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(first["mode"], "full_initial");
+        assert_eq!(first["processed_events"], 1);
+        assert_eq!(first["source_counts"]["game"], 1);
+
+        let unchanged = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(unchanged["mode"], "incremental");
+        assert_eq!(unchanged["processed_events"], 0);
+
+        sqlx::query("UPDATE cross_system_projection_checkpoints SET checkpoint_hash='tampered' WHERE project_id=?")
+            .bind("projection-project").execute(&pool).await.unwrap();
+        let recovered = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(recovered["mode"], "full_recovery");
+        assert_eq!(recovered["processed_events"], 1);
+        assert_eq!(recovered["source_counts"]["game"], 1);
+
+        let _second_hash = append_test_event(&pool, "event-2", "external-2", Some(&first_hash), 102).await;
+        let incremental = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(incremental["mode"], "incremental");
+        assert_eq!(incremental["processed_events"], 1);
+        assert_eq!(incremental["source_counts"]["game"], 2);
+        assert_eq!(incremental["ledger_mutated"], false);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn projection_rebuild_refuses_to_checkpoint_a_broken_event_chain() {
+        let pool = projection_pool().await;
+        let _ = append_test_event(&pool, "event-1", "external-1", Some("wrong-parent-hash"), 101).await;
+        let result = rebuild_project_projection(&pool, "projection-project").await;
+        assert!(result.is_err());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_projection_checkpoints")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
+        pool.close().await;
+    }
+}
+
 #[cfg(test)]
 mod reconciliation_tests {
     use super::*;
