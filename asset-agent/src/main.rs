@@ -4712,3 +4712,41 @@ mod toolchain_policy_tests {
         }
     }
 }
+
+#[cfg(windows)]
+#[cfg(test)]
+mod credential_protection_tests {
+    use super::{protect_config_payload, unprotect_config_payload, CONFIG_DPAPI_MAGIC};
+
+    #[test]
+    fn dpapi_credential_envelope_round_trips_for_current_user() {
+        let plaintext = br#"{"backend_url":"https://localhost","token":"test-secret"}"#;
+        let ciphertext = protect_config_payload(plaintext).expect("DPAPI protect should succeed");
+        assert_ne!(ciphertext, plaintext);
+
+        let mut envelope = CONFIG_DPAPI_MAGIC.to_vec();
+        envelope.extend_from_slice(&ciphertext);
+        assert!(envelope.starts_with(CONFIG_DPAPI_MAGIC));
+        let restored = unprotect_config_payload(&envelope[CONFIG_DPAPI_MAGIC.len()..])
+            .expect("current-user DPAPI unprotect should succeed");
+        assert_eq!(restored, plaintext);
+    }
+
+    #[test]
+    fn dpapi_rejects_corrupted_ciphertext() {
+        assert!(unprotect_config_payload(b"not-a-dpapi-blob").is_err());
+    }
+}
+
+#[cfg(not(windows))]
+#[cfg(test)]
+mod credential_protection_platform_tests {
+    use super::{protect_config_payload, unprotect_config_payload};
+
+    #[test]
+    fn credential_persistence_fails_closed_without_windows_dpapi() {
+        assert!(protect_config_payload(b"secret").is_err());
+        assert!(unprotect_config_payload(b"ciphertext").is_err());
+    }
+}
+
