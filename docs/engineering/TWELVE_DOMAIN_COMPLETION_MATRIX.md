@@ -24,7 +24,7 @@ For the broad non-destructive and bounded-resource pass, prepare the following f
 - Start CRAI Backend and the local inference runtime.
 - Open CRAI Asset Studio in Edge/Chrome started with remote debugging port 9222.
 - Set the existing Asset Project ID and control token. The Agent lifecycle probe creates and revokes one temporary test Agent; it does not modify the Asset Project itself.
-- Prepare a small operator-owned query file with non-empty prompts and confirm the target runtime model ID.
+- Prepare a small query workload file with non-empty prompts and confirm the target runtime model ID. `runtime-acceptance-queries.example.txt` is a workload-only starter template, not a Golden Dataset: it has no expected answers or fixed scoring labels.
 - Review the memory-pressure allocation before enabling it. The test reserves host memory and can reduce available RAM temporarily.
 
 Example:
@@ -34,6 +34,7 @@ $AssetProjectId = 'YOUR_EXISTING_ASSET_PROJECT_ID'
 $RuntimeModelId = 'YOUR_RUNTIME_MODEL_ID'
 $WorkspaceProjectId = 'YOUR_DISPOSABLE_WORKSPACE_PROJECT_ID'
 $WorkspaceTestFilePath = '.crai-e2e/final-acceptance.txt'
+Copy-Item .\docs\engineering\runtime-acceptance-queries.example.txt D:\RYOMA-AI\Config\acceptance-queries.txt -Force
 $RuntimeQueriesFile = 'D:\RYOMA-AI\Config\acceptance-queries.txt'
 $secureToken = Read-Host 'CRAI control token' -AsSecureString
 $tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
