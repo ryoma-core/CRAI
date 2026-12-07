@@ -40,7 +40,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export default function AssetWorkspace() {
-  const [hasControlToken] = useState(() => Boolean(window.sessionStorage.getItem('crai-control-token')))
+  const [hasControlToken, setHasControlToken] = useState(() => Boolean(window.sessionStorage.getItem('crai-control-token')))
+  useEffect(() => {
+    const refreshTokenState = () => setHasControlToken(Boolean(window.sessionStorage.getItem('crai-control-token')))
+    window.addEventListener('crai-control-token-updated', refreshTokenState)
+    window.addEventListener('focus', refreshTokenState)
+    return () => {
+      window.removeEventListener('crai-control-token-updated', refreshTokenState)
+      window.removeEventListener('focus', refreshTokenState)
+    }
+  }, [])
   const [projects, setProjects] = useState<AssetProject[]>([])
   const [gameProjects, setGameProjects] = useState<GameProject[]>([])
   const [jobs, setJobs] = useState<Record<string, AssetJob[]>>({})

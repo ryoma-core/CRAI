@@ -495,6 +495,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <div className="intelligence-actions">
             <button className="secondary-button" onClick={async () => {
               window.sessionStorage.setItem('crai-control-token', controlTokenDraft.trim())
+              window.dispatchEvent(new Event('crai-control-token-updated'))
               setNotice('관리자 인증 토큰을 현재 세션에 적용했어.')
               setError('')
               if (selectedProject) {
@@ -504,7 +505,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
                 } catch (err) { setError(err instanceof Error ? err.message : 'Security data load failed') }
               }
             }}>세션에 적용</button>
-            <button className="secondary-button" onClick={() => { window.sessionStorage.removeItem('crai-control-token'); setControlTokenDraft(''); setGrants([]); setAudit([]); setNotice('관리자 인증 토큰을 세션에서 제거했어.') }}>토큰 제거</button>
+            <button className="secondary-button" onClick={() => { window.sessionStorage.removeItem('crai-control-token'); window.dispatchEvent(new Event('crai-control-token-updated')); setControlTokenDraft(''); setGrants([]); setAudit([]); setNotice('관리자 인증 토큰을 세션에서 제거했어.') }}>토큰 제거</button>
           </div>
           <div className="project-management-heading">프로젝트 권한</div>
           <label className="intelligence-field"><span>Project</span><select value={selectedProject} disabled={busy} onChange={(event) => { setSelectedProject(event.target.value); setCodeExecutionAcknowledged(false) }}>
