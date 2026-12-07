@@ -1,0 +1,291 @@
+[CmdletBinding()]
+param(
+    [string]$SupervisorScript = (Join-Path $PSScriptRoot 'Invoke-CraiAppContainerWorker.ps1'),
+    [ValidateRange(5,120)][int]$TimeoutSeconds = 30
+)
+
+$ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'This acceptance test requires Windows 10/11.' }
+if (-not (Test-Path -LiteralPath $SupervisorScript -PathType Leaf)) { throw "Supervisor script not found: $SupervisorScript" }
+
+$source = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CraiSupervisorLifecycleTest
+{
+    private const uint CREATE_SUSPENDED = 0x00000004;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const uint STARTF_USESTDHANDLES = 0x00000100;
+    private const uint JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
+    private const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008;
+    private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+    private const uint WAIT_OBJECT_0 = 0;
+    private const uint WAIT_TIMEOUT = 0x102;
+    private const uint HANDLE_FLAG_INHERIT = 1;
+    private static IntPtr job = IntPtr.Zero;
+    private static IntPtr process = IntPtr.Zero;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STARTUPINFO
+    {
+        public int cb;
+        public IntPtr reserved, desktop, title;
+        public uint x, y, xSize, ySize, xCountChars, yCountChars, fillAttribute, flags;
+        public ushort showWindow, reserved2;
+        public IntPtr reservedPointer, stdInput, stdOutput, stdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION
+    {
+        public IntPtr process, thread;
+        public uint processId, threadId;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BASIC_LIMIT
+    {
+        public long perProcessUserTime, perJobUserTime;
+        public uint flags;
+        public UIntPtr minWorkingSet, maxWorkingSet;
+        public uint activeProcessLimit;
+        public UIntPtr affinity;
+        public uint priorityClass, schedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong readOps, writeOps, otherOps, readBytes, writeBytes, otherBytes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EXTENDED_LIMIT
+    {
+        public BASIC_LIMIT basic;
+        public IO_COUNTERS io;
+        public UIntPtr processMemory, jobMemory, peakProcessMemory, peakJobMemory;
+    }
+
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref EXTENDED_LIMIT info, uint size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    private static extern bool CreateProcessW(string application, StringBuilder commandLine,
+        IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags,
+        IntPtr environment, string currentDirectory, ref STARTUPINFO startup, out PROCESS_INFORMATION info);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr text);
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr FreeSid(IntPtr sid);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    private static string Quote(string value)
+    {
+        if (value.Length > 0 && value.IndexOfAny(new char[] {' ', '\t', '\n', '\v', '"'}) < 0) return value;
+        StringBuilder result = new StringBuilder("\"");
+        int slashes = 0;
+        foreach (char c in value)
+        {
+            if (c == '\\') { slashes++; continue; }
+            if (c == '"') { result.Append('\\', slashes * 2 + 1).Append('"'); slashes = 0; continue; }
+            result.Append('\\', slashes).Append(c); slashes = 0;
+        }
+        result.Append('\\', slashes * 2).Append('"');
+        return result.ToString();
+    }
+
+    public static void Start(string executable, string[] arguments, string workingDirectory)
+    {
+        if (job != IntPtr.Zero || process != IntPtr.Zero) throw new InvalidOperationException("A test supervisor is already active.");
+        job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        EXTENDED_LIMIT limits = new EXTENDED_LIMIT();
+        limits.basic.flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.basic.activeProcessLimit = 4;
+        if (!SetInformationJobObject(job, (int)JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ref limits, (uint)Marshal.SizeOf(typeof(EXTENDED_LIMIT))))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        IntPtr stdin = GetStdHandle(-10), stdout = GetStdHandle(-11), stderr = GetStdHandle(-12);
+        foreach (IntPtr handle in new IntPtr[] { stdin, stdout, stderr })
+        {
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                throw new InvalidOperationException("Test runner standard handles are unavailable.");
+            if (!SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        STARTUPINFO startup = new STARTUPINFO();
+        startup.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+        startup.flags = STARTF_USESTDHANDLES;
+        startup.stdInput = stdin; startup.stdOutput = stdout; startup.stdError = stderr;
+        StringBuilder commandLine = new StringBuilder(Quote(executable));
+        foreach (string argument in arguments) commandLine.Append(' ').Append(Quote(argument));
+        PROCESS_INFORMATION child;
+        if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW, IntPtr.Zero, workingDirectory, ref startup, out child))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        process = child.process;
+        if (!AssignProcessToJobObject(job, process))
+        {
+            TerminateProcessSafe(process);
+            CloseHandle(child.thread);
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        if (ResumeThread(child.thread) == 0xffffffff)
+        {
+            TerminateJobObject(job, 125);
+            CloseHandle(child.thread);
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        CloseHandle(child.thread);
+    }
+
+    private static void TerminateProcessSafe(IntPtr handle)
+    {
+        TerminateJobObject(job, 125);
+        WaitForSingleObject(handle, 5000);
+    }
+
+    public static bool Wait(int milliseconds)
+    {
+        return process != IntPtr.Zero && WaitForSingleObject(process, (uint)milliseconds) == WAIT_OBJECT_0;
+    }
+    public static bool IsRunning()
+    {
+        return process != IntPtr.Zero && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    }
+    public static int ExitCode()
+    {
+        uint code;
+        if (process == IntPtr.Zero || !GetExitCodeProcess(process, out code))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return unchecked((int)code);
+    }
+    public static void KillJob()
+    {
+        if (job != IntPtr.Zero) TerminateJobObject(job, 137);
+        if (process != IntPtr.Zero) WaitForSingleObject(process, 5000);
+    }
+    public static string AppContainerSid(string name)
+    {
+        IntPtr sid = IntPtr.Zero, text = IntPtr.Zero;
+        try
+        {
+            int hr = DeriveAppContainerSidFromAppContainerName(name, out sid);
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            if (!ConvertSidToStringSid(sid, out text)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return Marshal.PtrToStringUni(text);
+        }
+        finally
+        {
+            if (text != IntPtr.Zero) LocalFree(text);
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
+    public static void Close()
+    {
+        if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; }
+        if (process != IntPtr.Zero) { CloseHandle(process); process = IntPtr.Zero; }
+    }
+}
+'@
+
+Add-Type -TypeDefinition $source -Language CSharp
+$root = Join-Path $env:TEMP ('crai-appcontainer-lifecycle-' + [Guid]::NewGuid().ToString('N'))
+$workspace = Join-Path $root 'workspace'
+New-Item -ItemType Directory -Path $workspace -Force | Out-Null
+$originalSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+$powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
+$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
+
+function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [int]$timeout) {
+    $json = ConvertTo-Json -InputObject @($workerArguments) -Compress
+    return @(
+        '-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$SupervisorScript,
+        '-WorkerPath',$cmd,'-WorkingDirectory',$workspace,'-WorkspacePath',$workspace,
+        '-ProfileName',$profile,'-ArgumentsJson',$json,'-TimeoutSeconds',[string]$timeout
+    )
+}
+
+try {
+    $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $normalProfile @('/d','/c','exit 0') $TimeoutSeconds),$root)
+    if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
+    if ([CraiSupervisorLifecycleTest]::ExitCode() -ne 0) { throw 'Normal AppContainer worker returned a non-zero exit code.' }
+    [CraiSupervisorLifecycleTest]::Close()
+    $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
+    $report.normal_exit = $true
+
+    $abnormalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $abnormalProfile @('/d','/c','exit 17') $TimeoutSeconds),$root)
+    if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Abnormal-exit AppContainer worker did not complete.' }
+    if ([CraiSupervisorLifecycleTest]::ExitCode() -ne 17) { throw 'Abnormal worker exit code was not propagated by the supervisor.' }
+    [CraiSupervisorLifecycleTest]::Close()
+    $abnormalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($abnormalAcl -ne $originalSddl) { throw 'Abnormal worker exit did not restore the exact workspace DACL.' }
+    $report.abnormal_exit = $true
+
+    $crashProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $crashSid = [CraiSupervisorLifecycleTest]::AppContainerSid($crashProfile)
+    $longArguments = @('/d','/c','timeout.exe /t 60 /nobreak > nul')
+    [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $crashProfile $longArguments 120),$root)
+    $aclReady = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $currentAcl = Get-Acl -LiteralPath $workspace
+        if (@($currentAcl.Access | Where-Object { $_.IdentityReference.Value -eq $crashSid }).Count -gt 0) {
+            $aclReady = $true
+            break
+        }
+        if (-not [CraiSupervisorLifecycleTest]::IsRunning()) { throw 'Supervisor exited before applying its workspace ACL.' }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $aclReady) { throw 'Timed out waiting for the per-job AppContainer ACL grant.' }
+    [CraiSupervisorLifecycleTest]::KillJob()
+    [CraiSupervisorLifecycleTest]::Close()
+
+    $recovered = $false
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        $recovery = Start-Process -FilePath $powerShell -ArgumentList @(
+            '-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$SupervisorScript,'-RecoverOnly'
+        ) -Wait -PassThru -NoNewWindow
+        if ($recovery.ExitCode -eq 0) { $recovered = $true; break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $recovered) { throw 'Supervisor crash recovery did not complete successfully.' }
+    $restoredSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($restoredSddl -ne $originalSddl) { throw 'Supervisor crash recovery did not restore the exact original workspace DACL.' }
+    $report.supervisor_crash_recovery = $true
+    $report.original_acl_restored = $true
+    $report.result = 'PASS'
+    $report.workspace = $workspace
+    $report.checks = 'normal exit; abnormal exit; supervisor Job Object termination; durable ACL journal recovery'
+    $report | ConvertTo-Json -Depth 8
+}
+finally {
+    [CraiSupervisorLifecycleTest]::KillJob()
+    [CraiSupervisorLifecycleTest]::Close()
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
