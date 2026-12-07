@@ -4173,7 +4173,7 @@ mod windows_dpapi_tests {
         fs::write(&temporary, b"new-protected-config").unwrap();
         fs::write(&destination, b"legacy-plaintext-config").unwrap();
 
-        super::publish_config_file(&temporary, &destination).unwrap();
+        publish_config_file(&temporary, &destination).unwrap();
 
         assert_eq!(fs::read(&destination).unwrap(), b"new-protected-config");
         assert!(!temporary.exists());
