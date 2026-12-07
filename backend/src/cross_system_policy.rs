@@ -118,6 +118,58 @@ pub fn evaluate_producer_event_namespace(source: &str, event_type: &str) -> Resu
     Ok(())
 }
 
+/// Stable identity emitted by a producer adapter. The external ID is scoped
+/// by producer source; payload hashes make retries distinguishable from
+/// conflicting reuse of the same identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProducerEventIdentity {
+    pub source: String,
+    pub external_event_id: String,
+    pub event_type: String,
+    pub payload_sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProducerEventDisposition {
+    New,
+    Duplicate,
+    Conflict,
+}
+
+impl ProducerEventIdentity {
+    pub fn validate(&self) -> Result<(), String> {
+        evaluate_producer_event_namespace(&self.source, &self.event_type)?;
+        if self.external_event_id.trim().is_empty()
+            || self.external_event_id.len() > 256
+            || self.external_event_id.chars().any(char::is_control)
+        {
+            return Err("global policy GP-PRODUCER-002 requires a bounded printable external event ID".into());
+        }
+        if self.payload_sha256.len() != 64
+            || !self.payload_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err("global policy GP-PRODUCER-003 requires a SHA-256 payload digest".into());
+        }
+        Ok(())
+    }
+}
+
+/// Classify an incoming retry against the persisted payload digest. Reusing an
+/// external ID with a different payload is a conflict, never an overwrite.
+pub fn classify_producer_event(
+    incoming: &ProducerEventIdentity,
+    persisted_payload_sha256: Option<&str>,
+) -> Result<ProducerEventDisposition, String> {
+    incoming.validate()?;
+    Ok(match persisted_payload_sha256 {
+        None => ProducerEventDisposition::New,
+        Some(existing) if existing.eq_ignore_ascii_case(&incoming.payload_sha256) => {
+            ProducerEventDisposition::Duplicate
+        }
+        Some(_) => ProducerEventDisposition::Conflict,
+    })
+}
+
 pub fn evaluate_event_ingest(
     source: &str,
     event_type: &str,
@@ -168,6 +220,43 @@ mod tests {
         assert!(evaluate_producer_event_namespace("runtime", "policy.permission.granted").is_err());
         assert!(evaluate_producer_event_namespace("blender", "runtime.request.completed").is_err());
         assert!(evaluate_producer_event_namespace("unknown", "unknown.event").is_err());
+    }
+
+    #[test]
+    fn producer_adapter_identity_classifies_retries_and_conflicts() {
+        let identity = ProducerEventIdentity {
+            source: "blender".into(),
+            external_event_id: "export-42".into(),
+            event_type: "scene.export.completed".into(),
+            payload_sha256: "a".repeat(64),
+        };
+        assert_eq!(
+            classify_producer_event(&identity, None).unwrap(),
+            ProducerEventDisposition::New
+        );
+        assert_eq!(
+            classify_producer_event(&identity, Some(&"A".repeat(64))).unwrap(),
+            ProducerEventDisposition::Duplicate
+        );
+        assert_eq!(
+            classify_producer_event(&identity, Some(&"b".repeat(64))).unwrap(),
+            ProducerEventDisposition::Conflict
+        );
+    }
+
+    #[test]
+    fn producer_adapter_rejects_invalid_identity_and_digest() {
+        let mut identity = ProducerEventIdentity {
+            source: "blender".into(),
+            external_event_id: "export-42".into(),
+            event_type: "scene.export.completed".into(),
+            payload_sha256: "a".repeat(64),
+        };
+        identity.external_event_id = "bad\\nidentity".into();
+        assert!(identity.validate().unwrap_err().contains("GP-PRODUCER-002"));
+        identity.external_event_id = "export-42".into();
+        identity.payload_sha256 = "not-a-digest".into();
+        assert!(identity.validate().unwrap_err().contains("GP-PRODUCER-003"));
     }
 
     #[test]
