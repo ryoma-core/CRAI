@@ -19,6 +19,7 @@ if (-not $page.webSocketDebuggerUrl) { throw 'Selected browser target has no Dev
 $socket = [System.Net.WebSockets.ClientWebSocket]::new()
 $cancel = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds))
 $events = [Collections.Generic.List[object]]::new()
+$warnings = [Collections.Generic.List[object]]::new()
 $commandId = 0
 
 function Send-CdpCommand([string]$Method,[hashtable]$Params) {
@@ -78,6 +79,7 @@ try {
 
     $screenshot = $null
     try {
+        Send-CdpCommand 'Page.enable' @{} | Out-Null
         $capture = Send-CdpCommand 'Page.captureScreenshot' @{ format='png'; fromSurface=$true; captureBeyondViewport=$false }
         if ($capture.data) {
             $screenshot = [IO.Path]::GetFullPath([IO.Path]::ChangeExtension($OutputPath,'.png'))
@@ -86,7 +88,7 @@ try {
             [IO.File]::WriteAllBytes($screenshot,[Convert]::FromBase64String([string]$capture.data))
         }
     } catch {
-        $events.Add([pscustomobject]@{type='screenshot_capture_warning';details=$_.Exception.Message})
+        $warnings.Add([pscustomobject]@{type='screenshot_capture_warning';details=$_.Exception.Message})
     }
 
     $result = if ($events.Count -gt 0) { 'FAIL_BROWSER_ERRORS' } elseif ($apiFailed) { 'FAIL_API_WORKFLOW' } elseif ($ProjectId) { 'PASS_API_WORKFLOW' } else { 'PASS_SHELL_ONLY' }
@@ -101,6 +103,7 @@ try {
         api_workflow=$apiWorkflow
         screenshot_path=$screenshot
         browser_errors=$events.ToArray()
+        warnings=$warnings.ToArray()
         limitations=@(
             'Without ProjectId this is a shell-only React mount smoke test.',
             'With ProjectId the browser executes trace, ledger integrity, lock status and available causal trace requests using the current CRAI session token.',
