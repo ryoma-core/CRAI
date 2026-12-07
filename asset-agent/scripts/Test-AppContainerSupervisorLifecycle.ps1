@@ -270,6 +270,9 @@ $inputOriginalSddl = (Get-Acl -LiteralPath $nestedInput).GetSecurityDescriptorSd
 $originalSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
+$cmdDirectory = Split-Path -Parent $cmd
+$cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+$cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
 $journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
 function Assert-WorkerCleanup([string]$profileName) {
@@ -351,6 +354,11 @@ try {
     Remove-Item -LiteralPath $extensionOutput -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
+    $cmdAcl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    $cmdDirectoryAcl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($cmdAcl -ne $cmdOriginalSddl -or $cmdDirectoryAcl -ne $cmdDirectoryOriginalSddl) {
+        throw 'AppContainer supervisor unexpectedly modified protected Windows runtime ACLs.'
+    }
     Assert-WorkerCleanup $normalProfile
     $report.normal_exit = $true
     $report.workspace_write = $true

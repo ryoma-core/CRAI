@@ -470,6 +470,24 @@ function Test-PathWithinRoot([string]$Path, [string]$Root) {
     return $candidate.StartsWith($rootPath + '\', [StringComparison]::OrdinalIgnoreCase)
 }
 
+function Assert-AllApplicationPackagesReadExecute([string]$Path) {
+    $acl = Get-Acl -LiteralPath $Path
+    $allPackagesSid = 'S-1-15-2-1'
+    $required = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+        try {
+            $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        } catch {
+            continue
+        }
+        if ($sid -ne $allPackagesSid) { continue }
+        $granted = [System.Security.AccessControl.FileSystemRights]$rule.FileSystemRights
+        if (($granted -band $required) -eq $required) { return }
+    }
+    throw "Blender runtime path must grant ALL APPLICATION PACKAGES read/execute access: $Path"
+}
+
 function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
     Invoke-WithAclLock $journalFile {
         if (-not (Test-Path -LiteralPath $journalFile -PathType Leaf)) { return }
@@ -653,9 +671,16 @@ try {
         $readPaths += $configuredReadPaths.Split([IO.Path]::PathSeparator) | Where-Object { $_ }
     }
     $workerDirectory = [IO.Path]::GetFullPath((Split-Path -Parent $worker))
-    if (-not $accessTargets.Contains($worker)) { $accessTargets[$worker] = 'ReadAndExecute' }
-    if (-not $accessTargets.Contains($workerDirectory)) { $accessTargets[$workerDirectory] = 'ReadAndExecute' }
-    $readPaths += $workerDirectory
+    $workerItem = Get-Item -LiteralPath $worker -Force
+    $workerDirectoryItem = Get-Item -LiteralPath $workerDirectory -Force
+    if (($workerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($workerDirectoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'Blender runtime executable/directory cannot be a reparse point.'
+    }
+    # Windows and Program Files runtime locations normally grant this built-in
+    # principal read/execute. Do not rewrite protected installation ACLs per job.
+    Assert-AllApplicationPackagesReadExecute $worker
+    Assert-AllApplicationPackagesReadExecute $workerDirectory
     $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
     $defaultBlenderUserRoot = Join-Path $appData 'Blender Foundation\Blender'
     if ($appData -and (Test-Path -LiteralPath $defaultBlenderUserRoot -PathType Container)) {
@@ -701,6 +726,7 @@ try {
         if (-not (@($allowedReadRoots | Where-Object { Test-PathWithinRoot $resolved $_ }).Count -gt 0)) {
             throw "AppContainer read path is outside the approved project/Blender roots: $resolved"
         }
+        if ($resolved.Equals($workerDirectory, [StringComparison]::OrdinalIgnoreCase)) { continue }
         if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'Read' }
     }
 
