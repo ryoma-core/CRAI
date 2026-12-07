@@ -22,7 +22,7 @@ function Get-GpuSnapshot {
  if($LASTEXITCODE -ne 0){return $null}
  $devices=@(foreach($line in $rows){$v=$line -split ',\s*';if($v.Count -ge 7){[pscustomobject]@{index=$v[0];uuid=$v[1];name=$v[2];used_mib=[int]$v[3];free_mib=[int]$v[4];total_mib=[int]$v[5];utilization_percent=[int]$v[6]}}})
  $proc=@(& $nvidia.Source '--query-compute-apps=pid,process_name,used_memory' '--format=csv,noheader,nounits' 2>$null)
- $processes=@(foreach($line in $proc){$v=$line -split ',\s*';if($v.Count -ge 3){[pscustomobject]@{pid=$v[0];name=$v[1];used_mib=if($v[2] -match '^\\d+}}})
+  $processes=@(foreach($line in $proc){$v=$line -split ',\s*';if($v.Count -ge 3){$used=$null;if($v[2] -match '^\d+$'){$used=[int]$v[2]};[pscustomobject]@{pid=$v[0];name=$v[1];used_mib=$used;matches_requested_pid=($RuntimeProcessId -gt 0 -and $v[0] -eq [string]$RuntimeProcessId)}}})
  return [pscustomobject]@{devices=$devices;compute_processes=$processes}
 }
 $started=(Get-Date).ToUniversalTime()
