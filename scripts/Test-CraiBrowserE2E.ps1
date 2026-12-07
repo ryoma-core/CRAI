@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1,65535)][int]$DevToolsPort = 9222,
-    [string]$ExpectedUrlPattern = 'localhost|127\\.0\\.0\\.1',
+    [string]$ExpectedUrlPattern = 'localhost|127\.0\.0\.1',
     [string]$ExpectedText = 'CRAI',
     [ValidateRange(5,120)][int]$TimeoutSeconds = 20,
     [string]$OutputPath = '.\\artifacts\\browser-e2e.json'
