@@ -799,12 +799,12 @@ try {
             $targetAcl = Get-Acl -LiteralPath $target
             $rights = if ($accessTargets[$target] -eq 'Modify') {
                 [System.Security.AccessControl.FileSystemRights]::Modify
-            } elseif ($accessTargets[$target] -eq 'ReadAndExecute' -or $accessTargets[$target] -eq 'ReadDirectory') {
+            } elseif ($accessTargets[$target] -eq 'ReadAndExecute') {
                 [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
             } else {
                 [System.Security.AccessControl.FileSystemRights]::Read
             }
-            $inheritance = if ($targetItem.PSIsContainer) {
+            $inheritance = if ($targetItem.PSIsContainer -and $accessTargets[$target] -ne 'ReadDirectory') {
                 [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
             } else {
                 [System.Security.AccessControl.InheritanceFlags]::None
