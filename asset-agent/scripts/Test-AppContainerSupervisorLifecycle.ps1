@@ -96,6 +96,11 @@ public static class CraiSupervisorLifecycleTest
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    private static extern int CreateAppContainerProfile(string name, string displayName,
+        string description, IntPtr capabilities, uint capabilityCount, out IntPtr sid);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    private static extern int DeleteAppContainerProfile(string name);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
     private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr text);
@@ -217,6 +222,30 @@ public static class CraiSupervisorLifecycleTest
             if (text != IntPtr.Zero) LocalFree(text);
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
+    }
+    public static string EnsureProfileAndGetSid(string name)
+    {
+        IntPtr sid = IntPtr.Zero;
+        try
+        {
+            int hr = CreateAppContainerProfile(name, name,
+                "CRAI AppContainer supervisor lifecycle test profile",
+                IntPtr.Zero, 0, out sid);
+            if (hr != 0 && unchecked((uint)hr) != 0x800700B7)
+                Marshal.ThrowExceptionForHR(hr);
+        }
+        finally
+        {
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+        return AppContainerSid(name);
+    }
+    public static void DeleteProfile(string name)
+    {
+        int hr = DeleteAppContainerProfile(name);
+        uint result = unchecked((uint)hr);
+        if (hr != 0 && result != 0x80070002 && result != 0x80070490)
+            Marshal.ThrowExceptionForHR(hr);
     }
     public static bool ProfileExists(string name)
     {
@@ -430,7 +459,7 @@ try {
     # worker A must remove A's unique ACE without erasing worker B's live grant.
     $overlapProfileA = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     $overlapProfileB = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
-    $overlapSidA = [CraiNativeAppContainer]::EnsureProfileAndGetSid($overlapProfileA)
+    $overlapSidA = [CraiSupervisorLifecycleTest]::EnsureProfileAndGetSid($overlapProfileA)
     $overlapSidB = [CraiNativeAppContainer]::EnsureProfileAndGetSid($overlapProfileB)
     try {
         $overlapAcl = Get-Acl -LiteralPath $workspace
@@ -474,7 +503,7 @@ try {
         $cleanupAcl = Get-Acl -LiteralPath $workspace
         $cleanupAcl.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]::new($overlapSidB))
         Set-Acl -LiteralPath $workspace -AclObject $cleanupAcl
-        [CraiNativeAppContainer]::DeleteProfile($overlapProfileB)
+        [CraiSupervisorLifecycleTest]::DeleteProfile($overlapProfileB)
         if ([CraiSupervisorLifecycleTest]::ProfileExists($overlapProfileA)) {
             [CraiNativeAppContainer]::DeleteProfile($overlapProfileA)
         }
