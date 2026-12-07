@@ -7,6 +7,13 @@ param(
     [string]$GameProjectPath,
     [switch]$RunAppContainerProbe,
     [switch]$RunAppContainerSupervisorLifecycle,
+    [switch]$RunAssetAgentLifecycle,
+    [switch]$RunBrowserE2E,
+    [switch]$RunAssetStudioE2E,
+    [string]$AssetProjectId,
+    [string]$BackendBaseUrl = 'http://127.0.0.1:1869',
+    [string]$ControlToken = $env:CRAI_CONTROL_TOKEN,
+    [ValidateRange(1,65535)][int]$BrowserDevToolsPort = 9222,
     [switch]$RunRuntimeSoak,
     [string]$RuntimeQueriesFile,
     [string]$RuntimeModelId,
@@ -27,6 +34,12 @@ foreach ($required in @($backendManifest,$assetManifest,$gameSdkManifest,(Join-P
 if ($GameProjectPath) {
     $GameProjectPath = [IO.Path]::GetFullPath($GameProjectPath)
     if (-not (Test-Path -LiteralPath (Join-Path $GameProjectPath 'Cargo.toml') -PathType Leaf)) { throw "Game workspace Cargo.toml missing: $GameProjectPath" }
+}
+if (($RunAssetAgentLifecycle -or $RunAssetStudioE2E) -and -not $AssetProjectId) {
+    throw '-RunAssetAgentLifecycle and -RunAssetStudioE2E require -AssetProjectId.'
+}
+if ($RunAssetAgentLifecycle -and -not $ControlToken) {
+    throw '-RunAssetAgentLifecycle requires -ControlToken or CRAI_CONTROL_TOKEN.'
 }
 if ($RunRuntimeSoak) {
     if (-not $RuntimeModelId) { throw '-RunRuntimeSoak requires -RuntimeModelId.' }
@@ -170,6 +183,10 @@ try {
     }
 
 
+    $assetAgentLifecycleStatus = 'NOT_REQUESTED'
+    $browserE2EStatus = 'NOT_REQUESTED'
+    $assetStudioE2EStatus = 'NOT_REQUESTED'
+
     $appContainerProbeStatus = 'NOT_REQUESTED'
     if ($RunAppContainerProbe) {
         if (-not $powerShell) { Add-SkippedCommand 'AppContainer boundary probe' 'PowerShell executable was not found.'; $appContainerProbeStatus = 'SKIPPED' }
@@ -192,6 +209,53 @@ try {
             if (-not (Test-Path -LiteralPath $lifecycleScript -PathType Leaf)) { throw "AppContainer supervisor lifecycle script missing: $lifecycleScript" }
             $lifecycleRun = Invoke-CraiCommand 'AppContainer supervisor lifecycle acceptance' $powerShell.Source @('-NoProfile','-ExecutionPolicy','Bypass','-File',$lifecycleScript) $RepositoryRoot
             $appContainerSupervisorLifecycleStatus = $lifecycleRun.status
+        }
+    }
+
+    if ($RunAssetAgentLifecycle) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Asset Agent pairing lifecycle' 'PowerShell executable was not found.'
+            $assetAgentLifecycleStatus = 'SKIPPED'
+        } else {
+            $assetLifecycleScript = Join-Path $RepositoryRoot 'scripts\Test-CraiAssetAgentLifecycle.ps1'
+            if (-not (Test-Path -LiteralPath $assetLifecycleScript -PathType Leaf)) { throw "Asset Agent lifecycle script missing: $assetLifecycleScript" }
+            $assetLifecycleOutput = Join-Path $temp 'asset-agent-lifecycle.json'
+            $assetLifecycleArgs = @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$assetLifecycleScript,
+                '-AssetProjectId',$AssetProjectId,'-BackendBaseUrl',$BackendBaseUrl,
+                '-ConfirmDisposableTestAgent','-OutputPath',$assetLifecycleOutput
+            )
+            if ($ControlToken) { $assetLifecycleArgs += @('-ControlToken',$ControlToken) }
+            $assetLifecycleRun = Invoke-CraiCommand 'Asset Agent pairing lifecycle' $powerShell.Source $assetLifecycleArgs $RepositoryRoot
+            $assetAgentLifecycleStatus = $assetLifecycleRun.status
+        }
+    }
+
+    if ($RunBrowserE2E) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'CRAI browser E2E' 'PowerShell executable was not found.'
+            $browserE2EStatus = 'SKIPPED'
+        } else {
+            $browserScript = Join-Path $RepositoryRoot 'scripts\Test-CraiBrowserE2E.ps1'
+            if (-not (Test-Path -LiteralPath $browserScript -PathType Leaf)) { throw "Browser E2E script missing: $browserScript" }
+            $browserOutput = Join-Path $temp 'browser-e2e.json'
+            $browserArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$browserScript,'-DevToolsPort',[string]$BrowserDevToolsPort,'-OutputPath',$browserOutput)
+            $browserRun = Invoke-CraiCommand 'CRAI browser E2E' $powerShell.Source $browserArgs $RepositoryRoot
+            $browserE2EStatus = $browserRun.status
+        }
+    }
+
+    if ($RunAssetStudioE2E) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Asset Studio browser E2E' 'PowerShell executable was not found.'
+            $assetStudioE2EStatus = 'SKIPPED'
+        } else {
+            $assetStudioScript = Join-Path $RepositoryRoot 'scripts\Test-CraiAssetStudioE2E.ps1'
+            if (-not (Test-Path -LiteralPath $assetStudioScript -PathType Leaf)) { throw "Asset Studio E2E script missing: $assetStudioScript" }
+            $assetStudioOutput = Join-Path $temp 'asset-studio-e2e.json'
+            $assetStudioArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$assetStudioScript,'-DevToolsPort',[string]$BrowserDevToolsPort,'-AssetProjectId',$AssetProjectId,'-OutputPath',$assetStudioOutput)
+            $assetStudioRun = Invoke-CraiCommand 'Asset Studio browser E2E' $powerShell.Source $assetStudioArgs $RepositoryRoot
+            $assetStudioE2EStatus = $assetStudioRun.status
         }
     }
 
@@ -232,7 +296,7 @@ try {
 
     $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build','Game E2E SDK Rust format','Game E2E SDK conformance tests','Game E2E SDK release build')
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Runtime concurrent soak')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','CRAI browser E2E','Asset Studio browser E2E','Runtime concurrent soak')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -244,7 +308,9 @@ try {
     $report = [ordered]@{
         schema_version=1;run_id=$runId;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
         repository_root=$RepositoryRoot;git_head=$head;working_tree_dirty=$dirty;overall_status=$overall;game_e2e=$game
-        appcontainer_probe_status=$appContainerProbeStatus;appcontainer_supervisor_lifecycle_status=$appContainerSupervisorLifecycleStatus;runtime_soak_status=$runtimeSoakStatus
+        appcontainer_probe_status=$appContainerProbeStatus;appcontainer_supervisor_lifecycle_status=$appContainerSupervisorLifecycleStatus
+        asset_agent_lifecycle_status=$assetAgentLifecycleStatus;browser_e2e_status=$browserE2EStatus;asset_studio_e2e_status=$assetStudioE2EStatus
+        runtime_soak_status=$runtimeSoakStatus
         domain_status=[ordered]@{
             knowledge_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             query_reasoning=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
@@ -252,18 +318,19 @@ try {
             dag_scheduler=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             cognitive_memory=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
-            asset_mcp=if ($assetPass) {'AGENT_SUITE_PASS_WINDOWS_PAIRING_E2E_PENDING'} else {'NOT_VERIFIED'}
+            asset_mcp=if ($assetAgentLifecycleStatus -eq 'PASS' -and $assetPass) {'PAIRING_HEARTBEAT_REPLAY_DENIAL_AND_REVOCATION_API_PASS_LOCAL_AGENT_RECONNECT_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_PAIRING_LIFECYCLE_PENDING'} else {'NOT_VERIFIED'}
             asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_AND_FULL_NETWORK_BOUNDARY_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS') {'DIRECT_RUNTIME_CONCURRENT_SOAK_PASS_BACKEND_ADMISSION_AND_FAILOVER_E2E_PENDING'} else {'NOT_MEASURED_REQUIRES_LIVE_RUNTIME_WORKLOAD'}
             game_e2e=$game.status
-            unified_ui=if ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
+            unified_ui=if ($browserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_AND_BROWSER_WORKFLOWS_PASS_DISPOSABLE_WRITE_AND_REPLAY_PENDING'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
             cross_system_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
         }
         commands=@($results)
         limitations=@(
             'Backend and Asset Agent suites are not independent certification of every domain.',
-            'Frontend lint/build do not prove browser workflow behavior.',
-            'Asset Agent tests do not prove Blender pairing, OS sandboxing, or GLB re-import behavior.',
+            'Frontend lint/build do not prove browser workflow behavior; opt-in browser E2E checks remain separate.',
+            'The Asset Agent pairing lifecycle probe exercises the backend API contract with a temporary revoked Agent; it does not launch the real local Agent process or prove desktop-session reconnect.',
+            'Asset Agent tests do not prove Blender generation, OS sandboxing, or GLB re-import behavior.',
             'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior require the optional runtime soak and additional Backend-level tests.',
             'The AppContainer boundary probe is diagnostic only. The supervisor lifecycle acceptance exercises actual worker creation, Job Object containment, normal/abnormal exit, and crash ACL recovery, but a live Blender job and broader network-boundary certification remain separate gates.',
             'The direct runtime soak does not exercise the Backend SQLite admission path or primary/failover transitions.',
