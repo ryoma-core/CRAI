@@ -83,6 +83,8 @@ public static class CraiSupervisorLifecycleTest
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool CloseHandle(IntPtr handle);
@@ -162,7 +164,7 @@ public static class CraiSupervisorLifecycleTest
 
     private static void TerminateProcessSafe(IntPtr handle)
     {
-        TerminateJobObject(job, 125);
+        if (!TerminateJobObject(job, 125)) TerminateProcess(handle, 125);
         WaitForSingleObject(handle, 5000);
     }
 
@@ -229,7 +231,7 @@ New-Item -ItemType Directory -Path $workspace -Force | Out-Null
 $originalSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
-$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
+$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
 
 function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [int]$timeout) {
     $json = ConvertTo-Json -InputObject @($workerArguments) -Compress
@@ -260,6 +262,16 @@ try {
     if ($abnormalAcl -ne $originalSddl) { throw 'Abnormal worker exit did not restore the exact workspace DACL.' }
     if ([CraiSupervisorLifecycleTest]::ProfileExists($abnormalProfile)) { throw 'Abnormal worker exit left its AppContainer profile behind.' }
     $report.abnormal_exit = $true
+
+    $timeoutProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $timeoutProfile @('/d','/c','timeout.exe /t 15 /nobreak > nul') 1),$root)
+    if (-not [CraiSupervisorLifecycleTest]::Wait(30000)) { throw 'Timed AppContainer worker did not complete after supervisor timeout.' }
+    if ([CraiSupervisorLifecycleTest]::ExitCode() -ne 124) { throw 'Supervisor timeout did not return the timeout exit code 124.' }
+    [CraiSupervisorLifecycleTest]::Close()
+    $timeoutAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($timeoutAcl -ne $originalSddl) { throw 'Worker timeout did not restore the exact workspace DACL.' }
+    if ([CraiSupervisorLifecycleTest]::ProfileExists($timeoutProfile)) { throw 'Timed-out worker left its AppContainer profile behind.' }
+    $report.worker_timeout = $true
 
     $crashProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     $crashSid = [CraiSupervisorLifecycleTest]::AppContainerSid($crashProfile)
