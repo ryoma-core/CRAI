@@ -554,6 +554,12 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
         $packageSid = $null
         if ($record.schema_version -eq 2 -and $record.appcontainer_sid) {
             $packageSid = [System.Security.Principal.SecurityIdentifier]::new([string]$record.appcontainer_sid)
+        } elseif ($record.schema_version -eq 1) {
+            # Legacy journals contain the profile name and a full-DACL snapshot.
+            # Derive the unique SID and remove only that ACE; replaying the snapshot
+            # could erase another worker's concurrent grant.
+            $legacySidText = [CraiNativeAppContainer]::GetSidString([string]$record.profile_name)
+            $packageSid = [System.Security.Principal.SecurityIdentifier]::new($legacySidText)
         }
     
         foreach ($entry in @($record.entries)) {
@@ -580,17 +586,10 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
                     }
     
                     $acl = Get-Acl -LiteralPath $target
-                    if ($record.schema_version -eq 1) {
-                        # Preserve compatibility with journals written by the previous
-                        # snapshot-based recovery implementation.
-                        $acl.SetSecurityDescriptorSddlForm(
-                            [string]$entry.original_dacl_sddl,
-                            [System.Security.AccessControl.AccessControlSections]::Access
-                        )
-                    } elseif ($null -ne $packageSid) {
-                        # Remove only this job's unique AppContainer SID. Replacing the
-                        # whole DACL can erase another concurrent worker's ACE or replay
-                        # a stale ACE from its snapshot.
+                    if ($null -ne $packageSid) {
+                        # Remove only this job's unique AppContainer SID. Legacy
+                        # snapshots are retained for schema validation, not replayed:
+                        # replacing a whole DACL can erase concurrent worker grants.
                         $acl.PurgeAccessRules($packageSid)
                     }
                     Set-Acl -LiteralPath $target -AclObject $acl
