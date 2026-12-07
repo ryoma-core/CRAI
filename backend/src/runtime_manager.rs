@@ -26,6 +26,23 @@ const DEFAULT_RUNTIME_QUEUE_TIMEOUT_SECS: u64 = 180;
 const RUNTIME_ADMISSION_LEASE_TTL_SECS: i64 = 300;
 const RUNTIME_ADMISSION_RENEW_INTERVAL_SECS: u64 = 60;
 const RUNTIME_ADMISSION_POLL_INTERVAL_MS: u64 = 100;
+const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
+const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeAdmissionPriority { Background, Normal, Interactive }
+
+impl RuntimeAdmissionPriority {
+    fn as_i64(self) -> i64 {
+        match self { Self::Background => 0, Self::Normal => 1, Self::Interactive => 2 }
+    }
+}
+
+fn effective_runtime_admission_priority(priority: i64, enqueued_at_unix: i64, now_unix: i64) -> i64 {
+    let waited = now_unix.saturating_sub(enqueued_at_unix).max(0);
+    (priority + waited / RUNTIME_ADMISSION_AGING_INTERVAL_SECS)
+        .clamp(0, RUNTIME_ADMISSION_MAX_PRIORITY)
+}
 
 fn runtime_max_in_flight_from(value: Option<&str>) -> usize {
     value
@@ -194,6 +211,17 @@ async fn acquire_distributed_admission(
     timeout: Duration,
     schema: &OnceCell<()>,
 ) -> Result<DistributedAdmissionLease, String> {
+    acquire_distributed_admission_with_priority(pool, endpoint_key, limit, timeout, RuntimeAdmissionPriority::Normal, schema).await
+}
+
+async fn acquire_distributed_admission_with_priority(
+    pool: &SqlitePool,
+    endpoint_key: &str,
+    limit: usize,
+    timeout: Duration,
+    priority: RuntimeAdmissionPriority,
+    schema: &OnceCell<()>,
+) -> Result<DistributedAdmissionLease, String> {
     schema
         .get_or_try_init(|| async {
             sqlx::query(
@@ -223,12 +251,35 @@ async fn acquire_distributed_admission(
                 "CREATE TABLE IF NOT EXISTS runtime_admission_waiters (\\
                     waiter_id TEXT PRIMARY KEY,\\
                     endpoint_key TEXT NOT NULL,\\
-                    expires_at_unix INTEGER NOT NULL\\
+                    expires_at_unix INTEGER NOT NULL,\\
+                    priority INTEGER NOT NULL DEFAULT 1,\\
+                    enqueued_at_unix INTEGER NOT NULL DEFAULT 0\\
                 )",
             )
             .execute(pool)
             .await
             .map_err(|error| format!("Initialize shared runtime admission wait queue: {error}"))?;
+
+            // CREATE TABLE IF NOT EXISTS does not evolve an existing database.
+            // Add columns in place so existing FIFO waiters remain valid.
+            let columns = sqlx::query_scalar::<_, String>(
+                "SELECT name FROM pragma_table_info('runtime_admission_waiters')",
+            ).fetch_all(pool).await
+                .map_err(|error| format!("Inspect shared runtime admission wait queue schema: {error}"))?;
+            if !columns.iter().any(|column| column == "priority") {
+                sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
+                    .execute(pool).await
+                    .map_err(|error| format!("Migrate runtime admission priority: {error}"))?;
+            }
+            if !columns.iter().any(|column| column == "enqueued_at_unix") {
+                sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN enqueued_at_unix INTEGER NOT NULL DEFAULT 0")
+                    .execute(pool).await
+                    .map_err(|error| format!("Migrate runtime admission enqueue time: {error}"))?;
+                let migration_now = unix_time_seconds()?;
+                sqlx::query("UPDATE runtime_admission_waiters SET enqueued_at_unix = ? WHERE enqueued_at_unix = 0")
+                    .bind(migration_now).execute(pool).await
+                    .map_err(|error| format!("Backfill runtime admission enqueue time: {error}"))?;
+            }
             Ok::<(), String>(())
         })
         .await?;
@@ -236,11 +287,11 @@ async fn acquire_distributed_admission(
     let deadline = tokio::time::Instant::now() + timeout;
     let waiter_id = Uuid::new_v4().to_string();
     let timeout_seconds = i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX);
-    let waiter_expires_at = unix_time_seconds()?.saturating_add(timeout_seconds).saturating_add(30);
-    sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix) VALUES(?,?,?)")
-        .bind(&waiter_id)
-        .bind(endpoint_key)
-        .bind(waiter_expires_at)
+    let enqueued_at_unix = unix_time_seconds()?;
+    let waiter_expires_at = enqueued_at_unix.saturating_add(timeout_seconds).saturating_add(30);
+    sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)")
+        .bind(&waiter_id).bind(endpoint_key).bind(waiter_expires_at)
+        .bind(priority.as_i64()).bind(enqueued_at_unix)
         .execute(pool)
         .await
         .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
@@ -262,9 +313,12 @@ async fn acquire_distributed_admission(
             .await
             .map_err(|error| format!("Expire stale runtime admission waiters: {error}"))?;
         let queue_head = sqlx::query_scalar::<_, String>(
-            "SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY rowid LIMIT 1",
+            "SELECT waiter_id FROM runtime_admission_waiters
+             WHERE endpoint_key = ?
+             ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC,
+                      rowid ASC LIMIT 1",
         )
-        .bind(endpoint_key)
+        .bind(endpoint_key).bind(now)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| format!("Read shared runtime admission queue head: {error}"))?;
@@ -604,7 +658,7 @@ impl RuntimeManager {
                 "max_in_flight": self.max_in_flight,
                 "available_slots": self.request_slots.available_permits(),
                 "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
-                "policy": "local_fifo_plus_shared_sqlite_slot_lease",
+                "policy": "local_semaphore_plus_shared_sqlite_priority_aging_lease",
                 "scope": if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
             }
         })
@@ -614,36 +668,29 @@ impl RuntimeManager {
         self: &Arc<Self>,
         requested: RuntimeProfile,
     ) -> Result<RuntimeLease, String> {
-        // Admission happens before the profile read lock so a saturated model
-        // queue cannot block an operator-requested profile switch.
+        self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal).await
+    }
+
+    pub async fn lease_with_priority(
+        self: &Arc<Self>,
+        requested: RuntimeProfile,
+        priority: RuntimeAdmissionPriority,
+    ) -> Result<RuntimeLease, String> {
+        // Enqueue before the local semaphore so same-process requests are visible
+        // to the shared priority scheduler instead of being hidden behind FIFO.
         let queue_deadline = tokio::time::Instant::now() + self.request_queue_timeout;
-        let request_slot = tokio::time::timeout_at(
-            queue_deadline,
-            self.request_slots.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| {
-            format!(
-                "Runtime request queue is full; admission timed out after {} seconds",
-                self.request_queue_timeout.as_secs()
-            )
-        })?
-        .map_err(|_| "Runtime request admission is unavailable".to_string())?;
-        let mut request_slot = Some(request_slot);
         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
-            Some(
-                acquire_distributed_admission(
-                    pool,
-                    &self.admission_key,
-                    self.max_in_flight,
-                    queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
-                    &self.admission_schema,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
+            Some(acquire_distributed_admission_with_priority(
+                pool, &self.admission_key, self.max_in_flight,
+                queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                priority, &self.admission_schema,
+            ).await?)
+        } else { None };
+        let request_slot = tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
+            .await
+            .map_err(|_| format!("Runtime request queue is full; admission timed out after {} seconds", self.request_queue_timeout.as_secs()))?
+            .map_err(|_| "Runtime request admission is unavailable".to_string())?;
+        let mut request_slot = Some(request_slot);
 
         loop {
             let guard = self.gate.clone().read_owned().await;
@@ -1305,6 +1352,61 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(expiry, 401);
+        pool.close().await;
+    }
+
+
+    #[test]
+    fn runtime_admission_priority_aging_is_bounded_and_promotes_waiters() {
+        use super::{effective_runtime_admission_priority, RuntimeAdmissionPriority};
+        let now = 10_000;
+        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Background.as_i64(), now, now), 0);
+        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Normal.as_i64(), now, now), 1);
+        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Interactive.as_i64(), now, now), 2);
+        assert_eq!(effective_runtime_admission_priority(0, now, now + 30), 1);
+        assert_eq!(effective_runtime_admission_priority(0, now, now + 60), 2);
+        assert_eq!(effective_runtime_admission_priority(0, now, now + 600), 2);
+        assert_eq!(effective_runtime_admission_priority(2, now, now - 60), 2);
+    }
+
+    #[tokio::test]
+    async fn shared_runtime_admission_priority_precedes_fifo_and_aging_prevents_starvation() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        use super::{effective_runtime_admission_priority, RuntimeAdmissionPriority};
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE runtime_admission_waiters (waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL, priority INTEGER NOT NULL DEFAULT 1, enqueued_at_unix INTEGER NOT NULL DEFAULT 0)")
+            .execute(&pool).await.unwrap();
+        let now = super::unix_time_seconds().unwrap();
+        sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES ('old-background','runtime',?,0,?)")
+            .bind(now + 300).bind(now - 60).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES ('new-interactive','runtime',?,2,?)")
+            .bind(now + 300).bind(now).execute(&pool).await.unwrap();
+        let head = sqlx::query_scalar::<_, String>("SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC, rowid ASC LIMIT 1")
+            .bind("runtime").bind(now).fetch_one(&pool).await.unwrap();
+        assert_eq!(head, "old-background", "aged background work must eventually reach the top priority tier");
+        assert_eq!(effective_runtime_admission_priority(0, now - 60, now), effective_runtime_admission_priority(2, now, now));
+        assert_eq!(RuntimeAdmissionPriority::Normal.as_i64(), 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn legacy_fifo_waiter_schema_is_migrated_without_losing_waiters() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        use tokio::sync::OnceCell;
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE runtime_admission_waiters (waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL)")
+            .execute(&pool).await.unwrap();
+        let now = super::unix_time_seconds().unwrap();
+        sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix) VALUES ('legacy-waiter','legacy-endpoint',?)")
+            .bind(now + 300).execute(&pool).await.unwrap();
+        let schema = OnceCell::new();
+        let lease = super::acquire_distributed_admission(&pool, "legacy-endpoint", 1, Duration::from_secs(1), &schema)
+            .await.unwrap();
+        drop(lease);
+        let columns = sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info('runtime_admission_waiters')")
+            .fetch_all(&pool).await.unwrap();
+        assert!(columns.iter().any(|column| column == "priority"));
+        assert!(columns.iter().any(|column| column == "enqueued_at_unix"));
         pool.close().await;
     }
 
