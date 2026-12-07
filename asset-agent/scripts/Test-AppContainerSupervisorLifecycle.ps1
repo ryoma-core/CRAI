@@ -352,6 +352,7 @@ $cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([Sy
 $cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $report = [ordered]@{ corrupt_journal_fail_closed = $false; normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
 $journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
+$corruptJournalFile = $null
 function Assert-WorkerCleanup([string]$profileName) {
     if ([CraiSupervisorLifecycleTest]::ProfileExists($profileName)) {
         throw "AppContainer profile was not deleted: $profileName"
@@ -780,5 +781,6 @@ finally {
     } else {
         $env:CRAI_ASSET_MANIFEST = $originalAssetManifest
     }
+    if ($corruptJournalFile -and (Test-Path -LiteralPath $corruptJournalFile -PathType Leaf)) { Remove-Item -LiteralPath $corruptJournalFile -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
