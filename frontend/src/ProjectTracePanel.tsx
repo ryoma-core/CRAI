@@ -194,12 +194,12 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
     }
   }, [projectId])
 
-  const refreshProjection = useCallback(async () => {
+  const refreshProjection = useCallback(async (signal?: AbortSignal) => {
     if (!projectId) return
     const token = window.sessionStorage.getItem('crai-control-token') || ''
     const headers = new Headers({ Accept: 'application/json' })
     if (token) headers.set('x-crai-control-token', token)
-    const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/events/projection`, { headers, cache: 'no-store' })
+    const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/events/projection`, { headers, cache: 'no-store', signal })
     const body = await response.json().catch(() => null)
     if (!response.ok) throw new Error(body?.error || 'Projection checkpoint HTTP ' + response.status)
     if (body?.project_id !== projectId) throw new Error('Projection response does not match the selected project')
@@ -363,10 +363,18 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   }, [projectId])
 
   useEffect(() => {
-    void refreshProjection().catch((cause) => {
-      setProjection(null)
-      setProjectionError(cause instanceof Error ? cause.message : 'Projection checkpoint load failed')
-    })
+    const controller = new AbortController()
+    const task = window.setTimeout(() => {
+      void refreshProjection(controller.signal).catch((cause) => {
+        if (controller.signal.aborted) return
+        setProjection(null)
+        setProjectionError(cause instanceof Error ? cause.message : 'Projection checkpoint load failed')
+      })
+    }, 0)
+    return () => {
+      controller.abort()
+      window.clearTimeout(task)
+    }
   }, [refreshProjection])
 
   useEffect(() => {
