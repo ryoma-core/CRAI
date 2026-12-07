@@ -475,6 +475,37 @@ mod platform {
         }
 
         #[test]
+        fn closing_job_guard_terminates_the_suspended_worker_process() {
+            let mut command = StdCommand::new("cmd.exe");
+            command.args(["/C", "ping -n 60 127.0.0.1 >NUL"]);
+            prepare_std(&mut command).expect("prepare suspended Windows worker");
+            let mut child = command.spawn().expect("spawn suspended Windows worker");
+            let guard = JobGuard::attach(child.id())
+                .expect("assign worker to a configured Job Object before resume");
+
+            // KILL_ON_JOB_CLOSE is the cancellation fallback when the Agent
+            // drops the worker guard. The child must not survive that boundary.
+            drop(guard);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match child.try_wait().expect("query worker exit status") {
+                    Some(status) => {
+                        assert!(!status.success(), "worker unexpectedly completed normally");
+                        break;
+                    }
+                    None if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    None => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("worker survived Job Object handle closure");
+                    }
+                }
+            }
+        }
+
+        #[test]
         fn suspended_child_receives_configured_windows_job_object_limits() {
             let mut command = StdCommand::new("cmd.exe");
             command.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
