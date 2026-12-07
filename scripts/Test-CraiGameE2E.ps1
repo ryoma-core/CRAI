@@ -43,7 +43,7 @@ public static class CraiImageDiff {
     }
 }
 '@
-Add-Type -TypeDefinition $imageDiffSource -ReferencedAssemblies System.Drawing
+Add-Type -TypeDefinition $imageDiffSource -ReferencedAssemblies ([System.Drawing.Bitmap].Assembly.Location)
 
 $required = @(
     'crai_e2e_startup',
