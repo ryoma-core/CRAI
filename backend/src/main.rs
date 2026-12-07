@@ -365,6 +365,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend_instance_id = Uuid::new_v4().to_string();
     println!("CRAI Backend Instance: {backend_instance_id}");
     // Application state
+    let primary_model_id = env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new_with_admission_store(
@@ -372,8 +373,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .timeout(Duration::from_secs(190))
                 .build()?,
             runtime_url.clone(),
-            env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default(),
-            env::var("CRAI_VISION_MODEL_ID").unwrap_or_default(),
+            primary_model_id.clone(),
+            primary_model_id,
             databases.agent.clone(),
         )),
         client: Client::builder()

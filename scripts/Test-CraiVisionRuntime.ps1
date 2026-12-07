@@ -24,16 +24,8 @@ function Invoke-ProfileSwitch([string]$Profile) {
 $RouterUrl = $RouterUrl.TrimEnd("/")
 $BackendUrl = $BackendUrl.TrimEnd("/")
 $textModelId = Get-UserSetting "CRAI_TEXT_MODEL_ID"
-$visionModelId = Get-UserSetting "CRAI_VISION_MODEL_ID"
-if ([string]::IsNullOrWhiteSpace($visionModelId)) {
-    $visionModelId = $textModelId
-}
-
 if ([string]::IsNullOrWhiteSpace($textModelId)) {
     throw "CRAI_TEXT_MODEL_ID is not set. Run Start-CraiModelRouter.ps1 first."
-}
-if ($visionModelId -ne $textModelId) {
-    throw "Unified runtime requires CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID to identify the same Qwen4 model."
 }
 
 Write-Host "Checking llama.cpp router..."

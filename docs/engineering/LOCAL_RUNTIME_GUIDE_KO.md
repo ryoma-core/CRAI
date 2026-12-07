@@ -22,7 +22,7 @@ General과 Asset은 별도 모델이 아니다. 두 Profile은 동일한 Qwen4 �
 
     D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 
-Qwen4 GGUF는 3개 shard 전체가 필요하다. Router는 shard 집합을 확인하고 전체 파일 크기를 계산한다. CRAI_TEXT_MODEL_PATH를 Generation 모델의 기준 경로로 사용한다. 별도 CRAI_VISION_MODEL_PATH와 별도 Vision 모델은 더 이상 구성하지 않는다.
+Qwen4 GGUF는 3개 shard 전체가 필요하다. Router는 shard 집합을 확인하고 전체 파일 크기를 계산한다. CRAI_TEXT_MODEL_PATH를 Generation 모델의 기준 경로로 사용한다. 별도 CRAI_VISION_MODEL_PATH, CRAI_VISION_MODEL_ID 및 Vision 전용 가중치 설정은 사용하지 않는다.
 
 ### Model Router 시작
 
@@ -91,7 +91,7 @@ Router 시작에 성공하면 다음 작업을 수행한다.
 2. `http://127.0.0.1:8081/models`에서 모델 ID 확인
 3. Text 모델이 정확히 한 항목으로 식별되는지 확인
 4. Qwen4 모델의 `architecture.input_modalities`에 `image`가 포함되는지 확인. 미포함이면 이미지 추론을 지원한다고 간주하지 않는다.
-5. `CRAI_TEXT_MODEL_ID`와 `CRAI_VISION_MODEL_ID`가 같은 모델 ID인지 확인
+5. `CRAI_TEXT_MODEL_ID`가 Qwen4의 실제 Router model ID인지 확인
 6. CRAI Backend를 재시작해 변경된 사용자 환경 변수를 반영
 
 Router는 `--no-models-autoload`로 시작한다. 즉, 시작만으로 모델이 자동 로드되는 구성이 아니다. CRAI Backend가 요청에 맞는 모델을 명시적으로 로드하는 동작까지 확인해야 한다.
@@ -103,7 +103,6 @@ Invoke-RestMethod http://127.0.0.1:8081/health
 Invoke-RestMethod http://127.0.0.1:8081/models | ConvertTo-Json -Depth 10
 
 [Environment]::GetEnvironmentVariable("CRAI_TEXT_MODEL_ID", "User")
-[Environment]::GetEnvironmentVariable("CRAI_VISION_MODEL_ID", "User")
 
 Get-NetTCPConnection -LocalPort 8081 -State Listen |
     Select-Object LocalAddress, LocalPort, OwningProcess
@@ -124,7 +123,6 @@ $listener | ForEach-Object {
 Model Router 시작 스크립트는 선택된 GGUF 파일 크기를 계산해 다음 사용자 환경 변수를 기록한다.
 
 - `CRAI_TEXT_MODEL_WEIGHTS_MIB`: Text GGUF 전체 크기. 표준 `-00001-of-NNNNN.gguf` 분할 파일이면 모든 shard 크기를 합산한다.
-- `CRAI_VISION_MODEL_WEIGHTS_MIB`: 하위 호환성을 위해 같은 Qwen4 모델 크기를 기록한다. 별도 Vision GGUF나 projector는 사용하지 않는다.
 
 Backend를 재시작한 뒤 Runtime 상태에서 계층형 배치 계획을 확인한다.
 

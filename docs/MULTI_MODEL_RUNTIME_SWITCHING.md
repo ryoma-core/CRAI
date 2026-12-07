@@ -17,11 +17,11 @@ Current workstation model path:
 
     D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 
-The GGUF is split into three shards. The launcher validates the shard set and accounts for all shard sizes. CRAI_TEXT_MODEL_PATH identifies the primary shard. CRAI_VISION_MODEL_PATH is no longer part of the unified configuration.
+The GGUF is split into three shards. The launcher validates the shard set and accounts for all shard sizes. CRAI_TEXT_MODEL_PATH identifies the primary shard. There is no separate Vision model path.
 
 ## Router startup
 
-The repository helper is scripts/Start-CraiModelRouter.ps1. It:
+The repository helper is scripts/Start-CraiModelRouter.ps1. Its default context is 8192 tokens to match the current local Qwen4 runtime configuration. It:
 
 1. Validates the model path and all GGUF shards.
 2. Checks the installed llama.cpp router options before starting a process.
@@ -29,7 +29,7 @@ The repository helper is scripts/Start-CraiModelRouter.ps1. It:
 4. Starts the router with one model preset and --models-max 1.
 5. Discovers the selected model through GET /models.
 6. Requires architecture.input_modalities to contain image. If the model/build does not advertise image input, startup is rolled back.
-7. Writes the same discovered model ID to CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID, and mirrors weight/MoE budget values for existing status consumers.
+7. Writes the discovered model ID and weight/MoE budget values to the primary CRAI_TEXT_* settings. Backend derives the Asset profile model ID from this same primary ID.
 
 Example:
 
@@ -47,7 +47,7 @@ Do not enable MoE cache options for a build that does not advertise the correspo
 
 ## Backend behavior
 
-When no distinct legacy Vision model ID is supplied, RuntimeManager maps the Asset profile to the primary Text model ID. If an older deployment explicitly supplies a separate Vision model ID, that legacy configuration remains supported until migrated.
+The Backend initializes both General and Asset profiles from CRAI_TEXT_MODEL_ID. It does not read a separate Vision model environment variable, so stale service-level Vision settings cannot redirect Asset requests to an old model.
 
 For the unified model:
 

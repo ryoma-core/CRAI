@@ -6,7 +6,7 @@ param(
     [int]$Port = 8081,
     [string]$TextModelPath = $(if ($env:CRAI_TEXT_MODEL_PATH) { $env:CRAI_TEXT_MODEL_PATH } elseif ($env:CRAI_MODELS_DIR) { Join-Path $env:CRAI_MODELS_DIR "Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" } elseif ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" } else { "D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" }),
     [ValidateRange(1024, 131072)]
-    [int]$TextContextSize = 32768,
+    [int]$TextContextSize = 8192,
     [ValidateRange(0, 999)]
     [int]$GpuLayers = 99,
     [bool]$AutoFit = $true,
@@ -330,17 +330,11 @@ try {
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "User")
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", [string]$textEntry.id, "User")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$textEntry.id, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "User")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", [string]$textEntry.id, "Process")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$textEntry.id, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "Process")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MOE_CACHE_MIB", [string]$MoeCacheMiB, "User")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", [string]$MoeCacheMiB, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MOE_CACHE_MIB", [string]$MoeCacheMiB, "Process")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", [string]$MoeCacheMiB, "Process")
     Write-Host "CRAI llama.cpp model router is ready."
     Write-Host "Endpoint: http://127.0.0.1:$Port"
     Write-Host "PID: $($process.Id)"
@@ -353,7 +347,7 @@ try {
     Write-Host "CPU MoE offload: $([bool]$EnableCpuMoe); expert GPU cache: $MoeCacheMiB MiB; CPU cache-miss share: $MoeCacheCpuShare"
     Write-Host "File-backed loading: mmap=$supportsLoadMode; lazy tensor loading=$supportsLazyMode"
     Write-Host "Context: $TextContextSize"
-    Write-Host "CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID were both saved as the same model ID. Restart CRAI Backend to apply them."
+    Write-Host "CRAI_TEXT_MODEL_ID was saved. Backend uses it for both General and Asset profiles; restart Backend to apply it."
     Write-Host "Discovered models:"
     $modelIds | ForEach-Object { Write-Host "  - $_" }
     Write-Host "Logs: $runtimeRoot"
