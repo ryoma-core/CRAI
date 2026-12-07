@@ -364,7 +364,6 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     if ((Get-Content -LiteralPath $writeProbe -Raw).Trim() -ne 'crai-appcontainer-write') {
         throw 'AppContainer workspace write probe content did not match.'
     }
-    Remove-Item -LiteralPath $writeProbe -Force
     $localAppDataProbe = Join-Path $workspace 'appcontainer-localappdata-probe.txt'
     $tempProbe = Join-Path $workspace 'appcontainer-temp-probe.txt'
     $workerLocalAppData = (Get-Content -LiteralPath $localAppDataProbe -Raw).Trim()
@@ -373,7 +372,6 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
         -not $workerTemp.StartsWith($workerLocalAppData.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'AppContainer LOCALAPPDATA/TEMP were not redirected into the private profile folder.'
     }
-    Remove-Item -LiteralPath $localAppDataProbe,$tempProbe -Force
     $nestedOutput = Join-Path $nestedWorkspace 'worker-output-probe.txt'
     if ((Get-Content -LiteralPath $nestedOutput -Raw).Trim() -ne 'crai-existing-workspace-input') {
         throw 'AppContainer worker could not read an existing nested workspace file or create a nested output file.'
@@ -383,7 +381,6 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     if ($nestedAcl -ne $nestedOriginalSddl -or $inputAcl -ne $inputOriginalSddl) {
         throw 'Nested workspace directory/file ACLs were not restored exactly.'
     }
-    Remove-Item -LiteralPath $nestedOutput -Force
     $extensionOutput = Join-Path $workspace 'extension-read-probe.txt'
     if ((Get-Content -LiteralPath $extensionOutput -Raw).Trim() -ne 'crai-existing-extension-input') {
         throw 'AppContainer worker could not read an existing Blender extension file.'
@@ -423,16 +420,14 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     if ((Get-Content -LiteralPath $tempCopyProbe -Raw).Trim() -ne 'crai-private-temp-write') {
         throw 'AppContainer worker could not write to its private TEMP directory.'
     }
-    Remove-Item -LiteralPath $tempCopyProbe,$tempWriteScript -Force
-    Remove-Item -LiteralPath $extensionOutput,$projectSourceOutput -Force
-    $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-    if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
     $createdWorkerFiles = @(
-        (Join-Path $nestedWorkspace 'worker-output-probe.txt'),
-        (Join-Path $workspace 'extension-read-probe.txt'),
-        (Join-Path $workspace 'project-source-read-probe.txt'),
-        (Join-Path $workspace 'appcontainer-temp-copy-probe.txt'),
-        (Join-Path $workspace 'appcontainer-write-probe.txt'),
+        $writeProbe,
+        $localAppDataProbe,
+        $tempProbe,
+        $nestedOutput,
+        $extensionOutput,
+        $projectSourceOutput,
+        $tempCopyProbe,
         $tempWriteScript
     )
     foreach ($createdFile in $createdWorkerFiles) {
@@ -441,6 +436,10 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
             throw "Worker-created or pre-existing workspace file retained the AppContainer SID ACE: $createdFile"
         }
     }
+    Remove-Item -LiteralPath $createdWorkerFiles -Force
+    $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
+
     $cmdAcl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     $cmdDirectoryAcl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($cmdAcl -ne $cmdOriginalSddl -or $cmdDirectoryAcl -ne $cmdDirectoryOriginalSddl) {
