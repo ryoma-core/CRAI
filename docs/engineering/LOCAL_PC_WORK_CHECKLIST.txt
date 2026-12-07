@@ -355,7 +355,8 @@ Asset Production / Windows boundary:
 [ ] For linked Game Projects, confirm create/approve/cancel/revision/promotion actions also require a project-scoped workspace.write grant.
 [ ] Verify approval, cancellation, revision, priority, Agent revocation, and promotion/retry produce audit and cross-system ledger events in the same transaction.
 [ ] Run .\\asset-agent\\scripts\\Test-AppContainerBoundary.ps1 -OutputPath '.\\artifacts\\appcontainer-probe.json' and preserve the report.
-[ ] Confirm appcontainer_token_verified=true, allowed_workspace_read_succeeded=true, allowed_workspace_write_succeeded=true, private_file_read_denied=true, and network_loopback_denied=true.
+[ ] Confirm appcontainer_token_verified=true and all four Job Object assignment fields are true before resume; confirm KILL_ON_JOB_CLOSE cleanup.
+[ ] Confirm allowed_workspace_read_succeeded=true, allowed_workspace_write_succeeded=true, private_file_read_denied=true, and network_loopback_denied=true.
 [ ] Record network_isolation and worker_runtime_integration separately; do not
     mark either PASS unless the report proves it.
 [ ] Build Asset Agent for x86_64-pc-windows-msvc and run its unit tests.

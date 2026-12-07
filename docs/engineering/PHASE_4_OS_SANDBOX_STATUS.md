@@ -84,7 +84,7 @@ A Windows-only smoke probe is available:
 .\asset-agent\scripts\Test-AppContainerBoundary.ps1 -OutputPath .\artifacts\appcontainer-probe.json
 ```
 
-The probe creates or reuses a dedicated AppContainer profile, launches a suspended child with an AppContainer security capability attribute and zero additional capabilities, verifies `TokenIsAppContainer`, attempts to read a canary file whose directory ACL grants access only to the invoking user, and attempts to connect to a parent-owned loopback TCP listener. It reports file and loopback results separately; loopback denial is not full network certification.
+The probe creates or reuses a dedicated AppContainer profile, launches a suspended child with an AppContainer security capability attribute and zero additional capabilities, verifies `TokenIsAppContainer`, creates a finite Job Object with `KILL_ON_JOB_CLOSE` and an active-process limit, assigns the child and verifies `IsProcessInJob` before resume, attempts to read a canary file whose directory ACL grants access only to the invoking user, and attempts to connect to a parent-owned loopback TCP listener. It reports file and loopback results separately; loopback denial is not full network certification.
 
 This probe is diagnostic only. It does not change the Asset Agent worker launcher, does not prove network egress denial, and does not prove Blender/Cargo/Bevy/Python compatibility. A passing probe must never be reported as production worker isolation.
 
@@ -114,6 +114,11 @@ The Windows diagnostic probe now verifies three distinct facts:
 - the child can read and write an explicitly AppContainer-SID-ACL-granted workspace directory;
 - the child cannot read a separate canary protected by the invoking user's DACL;
 - a child in the same AppContainer cannot connect to a parent-owned loopback TCP listener.
+
+Every probe child must report both AppContainer-token verification and
+Job-Object membership before it is resumed. A Job Object assignment failure
+terminates the still-suspended child. The Job Object is closed after each
+probe and uses \`KILL_ON_JOB_CLOSE\`.
 
 The network result is intentionally named \`LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION\`.
 A loopback denial is evidence for the tested boundary, not a complete proof
