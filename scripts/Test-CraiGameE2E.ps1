@@ -10,7 +10,7 @@ if ($PSVersionTable.PSVersion -lt [Version]'5.1') { throw 'PowerShell 5.1 or lat
 $root=[IO.Path]::GetFullPath($GameProjectPath)
 if (-not (Test-Path -LiteralPath (Join-Path $root 'Cargo.toml') -PathType Leaf)) { throw "Game workspace Cargo.toml not found: $root" }
 if (-not (Test-Path -LiteralPath (Join-Path $root 'Cargo.lock') -PathType Leaf)) { throw 'Game workspace Cargo.lock is required for reproducible E2E execution.' }
-$testFiles=@(Get-ChildItem -LiteralPath $root -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction Stop | Where-Object { $_.FullName -notmatch '[\\/](target|\\.git|node_modules)[\\/]' })
+$testFiles=@(Get-ChildItem -LiteralPath $root -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction Stop | Where-Object { $_.FullName -notmatch '[\\/](target|\.git|node_modules)[\\/]' })
 if ($testFiles.Count -eq 0) { throw 'No project-owned tests/crai_e2e.rs integration target was found.' }
 
 $required=@(
@@ -57,7 +57,7 @@ try {
     $log=@($combined -split '\r?\n')
     $passed=@{}
     foreach ($line in $log) {
-        if ($line -match '^test\\s+(crai_e2e_[A-Za-z0-9_]+)\\s+\\.\\.\\.\\s+ok\\s*$') {
+        if ($line -match '^test\s+(crai_e2e_[A-Za-z0-9_]+)\s+\\.\\.\\.\s+ok\s*$') {
             $passed[$Matches[1]]=$true
         }
     }
@@ -80,7 +80,7 @@ try {
         command='cargo test --locked --workspace --test crai_e2e -- --nocapture'
         exit_code=$exitCode
         timed_out=$timedOut
-        harness_files=@($testFiles | ForEach-Object { [IO.Path]::GetRelativePath($root,$_.FullName) })
+        harness_files=@($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
         required_category_count=$required.Count
         passed_category_count=@($coverage | Where-Object passed).Count
         missing_categories=$missing
