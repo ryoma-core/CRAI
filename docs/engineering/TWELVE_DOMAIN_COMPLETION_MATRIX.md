@@ -169,3 +169,24 @@ Source remediation committed after the report:
 - `IntelligenceWorkspace.tsx`: retain the typed lifecycle-event collection during memory export so the truncation counter can call `filter`.
 
 **Validation state: remediation is committed but not yet re-run.** The previous OCI log is evidence of the pre-fix failure, not evidence that these fixes pass. The next full `./test.sh` run must confirm Backend Cargo Check, Backend Cargo Test, and Frontend Docker Build. The uploaded log also reported an untracked `update.sh` in the OCI working tree; it was not modified or removed by this remediation.
+
+
+## One-shot OCI validation runner (2026-12-07)
+
+The root `./test.sh` is now a full validation entry point by default. A plain invocation does not open an interactive menu and selects `CRAI_TEST_MODE=full`. It runs:
+
+- Backend locked Cargo check with lockfile diagnosis/reproducibility verification, Rust formatting check, and all-target Rust tests.
+- Asset Agent Rust formatting and all-target tests.
+- Game E2E SDK Rust formatting and all-target conformance/host-runner tests.
+- Asset Agent Python QA tests.
+- OCI Docker Compose configuration validation.
+- Frontend Docker production build, including ESLint and TypeScript/Vite production compilation.
+- Repository Bash script syntax validation, PowerShell syntax validation when `pwsh` is installed, and `git diff --check HEAD`.
+
+Use `CRAI_TEST_MODE=fast ./test.sh` only for an intentionally shortened development pass. The interactive selector is opt-in via `CRAI_TEST_INTERACTIVE=1 ./test.sh`.
+
+The Asset Agent and Game E2E SDK packages currently do not commit package-local `Cargo.lock` files. The runner therefore reports this and runs those package tests without `--locked`; Cargo may generate local lockfiles during the run. Review those generated lockfiles before deciding whether to commit them.
+
+OCI cannot execute Windows-only AppContainer, DPAPI, Windows process/Job Object, Blender desktop, or Windows runtime acceptance. PowerShell syntax validation is run only when `pwsh` is available; target-platform acceptance remains a separate Windows run using `backend/evaluation/Invoke-TwelveDomainAcceptance.ps1`. A passing OCI run is not a twelve-domain completion claim.
+
+**Validation state:** runner and Dockerfile changes are committed; the expanded suite has not yet been executed against this revision. The next uploaded `OCI-TEST-LATEST.log` is the evidence source.
