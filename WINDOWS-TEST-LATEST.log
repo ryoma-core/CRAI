@@ -1,11 +1,11 @@
 CRAI Windows Updater
-Run status: SUCCEEDED
-Updated: 2026-12-07T20:28:02.9746302+09:00
+Run status: FAILED
+Updated: 2026-12-07T21:18:07.3539480+09:00
 
-========== Update-CRAI-20261207-202759-998.log ==========
+========== Update-CRAI-20261207-202811-069.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261207202800
+시작 시간: 20261207202811
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,25 +21,25 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-202759-998.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-202811-069.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
 remote: Enumerating objects: 5, done.
 remote: Counting objects: 100% (5/5), done.
 remote: Compressing objects: 100% (3/3), done.
 remote: Total 3 (delta 2), reused 0 (delta 0), pack-reused 0 (from 0)
-Unpacking objects: 100% (3/3), 471 bytes | 1024 bytes/s, done.
+Unpacking objects: 100% (3/3), 1.19 KiB | 2.00 KiB/s, done.
 From https://gitlab.com/jim186918/CRAI
  * branch              master     -> FETCH_HEAD
-   c6f691c2..6740ff84  master     -> origin/master
+   6740ff84..44a3a337  master     -> origin/master
 경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
 [업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
-Updating 8b300c4e..6740ff84
+Updating 6740ff84..44a3a337
 Fast-forward
- WINDOWS-TEST-LATEST.log | 25 ++++++++++++-------------
- 1 file changed, 12 insertions(+), 13 deletions(-)
+ WINDOWS-TEST-LATEST.log | 60 ++++++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 44 insertions(+), 16 deletions(-)
 [업데이트 완료] Repository: D:\SaveProject\AI\CRAI
-[현재 버전] HEAD: 6740ff84
+[현재 버전] HEAD: 44a3a337
 
 ========== CRAI 검증 메뉴 ==========
    1) 전체 검증 테스트
@@ -57,18 +57,3432 @@ Fast-forward
   0) 업데이트만 실행 (검증 생략)
 
 
-[완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.
+[검증 대상] BackendFormat, BackendDependencyRefresh, BackendUnit, BackendRelease, AssetPython, AssetRustFormat, AssetRustTest, AssetRustCheck, FrontendInstall, FrontendLint, FrontendBuild
+
+========== 검증: Backend Rust 형식 검사 ==========
+Backend Rust 형식 검사: 실패 (종료 코드 1)
+
+========== 검증: Backend 의존성 확인 및 cargo check ==========
+Backend 의존성 확인 및 cargo check: 성공 (종료 코드 0)
+
+========== 검증: Backend 단위 테스트 ==========
+Backend 단위 테스트: 실패 (종료 코드 101)
+
+========== 검증: Backend Release 빌드 ==========
+Backend Release 빌드: 성공 (종료 코드 0)
+
+========== 검증: Asset Agent Python 테스트 ==========
+Asset Agent Python 테스트: 성공 (종료 코드 0)
+
+========== 검증: Asset Agent Rust 형식 검사 ==========
+Asset Agent Rust 형식 검사: 실패 (종료 코드 1)
+
+========== 검증: Asset Agent Rust 테스트 ==========
+Asset Agent Rust 테스트: 실패 (종료 코드 101)
+
+========== 검증: Asset Agent Rust 검사 ==========
+Asset Agent Rust 검사: 성공 (종료 코드 0)
+
+========== 검증: Frontend npm ci 설치 ==========
+Frontend npm ci 설치: 성공 (종료 코드 0)
+
+========== 검증: Frontend Lint 검사 ==========
+Frontend Lint 검사: 성공 (종료 코드 0)
+
+========== 검증: Frontend 배포용 빌드 ==========
+Frontend 배포용 빌드: 성공 (종료 코드 0)
 
 ========== 검증 결과 요약 ==========
-성공: 0; 실패: 0
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-202759-998.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-202759-998.diagnostics.txt
+
+Name                               Status ExitCode
+----                               ------ --------
+Backend Rust 형식 검사             FAIL          1
+Backend 의존성 확인 및 cargo check PASS          0
+Backend 단위 테스트                FAIL        101
+Backend Release 빌드               PASS          0
+Asset Agent Python 테스트          PASS          0
+Asset Agent Rust 형식 검사         FAIL          1
+Asset Agent Rust 테스트            FAIL        101
+Asset Agent Rust 검사              PASS          0
+Frontend npm ci 설치               PASS          0
+Frontend Lint 검사                 PASS          0
+Frontend 배포용 빌드               PASS          0
+
+
+성공: 7; 실패: 4
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-202811-069.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-202811-069.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261207202802
+종료 시간: 20261207211807
 **********************
 
-========== Update-CRAI-20261207-202759-998.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-07T20:28:00.0014222+09:00
-Run status: SUCCEEDED
-Finished: 2026-12-07T20:28:02.9611211+09:00
+========== Update-CRAI-20261207-202811-069.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-07T20:28:11.0790044+09:00
+ [2026-12-07 20:28:19] Backend Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path backend/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-3d9a1b21b3934183ba2a41ba198b7ba1.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-3d9a1b21b3934183ba2a41ba198b7ba1.stderr.tmp
+--- STDOUT ---
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:10882:
+ 
+         // With only the open endpoint in scope, one process claims its
+         // recovery lease and a competing process receives no probe candidate.
+[31m-        let recovery = super::runtime_probe_candidates(
+[0m[31m-            &restarted_pool,
+[0m[31m-            vec!["http://runtime-a".into()],
+[0m[31m-        )
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+        let recovery =
+[0m[32m+            super::runtime_probe_candidates(&restarted_pool, vec!["http://runtime-a".into()])
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m         assert_eq!(recovery, vec!["http://runtime-a".to_string()]);
+[31m-        let competing_recovery = super::runtime_probe_candidates(
+[0m[31m-            &restarted_pool,
+[0m[31m-            vec!["http://runtime-a".into()],
+[0m[31m-        )
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+        let competing_recovery =
+[0m[32m+            super::runtime_probe_candidates(&restarted_pool, vec!["http://runtime-a".into()])
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m         assert!(competing_recovery.is_empty());
+ 
+         super::record_runtime_probe_health(&restarted_pool, "http://runtime-a", true)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\agent_execution.rs:10901:
+             .await
+             .unwrap();
+[31m-        let recovered = super::runtime_probe_candidates(
+[0m[31m-            &restarted_pool,
+[0m[31m-            vec!["http://runtime-a".into()],
+[0m[31m-        )
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+        let recovered =
+[0m[32m+            super::runtime_probe_candidates(&restarted_pool, vec!["http://runtime-a".into()])
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m         assert_eq!(recovered, vec!["http://runtime-a".to_string()]);
+ 
+         restarted_pool.close().await;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:501:
+     }
+     let target_project_id = validate_target_project(&state, p.target_project_id).await?;
+     if let Some(project_id) = target_project_id.as_deref() {
+[31m-        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+[0m[32m+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
+[0m[32m+            .await?;
+[0m     }
+     let id = Uuid::new_v4().to_string();
+     sqlx::query(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:560:
+     crate::agent_control::require_control_auth(&headers)?;
+     let target_project_id = validate_target_project(&state, request.target_project_id).await?;
+     if let Some(project_id) = target_project_id.as_deref() {
+[31m-        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+[0m[32m+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
+[0m[32m+            .await?;
+[0m     }
+     let changed = sqlx::query(
+         "UPDATE asset_projects
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:1145:
+     };
+     let policy_job_class = if matches!(
+         job_type.as_str(),
+[31m-        "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e"
+[0m[31m-            | "npm_build" | "npm_lint" | "npm_test" | "python_test"
+[0m[32m+        "cargo_test"
+[0m[32m+            | "cargo_build"
+[0m[32m+            | "cargo_run"
+[0m[32m+            | "game_e2e"
+[0m[32m+            | "npm_build"
+[0m[32m+            | "npm_lint"
+[0m[32m+            | "npm_test"
+[0m[32m+            | "python_test"
+[0m     ) {
+         "toolchain"
+     } else {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2263:
+         ));
+     }
+     let timestamp = now();
+[31m-    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+    let mut tx = state
+[0m[32m+        .agent_db
+[0m[32m+        .begin()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m     let changed = sqlx::query(
+         "UPDATE asset_jobs SET priority=?,updated_at_unix=?
+          WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued')",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2288:
+             "asset.job.priority_changed",
+             Some(&job_id),
+             json!({"asset_project_id":project_id,"priority":request.priority}),
+[31m-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m         crate::cross_system_ledger::append_trusted_event_in_transaction(
+             &mut *tx,
+             target_id,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2305:
+             timestamp,
+         ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+     }
+[31m-    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[31m-    Ok(Json(json!({"job_id":job_id,"priority":request.priority,"audit_recorded":target_project_id.is_some()})))
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+    Ok(Json(
+[0m[32m+        json!({"job_id":job_id,"priority":request.priority,"audit_recorded":target_project_id.is_some()}),
+[0m[32m+    ))
+[0m }
+ 
+ pub async fn list_conversation(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2416:
+ ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+     crate::agent_control::require_control_auth(&headers)?;
+     let target_project_id = require_asset_project_write(&state, &project_id).await?;
+[31m-    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+    let mut tx = state
+[0m[32m+        .agent_db
+[0m[32m+        .begin()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m     let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
+         .bind(now()).bind(&job_id).bind(&project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+     if result.rows_affected() == 0 {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2432:
+             "asset.job.approved",
+             Some(&job_id),
+             json!({"asset_project_id":project_id,"approval":"explicit_user_action"}),
+[31m-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m         crate::cross_system_ledger::append_trusted_event_in_transaction(
+             &mut *tx,
+             target_id,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:2439:
+             crate::cross_system_ledger::EventIngestRequest {
+[31m-                source:"asset".into(),
+[0m[31m-                event_type:"asset.job.approved".into(),
+[0m[31m-                external_event_id:format!("{job_id}:approved"),
+[0m[31m-                correlation_id:Some(job_id.clone()),
+[0m[31m-                actor:Some("asset-workspace".into()),
+[0m[31m-                occurred_at_unix:Some(now()),
+[0m[31m-                payload:json!({"asset_project_id":project_id,"job_id":job_id,"status":"queued"}),
+[0m[31m-                evidence_refs:vec![format!("asset-job:{job_id}")],
+[0m[32m+                source: "asset".into(),
+[0m[32m+                event_type: "asset.job.approved".into(),
+[0m[32m+                external_event_id: format!("{job_id}:approved"),
+[0m[32m+                correlation_id: Some(job_id.clone()),
+[0m[32m+                actor: Some("asset-workspace".into()),
+[0m[32m+                occurred_at_unix: Some(now()),
+[0m[32m+                payload: json!({"asset_project_id":project_id,"job_id":job_id,"status":"queued"}),
+[0m[32m+                evidence_refs: vec![format!("asset-job:{job_id}")],
+[0m             },
+             now(),
+[31m-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m     }
+[31m-    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[31m-    Ok(Json(json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()})))
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+    Ok(Json(
+[0m[32m+        json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()}),
+[0m[32m+    ))
+[0m }
+ pub async fn next_job(
+     State(state): State<Arc<AppState>>,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:3670:
+ ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+     crate::agent_control::require_control_auth(&headers)?;
+     let target_project_id = require_asset_project_write(&state, &project_id).await?;
+[31m-    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+    let mut tx = state
+[0m[32m+        .agent_db
+[0m[32m+        .begin()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m     let changed = sqlx::query(
+         "UPDATE asset_jobs SET status='cancelled', updated_at_unix=?
+          WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued','running')",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:3694:
+             "asset.job.cancelled",
+             Some(&job_id),
+             json!({"asset_project_id":project_id,"cancelled_by":"asset-workspace"}),
+[31m-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m         crate::cross_system_ledger::append_trusted_event_in_transaction(
+             &mut *tx,
+             target_id,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:3711:
+             now(),
+         ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+     }
+[31m-    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[31m-    Ok(Json(json!({"job_id":job_id,"status":"cancelled","worker_stop":"requested","audit_recorded":target_project_id.is_some()})))
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+    Ok(Json(
+[0m[32m+        json!({"job_id":job_id,"status":"cancelled","worker_stop":"requested","audit_recorded":target_project_id.is_some()}),
+[0m[32m+    ))
+[0m }
+ 
+ pub async fn job_cancel_status(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:3742:
+     headers: HeaderMap,
+ ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+     crate::agent_control::require_control_auth(&headers)?;
+[31m-    let asset_project_id: Option<String> = sqlx::query_scalar("SELECT asset_project_id FROM asset_agents WHERE id=?")
+[0m[31m-        .bind(&agent_id).fetch_optional(&state.agent_db).await
+[0m[31m-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[31m-    let asset_project_id = asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
+[0m[32m+    let asset_project_id: Option<String> =
+[0m[32m+        sqlx::query_scalar("SELECT asset_project_id FROM asset_agents WHERE id=?")
+[0m[32m+            .bind(&agent_id)
+[0m[32m+            .fetch_optional(&state.agent_db)
+[0m[32m+            .await
+[0m[32m+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+[0m[32m+    let asset_project_id =
+[0m[32m+        asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
+[0m     let target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
+     let timestamp = now();
+     let mut tx = state
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:4201:
+ 
+         let mut first = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+         assert_eq!(
+[31m-            consume_pairing_code(&mut first, "code-hash", 100).await.unwrap(),
+[0m[32m+            consume_pairing_code(&mut first, "code-hash", 100)
+[0m[32m+                .await
+[0m[32m+                .unwrap(),
+[0m             Some("project-1".to_string())
+         );
+         first.commit().await.unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:4208:
+ 
+         let mut second = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+         assert_eq!(
+[31m-            consume_pairing_code(&mut second, "code-hash", 100).await.unwrap(),
+[0m[32m+            consume_pairing_code(&mut second, "code-hash", 100)
+[0m[32m+                .await
+[0m[32m+                .unwrap(),
+[0m             None
+         );
+         second.commit().await.unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:4270:
+             Ok(result)
+         }
+ 
+[31m-        let (first, second) = tokio::join!(consume(first_pool.clone()), consume(second_pool.clone()));
+[0m[32m+        let (first, second) =
+[0m[32m+            tokio::join!(consume(first_pool.clone()), consume(second_pool.clone()));
+[0m         let first = first.unwrap();
+         let second = second.unwrap();
+         assert_eq!(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:4278:
+             1,
+             "a one-time pairing code must be consumed by exactly one enrollment"
+         );
+[31m-        assert_eq!(
+[0m[31m-            first.or(second),
+[0m[31m-            Some("project-race".to_string())
+[0m[31m-        );
+[0m[32m+        assert_eq!(first.or(second), Some("project-race".to_string()));
+[0m 
+         first_pool.close().await;
+         second_pool.close().await;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:4300:
+         .unwrap();
+ 
+         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+[31m-        assert_eq!(consume_pairing_code(&mut tx, "expired-hash", 100).await.unwrap(), None);
+[0m[31m-        assert_eq!(consume_pairing_code(&mut tx, "unknown-hash", 100).await.unwrap(), None);
+[0m[32m+        assert_eq!(
+[0m[32m+            consume_pairing_code(&mut tx, "expired-hash", 100)
+[0m[32m+                .await
+[0m[32m+                .unwrap(),
+[0m[32m+            None
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            consume_pairing_code(&mut tx, "unknown-hash", 100)
+[0m[32m+                .await
+[0m[32m+                .unwrap(),
+[0m[32m+            None
+[0m[32m+        );
+[0m         tx.commit().await.unwrap();
+ 
+         let consumed_at: Option<i64> = sqlx::query_scalar(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\asset.rs:4314:
+         pool.close().await;
+     }
+ }
+[31m-
+[0m 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:1458:
+     } else {
+         None
+     };
+[31m-    let next_after_created_at = next_cursor.as_ref().map(|(created_at, _)| created_at.clone());
+[0m[32m+    let next_after_created_at = next_cursor
+[0m[32m+        .as_ref()
+[0m[32m+        .map(|(created_at, _)| created_at.clone());
+[0m     let next_after_id = next_cursor.map(|(_, id)| id);
+ 
+     let mut experiences = Vec::with_capacity(rows.len());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cognitive_memory.rs:1558:
+     let deletion_audit = deletion_rows
+         .into_iter()
+         .take(1000)
+[31m-        .map(|row| json!({
+[0m[31m-            "id":row.get::<String,_>("id"),
+[0m[31m-            "experience_id":row.get::<String,_>("experience_id"),
+[0m[31m-            "category":row.get::<String,_>("category"),
+[0m[31m-            "lifecycle_event_count":row.get::<i64,_>("lifecycle_event_count"),
+[0m[31m-            "actor":row.get::<String,_>("actor"),
+[0m[31m-            "deleted_at_unix":row.get::<i64,_>("deleted_at_unix")
+[0m[31m-        }))
+[0m[32m+        .map(|row| {
+[0m[32m+            json!({
+[0m[32m+                "id":row.get::<String,_>("id"),
+[0m[32m+                "experience_id":row.get::<String,_>("experience_id"),
+[0m[32m+                "category":row.get::<String,_>("category"),
+[0m[32m+                "lifecycle_event_count":row.get::<i64,_>("lifecycle_event_count"),
+[0m[32m+                "actor":row.get::<String,_>("actor"),
+[0m[32m+                "deleted_at_unix":row.get::<i64,_>("deleted_at_unix")
+[0m[32m+            })
+[0m[32m+        })
+[0m         .collect::<Vec<_>>();
+ 
+     tx.commit()
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\compiler_check.rs:1441:
+ 
+ /// Internal agent entry point. The shared implementation still consumes the
+ /// project's one-time process.execute grant and records the same execution audit.
+[31m-pub(crate) async fn create_check_for_agent(
+[0m[31m-    state: Arc<AppState>,
+[0m[31m-    project_id: String,
+[0m[31m-) -> ApiResult {
+[0m[32m+pub(crate) async fn create_check_for_agent(state: Arc<AppState>, project_id: String) -> ApiResult {
+[0m     create_check_inner(
+         state,
+         project_id,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:274:
+             event_type: event.event_type.clone(),
+             payload_sha256: event.payload_sha256.clone(),
+         };
+[31m-        let payload_disposition = global_policy::classify_producer_event(
+[0m[31m-            &identity,
+[0m[31m-            Some(&persisted_digest),
+[0m[31m-        )
+[0m[31m-        .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+[0m[32m+        let payload_disposition =
+[0m[32m+            global_policy::classify_producer_event(&identity, Some(&persisted_digest))
+[0m[32m+                .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+[0m         let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
+             && row.get::<String, _>("event_type") == event.event_type
+             && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:966:
+     })))
+ }
+ 
+[31m-
+[0m const PROJECTION_BATCH_SIZE: i64 = 512;
+ 
+[31m-fn projection_checkpoint_hash(project_id: &str, last_rowid: i64, head_hash: Option<&str>, source_counts_json: &str, event_type_counts_json: &str) -> String {
+[0m[31m-    let canonical = json!([1, project_id, last_rowid, head_hash.unwrap_or(""), source_counts_json, event_type_counts_json]).to_string();
+[0m[32m+fn projection_checkpoint_hash(
+[0m[32m+    project_id: &str,
+[0m[32m+    last_rowid: i64,
+[0m[32m+    head_hash: Option<&str>,
+[0m[32m+    source_counts_json: &str,
+[0m[32m+    event_type_counts_json: &str,
+[0m[32m+) -> String {
+[0m[32m+    let canonical = json!([
+[0m[32m+        1,
+[0m[32m+        project_id,
+[0m[32m+        last_rowid,
+[0m[32m+        head_hash.unwrap_or(""),
+[0m[32m+        source_counts_json,
+[0m[32m+        event_type_counts_json
+[0m[32m+    ])
+[0m[32m+    .to_string();
+[0m     hex::encode(Sha256::digest(canonical.as_bytes()))
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:988:
+ }
+ 
+ /// Rebuilds a deterministic projection from a verified checkpoint. Invalid checkpoints recover from row zero.
+[31m-pub async fn rebuild_project_projection(pool: &SqlitePool, project_id: &str) -> Result<Value, String> {
+[0m[32m+pub async fn rebuild_project_projection(
+[0m[32m+    pool: &SqlitePool,
+[0m[32m+    project_id: &str,
+[0m[32m+) -> Result<Value, String> {
+[0m     ensure_projection_schema(pool).await?;
+[31m-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await
+[0m[32m+    let mut tx = pool
+[0m[32m+        .begin_with("BEGIN IMMEDIATE")
+[0m[32m+        .await
+[0m         .map_err(|error| format!("Projection rebuild transaction begin failed: {error}"))?;
+     let checkpoint = sqlx::query(
+         "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1011:
+         let source_json: String = row.get("source_counts_json");
+         let event_json: String = row.get("event_type_counts_json");
+         let stored_digest: String = row.get("checkpoint_hash");
+[31m-        let expected_digest = projection_checkpoint_hash(project_id, stored_rowid, stored_head.as_deref(), &source_json, &event_json);
+[0m[32m+        let expected_digest = projection_checkpoint_hash(
+[0m[32m+            project_id,
+[0m[32m+            stored_rowid,
+[0m[32m+            stored_head.as_deref(),
+[0m[32m+            &source_json,
+[0m[32m+            &event_json,
+[0m[32m+        );
+[0m         let parsed_sources = serde_json::from_str::<BTreeMap<String, usize>>(&source_json);
+         let parsed_types = serde_json::from_str::<BTreeMap<String, usize>>(&event_json);
+         let anchor_matches = if stored_rowid == 0 {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1018:
+             stored_head.is_none()
+         } else {
+             let anchor: Option<String> = sqlx::query_scalar(
+[31m-                "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?"
+[0m[31m-            ).bind(project_id).bind(stored_rowid).fetch_optional(&mut *tx).await
+[0m[31m-              .map_err(|error| format!("Projection checkpoint anchor lookup failed: {error}"))?;
+[0m[32m+                "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?",
+[0m[32m+            )
+[0m[32m+            .bind(project_id)
+[0m[32m+            .bind(stored_rowid)
+[0m[32m+            .fetch_optional(&mut *tx)
+[0m[32m+            .await
+[0m[32m+            .map_err(|error| format!("Projection checkpoint anchor lookup failed: {error}"))?;
+[0m             anchor == stored_head
+         };
+[31m-        if version == 1 && stored_rowid >= 0 && stored_digest == expected_digest && anchor_matches && parsed_sources.is_ok() && parsed_types.is_ok() {
+[0m[32m+        if version == 1
+[0m[32m+            && stored_rowid >= 0
+[0m[32m+            && stored_digest == expected_digest
+[0m[32m+            && anchor_matches
+[0m[32m+            && parsed_sources.is_ok()
+[0m[32m+            && parsed_types.is_ok()
+[0m[32m+        {
+[0m             last_rowid = stored_rowid;
+             previous_hash = stored_head;
+             source_counts = parsed_sources.unwrap_or_default();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1038:
+         source_counts.clear();
+         event_type_counts.clear();
+     }
+[31m-    let rebuild_mode = if recovery_reason.is_some() { "full_recovery" } else if last_rowid == 0 { "full_initial" } else { "incremental" };
+[0m[32m+    let rebuild_mode = if recovery_reason.is_some() {
+[0m[32m+        "full_recovery"
+[0m[32m+    } else if last_rowid == 0 {
+[0m[32m+        "full_initial"
+[0m[32m+    } else {
+[0m[32m+        "incremental"
+[0m[32m+    };
+[0m     let mut processed = 0usize;
+ 
+     loop {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1048:
+              FROM cross_system_events WHERE project_id=? AND rowid>? ORDER BY rowid ASC LIMIT ?"
+         ).bind(project_id).bind(last_rowid).bind(PROJECTION_BATCH_SIZE).fetch_all(&mut *tx).await
+           .map_err(|error| format!("Projection ledger scan failed: {error}"))?;
+[31m-        if rows.is_empty() { break; }
+[0m[32m+        if rows.is_empty() {
+[0m[32m+            break;
+[0m[32m+        }
+[0m         for row in rows {
+             let rowid: i64 = row.get("ledger_rowid");
+             let id: String = row.get("id");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1055:
+             let payload_json: String = row.get("payload_json");
+             let evidence_refs_json: String = row.get("evidence_refs_json");
+             let event = ValidatedEvent {
+[31m-                source: row.get("source"), event_type: row.get("event_type"),
+[0m[31m-                external_event_id: row.get("external_event_id"), correlation_id: row.get("correlation_id"),
+[0m[31m-                actor: row.get("actor"), occurred_at_unix: row.get("occurred_at_unix"),
+[0m[32m+                source: row.get("source"),
+[0m[32m+                event_type: row.get("event_type"),
+[0m[32m+                external_event_id: row.get("external_event_id"),
+[0m[32m+                correlation_id: row.get("correlation_id"),
+[0m[32m+                actor: row.get("actor"),
+[0m[32m+                occurred_at_unix: row.get("occurred_at_unix"),
+[0m                 occurred_at_explicit: true,
+                 payload_sha256: event_payload_sha256(&payload_json, &evidence_refs_json),
+                 payload_json,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1068:
+             let received_at: i64 = row.get("received_at_unix");
+             if stored_previous != previous_hash {
+                 tx.rollback().await.ok();
+[31m-                return Err(format!("Projection rebuild detected a broken previous_hash at event {id}"));
+[0m[32m+                return Err(format!(
+[0m[32m+                    "Projection rebuild detected a broken previous_hash at event {id}"
+[0m[32m+                ));
+[0m             }
+[31m-            let expected = event_hash(&id, project_id, &event, previous_hash.as_deref(), received_at);
+[0m[32m+            let expected = event_hash(
+[0m[32m+                &id,
+[0m[32m+                project_id,
+[0m[32m+                &event,
+[0m[32m+                previous_hash.as_deref(),
+[0m[32m+                received_at,
+[0m[32m+            );
+[0m             if expected != stored_hash {
+                 tx.rollback().await.ok();
+[31m-                return Err(format!("Projection rebuild detected an event_hash mismatch at event {id}"));
+[0m[32m+                return Err(format!(
+[0m[32m+                    "Projection rebuild detected an event_hash mismatch at event {id}"
+[0m[32m+                ));
+[0m             }
+             previous_hash = Some(stored_hash);
+             *source_counts.entry(event.source).or_default() += 1;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1083:
+         }
+     }
+ 
+[31m-    let source_json = serde_json::to_string(&source_counts).map_err(|error| format!("Projection source count serialization failed: {error}"))?;
+[0m[31m-    let event_json = serde_json::to_string(&event_type_counts).map_err(|error| format!("Projection event count serialization failed: {error}"))?;
+[0m[31m-    let digest = projection_checkpoint_hash(project_id, last_rowid, previous_hash.as_deref(), &source_json, &event_json);
+[0m[32m+    let source_json = serde_json::to_string(&source_counts)
+[0m[32m+        .map_err(|error| format!("Projection source count serialization failed: {error}"))?;
+[0m[32m+    let event_json = serde_json::to_string(&event_type_counts)
+[0m[32m+        .map_err(|error| format!("Projection event count serialization failed: {error}"))?;
+[0m[32m+    let digest = projection_checkpoint_hash(
+[0m[32m+        project_id,
+[0m[32m+        last_rowid,
+[0m[32m+        previous_hash.as_deref(),
+[0m[32m+        &source_json,
+[0m[32m+        &event_json,
+[0m[32m+    );
+[0m     sqlx::query(
+         "INSERT INTO cross_system_projection_checkpoints(project_id,schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash,updated_at_unix)
+          VALUES(?,1,?,?,?,?,?,?)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1094:
+          checkpoint_hash=excluded.checkpoint_hash,updated_at_unix=excluded.updated_at_unix"
+     ).bind(project_id).bind(last_rowid).bind(&previous_hash).bind(&source_json).bind(&event_json).bind(&digest).bind(now_unix())
+      .execute(&mut *tx).await.map_err(|error| format!("Projection checkpoint persistence failed: {error}"))?;
+[31m-    tx.commit().await.map_err(|error| format!("Projection rebuild transaction commit failed: {error}"))?;
+[0m[32m+    tx.commit()
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| format!("Projection rebuild transaction commit failed: {error}"))?;
+[0m     Ok(json!({
+         "project_id":project_id,"status":"rebuilt","mode":rebuild_mode,"processed_events":processed,
+         "last_rowid":last_rowid,"head_hash":previous_hash,"source_counts":source_counts,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1103:
+     }))
+ }
+ 
+[31m-pub async fn rebuild_projection(State(state): State<Arc<AppState>>, Path(project_id): Path<String>, headers: HeaderMap) -> ApiResult {
+[0m[32m+pub async fn rebuild_projection(
+[0m[32m+    State(state): State<Arc<AppState>>,
+[0m[32m+    Path(project_id): Path<String>,
+[0m[32m+    headers: HeaderMap,
+[0m[32m+) -> ApiResult {
+[0m     agent_control::require_control_auth(&headers)?;
+     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+[31m-    let report = rebuild_project_projection(&state.agent_db, &project_id).await.map_err(|error| {
+[0m[31m-        (StatusCode::CONFLICT, Json(json!({"error":error})))
+[0m[31m-    })?;
+[0m[32m+    let report = rebuild_project_projection(&state.agent_db, &project_id)
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
+[0m     Ok(Json(report))
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1115:
+[31m-
+[0m #[cfg(test)]
+ mod projection_checkpoint_tests {
+     use super::*;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1135:
+         pool
+     }
+ 
+[31m-    async fn append_test_event(pool: &SqlitePool, id: &str, external_id: &str, previous: Option<&str>, received: i64) -> String {
+[0m[32m+    async fn append_test_event(
+[0m[32m+        pool: &SqlitePool,
+[0m[32m+        id: &str,
+[0m[32m+        external_id: &str,
+[0m[32m+        previous: Option<&str>,
+[0m[32m+        received: i64,
+[0m[32m+    ) -> String {
+[0m         let event = ValidatedEvent {
+             source: "game".into(),
+             event_type: "test.event".into(),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1166:
+         let pool = projection_pool().await;
+         let first_hash = append_test_event(&pool, "event-1", "external-1", None, 101).await;
+ 
+[31m-        let first = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+[0m[32m+        let first = rebuild_project_projection(&pool, "projection-project")
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         assert_eq!(first["mode"], "full_initial");
+         assert_eq!(first["processed_events"], 1);
+         assert_eq!(first["source_counts"]["game"], 1);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1173:
+ 
+[31m-        let unchanged = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+[0m[32m+        let unchanged = rebuild_project_projection(&pool, "projection-project")
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         assert_eq!(unchanged["mode"], "incremental");
+         assert_eq!(unchanged["processed_events"], 0);
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1178:
+         sqlx::query("UPDATE cross_system_projection_checkpoints SET checkpoint_hash='tampered' WHERE project_id=?")
+             .bind("projection-project").execute(&pool).await.unwrap();
+[31m-        let recovered = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+[0m[32m+        let recovered = rebuild_project_projection(&pool, "projection-project")
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         assert_eq!(recovered["mode"], "full_recovery");
+         assert_eq!(recovered["processed_events"], 1);
+         assert_eq!(recovered["source_counts"]["game"], 1);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1184:
+ 
+[31m-        let _second_hash = append_test_event(&pool, "event-2", "external-2", Some(&first_hash), 102).await;
+[0m[31m-        let incremental = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+[0m[32m+        let _second_hash =
+[0m[32m+            append_test_event(&pool, "event-2", "external-2", Some(&first_hash), 102).await;
+[0m[32m+        let incremental = rebuild_project_projection(&pool, "projection-project")
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         assert_eq!(incremental["mode"], "incremental");
+         assert_eq!(incremental["processed_events"], 1);
+         assert_eq!(incremental["source_counts"]["game"], 2);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1194:
+     #[tokio::test]
+     async fn projection_rebuild_refuses_to_checkpoint_a_broken_event_chain() {
+         let pool = projection_pool().await;
+[31m-        let _ = append_test_event(&pool, "event-1", "external-1", Some("wrong-parent-hash"), 101).await;
+[0m[32m+        let _ = append_test_event(
+[0m[32m+            &pool,
+[0m[32m+            "event-1",
+[0m[32m+            "external-1",
+[0m[32m+            Some("wrong-parent-hash"),
+[0m[32m+            101,
+[0m[32m+        )
+[0m[32m+        .await;
+[0m         let result = rebuild_project_projection(&pool, "projection-project").await;
+         assert!(result.is_err());
+[31m-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_projection_checkpoints")
+[0m[31m-            .fetch_one(&pool).await.unwrap();
+[0m[32m+        let count: i64 =
+[0m[32m+            sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_projection_checkpoints")
+[0m[32m+                .fetch_one(&pool)
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m         assert_eq!(count, 0);
+         pool.close().await;
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1221:
+         assert!(validate_reconciliation_request(EventReconciliationRequest {
+             source: "unknown".into(),
+             expected_external_event_ids: vec!["event-1".into()],
+[31m-        }).is_err());
+[0m[32m+        })
+[0m[32m+        .is_err());
+[0m         assert!(validate_reconciliation_request(EventReconciliationRequest {
+             source: "game".into(),
+             expected_external_event_ids: vec!["event-1".into(), "event-1".into()],
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1228:
+[31m-        }).is_err());
+[0m[32m+        })
+[0m[32m+        .is_err());
+[0m         assert!(validate_reconciliation_request(EventReconciliationRequest {
+             source: "game".into(),
+             expected_external_event_ids: vec![" ".into()],
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1232:
+[31m-        }).is_err());
+[0m[32m+        })
+[0m[32m+        .is_err());
+[0m         assert!(validate_reconciliation_request(EventReconciliationRequest {
+             source: "game".into(),
+             expected_external_event_ids: (0..501).map(|index| format!("event-{index}")).collect(),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1236:
+[31m-        }).is_err());
+[0m[32m+        })
+[0m[32m+        .is_err());
+[0m     }
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1631:
+     async fn producer_external_id_reuse_with_changed_payload_is_a_conflict() {
+         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
+         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+[31m-        let first = append_trusted_event_in_transaction(
+[0m[31m-            &mut *first_tx,
+[0m[31m-            "project-1",
+[0m[31m-            request(),
+[0m[31m-            101,
+[0m[31m-        )
+[0m[31m-        .await
+[0m[31m-        .unwrap();
+[0m[32m+        let first =
+[0m[32m+            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m         first_tx.commit().await.unwrap();
+ 
+         let mut changed = request();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1645:
+         changed.payload = json!({"scene":"different-payload"});
+         let mut second_tx = second_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+[31m-        let conflict = append_trusted_event_in_transaction(
+[0m[31m-            &mut *second_tx,
+[0m[31m-            "project-1",
+[0m[31m-            changed,
+[0m[31m-            102,
+[0m[31m-        )
+[0m[31m-        .await
+[0m[31m-        .unwrap_err();
+[0m[32m+        let conflict =
+[0m[32m+            append_trusted_event_in_transaction(&mut *second_tx, "project-1", changed, 102)
+[0m[32m+                .await
+[0m[32m+                .unwrap_err();
+[0m         assert!(conflict.contains("different event payload"));
+         second_tx.rollback().await.unwrap();
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1728:
+     }
+ }
+ 
+[31m-
+[0m /// Returns the persisted projection and verifies its checkpoint digest and ledger anchor.
+ pub async fn get_projection(
+     State(state): State<Arc<AppState>>,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1735:
+     Path(project_id): Path<String>,
+ ) -> ApiResult {
+     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+[31m-    ensure_projection_schema(&state.agent_db).await.map_err(|error| {
+[0m[31m-        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error})))
+[0m[31m-    })?;
+[0m[32m+    ensure_projection_schema(&state.agent_db)
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| {
+[0m[32m+            (
+[0m[32m+                StatusCode::INTERNAL_SERVER_ERROR,
+[0m[32m+                Json(json!({"error":error})),
+[0m[32m+            )
+[0m[32m+        })?;
+[0m     let row = sqlx::query(
+         "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash,updated_at_unix
+          FROM cross_system_projection_checkpoints WHERE project_id=?"
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1759:
+     let event_json: String = row.get("event_type_counts_json");
+     let stored_hash: String = row.get("checkpoint_hash");
+     let expected_hash = projection_checkpoint_hash(
+[31m-        &project_id, last_rowid, head_hash.as_deref(), &source_json, &event_json
+[0m[32m+        &project_id,
+[0m[32m+        last_rowid,
+[0m[32m+        head_hash.as_deref(),
+[0m[32m+        &source_json,
+[0m[32m+        &event_json,
+[0m     );
+     let anchor_matches = if last_rowid == 0 {
+         head_hash.is_none()
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1766:
+     } else {
+         let anchor: Option<String> = sqlx::query_scalar(
+[31m-            "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?"
+[0m[31m-        ).bind(&project_id).bind(last_rowid).fetch_optional(&state.agent_db).await.map_err(|error| {
+[0m[31m-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()})))
+[0m[32m+            "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?",
+[0m[32m+        )
+[0m[32m+        .bind(&project_id)
+[0m[32m+        .bind(last_rowid)
+[0m[32m+        .fetch_optional(&state.agent_db)
+[0m[32m+        .await
+[0m[32m+        .map_err(|error| {
+[0m[32m+            (
+[0m[32m+                StatusCode::INTERNAL_SERVER_ERROR,
+[0m[32m+                Json(json!({"error":error.to_string()})),
+[0m[32m+            )
+[0m         })?;
+         anchor == head_hash
+     };
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_ledger.rs:1774:
+     let source_counts = serde_json::from_str::<BTreeMap<String, usize>>(&source_json);
+     let event_type_counts = serde_json::from_str::<BTreeMap<String, usize>>(&event_json);
+[31m-    let valid = version == 1 && stored_hash == expected_hash && anchor_matches
+[0m[31m-        && source_counts.is_ok() && event_type_counts.is_ok();
+[0m[32m+    let valid = version == 1
+[0m[32m+        && stored_hash == expected_hash
+[0m[32m+        && anchor_matches
+[0m[32m+        && source_counts.is_ok()
+[0m[32m+        && event_type_counts.is_ok();
+[0m     Ok(Json(json!({
+         "project_id":project_id,
+         "status":if valid {"ready"} else {"checkpoint_invalid"},
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:5:
+ //! execution allowlist. These checks do not grant project permissions and do
+ //! not replace OS-level process, filesystem, or network isolation.
+ 
+[31m-
+[0m /// Central allowlist and approval-boundary check for Agent actions.
+ /// This is deliberately independent of project permission checks: callers must
+ /// still enforce the relevant workspace/process permission at the API boundary.
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:20:
+     parameter_bytes: usize,
+ ) -> Result<(), String> {
+     const ASSET_JOBS: &[&str] = &[
+[31m-        "static_prop", "humanoid_character", "image_to_3d", "modular_environment",
+[0m[31m-        "animation_authoring", "rig_retargeting", "facial_animation",
+[0m[31m-        "texture_atlas", "lod_generation", "bevy_reload_check",
+[0m[31m-        "asset_pipeline_e2e", "blender_interactive_review",
+[0m[32m+        "static_prop",
+[0m[32m+        "humanoid_character",
+[0m[32m+        "image_to_3d",
+[0m[32m+        "modular_environment",
+[0m[32m+        "animation_authoring",
+[0m[32m+        "rig_retargeting",
+[0m[32m+        "facial_animation",
+[0m[32m+        "texture_atlas",
+[0m[32m+        "lod_generation",
+[0m[32m+        "bevy_reload_check",
+[0m[32m+        "asset_pipeline_e2e",
+[0m[32m+        "blender_interactive_review",
+[0m     ];
+     const TOOLCHAIN_JOBS: &[&str] = &[
+[31m-        "cargo_test", "cargo_build", "cargo_run", "game_e2e",
+[0m[31m-        "npm_build", "npm_lint", "npm_test", "python_test",
+[0m[32m+        "cargo_test",
+[0m[32m+        "cargo_build",
+[0m[32m+        "cargo_run",
+[0m[32m+        "game_e2e",
+[0m[32m+        "npm_build",
+[0m[32m+        "npm_lint",
+[0m[32m+        "npm_test",
+[0m[32m+        "python_test",
+[0m     ];
+     let allowed = match job_class {
+         "asset" => ASSET_JOBS.contains(&job_type),
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:34:
+         "toolchain" => TOOLCHAIN_JOBS.contains(&job_type),
+[31m-        _ => return Err(format!("global policy GP-JOB-001 denied unknown job class: {job_class}")),
+[0m[32m+        _ => {
+[0m[32m+            return Err(format!(
+[0m[32m+                "global policy GP-JOB-001 denied unknown job class: {job_class}"
+[0m[32m+            ))
+[0m[32m+        }
+[0m     };
+     if !allowed {
+[31m-        return Err(format!("global policy GP-JOB-002 denied job type {job_type} for class {job_class}"));
+[0m[32m+        return Err(format!(
+[0m[32m+            "global policy GP-JOB-002 denied job type {job_type} for class {job_class}"
+[0m[32m+        ));
+[0m     }
+     if !approval_gate_present {
+[31m-        return Err(format!("global policy GP-JOB-003 requires explicit approval for {job_class} job {job_type}"));
+[0m[32m+        return Err(format!(
+[0m[32m+            "global policy GP-JOB-003 requires explicit approval for {job_class} job {job_type}"
+[0m[32m+        ));
+[0m     }
+     if parameter_bytes > 16 * 1024 {
+         return Err("global policy GP-JOB-004 denied job parameters larger than 16 KiB".into());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:54:
+     process_permission_granted: bool,
+ ) -> Result<(), String> {
+     if surface != "compiler_check" {
+[31m-        return Err(format!("global policy GP-EXEC-001 denied non-job execution surface: {surface}"));
+[0m[32m+        return Err(format!(
+[0m[32m+            "global policy GP-EXEC-001 denied non-job execution surface: {surface}"
+[0m[32m+        ));
+[0m     }
+     if !matches!(operation, "cargo_check" | "cargo_test") {
+[31m-        return Err(format!("global policy GP-EXEC-002 denied compiler operation: {operation}"));
+[0m[32m+        return Err(format!(
+[0m[32m+            "global policy GP-EXEC-002 denied compiler operation: {operation}"
+[0m[32m+        ));
+[0m     }
+     if !process_permission_granted {
+         return Err("global policy GP-EXEC-003 requires a scoped process.execute grant".into());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:79:
+         "request_verification",
+     ];
+     if !ACTIONS.contains(&action) {
+[31m-        return Err(format!("global policy GP-ACTION-001 denied unknown Agent action: {action}"));
+[0m[32m+        return Err(format!(
+[0m[32m+            "global policy GP-ACTION-001 denied unknown Agent action: {action}"
+[0m[32m+        ));
+[0m     }
+     let requires_approval = matches!(
+         action,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:107:
+         "asset" => event_type.starts_with("asset."),
+         "agent" => event_type.starts_with("agent."),
+         "knowledge" => event_type.starts_with("knowledge.") || event_type.starts_with("query."),
+[31m-        "policy" => event_type.starts_with("policy.") || event_type.starts_with("permission.") || event_type.starts_with("security."),
+[0m[32m+        "policy" => {
+[0m[32m+            event_type.starts_with("policy.")
+[0m[32m+                || event_type.starts_with("permission.")
+[0m[32m+                || event_type.starts_with("security.")
+[0m[32m+        }
+[0m         _ => false,
+     };
+     if !allowed {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:143:
+             || self.external_event_id.len() > 256
+             || self.external_event_id.chars().any(char::is_control)
+         {
+[31m-            return Err("global policy GP-PRODUCER-002 requires a bounded printable external event ID".into());
+[0m[32m+            return Err(
+[0m[32m+                "global policy GP-PRODUCER-002 requires a bounded printable external event ID"
+[0m[32m+                    .into(),
+[0m[32m+            );
+[0m         }
+         if self.payload_sha256.len() != 64
+[31m-            || !self.payload_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+[0m[32m+            || !self
+[0m[32m+                .payload_sha256
+[0m[32m+                .bytes()
+[0m[32m+                .all(|byte| byte.is_ascii_hexdigit())
+[0m         {
+             return Err("global policy GP-PRODUCER-003 requires a SHA-256 payload digest".into());
+         }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:177:
+     evidence_count: usize,
+ ) -> Result<(), String> {
+     const SOURCES: &[&str] = &[
+[31m-        "blender", "game", "ui", "runtime", "asset", "agent", "knowledge", "policy",
+[0m[32m+        "blender",
+[0m[32m+        "game",
+[0m[32m+        "ui",
+[0m[32m+        "runtime",
+[0m[32m+        "asset",
+[0m[32m+        "agent",
+[0m[32m+        "knowledge",
+[0m[32m+        "policy",
+[0m     ];
+ 
+     if !SOURCES.contains(&source) {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:184:
+[31m-        return Err(format!("global policy GP-EVENT-001 denied unknown producer source: {source}"));
+[0m[32m+        return Err(format!(
+[0m[32m+            "global policy GP-EVENT-001 denied unknown producer source: {source}"
+[0m[32m+        ));
+[0m     }
+     evaluate_producer_event_namespace(source, event_type)?;
+     if encoded_bytes > MAX_EVENT_BYTES {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:214:
+     #[test]
+     fn producer_event_namespaces_are_isolated() {
+         assert!(evaluate_producer_event_namespace("blender", "scene.export.completed").is_ok());
+[31m-        assert!(evaluate_producer_event_namespace("knowledge", "query.retrieval.completed").is_ok());
+[0m[32m+        assert!(
+[0m[32m+            evaluate_producer_event_namespace("knowledge", "query.retrieval.completed").is_ok()
+[0m[32m+        );
+[0m         assert!(evaluate_producer_event_namespace("policy", "policy.permission.granted").is_ok());
+         assert!(evaluate_producer_event_namespace("ui", "ui.project_trace.filter_changed").is_ok());
+         assert!(evaluate_producer_event_namespace("runtime", "policy.permission.granted").is_err());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:266:
+ 
+     #[test]
+     fn rejects_unknown_producer_source() {
+[31m-        let error = evaluate_event_ingest("unknown", "asset.export.completed", 10, 1)
+[0m[31m-            .unwrap_err();
+[0m[32m+        let error = evaluate_event_ingest("unknown", "asset.export.completed", 10, 1).unwrap_err();
+[0m         assert!(error.contains("GP-EVENT-001"));
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:274:
+     #[test]
+     fn rejects_oversized_event_and_evidence_fanout() {
+[31m-        assert!(evaluate_event_ingest("game", "game.frame", MAX_EVENT_BYTES + 1, 0)
+[0m[31m-            .unwrap_err().contains("GP-EVENT-002"));
+[0m[31m-        assert!(evaluate_event_ingest("game", "game.frame", 10, MAX_EVIDENCE_REFS + 1)
+[0m[31m-            .unwrap_err().contains("GP-EVENT-003"));
+[0m[32m+        assert!(
+[0m[32m+            evaluate_event_ingest("game", "game.frame", MAX_EVENT_BYTES + 1, 0)
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-EVENT-002")
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            evaluate_event_ingest("game", "game.frame", 10, MAX_EVIDENCE_REFS + 1)
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-EVENT-003")
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:287:
+             "policy.decision.recorded",
+         ] {
+             assert!(evaluate_event_ingest("policy", event_type, 128, 0)
+[31m-                .unwrap_err().contains("GP-EVIDENCE-001"));
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-EVIDENCE-001"));
+[0m             assert!(evaluate_event_ingest("policy", event_type, 128, 1).is_ok());
+         }
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:309:
+         assert!(evaluate_job_creation("toolchain", "game_e2e", true, 128).is_ok());
+         assert!(evaluate_job_creation("toolchain", "cargo_run", true, 128).is_ok());
+         assert!(evaluate_job_creation("asset", "powershell", true, 128)
+[31m-            .unwrap_err().contains("GP-JOB-002"));
+[0m[32m+            .unwrap_err()
+[0m[32m+            .contains("GP-JOB-002"));
+[0m         assert!(evaluate_job_creation("asset", "static_prop", false, 128)
+[31m-            .unwrap_err().contains("GP-JOB-003"));
+[0m[31m-        assert!(evaluate_job_creation("toolchain", "cargo_test", true, 16 * 1024 + 1)
+[0m[31m-            .unwrap_err().contains("GP-JOB-004"));
+[0m[32m+            .unwrap_err()
+[0m[32m+            .contains("GP-JOB-003"));
+[0m[32m+        assert!(
+[0m[32m+            evaluate_job_creation("toolchain", "cargo_test", true, 16 * 1024 + 1)
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-JOB-004")
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:321:
+         assert!(evaluate_job_creation("asset", "bevy_reload_check", true, 16 * 1024).is_ok());
+         assert!(evaluate_job_creation("asset", "asset_pipeline_e2e", true, 16 * 1024).is_ok());
+         assert!(evaluate_job_creation("toolchain", "npm_build", true, 16 * 1024).is_ok());
+[31m-        assert!(evaluate_job_creation("toolchain", "humanoid_character", true, 128)
+[0m[31m-            .unwrap_err().contains("GP-JOB-002"));
+[0m[32m+        assert!(
+[0m[32m+            evaluate_job_creation("toolchain", "humanoid_character", true, 128)
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-JOB-002")
+[0m[32m+        );
+[0m         assert!(evaluate_job_creation("asset", "cargo_test", true, 128)
+[31m-            .unwrap_err().contains("GP-JOB-002"));
+[0m[31m-        assert!(evaluate_job_creation("asset", "static_prop", true, 16 * 1024 + 1)
+[0m[31m-            .unwrap_err().contains("GP-JOB-004"));
+[0m[32m+            .unwrap_err()
+[0m[32m+            .contains("GP-JOB-002"));
+[0m[32m+        assert!(
+[0m[32m+            evaluate_job_creation("asset", "static_prop", true, 16 * 1024 + 1)
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-JOB-004")
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:334:
+         assert!(evaluate_non_job_execution("compiler_check", "cargo_check", true).is_ok());
+         assert!(evaluate_non_job_execution("compiler_check", "cargo_test", true).is_ok());
+         assert!(evaluate_non_job_execution("shell", "powershell", true)
+[31m-            .unwrap_err().contains("GP-EXEC-001"));
+[0m[31m-        assert!(evaluate_non_job_execution("compiler_check", "cargo_run", true)
+[0m[31m-            .unwrap_err().contains("GP-EXEC-002"));
+[0m[31m-        assert!(evaluate_non_job_execution("compiler_check", "cargo_check", false)
+[0m[31m-            .unwrap_err().contains("GP-EXEC-003"));
+[0m[32m+            .unwrap_err()
+[0m[32m+            .contains("GP-EXEC-001"));
+[0m[32m+        assert!(
+[0m[32m+            evaluate_non_job_execution("compiler_check", "cargo_run", true)
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-EXEC-002")
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            evaluate_non_job_execution("compiler_check", "cargo_check", false)
+[0m[32m+                .unwrap_err()
+[0m[32m+                .contains("GP-EXEC-003")
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:345:
+     fn agent_execution_actions_are_allowlisted_and_approval_gated() {
+         assert!(evaluate_agent_action("inspect_project_file", false).is_ok());
+         assert!(evaluate_agent_action("request_toolchain_job", false)
+[31m-            .unwrap_err().contains("GP-ACTION-002"));
+[0m[32m+            .unwrap_err()
+[0m[32m+            .contains("GP-ACTION-002"));
+[0m         assert!(evaluate_agent_action("request_asset_job", true).is_ok());
+         assert!(evaluate_agent_action("propose_patch_batch", true).is_ok());
+         assert!(evaluate_agent_action("arbitrary_shell", true)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\cross_system_policy.rs:352:
+[31m-            .unwrap_err().contains("GP-ACTION-001"));
+[0m[32m+            .unwrap_err()
+[0m[32m+            .contains("GP-ACTION-001"));
+[0m     }
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:5:
+     Json,
+ };
+ use serde::Deserialize;
+[31m-use sha2::Digest;
+[0m use serde_json::{json, Value};
+[32m+use sha2::Digest;
+[0m use sqlx::{Row, SqlitePool};
+ use std::{
+     collections::{BTreeMap, BTreeSet, VecDeque},
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:619:
+     })))
+ }
+ 
+[31m-
+[0m #[derive(Debug, Deserialize)]
+ pub struct GraphConfidenceLabel {
+     pub relation_id: String,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:639:
+     Json(request): Json<GraphConfidenceEvaluationRequest>,
+ ) -> ApiResult {
+     if request.cases.is_empty() || request.cases.len() > 500 {
+[31m-        return Err(err(StatusCode::BAD_REQUEST,
+[0m[31m-            "Confidence evaluation requires between 1 and 500 labeled relations"));
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::BAD_REQUEST,
+[0m[32m+            "Confidence evaluation requires between 1 and 500 labeled relations",
+[0m[32m+        ));
+[0m     }
+     let bin_count = request.bins.unwrap_or(10);
+     if !(2..=20).contains(&bin_count) {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:647:
+[31m-        return Err(err(StatusCode::BAD_REQUEST, "Confidence calibration bins must be between 2 and 20"));
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::BAD_REQUEST,
+[0m[32m+            "Confidence calibration bins must be between 2 and 20",
+[0m[32m+        ));
+[0m     }
+ 
+     let mut seen = BTreeSet::new();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:652:
+     let mut provenance = Vec::with_capacity(request.cases.len());
+     for case in request.cases {
+         let relation_id = case.relation_id.trim();
+[31m-        if relation_id.is_empty() || relation_id.len() > 256
+[0m[32m+        if relation_id.is_empty()
+[0m[32m+            || relation_id.len() > 256
+[0m             || relation_id.chars().any(char::is_control)
+             || !seen.insert(relation_id.to_string())
+         {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:659:
+[31m-            return Err(err(StatusCode::BAD_REQUEST,
+[0m[31m-                "Relation IDs must be non-empty, bounded, and unique"));
+[0m[32m+            return Err(err(
+[0m[32m+                StatusCode::BAD_REQUEST,
+[0m[32m+                "Relation IDs must be non-empty, bounded, and unique",
+[0m[32m+            ));
+[0m         }
+         let row = sqlx::query(
+             "SELECT r.confidence,c.validation_status
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:664:
+              FROM knowledge_graph_relations r
+              JOIN knowledge_claims c ON c.id=r.source_claim_id
+[31m-             WHERE r.id=?"
+[0m[32m+             WHERE r.id=?",
+[0m         )
+         .bind(relation_id)
+         .fetch_optional(&state.agent_db)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:670:
+         .await
+         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+[31m-        .ok_or_else(|| err(StatusCode::NOT_FOUND,
+[0m[31m-            format!("Knowledge graph relation not found: {relation_id}")))?;
+[0m[32m+        .ok_or_else(|| {
+[0m[32m+            err(
+[0m[32m+                StatusCode::NOT_FOUND,
+[0m[32m+                format!("Knowledge graph relation not found: {relation_id}"),
+[0m[32m+            )
+[0m[32m+        })?;
+[0m         let confidence: f64 = row.get("confidence");
+         if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+[31m-            return Err(err(StatusCode::INTERNAL_SERVER_ERROR,
+[0m[31m-                format!("Stored relation confidence is invalid: {relation_id}")));
+[0m[32m+            return Err(err(
+[0m[32m+                StatusCode::INTERNAL_SERVER_ERROR,
+[0m[32m+                format!("Stored relation confidence is invalid: {relation_id}"),
+[0m[32m+            ));
+[0m         }
+         let claim_status: String = row.get("validation_status");
+         provenance.push(json!({
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:689:
+     let report = calculate_confidence_calibration(&samples, bin_count)
+         .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+     let fingerprint = hex::encode(sha2::Sha256::digest(
+[31m-        serde_json::to_vec(&provenance).unwrap_or_default()
+[0m[32m+        serde_json::to_vec(&provenance).unwrap_or_default(),
+[0m     ));
+     Ok(Json(json!({
+         "format": "crai-graph-confidence-calibration-v1",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:718:
+     if !(2..=20).contains(&bin_count) {
+         return Err("Calibration bin count must be between 2 and 20".to_string());
+     }
+[31m-    if samples.iter().any(|(confidence, _)| {
+[0m[31m-        !confidence.is_finite() || !(0.0..=1.0).contains(confidence)
+[0m[31m-    }) {
+[0m[32m+    if samples
+[0m[32m+        .iter()
+[0m[32m+        .any(|(confidence, _)| !confidence.is_finite() || !(0.0..=1.0).contains(confidence))
+[0m[32m+    {
+[0m         return Err("Confidence values must be finite numbers between 0 and 1".to_string());
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:727:
+[31m-    let mut bins = (0..bin_count).map(|_| (0usize, 0usize, 0.0f64)).collect::<Vec<_>>();
+[0m[32m+    let mut bins = (0..bin_count)
+[0m[32m+        .map(|_| (0usize, 0usize, 0.0f64))
+[0m[32m+        .collect::<Vec<_>>();
+[0m     let mut brier_sum = 0.0;
+     let mut log_loss_sum = 0.0;
+     for (confidence, observed_correct) in samples {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:732:
+         let score = *confidence;
+         let probability = score.clamp(1e-6, 1.0 - 1e-6);
+         brier_sum += (score - outcome).powi(2);
+[31m-        log_loss_sum -= outcome * probability.ln()
+[0m[31m-            + (1.0 - outcome) * (1.0 - probability).ln();
+[0m[32m+        log_loss_sum -= outcome * probability.ln() + (1.0 - outcome) * (1.0 - probability).ln();
+[0m         let index = ((*confidence * bin_count as f64).floor() as usize).min(bin_count - 1);
+         bins[index].0 += 1;
+[31m-        if *observed_correct { bins[index].1 += 1; }
+[0m[32m+        if *observed_correct {
+[0m[32m+            bins[index].1 += 1;
+[0m[32m+        }
+[0m         bins[index].2 += confidence;
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:743:
+     let sample_count = samples.len();
+     let mut expected_calibration_error = 0.0;
+[31m-    let reliability_bins = bins.into_iter().enumerate().map(|(index, (count, correct, confidence_sum))| {
+[0m[31m-        if count == 0 {
+[0m[31m-            return json!({
+[0m[32m+    let reliability_bins = bins
+[0m[32m+        .into_iter()
+[0m[32m+        .enumerate()
+[0m[32m+        .map(|(index, (count, correct, confidence_sum))| {
+[0m[32m+            if count == 0 {
+[0m[32m+                return json!({
+[0m[32m+                    "bin": index, "lower_bound": index as f64 / bin_count as f64,
+[0m[32m+                    "upper_bound": (index + 1) as f64 / bin_count as f64,
+[0m[32m+                    "count": 0, "mean_confidence": null, "observed_accuracy": null,
+[0m[32m+                    "absolute_calibration_error": null
+[0m[32m+                });
+[0m[32m+            }
+[0m[32m+            let mean_confidence = confidence_sum / count as f64;
+[0m[32m+            let observed_accuracy = correct as f64 / count as f64;
+[0m[32m+            let absolute_error = (mean_confidence - observed_accuracy).abs();
+[0m[32m+            expected_calibration_error += count as f64 / sample_count as f64 * absolute_error;
+[0m[32m+            json!({
+[0m                 "bin": index, "lower_bound": index as f64 / bin_count as f64,
+                 "upper_bound": (index + 1) as f64 / bin_count as f64,
+[31m-                "count": 0, "mean_confidence": null, "observed_accuracy": null,
+[0m[31m-                "absolute_calibration_error": null
+[0m[31m-            });
+[0m[31m-        }
+[0m[31m-        let mean_confidence = confidence_sum / count as f64;
+[0m[31m-        let observed_accuracy = correct as f64 / count as f64;
+[0m[31m-        let absolute_error = (mean_confidence - observed_accuracy).abs();
+[0m[31m-        expected_calibration_error += count as f64 / sample_count as f64 * absolute_error;
+[0m[31m-        json!({
+[0m[31m-            "bin": index, "lower_bound": index as f64 / bin_count as f64,
+[0m[31m-            "upper_bound": (index + 1) as f64 / bin_count as f64,
+[0m[31m-            "count": count, "mean_confidence": mean_confidence,
+[0m[31m-            "observed_accuracy": observed_accuracy,
+[0m[31m-            "absolute_calibration_error": absolute_error
+[0m[32m+                "count": count, "mean_confidence": mean_confidence,
+[0m[32m+                "observed_accuracy": observed_accuracy,
+[0m[32m+                "absolute_calibration_error": absolute_error
+[0m[32m+            })
+[0m         })
+[31m-    }).collect::<Vec<_>>();
+[0m[32m+        .collect::<Vec<_>>();
+[0m 
+     Ok(json!({
+         "brier_score": brier_sum / sample_count as f64,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:773:
+     }))
+ }
+ 
+[31m-
+[0m #[derive(Debug, Deserialize)]
+ pub struct GraphConflictEvaluationRequest {
+     pub exclusive_predicates: Vec<String>,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:800:
+     right_from: i64,
+     right_to: Option<i64>,
+ ) -> bool {
+[31m-    left_from <= right_to.unwrap_or(i64::MAX)
+[0m[31m-        && right_from <= left_to.unwrap_or(i64::MAX)
+[0m[32m+    left_from <= right_to.unwrap_or(i64::MAX) && right_from <= left_to.unwrap_or(i64::MAX)
+[0m }
+ 
+ /// Candidate contradiction detection is restricted to predicates explicitly
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:822:
+                 || left.predicate != right.predicate
+                 || left.object_id == right.object_id
+                 || !temporal_intervals_overlap(
+[31m-                    left.valid_from_unix, left.valid_to_unix,
+[0m[31m-                    right.valid_from_unix, right.valid_to_unix,
+[0m[32m+                    left.valid_from_unix,
+[0m[32m+                    left.valid_to_unix,
+[0m[32m+                    right.valid_from_unix,
+[0m[32m+                    right.valid_to_unix,
+[0m                 )
+             {
+                 continue;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:866:
+         }
+     }
+     conflicts.sort_by(|left, right| {
+[31m-        left["subject_entity_id"].as_str().cmp(&right["subject_entity_id"].as_str())
+[0m[32m+        left["subject_entity_id"]
+[0m[32m+            .as_str()
+[0m[32m+            .cmp(&right["subject_entity_id"].as_str())
+[0m             .then_with(|| left["predicate"].as_str().cmp(&right["predicate"].as_str()))
+[31m-            .then_with(|| left["left"]["relation_id"].as_str().cmp(&right["left"]["relation_id"].as_str()))
+[0m[31m-            .then_with(|| left["right"]["relation_id"].as_str().cmp(&right["right"]["relation_id"].as_str()))
+[0m[32m+            .then_with(|| {
+[0m[32m+                left["left"]["relation_id"]
+[0m[32m+                    .as_str()
+[0m[32m+                    .cmp(&right["left"]["relation_id"].as_str())
+[0m[32m+            })
+[0m[32m+            .then_with(|| {
+[0m[32m+                left["right"]["relation_id"]
+[0m[32m+                    .as_str()
+[0m[32m+                    .cmp(&right["right"]["relation_id"].as_str())
+[0m[32m+            })
+[0m     });
+     conflicts
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:885:
+     if request.exclusive_predicates.is_empty()
+         || request.exclusive_predicates.len() > MAX_PREDICATES
+     {
+[31m-        return Err(err(StatusCode::BAD_REQUEST,
+[0m[31m-            "Supply between 1 and 32 explicitly exclusive predicates"));
+[0m[32m+        return Err(err(
+[0m[32m+            StatusCode::BAD_REQUEST,
+[0m[32m+            "Supply between 1 and 32 explicitly exclusive predicates",
+[0m[32m+        ));
+[0m     }
+     let mut predicates = BTreeSet::new();
+     for predicate in request.exclusive_predicates {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:893:
+         let predicate = predicate.trim().to_string();
+         if !bounded_graph_text(&predicate, 128) || !predicates.insert(predicate) {
+[31m-            return Err(err(StatusCode::BAD_REQUEST,
+[0m[31m-                "Exclusive predicates must be non-empty, bounded, and unique"));
+[0m[32m+            return Err(err(
+[0m[32m+                StatusCode::BAD_REQUEST,
+[0m[32m+                "Exclusive predicates must be non-empty, bounded, and unique",
+[0m[32m+            ));
+[0m         }
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:919:
+                AND (? IS NULL OR (r.valid_from_unix<=? AND
+                     (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)))
+              ORDER BY r.subject_entity_id,r.valid_from_unix,r.id
+[31m-             LIMIT ?"
+[0m[32m+             LIMIT ?",
+[0m         )
+         .bind(predicate)
+         .bind(request.as_of_unix)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:946:
+                 valid_to_unix: row.get("valid_to_unix"),
+             });
+         }
+[31m-        if truncated { break; }
+[0m[32m+        if truncated {
+[0m[32m+            break;
+[0m[32m+        }
+[0m     }
+ 
+     let conflicts = find_temporal_relation_conflicts(&assertions, &predicates);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1917:
+         assert_eq!(alias_id, "entity-2000");
+     }
+ 
+[31m-
+[0m     #[test]
+     fn confidence_calibration_reports_brier_log_loss_and_reliability_bins() {
+         let report = super::calculate_confidence_calibration(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1924:
+             &[(0.1, false), (0.9, true), (0.8, true), (0.2, false)],
+             2,
+[31m-        ).unwrap();
+[0m[32m+        )
+[0m[32m+        .unwrap();
+[0m         assert!((report["brier_score"].as_f64().unwrap() - 0.025).abs() < 1e-12);
+         assert_eq!(report["reliability_bins"][0]["count"], 2);
+         assert_eq!(report["reliability_bins"][1]["count"], 2);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1938:
+         assert!(super::calculate_confidence_calibration(&[], 10).is_err());
+     }
+ 
+[31m-
+[0m     #[test]
+     fn graph_conflicts_require_exclusive_predicate_and_overlapping_valid_time() {
+         let assertion = |id: &str, object: &str, from: i64, to: Option<i64>, predicate: &str| {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1945:
+             super::GraphConflictAssertion {
+[31m-                relation_id: id.into(), subject_id: "subject".into(),
+[0m[31m-                subject_name: "Subject".into(), predicate: predicate.into(),
+[0m[31m-                object_id: object.into(), object_name: object.into(),
+[0m[32m+                relation_id: id.into(),
+[0m[32m+                subject_id: "subject".into(),
+[0m[32m+                subject_name: "Subject".into(),
+[0m[32m+                predicate: predicate.into(),
+[0m[32m+                object_id: object.into(),
+[0m[32m+                object_name: object.into(),
+[0m                 source_claim_id: format!("claim-{id}"),
+                 claim_validation_status: "verified".into(),
+[31m-                valid_from_unix: from, valid_to_unix: to,
+[0m[32m+                valid_from_unix: from,
+[0m[32m+                valid_to_unix: to,
+[0m             }
+         };
+         let rows = vec![
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\knowledge_graph.rs:1971:
+     #[test]
+     fn open_ended_relation_intervals_overlap_and_closed_boundaries_are_inclusive() {
+         assert!(super::temporal_intervals_overlap(10, None, 100, Some(110)));
+[31m-        assert!(super::temporal_intervals_overlap(10, Some(20), 20, Some(30)));
+[0m[31m-        assert!(!super::temporal_intervals_overlap(10, Some(19), 20, Some(30)));
+[0m[32m+        assert!(super::temporal_intervals_overlap(
+[0m[32m+            10,
+[0m[32m+            Some(20),
+[0m[32m+            20,
+[0m[32m+            Some(30)
+[0m[32m+        ));
+[0m[32m+        assert!(!super::temporal_intervals_overlap(
+[0m[32m+            10,
+[0m[32m+            Some(19),
+[0m[32m+            20,
+[0m[32m+            Some(30)
+[0m[32m+        ));
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:7649:
+             .join("\n\n");
+         if let Err(error) = memory_lifecycle::store_context(
+             &state.user_db,
+[31m-            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+[0m[32m+            query_execution_id
+[0m[32m+                .as_deref()
+[0m[32m+                .expect("QueryExecution ID was initialized"),
+[0m             payload.get("conversation_id").and_then(Value::as_str),
+             &json!({
+                 "system_context": working_context,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:7656:
+                 "reasoning_plan": dynamic_reasoning_plan
+             }),
+[31m-        ).await {
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        {
+[0m             eprintln!("Working Memory persistence skipped: {error}");
+         }
+         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:8024:
+             payload["model"] = json!(architect_model);
+         }
+     }
+[31m-    let runtime_lease = if chat_runtime_url.trim_end_matches('/')
+[0m[31m-        == state.runtime_url.trim_end_matches('/')
+[0m[31m-    {
+[0m[31m-        Some(state.runtime_manager.lease_for_request(
+[0m[32m+    let runtime_lease =
+[0m[32m+        if chat_runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
+[0m[32m+            Some(state.runtime_manager.lease_for_request(
+[0m             runtime_manager::RuntimeProfile::General,
+             if payload.get("project_id").and_then(Value::as_str).is_some() {
+                 runtime_manager::RuntimeRequestClass::AgentExecution
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:8038:
+             StatusCode::SERVICE_UNAVAILABLE,
+             Json(json!({ "error": "General model runtime is unavailable", "details": error }))
+         ))?)
+[31m-    } else {
+[0m[31m-        None
+[0m[31m-    };
+[0m[32m+        } else {
+[0m[32m+            None
+[0m[32m+        };
+[0m     if let Some(lease) = runtime_lease.as_ref() {
+         lease.ensure_admission_valid().map_err(|error| (
+             StatusCode::SERVICE_UNAVAILABLE,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\main.rs:8531:
+         if let Some(guard) = query_execution_guard.as_mut() {
+             guard.disarm();
+         }
+[31m-        if let Err(error) = memory_lifecycle::release_run(&state.user_db, &query_execution_id).await {
+[0m[32m+        if let Err(error) = memory_lifecycle::release_run(&state.user_db, &query_execution_id).await
+[0m[32m+        {
+[0m             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
+         }
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\pipeline.rs:3305:
+     #[cfg(not(windows))]
+     #[test]
+     fn knowledge_build_lock_recovery_refuses_unsupported_platform_without_stealing() {
+[31m-        let root = std::env::temp_dir().join(format!("crai-build-lock-unsupported-{}", Uuid::new_v4()));
+[0m[32m+        let root =
+[0m[32m+            std::env::temp_dir().join(format!("crai-build-lock-unsupported-{}", Uuid::new_v4()));
+[0m         let state = root.join("State");
+         fs::create_dir_all(&state).unwrap();
+         let lock = state.join("knowledge-build.lock");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:5:
+ 
+ use reqwest::Client;
+ use serde_json::{json, Value};
+[32m+use sqlx::SqlitePool;
+[0m[32m+use std::time::{SystemTime, UNIX_EPOCH};
+[0m use std::{
+     collections::HashMap,
+     sync::{
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:13:
+     },
+     time::{Duration, Instant},
+ };
+[31m-use sqlx::SqlitePool;
+[0m use tokio::sync::{watch, OnceCell, OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
+ use uuid::Uuid;
+[31m-use std::time::{SystemTime, UNIX_EPOCH};
+[0m 
+ const PRIMARY_RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
+ const MODEL_STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:30:
+ const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+[31m-pub enum RuntimeAdmissionPriority { Background, Normal, Interactive }
+[0m[32m+pub enum RuntimeAdmissionPriority {
+[0m[32m+    Background,
+[0m[32m+    Normal,
+[0m[32m+    Interactive,
+[0m[32m+}
+[0m 
+ impl RuntimeAdmissionPriority {
+     fn as_i64(self) -> i64 {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:37:
+[31m-        match self { Self::Background => 0, Self::Normal => 1, Self::Interactive => 2 }
+[0m[32m+        match self {
+[0m[32m+            Self::Background => 0,
+[0m[32m+            Self::Normal => 1,
+[0m[32m+            Self::Interactive => 2,
+[0m[32m+        }
+[0m     }
+ }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:57:
+     }
+ }
+ 
+[31m-fn effective_runtime_admission_priority(priority: i64, enqueued_at_unix: i64, now_unix: i64) -> i64 {
+[0m[32m+fn effective_runtime_admission_priority(
+[0m[32m+    priority: i64,
+[0m[32m+    enqueued_at_unix: i64,
+[0m[32m+    now_unix: i64,
+[0m[32m+) -> i64 {
+[0m     let waited = now_unix.saturating_sub(enqueued_at_unix).max(0);
+     (priority + waited / RUNTIME_ADMISSION_AGING_INTERVAL_SECS)
+         .clamp(0, RUNTIME_ADMISSION_MAX_PRIORITY)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:125:
+ 
+     /// Reject dispatch when the cross-process admission slot was lost.
+     pub fn ensure_admission_valid(&self) -> Result<(), String> {
+[31m-        if self._distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+[0m[32m+        if self
+[0m[32m+            ._distributed_admission
+[0m[32m+            .as_ref()
+[0m[32m+            .is_some_and(|lease| *lease.lost.borrow())
+[0m[32m+        {
+[0m             return Err("Runtime admission lease was lost; refusing request dispatch".into());
+         }
+         Ok(())
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:244:
+     timeout: Duration,
+     schema: &OnceCell<()>,
+ ) -> Result<DistributedAdmissionLease, String> {
+[31m-    acquire_distributed_admission_with_priority(pool, endpoint_key, limit, timeout, RuntimeAdmissionPriority::Normal, schema).await
+[0m[32m+    acquire_distributed_admission_with_priority(
+[0m[32m+        pool,
+[0m[32m+        endpoint_key,
+[0m[32m+        limit,
+[0m[32m+        timeout,
+[0m[32m+        RuntimeAdmissionPriority::Normal,
+[0m[32m+        schema,
+[0m[32m+    )
+[0m[32m+    .await
+[0m }
+ 
+ async fn acquire_distributed_admission_with_priority(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:325:
+     let waiter_id = Uuid::new_v4().to_string();
+     let timeout_seconds = i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX);
+     let enqueued_at_unix = unix_time_seconds()?;
+[31m-    let waiter_expires_at = enqueued_at_unix.saturating_add(timeout_seconds).saturating_add(30);
+[0m[32m+    let waiter_expires_at = enqueued_at_unix
+[0m[32m+        .saturating_add(timeout_seconds)
+[0m[32m+        .saturating_add(30);
+[0m     sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)")
+         .bind(&waiter_id).bind(endpoint_key).bind(waiter_expires_at)
+         .bind(priority.as_i64()).bind(enqueued_at_unix)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:355:
+              ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC,
+                       rowid ASC LIMIT 1",
+         )
+[31m-        .bind(endpoint_key).bind(now)
+[0m[32m+        .bind(endpoint_key)
+[0m[32m+        .bind(now)
+[0m         .fetch_optional(&mut *transaction)
+         .await
+         .map_err(|error| format!("Read shared runtime admission queue head: {error}"))?;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:646:
+         let key = match profile {
+             RuntimeProfile::General => "CRAI_TEXT_MODEL_WEIGHTS_MIB",
+             RuntimeProfile::Asset
+[31m-                if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) =>
+[0m[32m+                if self.model_id(RuntimeProfile::Asset)
+[0m[32m+                    == self.model_id(RuntimeProfile::General) =>
+[0m             {
+                 "CRAI_TEXT_MODEL_WEIGHTS_MIB"
+             }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:664:
+         let key = match profile {
+             RuntimeProfile::General => "CRAI_TEXT_MOE_CACHE_MIB",
+             RuntimeProfile::Asset
+[31m-                if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) =>
+[0m[32m+                if self.model_id(RuntimeProfile::Asset)
+[0m[32m+                    == self.model_id(RuntimeProfile::General) =>
+[0m             {
+                 "CRAI_TEXT_MOE_CACHE_MIB"
+             }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:722:
+         self: &Arc<Self>,
+         requested: RuntimeProfile,
+     ) -> Result<RuntimeLease, String> {
+[31m-        self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal).await
+[0m[32m+        self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal)
+[0m[32m+            .await
+[0m     }
+ 
+     pub async fn lease_for_request(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:730:
+         requested: RuntimeProfile,
+         request_class: RuntimeRequestClass,
+     ) -> Result<RuntimeLease, String> {
+[31m-        self.lease_with_priority(requested, request_class.priority()).await
+[0m[32m+        self.lease_with_priority(requested, request_class.priority())
+[0m[32m+            .await
+[0m     }
+ 
+     pub async fn lease_with_priority(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:742:
+         // to the shared priority scheduler instead of being hidden behind FIFO.
+         let queue_deadline = tokio::time::Instant::now() + self.request_queue_timeout;
+         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
+[31m-            Some(acquire_distributed_admission_with_priority(
+[0m[31m-                pool, &self.admission_key, self.max_in_flight,
+[0m[31m-                queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+[0m[31m-                priority, &self.admission_schema,
+[0m[31m-            ).await?)
+[0m[31m-        } else { None };
+[0m[31m-        let request_slot = tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
+[0m[31m-            .await
+[0m[31m-            .map_err(|_| format!("Runtime request queue is full; admission timed out after {} seconds", self.request_queue_timeout.as_secs()))?
+[0m[31m-            .map_err(|_| "Runtime request admission is unavailable".to_string())?;
+[0m[32m+            Some(
+[0m[32m+                acquire_distributed_admission_with_priority(
+[0m[32m+                    pool,
+[0m[32m+                    &self.admission_key,
+[0m[32m+                    self.max_in_flight,
+[0m[32m+                    queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+[0m[32m+                    priority,
+[0m[32m+                    &self.admission_schema,
+[0m[32m+                )
+[0m[32m+                .await?,
+[0m[32m+            )
+[0m[32m+        } else {
+[0m[32m+            None
+[0m[32m+        };
+[0m[32m+        let request_slot =
+[0m[32m+            tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
+[0m[32m+                .await
+[0m[32m+                .map_err(|_| {
+[0m[32m+                    format!(
+[0m[32m+                        "Runtime request queue is full; admission timed out after {} seconds",
+[0m[32m+                        self.request_queue_timeout.as_secs()
+[0m[32m+                    )
+[0m[32m+                })?
+[0m[32m+                .map_err(|_| "Runtime request admission is unavailable".to_string())?;
+[0m         let mut request_slot = Some(request_slot);
+ 
+         loop {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:761:
+ 
+             if model_id.is_none() {
+                 if active == requested {
+[31m-                    if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+[0m[32m+                    if distributed_admission
+[0m[32m+                        .as_ref()
+[0m[32m+                        .is_some_and(|lease| *lease.lost.borrow())
+[0m[32m+                    {
+[0m                         return Err("Runtime admission lease was lost before dispatch".into());
+                     }
+                     return Ok(RuntimeLease {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:798:
+                 false
+             };
+             if active == requested && model_loaded {
+[31m-                if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+[0m[32m+                if distributed_admission
+[0m[32m+                    .as_ref()
+[0m[32m+                    .is_some_and(|lease| *lease.lost.borrow())
+[0m[32m+                {
+[0m                     return Err("Runtime admission lease was lost before dispatch".into());
+                 }
+                 let recovered = requested == RuntimeProfile::General
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:832:
+                     {
+                         let fallback_guard = self.gate.clone().read_owned().await;
+                         if self.failover_active.load(Ordering::Acquire) {
+[31m-                            if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+[0m[31m-                                return Err("Runtime admission lease was lost before dispatch".into());
+[0m[32m+                            if distributed_admission
+[0m[32m+                                .as_ref()
+[0m[32m+                                .is_some_and(|lease| *lease.lost.borrow())
+[0m[32m+                            {
+[0m[32m+                                return Err(
+[0m[32m+                                    "Runtime admission lease was lost before dispatch".into()
+[0m[32m+                                );
+[0m                             }
+                             return Ok(RuntimeLease {
+                                 _guard: fallback_guard,
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:899:
+                         }
+                         drop(failover_write_guard);
+                         let fallback_guard = self.gate.clone().read_owned().await;
+[31m-                        if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+[0m[32m+                        if distributed_admission
+[0m[32m+                            .as_ref()
+[0m[32m+                            .is_some_and(|lease| *lease.lost.borrow())
+[0m[32m+                        {
+[0m                             return Err("Runtime admission lease was lost before dispatch".into());
+                         }
+                         return Ok(RuntimeLease {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:935:
+         let previous_model = self.model_id(previous).map(str::to_string);
+ 
+         let same_model_loaded = previous_model.as_deref() == Some(target_model.as_str())
+[31m-            && self
+[0m[31m-                .model_is_loaded(&target_model)
+[0m[31m-                .await
+[0m[31m-                .unwrap_or(false);
+[0m[32m+            && self.model_is_loaded(&target_model).await.unwrap_or(false);
+[0m         if same_model_loaded {
+             *self.active_profile.write().await = requested;
+             self.failover_active.store(false, Ordering::Release);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1341:
+             .expect("the first queued waiter should acquire the released slot")
+             .expect("second waiter task should not panic")
+             .unwrap();
+[31m-        assert_eq!(order.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), vec!["second"]);
+[0m[32m+        assert_eq!(
+[0m[32m+            order
+[0m[32m+                .lock()
+[0m[32m+                .unwrap()
+[0m[32m+                .iter()
+[0m[32m+                .map(String::as_str)
+[0m[32m+                .collect::<Vec<_>>(),
+[0m[32m+            vec!["second"]
+[0m[32m+        );
+[0m 
+         assert!(
+             tokio::time::timeout(Duration::from_millis(100), &mut third)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1356:
+             .expect("the third waiter should acquire after the second releases")
+             .expect("third waiter task should not panic")
+             .unwrap();
+[31m-        assert_eq!(order.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), vec!["second", "third"]);
+[0m[32m+        assert_eq!(
+[0m[32m+            order
+[0m[32m+                .lock()
+[0m[32m+                .unwrap()
+[0m[32m+                .iter()
+[0m[32m+                .map(String::as_str)
+[0m[32m+                .collect::<Vec<_>>(),
+[0m[32m+            vec!["second", "third"]
+[0m[32m+        );
+[0m         drop(third_lease);
+         pool.close().await;
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1393:
+         .await
+         .unwrap();
+ 
+[31m-        assert!(!renew_distributed_admission_lease(&pool, "expired-owner", 100, 400)
+[0m[31m-            .await
+[0m[31m-            .unwrap());
+[0m[32m+        assert!(
+[0m[32m+            !renew_distributed_admission_lease(&pool, "expired-owner", 100, 400)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m 
+         sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id='expired-owner'")
+             .execute(&pool)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1410:
+         .await
+         .unwrap();
+ 
+[31m-        assert!(!renew_distributed_admission_lease(&pool, "expired-owner", 101, 401)
+[0m[31m-            .await
+[0m[31m-            .unwrap());
+[0m[31m-        assert!(renew_distributed_admission_lease(&pool, "replacement-owner", 101, 401)
+[0m[31m-            .await
+[0m[31m-            .unwrap());
+[0m[32m+        assert!(
+[0m[32m+            !renew_distributed_admission_lease(&pool, "expired-owner", 101, 401)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m[32m+        assert!(
+[0m[32m+            renew_distributed_admission_lease(&pool, "replacement-owner", 101, 401)
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m[32m+        );
+[0m         let expiry: i64 = sqlx::query_scalar(
+             "SELECT expires_at_unix FROM runtime_admission_leases WHERE lease_id='replacement-owner'",
+         )
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1426:
+         pool.close().await;
+     }
+ 
+[31m-
+[0m     #[test]
+     fn runtime_request_classes_map_to_expected_admission_priorities() {
+         use super::{RuntimeAdmissionPriority, RuntimeRequestClass};
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1433:
+[31m-        assert_eq!(RuntimeRequestClass::InteractiveChat.priority(), RuntimeAdmissionPriority::Interactive);
+[0m[31m-        assert_eq!(RuntimeRequestClass::AssetAnalysis.priority(), RuntimeAdmissionPriority::Interactive);
+[0m[31m-        assert_eq!(RuntimeRequestClass::AgentExecution.priority(), RuntimeAdmissionPriority::Normal);
+[0m[31m-        assert_eq!(RuntimeRequestClass::KnowledgeProcessing.priority(), RuntimeAdmissionPriority::Normal);
+[0m[31m-        assert_eq!(RuntimeRequestClass::BackgroundMaintenance.priority(), RuntimeAdmissionPriority::Background);
+[0m[32m+        assert_eq!(
+[0m[32m+            RuntimeRequestClass::InteractiveChat.priority(),
+[0m[32m+            RuntimeAdmissionPriority::Interactive
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            RuntimeRequestClass::AssetAnalysis.priority(),
+[0m[32m+            RuntimeAdmissionPriority::Interactive
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            RuntimeRequestClass::AgentExecution.priority(),
+[0m[32m+            RuntimeAdmissionPriority::Normal
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            RuntimeRequestClass::KnowledgeProcessing.priority(),
+[0m[32m+            RuntimeAdmissionPriority::Normal
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            RuntimeRequestClass::BackgroundMaintenance.priority(),
+[0m[32m+            RuntimeAdmissionPriority::Background
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1441:
+     fn runtime_admission_priority_aging_is_bounded_and_promotes_waiters() {
+         use super::{effective_runtime_admission_priority, RuntimeAdmissionPriority};
+         let now = 10_000;
+[31m-        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Background.as_i64(), now, now), 0);
+[0m[31m-        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Normal.as_i64(), now, now), 1);
+[0m[31m-        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Interactive.as_i64(), now, now), 2);
+[0m[32m+        assert_eq!(
+[0m[32m+            effective_runtime_admission_priority(
+[0m[32m+                RuntimeAdmissionPriority::Background.as_i64(),
+[0m[32m+                now,
+[0m[32m+                now
+[0m[32m+            ),
+[0m[32m+            0
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            effective_runtime_admission_priority(
+[0m[32m+                RuntimeAdmissionPriority::Normal.as_i64(),
+[0m[32m+                now,
+[0m[32m+                now
+[0m[32m+            ),
+[0m[32m+            1
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            effective_runtime_admission_priority(
+[0m[32m+                RuntimeAdmissionPriority::Interactive.as_i64(),
+[0m[32m+                now,
+[0m[32m+                now
+[0m[32m+            ),
+[0m[32m+            2
+[0m[32m+        );
+[0m         assert_eq!(effective_runtime_admission_priority(0, now, now + 30), 1);
+         assert_eq!(effective_runtime_admission_priority(0, now, now + 60), 2);
+         assert_eq!(effective_runtime_admission_priority(0, now, now + 600), 2);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1452:
+ 
+     #[tokio::test]
+     async fn shared_runtime_admission_priority_precedes_fifo_and_aging_prevents_starvation() {
+[31m-        use sqlx::sqlite::SqlitePoolOptions;
+[0m         use super::{effective_runtime_admission_priority, RuntimeAdmissionPriority};
+[31m-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+[0m[32m+        use sqlx::sqlite::SqlitePoolOptions;
+[0m[32m+        let pool = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(1)
+[0m[32m+            .connect("sqlite::memory:")
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         sqlx::query("CREATE TABLE runtime_admission_waiters (waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL, priority INTEGER NOT NULL DEFAULT 1, enqueued_at_unix INTEGER NOT NULL DEFAULT 0)")
+             .execute(&pool).await.unwrap();
+         let now = super::unix_time_seconds().unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1466:
+             sqlx::query_scalar::<_, String>("SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC, rowid ASC LIMIT 1")
+                 .bind("runtime").bind(at).fetch_one(pool).await.unwrap()
+         }
+[31m-        assert_eq!(queue_head(&pool, now).await, "new-interactive",
+[0m[31m-            "a fresh interactive request must outrank fresh background work");
+[0m[31m-        assert_eq!(queue_head(&pool, now + 30).await, "new-interactive",
+[0m[31m-            "one aging interval must not let background work jump two priority levels");
+[0m[31m-        assert_eq!(queue_head(&pool, now + 60).await, "old-background",
+[0m[31m-            "background work must reach the interactive tier and win the FIFO tie");
+[0m[31m-        assert_eq!(effective_runtime_admission_priority(0, now, now + 60),
+[0m[31m-            effective_runtime_admission_priority(2, now, now + 60));
+[0m[32m+        assert_eq!(
+[0m[32m+            queue_head(&pool, now).await,
+[0m[32m+            "new-interactive",
+[0m[32m+            "a fresh interactive request must outrank fresh background work"
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            queue_head(&pool, now + 30).await,
+[0m[32m+            "new-interactive",
+[0m[32m+            "one aging interval must not let background work jump two priority levels"
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            queue_head(&pool, now + 60).await,
+[0m[32m+            "old-background",
+[0m[32m+            "background work must reach the interactive tier and win the FIFO tie"
+[0m[32m+        );
+[0m[32m+        assert_eq!(
+[0m[32m+            effective_runtime_admission_priority(0, now, now + 60),
+[0m[32m+            effective_runtime_admission_priority(2, now, now + 60)
+[0m[32m+        );
+[0m         assert_eq!(RuntimeAdmissionPriority::Normal.as_i64(), 1);
+         pool.close().await;
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1489:
+             "crai-runtime-admission-{}.sqlite",
+             uuid::Uuid::new_v4()
+         ));
+[31m-        let options = || SqliteConnectOptions::new()
+[0m[31m-            .filename(&database_path)
+[0m[31m-            .create_if_missing(true)
+[0m[31m-            .busy_timeout(Duration::from_secs(5));
+[0m[31m-        let backend_a = SqlitePoolOptions::new().max_connections(4)
+[0m[31m-            .connect_with(options()).await.unwrap();
+[0m[31m-        let backend_b = SqlitePoolOptions::new().max_connections(4)
+[0m[31m-            .connect_with(options()).await.unwrap();
+[0m[32m+        let options = || {
+[0m[32m+            SqliteConnectOptions::new()
+[0m[32m+                .filename(&database_path)
+[0m[32m+                .create_if_missing(true)
+[0m[32m+                .busy_timeout(Duration::from_secs(5))
+[0m[32m+        };
+[0m[32m+        let backend_a = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(4)
+[0m[32m+            .connect_with(options())
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m[32m+        let backend_b = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(4)
+[0m[32m+            .connect_with(options())
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         let schema_a = OnceCell::new();
+         let initial = acquire_distributed_admission_with_priority(
+[31m-            &backend_a, "shared-runtime", 1, Duration::from_secs(5),
+[0m[31m-            RuntimeAdmissionPriority::Normal, &schema_a,
+[0m[31m-        ).await.unwrap();
+[0m[32m+            &backend_a,
+[0m[32m+            "shared-runtime",
+[0m[32m+            1,
+[0m[32m+            Duration::from_secs(5),
+[0m[32m+            RuntimeAdmissionPriority::Normal,
+[0m[32m+            &schema_a,
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m 
+         async fn wait_for_queue(pool: &sqlx::SqlitePool, expected: i64) {
+             for _ in 0..300 {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1508:
+                 let count: i64 = sqlx::query_scalar(
+                     "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key='shared-runtime'",
+                 ).fetch_one(pool).await.unwrap();
+[31m-                if count == expected { return; }
+[0m[32m+                if count == expected {
+[0m[32m+                    return;
+[0m[32m+                }
+[0m                 tokio::time::sleep(Duration::from_millis(10)).await;
+             }
+             panic!("shared SQLite queue did not reach {expected} waiters");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1518:
+         let mut background = tokio::spawn(async move {
+             let schema = OnceCell::new();
+             acquire_distributed_admission_with_priority(
+[31m-                &background_pool, "shared-runtime", 1, Duration::from_secs(5),
+[0m[31m-                RuntimeAdmissionPriority::Background, &schema,
+[0m[31m-            ).await
+[0m[32m+                &background_pool,
+[0m[32m+                "shared-runtime",
+[0m[32m+                1,
+[0m[32m+                Duration::from_secs(5),
+[0m[32m+                RuntimeAdmissionPriority::Background,
+[0m[32m+                &schema,
+[0m[32m+            )
+[0m[32m+            .await
+[0m         });
+         wait_for_queue(&backend_a, 1).await;
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1528:
+         let mut interactive = tokio::spawn(async move {
+             let schema = OnceCell::new();
+             acquire_distributed_admission_with_priority(
+[31m-                &interactive_pool, "shared-runtime", 1, Duration::from_secs(5),
+[0m[31m-                RuntimeAdmissionPriority::Interactive, &schema,
+[0m[31m-            ).await
+[0m[32m+                &interactive_pool,
+[0m[32m+                "shared-runtime",
+[0m[32m+                1,
+[0m[32m+                Duration::from_secs(5),
+[0m[32m+                RuntimeAdmissionPriority::Interactive,
+[0m[32m+                &schema,
+[0m[32m+            )
+[0m[32m+            .await
+[0m         });
+         wait_for_queue(&backend_b, 2).await;
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1537:
+         drop(initial);
+         let interactive_lease = tokio::time::timeout(Duration::from_secs(3), &mut interactive)
+[31m-            .await.expect("interactive request should be admitted first")
+[0m[31m-            .expect("interactive admission task should not panic").unwrap();
+[0m[31m-        assert!(tokio::time::timeout(Duration::from_millis(150), &mut background)
+[0m[31m-            .await.is_err(), "background request must not bypass an admitted interactive lease");
+[0m[32m+            .await
+[0m[32m+            .expect("interactive request should be admitted first")
+[0m[32m+            .expect("interactive admission task should not panic")
+[0m[32m+            .unwrap();
+[0m[32m+        assert!(
+[0m[32m+            tokio::time::timeout(Duration::from_millis(150), &mut background)
+[0m[32m+                .await
+[0m[32m+                .is_err(),
+[0m[32m+            "background request must not bypass an admitted interactive lease"
+[0m[32m+        );
+[0m         drop(interactive_lease);
+ 
+         let background_lease = tokio::time::timeout(Duration::from_secs(3), background)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1546:
+[31m-            .await.expect("background request should proceed after interactive lease release")
+[0m[31m-            .expect("background admission task should not panic").unwrap();
+[0m[32m+            .await
+[0m[32m+            .expect("background request should proceed after interactive lease release")
+[0m[32m+            .expect("background admission task should not panic")
+[0m[32m+            .unwrap();
+[0m         drop(background_lease);
+         backend_a.close().await;
+         backend_b.close().await;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1551:
+         let _ = std::fs::remove_file(&database_path);
+     }
+ 
+[31m-
+[0m     // Child-process fixture invoked by the parent tests below. It is ignored
+     // during ordinary test runs and starts only with explicit private env vars.
+     #[tokio::test]
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1558:
+     #[ignore = "spawned by runtime_admission_uses_real_os_processes"]
+     async fn runtime_admission_process_child() {
+[31m-        use super::{acquire_distributed_admission, acquire_distributed_admission_with_priority,
+[0m[31m-            RuntimeAdmissionPriority};
+[0m[32m+        use super::{
+[0m[32m+            acquire_distributed_admission, acquire_distributed_admission_with_priority,
+[0m[32m+            RuntimeAdmissionPriority,
+[0m[32m+        };
+[0m         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+         use std::{env, fs, path::PathBuf};
+         use tokio::sync::OnceCell;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1565:
+ 
+[31m-        let Some(mode) = env::var("CRAI_RUNTIME_PROCESS_TEST_MODE").ok() else { return; };
+[0m[32m+        let Some(mode) = env::var("CRAI_RUNTIME_PROCESS_TEST_MODE").ok() else {
+[0m[32m+            return;
+[0m[32m+        };
+[0m         let database_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_DB").unwrap());
+         let acquired_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_ACQUIRED").unwrap());
+         let endpoint = env::var("CRAI_RUNTIME_PROCESS_TEST_ENDPOINT").unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1570:
+         let options = SqliteConnectOptions::new()
+[31m-            .filename(&database_path).create_if_missing(true)
+[0m[32m+            .filename(&database_path)
+[0m[32m+            .create_if_missing(true)
+[0m             .busy_timeout(Duration::from_secs(10));
+[31m-        let pool = SqlitePoolOptions::new().max_connections(4).connect_with(options).await.unwrap();
+[0m[32m+        let pool = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(4)
+[0m[32m+            .connect_with(options)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         let schema = OnceCell::new();
+ 
+         let lease = match mode.as_str() {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1577:
+             "background" | "interactive" => {
+                 let priority = if mode == "interactive" {
+                     RuntimeAdmissionPriority::Interactive
+[31m-                } else { RuntimeAdmissionPriority::Background };
+[0m[32m+                } else {
+[0m[32m+                    RuntimeAdmissionPriority::Background
+[0m[32m+                };
+[0m                 acquire_distributed_admission_with_priority(
+[31m-                    &pool, &endpoint, 1, Duration::from_secs(20), priority, &schema,
+[0m[31m-                ).await.unwrap()
+[0m[32m+                    &pool,
+[0m[32m+                    &endpoint,
+[0m[32m+                    1,
+[0m[32m+                    Duration::from_secs(20),
+[0m[32m+                    priority,
+[0m[32m+                    &schema,
+[0m[32m+                )
+[0m[32m+                .await
+[0m[32m+                .unwrap()
+[0m             }
+[31m-            "hold" | "recover" => acquire_distributed_admission(
+[0m[31m-                &pool, &endpoint, 1, Duration::from_secs(20), &schema,
+[0m[31m-            ).await.unwrap(),
+[0m[32m+            "hold" | "recover" => {
+[0m[32m+                acquire_distributed_admission(&pool, &endpoint, 1, Duration::from_secs(20), &schema)
+[0m[32m+                    .await
+[0m[32m+                    .unwrap()
+[0m[32m+            }
+[0m             other => panic!("unsupported process fixture mode: {other}"),
+         };
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1592:
+         // "hold" is intentionally killed by its parent to simulate a crashed
+         // owner. It must not require a release-file environment variable.
+         if !matches!(mode.as_str(), "recover" | "hold") {
+[31m-            let release_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_RELEASE").unwrap());
+[0m[32m+            let release_path =
+[0m[32m+                PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_RELEASE").unwrap());
+[0m             while !release_path.exists() {
+                 tokio::time::sleep(Duration::from_millis(10)).await;
+             }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1603:
+ 
+     async fn wait_for_process_file(path: &std::path::Path) {
+         for _ in 0..500 {
+[31m-            if path.exists() { return; }
+[0m[32m+            if path.exists() {
+[0m[32m+                return;
+[0m[32m+            }
+[0m             tokio::time::sleep(Duration::from_millis(10)).await;
+         }
+[31m-        panic!("timed out waiting for process fixture file: {}", path.display());
+[0m[32m+        panic!(
+[0m[32m+            "timed out waiting for process fixture file: {}",
+[0m[32m+            path.display()
+[0m[32m+        );
+[0m     }
+ 
+     async fn wait_for_process_waiters(pool: &sqlx::SqlitePool, endpoint: &str, expected: i64) {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1613:
+         for _ in 0..500 {
+             let count: i64 = sqlx::query_scalar(
+                 "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key=?",
+[31m-            ).bind(endpoint).fetch_one(pool).await.unwrap();
+[0m[31m-            if count == expected { return; }
+[0m[32m+            )
+[0m[32m+            .bind(endpoint)
+[0m[32m+            .fetch_one(pool)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m[32m+            if count == expected {
+[0m[32m+                return;
+[0m[32m+            }
+[0m             tokio::time::sleep(Duration::from_millis(10)).await;
+         }
+         panic!("timed out waiting for {expected} process waiters on {endpoint}");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1621:
+     }
+ 
+     fn spawn_runtime_admission_child(
+[31m-        mode: &str, database_path: &std::path::Path, endpoint: &str,
+[0m[31m-        acquired_path: &std::path::Path, release_path: Option<&std::path::Path>,
+[0m[32m+        mode: &str,
+[0m[32m+        database_path: &std::path::Path,
+[0m[32m+        endpoint: &str,
+[0m[32m+        acquired_path: &std::path::Path,
+[0m[32m+        release_path: Option<&std::path::Path>,
+[0m     ) -> std::process::Child {
+         use std::process::{Command, Stdio};
+         let mut command = Command::new(std::env::current_exe().unwrap());
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1629:
+[31m-        command.arg("--exact")
+[0m[32m+        command
+[0m[32m+            .arg("--exact")
+[0m             .arg("runtime_manager::tests::runtime_admission_process_child")
+[31m-            .arg("--ignored").arg("--nocapture")
+[0m[32m+            .arg("--ignored")
+[0m[32m+            .arg("--nocapture")
+[0m             .env("CRAI_RUNTIME_PROCESS_TEST_MODE", mode)
+             .env("CRAI_RUNTIME_PROCESS_TEST_DB", database_path)
+             .env("CRAI_RUNTIME_PROCESS_TEST_ENDPOINT", endpoint)
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1635:
+             .env("CRAI_RUNTIME_PROCESS_TEST_ACQUIRED", acquired_path)
+[31m-            .stdout(Stdio::null()).stderr(Stdio::inherit());
+[0m[32m+            .stdout(Stdio::null())
+[0m[32m+            .stderr(Stdio::inherit());
+[0m         if let Some(release) = release_path {
+             command.env("CRAI_RUNTIME_PROCESS_TEST_RELEASE", release);
+         }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1659:
+         use tokio::sync::OnceCell;
+ 
+         let database_path: PathBuf = std::env::temp_dir().join(format!(
+[31m-            "crai-runtime-process-priority-{}.sqlite", uuid::Uuid::new_v4()
+[0m[32m+            "crai-runtime-process-priority-{}.sqlite",
+[0m[32m+            uuid::Uuid::new_v4()
+[0m         ));
+[31m-        let options = SqliteConnectOptions::new().filename(&database_path)
+[0m[31m-            .create_if_missing(true).busy_timeout(Duration::from_secs(10));
+[0m[31m-        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await.unwrap();
+[0m[32m+        let options = SqliteConnectOptions::new()
+[0m[32m+            .filename(&database_path)
+[0m[32m+            .create_if_missing(true)
+[0m[32m+            .busy_timeout(Duration::from_secs(10));
+[0m[32m+        let pool = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(8)
+[0m[32m+            .connect_with(options)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         let schema = OnceCell::new();
+         let endpoint = format!("process-priority-{}", uuid::Uuid::new_v4());
+[31m-        let initial = acquire_distributed_admission(
+[0m[31m-            &pool, &endpoint, 1, Duration::from_secs(20), &schema,
+[0m[31m-        ).await.unwrap();
+[0m[32m+        let initial =
+[0m[32m+            acquire_distributed_admission(&pool, &endpoint, 1, Duration::from_secs(20), &schema)
+[0m[32m+                .await
+[0m[32m+                .unwrap();
+[0m 
+         let background_acquired = database_path.with_extension("background.acquired");
+         let background_release = database_path.with_extension("background.release");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1675:
+         let interactive_acquired = database_path.with_extension("interactive.acquired");
+         let interactive_release = database_path.with_extension("interactive.release");
+         let mut background = spawn_runtime_admission_child(
+[31m-            "background", &database_path, &endpoint, &background_acquired, Some(&background_release),
+[0m[32m+            "background",
+[0m[32m+            &database_path,
+[0m[32m+            &endpoint,
+[0m[32m+            &background_acquired,
+[0m[32m+            Some(&background_release),
+[0m         );
+         wait_for_process_waiters(&pool, &endpoint, 1).await;
+         let mut interactive = spawn_runtime_admission_child(
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1682:
+[31m-            "interactive", &database_path, &endpoint, &interactive_acquired, Some(&interactive_release),
+[0m[32m+            "interactive",
+[0m[32m+            &database_path,
+[0m[32m+            &endpoint,
+[0m[32m+            &interactive_acquired,
+[0m[32m+            Some(&interactive_release),
+[0m         );
+         wait_for_process_waiters(&pool, &endpoint, 2).await;
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1686:
+         drop(initial);
+         wait_for_process_file(&interactive_acquired).await;
+[31m-        assert!(!background_acquired.exists(),
+[0m[31m-            "Interactive work in a separate OS process must precede Background");
+[0m[32m+        assert!(
+[0m[32m+            !background_acquired.exists(),
+[0m[32m+            "Interactive work in a separate OS process must precede Background"
+[0m[32m+        );
+[0m         std::fs::write(&interactive_release, "release").unwrap();
+         wait_for_child_exit(&mut interactive).await;
+         wait_for_process_file(&background_acquired).await;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1694:
+         wait_for_child_exit(&mut background).await;
+ 
+         pool.close().await;
+[31m-        for path in [database_path, background_acquired, background_release,
+[0m[31m-            interactive_acquired, interactive_release] {
+[0m[32m+        for path in [
+[0m[32m+            database_path,
+[0m[32m+            background_acquired,
+[0m[32m+            background_release,
+[0m[32m+            interactive_acquired,
+[0m[32m+            interactive_release,
+[0m[32m+        ] {
+[0m             let _ = std::fs::remove_file(path);
+         }
+     }
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1706:
+         use std::path::PathBuf;
+ 
+         let database_path: PathBuf = std::env::temp_dir().join(format!(
+[31m-            "crai-runtime-process-crash-{}.sqlite", uuid::Uuid::new_v4()
+[0m[32m+            "crai-runtime-process-crash-{}.sqlite",
+[0m[32m+            uuid::Uuid::new_v4()
+[0m         ));
+[31m-        let options = SqliteConnectOptions::new().filename(&database_path)
+[0m[31m-            .create_if_missing(true).busy_timeout(Duration::from_secs(10));
+[0m[31m-        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await.unwrap();
+[0m[32m+        let options = SqliteConnectOptions::new()
+[0m[32m+            .filename(&database_path)
+[0m[32m+            .create_if_missing(true)
+[0m[32m+            .busy_timeout(Duration::from_secs(10));
+[0m[32m+        let pool = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(8)
+[0m[32m+            .connect_with(options)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         let endpoint = format!("process-crash-{}", uuid::Uuid::new_v4());
+         let owner_acquired = database_path.with_extension("owner.acquired");
+         let recovery_acquired = database_path.with_extension("recovery.acquired");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1717:
+[31m-        let mut owner = spawn_runtime_admission_child(
+[0m[31m-            "hold", &database_path, &endpoint, &owner_acquired, None,
+[0m[31m-        );
+[0m[32m+        let mut owner =
+[0m[32m+            spawn_runtime_admission_child("hold", &database_path, &endpoint, &owner_acquired, None);
+[0m         wait_for_process_file(&owner_acquired).await;
+         owner.kill().unwrap();
+         let owner_status = owner.wait().unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1723:
+[31m-        assert!(!owner_status.success(), "owner fixture must be forcibly terminated");
+[0m[32m+        assert!(
+[0m[32m+            !owner_status.success(),
+[0m[32m+            "owner fixture must be forcibly terminated"
+[0m[32m+        );
+[0m 
+         // A killed process cannot execute Drop. Expire the persisted lease
+         // deterministically, then prove a new OS process can acquire the slot.
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1727:
+         sqlx::query("UPDATE runtime_admission_leases SET expires_at_unix=? WHERE endpoint_key=?")
+             .bind(super::unix_time_seconds().unwrap() - 1)
+[31m-            .bind(&endpoint).execute(&pool).await.unwrap();
+[0m[32m+            .bind(&endpoint)
+[0m[32m+            .execute(&pool)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m 
+         let mut recovery = spawn_runtime_admission_child(
+[31m-            "recover", &database_path, &endpoint, &recovery_acquired, None,
+[0m[32m+            "recover",
+[0m[32m+            &database_path,
+[0m[32m+            &endpoint,
+[0m[32m+            &recovery_acquired,
+[0m[32m+            None,
+[0m         );
+         wait_for_process_file(&recovery_acquired).await;
+         wait_for_child_exit(&mut recovery).await;
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1737:
+             "SELECT COUNT(*) FROM runtime_admission_leases WHERE endpoint_key=? AND expires_at_unix < ?",
+         ).bind(&endpoint).bind(super::unix_time_seconds().unwrap())
+             .fetch_one(&pool).await.unwrap();
+[31m-        assert_eq!(stale_count, 0, "expired lease from killed OS process must be reclaimed");
+[0m[32m+        assert_eq!(
+[0m[32m+            stale_count, 0,
+[0m[32m+            "expired lease from killed OS process must be reclaimed"
+[0m[32m+        );
+[0m 
+         pool.close().await;
+         for path in [database_path, owner_acquired, recovery_acquired] {
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1760:
+             .filename(&database_path)
+             .create_if_missing(true)
+             .busy_timeout(Duration::from_secs(5));
+[31m-        let crashed_backend = SqlitePoolOptions::new().max_connections(1)
+[0m[31m-            .connect_with(options.clone()).await.unwrap();
+[0m[32m+        let crashed_backend = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(1)
+[0m[32m+            .connect_with(options.clone())
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         let now = super::unix_time_seconds().unwrap();
+         sqlx::query(
+             "CREATE TABLE runtime_admission_leases (endpoint_key TEXT NOT NULL, slot_index INTEGER NOT NULL, lease_id TEXT NOT NULL UNIQUE, expires_at_unix INTEGER NOT NULL, created_at_unix INTEGER NOT NULL, PRIMARY KEY(endpoint_key,slot_index))",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1771:
+         ).bind(now - 1).bind(now - 301).execute(&crashed_backend).await.unwrap();
+         crashed_backend.close().await;
+ 
+[31m-        let restarted_backend = SqlitePoolOptions::new().max_connections(2)
+[0m[31m-            .connect_with(options).await.unwrap();
+[0m[32m+        let restarted_backend = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(2)
+[0m[32m+            .connect_with(options)
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         let schema = OnceCell::new();
+         let recovered = acquire_distributed_admission(
+[31m-            &restarted_backend, "restarted-runtime", 1, Duration::from_secs(2), &schema,
+[0m[31m-        ).await.expect("a restarted Backend must reclaim an expired persisted lease");
+[0m[32m+            &restarted_backend,
+[0m[32m+            "restarted-runtime",
+[0m[32m+            1,
+[0m[32m+            Duration::from_secs(2),
+[0m[32m+            &schema,
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        .expect("a restarted Backend must reclaim an expired persisted lease");
+[0m         let old_owner: i64 = sqlx::query_scalar(
+             "SELECT COUNT(*) FROM runtime_admission_leases WHERE lease_id='crashed-backend-owner'",
+[31m-        ).fetch_one(&restarted_backend).await.unwrap();
+[0m[31m-        assert_eq!(old_owner, 0, "expired ownership from the crashed Backend must be removed");
+[0m[32m+        )
+[0m[32m+        .fetch_one(&restarted_backend)
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m[32m+        assert_eq!(
+[0m[32m+            old_owner, 0,
+[0m[32m+            "expired ownership from the crashed Backend must be removed"
+[0m[32m+        );
+[0m         drop(recovered);
+         restarted_backend.close().await;
+         let _ = std::fs::remove_file(&database_path);
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1790:
+     async fn legacy_fifo_waiter_schema_is_migrated_without_losing_waiters() {
+         use sqlx::sqlite::SqlitePoolOptions;
+         use tokio::sync::OnceCell;
+[31m-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+[0m[32m+        let pool = SqlitePoolOptions::new()
+[0m[32m+            .max_connections(1)
+[0m[32m+            .connect("sqlite::memory:")
+[0m[32m+            .await
+[0m[32m+            .unwrap();
+[0m         sqlx::query("CREATE TABLE runtime_admission_waiters (waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL)")
+             .execute(&pool).await.unwrap();
+         let now = super::unix_time_seconds().unwrap();
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:1797:
+         sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix) VALUES ('legacy-waiter','legacy-endpoint',?)")
+             .bind(now + 300).execute(&pool).await.unwrap();
+         let schema = OnceCell::new();
+[31m-        let lease = super::acquire_distributed_admission(&pool, "fresh-endpoint", 1, Duration::from_secs(1), &schema)
+[0m[31m-            .await.unwrap();
+[0m[32m+        let lease = super::acquire_distributed_admission(
+[0m[32m+            &pool,
+[0m[32m+            "fresh-endpoint",
+[0m[32m+            1,
+[0m[32m+            Duration::from_secs(1),
+[0m[32m+            &schema,
+[0m[32m+        )
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m         drop(lease);
+[31m-        let columns = sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info('runtime_admission_waiters')")
+[0m[31m-            .fetch_all(&pool).await.unwrap();
+[0m[32m+        let columns = sqlx::query_scalar::<_, String>(
+[0m[32m+            "SELECT name FROM pragma_table_info('runtime_admission_waiters')",
+[0m[32m+        )
+[0m[32m+        .fetch_all(&pool)
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m         assert!(columns.iter().any(|column| column == "priority"));
+         assert!(columns.iter().any(|column| column == "enqueued_at_unix"));
+[31m-        let preserved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runtime_admission_waiters WHERE waiter_id='legacy-waiter'")
+[0m[31m-            .fetch_one(&pool).await.unwrap();
+[0m[31m-        assert_eq!(preserved, 1, "an existing unexpired FIFO waiter must survive the additive migration");
+[0m[32m+        let preserved: i64 = sqlx::query_scalar(
+[0m[32m+            "SELECT COUNT(*) FROM runtime_admission_waiters WHERE waiter_id='legacy-waiter'",
+[0m[32m+        )
+[0m[32m+        .fetch_one(&pool)
+[0m[32m+        .await
+[0m[32m+        .unwrap();
+[0m[32m+        assert_eq!(
+[0m[32m+            preserved, 1,
+[0m[32m+            "an existing unexpired FIFO waiter must survive the additive migration"
+[0m[32m+        );
+[0m         pool.close().await;
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\runtime_manager.rs:2166:
+     #[tokio::test]
+     async fn switching_profiles_reuses_the_loaded_unified_model() {
+         let (url, server, _) = start_mock_router(None).await;
+[31m-        let manager = RuntimeManager::new(
+[0m[31m-            Client::new(),
+[0m[31m-            url,
+[0m[31m-            "text-model".into(),
+[0m[31m-            String::new(),
+[0m[31m-        );
+[0m[32m+        let manager = RuntimeManager::new(Client::new(), url, "text-model".into(), String::new());
+[0m 
+         let result = manager.switch_to(RuntimeProfile::Asset).await.unwrap();
+         assert_eq!(result["active_profile"], "asset");
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:3364:
+         .await
+         .unwrap();
+ 
+[31m-        async fn claim(
+[0m[31m-            pool: sqlx::SqlitePool,
+[0m[31m-            owner: &'static str,
+[0m[31m-        ) -> Result<u64, sqlx::Error> {
+[0m[32m+        async fn claim(pool: sqlx::SqlitePool, owner: &'static str) -> Result<u64, sqlx::Error> {
+[0m             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+             let result = sqlx::query(
+                 "UPDATE agent_task_dispatches
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:3387:
+         );
+         let first = first.unwrap();
+         let second = second.unwrap();
+[31m-        assert_eq!(first + second, 1, "exactly one independent scheduler may claim the task");
+[0m[32m+        assert_eq!(
+[0m[32m+            first + second,
+[0m[32m+            1,
+[0m[32m+            "exactly one independent scheduler may claim the task"
+[0m[32m+        );
+[0m 
+         let owner: String = sqlx::query_scalar(
+             "SELECT lease_owner FROM agent_task_dispatches WHERE id='dispatch-1'",
+Diff in \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:3401:
+         second_pool.close().await;
+         let _ = std::fs::remove_file(path);
+     }
+[31m-
+[0m }
+ 
+
+--- STDERR ---
+Result: FAIL (exit 1)
+ [2026-12-07 20:28:22] Backend 의존성 확인 및 cargo check Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path backend/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-2489dd5e6cc342b294bca0a37cf36dbf.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-2489dd5e6cc342b294bca0a37cf36dbf.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+    Checking crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
+warning: field `consecutive_failures` is never read
+    --> src\agent_execution.rs:4748:5
+     |
+4747 | struct RuntimeProbeHealth {
+     |        ------------------ field in this struct
+4748 |     consecutive_failures: u8,
+     |     ^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `RuntimeProbeHealth` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `runtime_probe_next_health` is never used
+    --> src\agent_execution.rs:4758:4
+     |
+4758 | fn runtime_probe_next_health(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sandbox_prepare_error` is never used
+   --> src\compiler_check.rs:702:4
+    |
+702 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `is_empty` is never used
+   --> src\embedding.rs:328:12
+    |
+208 | impl EmbeddingStore {
+    | ------------------- method in this implementation
+...
+328 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: function `candidate_score` is never used
+   --> src\knowledge_search.rs:269:4
+    |
+269 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `query_terms` is never used
+   --> src\project_evidence.rs:104:4
+    |
+104 | fn query_terms(question: &str) -> Vec<String> {
+    |    ^^^^^^^^^^^
+
+warning: associated functions `load_latest_with_provider` and `load_generation` are never used
+   --> src\retriever.rs:153:12
+    |
+121 | impl Retriever {
+    | -------------- associated functions in this implementation
+...
+153 |     pub fn load_latest_with_provider(
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+209 |     pub fn load_generation(
+    |            ^^^^^^^^^^^^^^^
+
+warning: constant `RUNTIME_ADMISSION_AGING_INTERVAL_SECS` is never used
+  --> src\runtime_manager.rs:29:7
+   |
+29 | const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `RUNTIME_ADMISSION_MAX_PRIORITY` is never used
+  --> src\runtime_manager.rs:30:7
+   |
+30 | const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `effective_runtime_admission_priority` is never used
+  --> src\runtime_manager.rs:60:4
+   |
+60 | fn effective_runtime_admission_priority(priority: i64, enqueued_at_unix: i64, now_unix: i64) -> i64 {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `release` is never used
+   --> src\runtime_manager.rs:186:14
+    |
+183 | impl DistributedAdmissionLease {
+    | ------------------------------ method in this implementation
+...
+186 |     async fn release(&mut self) -> Result<(), String> {
+    |              ^^^^^^^
+
+warning: function `acquire_distributed_admission` is never used
+   --> src\runtime_manager.rs:240:10
+    |
+240 | async fn acquire_distributed_admission(
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated items `new`, `lease`, and `model_status` are never used
+   --> src\runtime_manager.rs:508:12
+    |
+507 | impl RuntimeManager {
+    | ------------------- associated items in this implementation
+508 |     pub fn new(
+    |            ^^^
+...
+721 |     pub async fn lease(
+    |                  ^^^^^
+...
+998 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
+    |              ^^^^^^^^^^^^
+
+warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
+  --> src\runtime_budget.rs:24:12
+   |
+23 | impl RuntimeBudget {
+   | ------------------ associated functions in this implementation
+24 |     pub fn from_environment() -> Self {
+   |            ^^^^^^^^^^^^^^^^
+...
+28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `crai-backend` (bin "crai-backend") generated 14 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 33.07s
+
+Result: PASS (exit 0)
+ [2026-12-07 20:28:56] Backend 단위 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path backend/Cargo.toml --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-0d41ee9468a7494b98cfbfad070d4408.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-0d41ee9468a7494b98cfbfad070d4408.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
+error[E0596]: cannot borrow `first` as mutable, as it is not declared as mutable
+    --> src\runtime_manager.rs:1232:9
+     |
+1232 |         first.release().await.unwrap();
+     |         ^^^^^ cannot borrow as mutable
+     |
+help: consider changing this to be mutable
+     |
+1191 |         let mut first = acquire_distributed_admission(
+     |             +++
+
+warning: field `consecutive_failures` is never read
+    --> src\agent_execution.rs:4748:5
+     |
+4747 | struct RuntimeProbeHealth {
+     |        ------------------ field in this struct
+4748 |     consecutive_failures: u8,
+     |     ^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `RuntimeProbeHealth` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `runtime_probe_next_health` is never used
+    --> src\agent_execution.rs:4758:4
+     |
+4758 | fn runtime_probe_next_health(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sandbox_prepare_error` is never used
+   --> src\compiler_check.rs:702:4
+    |
+702 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `is_empty` is never used
+   --> src\embedding.rs:328:12
+    |
+208 | impl EmbeddingStore {
+    | ------------------- method in this implementation
+...
+328 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: function `candidate_score` is never used
+   --> src\knowledge_search.rs:269:4
+    |
+269 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `query_terms` is never used
+   --> src\project_evidence.rs:104:4
+    |
+104 | fn query_terms(question: &str) -> Vec<String> {
+    |    ^^^^^^^^^^^
+
+warning: associated functions `load_latest_with_provider` and `load_generation` are never used
+   --> src\retriever.rs:153:12
+    |
+121 | impl Retriever {
+    | -------------- associated functions in this implementation
+...
+153 |     pub fn load_latest_with_provider(
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+209 |     pub fn load_generation(
+    |            ^^^^^^^^^^^^^^^
+
+warning: constant `RUNTIME_ADMISSION_AGING_INTERVAL_SECS` is never used
+  --> src\runtime_manager.rs:29:7
+   |
+29 | const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `RUNTIME_ADMISSION_MAX_PRIORITY` is never used
+  --> src\runtime_manager.rs:30:7
+   |
+30 | const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `effective_runtime_admission_priority` is never used
+  --> src\runtime_manager.rs:60:4
+   |
+60 | fn effective_runtime_admission_priority(priority: i64, enqueued_at_unix: i64, now_unix: i64) -> i64 {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `release` is never used
+   --> src\runtime_manager.rs:186:14
+    |
+183 | impl DistributedAdmissionLease {
+    | ------------------------------ method in this implementation
+...
+186 |     async fn release(&mut self) -> Result<(), String> {
+    |              ^^^^^^^
+
+warning: function `acquire_distributed_admission` is never used
+   --> src\runtime_manager.rs:240:10
+    |
+240 | async fn acquire_distributed_admission(
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated items `new`, `lease`, and `model_status` are never used
+   --> src\runtime_manager.rs:508:12
+    |
+507 | impl RuntimeManager {
+    | ------------------- associated items in this implementation
+508 |     pub fn new(
+    |            ^^^
+...
+721 |     pub async fn lease(
+    |                  ^^^^^
+...
+998 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
+    |              ^^^^^^^^^^^^
+
+warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
+  --> src\runtime_budget.rs:24:12
+   |
+23 | impl RuntimeBudget {
+   | ------------------ associated functions in this implementation
+24 |     pub fn from_environment() -> Self {
+   |            ^^^^^^^^^^^^^^^^
+...
+28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For more information about this error, try `rustc --explain E0596`.
+error: could not compile `crai-backend` (bin "crai-backend" test) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+warning: `crai-backend` (bin "crai-backend") generated 14 warnings
+
+Result: FAIL (exit 101)
+ [2026-12-07 20:45:37] Backend Release 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe build --manifest-path backend/Cargo.toml --release --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-d0c42feb32164f42a2aeda45283641d4.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-d0c42feb32164f42a2aeda45283641d4.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
+warning: field `consecutive_failures` is never read
+    --> src\agent_execution.rs:4748:5
+     |
+4747 | struct RuntimeProbeHealth {
+     |        ------------------ field in this struct
+4748 |     consecutive_failures: u8,
+     |     ^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `RuntimeProbeHealth` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `runtime_probe_next_health` is never used
+    --> src\agent_execution.rs:4758:4
+     |
+4758 | fn runtime_probe_next_health(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sandbox_prepare_error` is never used
+   --> src\compiler_check.rs:702:4
+    |
+702 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `is_empty` is never used
+   --> src\embedding.rs:328:12
+    |
+208 | impl EmbeddingStore {
+    | ------------------- method in this implementation
+...
+328 |     pub fn is_empty(&self) -> bool {
+    |            ^^^^^^^^
+
+warning: function `candidate_score` is never used
+   --> src\knowledge_search.rs:269:4
+    |
+269 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `query_terms` is never used
+   --> src\project_evidence.rs:104:4
+    |
+104 | fn query_terms(question: &str) -> Vec<String> {
+    |    ^^^^^^^^^^^
+
+warning: associated functions `load_latest_with_provider` and `load_generation` are never used
+   --> src\retriever.rs:153:12
+    |
+121 | impl Retriever {
+    | -------------- associated functions in this implementation
+...
+153 |     pub fn load_latest_with_provider(
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+209 |     pub fn load_generation(
+    |            ^^^^^^^^^^^^^^^
+
+warning: constant `RUNTIME_ADMISSION_AGING_INTERVAL_SECS` is never used
+  --> src\runtime_manager.rs:29:7
+   |
+29 | const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `RUNTIME_ADMISSION_MAX_PRIORITY` is never used
+  --> src\runtime_manager.rs:30:7
+   |
+30 | const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `effective_runtime_admission_priority` is never used
+  --> src\runtime_manager.rs:60:4
+   |
+60 | fn effective_runtime_admission_priority(priority: i64, enqueued_at_unix: i64, now_unix: i64) -> i64 {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `release` is never used
+   --> src\runtime_manager.rs:186:14
+    |
+183 | impl DistributedAdmissionLease {
+    | ------------------------------ method in this implementation
+...
+186 |     async fn release(&mut self) -> Result<(), String> {
+    |              ^^^^^^^
+
+warning: function `acquire_distributed_admission` is never used
+   --> src\runtime_manager.rs:240:10
+    |
+240 | async fn acquire_distributed_admission(
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated items `new`, `lease`, and `model_status` are never used
+   --> src\runtime_manager.rs:508:12
+    |
+507 | impl RuntimeManager {
+    | ------------------- associated items in this implementation
+508 |     pub fn new(
+    |            ^^^
+...
+721 |     pub async fn lease(
+    |                  ^^^^^
+...
+998 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
+    |              ^^^^^^^^^^^^
+
+warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
+  --> src\runtime_budget.rs:24:12
+   |
+23 | impl RuntimeBudget {
+   | ------------------ associated functions in this implementation
+24 |     pub fn from_environment() -> Self {
+   |            ^^^^^^^^^^^^^^^^
+...
+28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `crai-backend` (bin "crai-backend") generated 14 warnings
+    Finished `release` profile [optimized] target(s) in 1m 32s
+
+Result: PASS (exit 0)
+ [2026-12-07 21:02:10] Asset Agent Python 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\AppData\Local\Programs\Python\Launcher\py.exe -3 -m unittest discover -s asset-agent/tests -v stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-9d45e036300a48828827209c79e1a886.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-9d45e036300a48828827209c79e1a886.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+test_boolean_is_not_accepted_as_a_geometry_count (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_boolean_is_not_accepted_as_a_geometry_count) ... ok
+test_estimate_accounts_for_positions_normals_uvs_and_indices (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_estimate_accounts_for_positions_normals_uvs_and_indices) ... ok
+test_index_width_is_explicit (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_index_width_is_explicit) ... ok
+test_invalid_index_width_is_rejected (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_invalid_index_width_is_rejected) ... ok
+test_negative_counts_are_rejected (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_negative_counts_are_rejected) ... ok
+test_uv_bytes_are_zero_without_uv_layer (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_uv_bytes_are_zero_without_uv_layer) ... ok
+test_boolean_budget_is_rejected (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_boolean_budget_is_rejected) ... ok
+test_empty_budget_is_not_reported_as_a_pass (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_empty_budget_is_not_reported_as_a_pass) ... ok
+test_exceeding_configured_budget_is_a_warning_not_a_mutation (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_exceeding_configured_budget_is_a_warning_not_a_mutation) ... ok
+test_missing_budget_is_not_reported_as_a_pass (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_missing_budget_is_not_reported_as_a_pass) ... ok
+test_per_object_triangle_budget_identifies_the_heaviest_mesh (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_per_object_triangle_budget_identifies_the_heaviest_mesh) ... ok
+test_unknown_budget_key_is_rejected (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_unknown_budget_key_is_rejected) ... ok
+test_foot_sliding (test_asset_quality_metrics.AssetQualityMetricsTests.test_foot_sliding) ... ok
+test_lod_triangle_reduction (test_asset_quality_metrics.AssetQualityMetricsTests.test_lod_triangle_reduction) ... ok
+test_skin_weight_metrics (test_asset_quality_metrics.AssetQualityMetricsTests.test_skin_weight_metrics) ... ok
+test_triangle_overlap_area_identical (test_asset_quality_metrics.AssetQualityMetricsTests.test_triangle_overlap_area_identical) ... ok
+test_uv_overlap_detects_duplicate_island (test_asset_quality_metrics.AssetQualityMetricsTests.test_uv_overlap_detects_duplicate_island) ... ok
+test_uv_overlap_ignores_adjacent_topology (test_asset_quality_metrics.AssetQualityMetricsTests.test_uv_overlap_ignores_adjacent_topology) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.005s
+
+OK
+
+Result: PASS (exit 0)
+ [2026-12-07 21:02:11] Asset Agent Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path asset-agent/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-d87b7fc5b6a74d37aa43598c817d6ccc.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-d87b7fc5b6a74d37aa43598c817d6ccc.stderr.tmp
+--- STDOUT ---
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:92:
+         .join("v1.0")
+         .join("powershell.exe");
+     if !executable.is_file() {
+[31m-        return Err(format!("Windows PowerShell was not found: {}", executable.display()));
+[0m[32m+        return Err(format!(
+[0m[32m+            "Windows PowerShell was not found: {}",
+[0m[32m+            executable.display()
+[0m[32m+        ));
+[0m     }
+     Ok(executable)
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:136:
+     let entries = match fs::read_dir(&journal_directory) {
+         Ok(entries) => entries,
+         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+[31m-        Err(error) => return Err(format!("Inspect AppContainer ACL recovery directory: {error}")),
+[0m[32m+        Err(error) => {
+[0m[32m+            return Err(format!(
+[0m[32m+                "Inspect AppContainer ACL recovery directory: {error}"
+[0m[32m+            ))
+[0m[32m+        }
+[0m     };
+     let has_pending_journal = entries.filter_map(Result::ok).any(|entry| {
+         entry
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:184:
+     context: &str,
+ ) -> Result<(tokio::process::Child, Option<windows_job::JobGuard>), String> {
+     if !windows_job::quota_requested() {
+[31m-        return Err(format!("{context}: Windows Job Object containment is unavailable"));
+[0m[32m+        return Err(format!(
+[0m[32m+            "{context}: Windows Job Object containment is unavailable"
+[0m[32m+        ));
+[0m     }
+     windows_job::prepare_supervisor_async(&mut command)
+         .map_err(|error| format!("{context}: supervisor configuration failed: {error}"))?;
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:201:
+         Err(error) => {
+             let _ = child.start_kill();
+             let _ = child.wait().await;
+[31m-            Err(format!("{context}: could not contain AppContainer supervisor: {error}"))
+[0m[32m+            Err(format!(
+[0m[32m+                "{context}: could not contain AppContainer supervisor: {error}"
+[0m[32m+            ))
+[0m         }
+     }
+ }
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:406:
+     } else {
+         stored
+     };
+[31m-    let config: Config = serde_json::from_slice(&plaintext)
+[0m[31m-        .map_err(|e| format!("Parse agent config: {e}"))?;
+[0m[32m+    let config: Config =
+[0m[32m+        serde_json::from_slice(&plaintext).map_err(|e| format!("Parse agent config: {e}"))?;
+[0m 
+     // Migrate legacy plaintext credentials once, after successfully parsing them.
+     // The new file is encrypted for the current Windows user and ACL-restricted.
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:477:
+     }
+ 
+     let existing: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+[31m-    let new_name: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+[0m[32m+    let new_name: Vec<u16> = destination
+[0m[32m+        .as_os_str()
+[0m[32m+        .encode_wide()
+[0m[32m+        .chain(Some(0))
+[0m[32m+        .collect();
+[0m     let moved = unsafe {
+         MoveFileExW(
+             existing.as_ptr(),
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:2008:
+             })
+     }
+ 
+[31m-    for (macro_name, required_arguments) in
+[0m[31m-        [("assert!", 1usize), ("assert_eq!", 2usize), ("assert_ne!", 2usize)]
+[0m[31m-    {
+[0m[32m+    for (macro_name, required_arguments) in [
+[0m[32m+        ("assert!", 1usize),
+[0m[32m+        ("assert_eq!", 2usize),
+[0m[32m+        ("assert_ne!", 2usize),
+[0m[32m+    ] {
+[0m         let mut cursor = 0usize;
+         while let Some(relative) = body[cursor..].find(macro_name) {
+             let start = cursor + relative + macro_name.len();
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:2039:
+                 }
+                 if required_arguments == 2 {
+                     let right_is_runtime = has_runtime_identifier(arguments[1]);
+[31m-                    if left_is_runtime
+[0m[31m-                        && right_is_runtime
+[0m[31m-                        && arguments[0] != arguments[1]
+[0m[31m-                    {
+[0m[32m+                    if left_is_runtime && right_is_runtime && arguments[0] != arguments[1] {
+[0m                         return true;
+                     }
+                 }
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:3658:
+     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
+     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
+     let strict_appcontainer = env::var("CRAI_ASSET_SANDBOX_MODE")
+[31m-        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "required" | "strict"))
+[0m[32m+        .map(|value| {
+[0m[32m+            matches!(
+[0m[32m+                value.trim().to_ascii_lowercase().as_str(),
+[0m[32m+                "required" | "strict"
+[0m[32m+            )
+[0m[32m+        })
+[0m         .unwrap_or(false);
+     let blender_directory = blender
+         .parent()
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:3669:
+     let app_data = dirs::config_dir()
+         .filter(|path| path.is_dir())
+         .map(|path| {
+[31m-            path.canonicalize()
+[0m[31m-                .map_err(|error| format!("Resolve current-user Blender configuration root: {error}"))
+[0m[32m+            path.canonicalize().map_err(|error| {
+[0m[32m+                format!("Resolve current-user Blender configuration root: {error}")
+[0m[32m+            })
+[0m         })
+         .transpose()?;
+     let mut inherited_blender_paths = Vec::new();
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:3678:
+         let default_blender_user_root = app_data
+             .as_ref()
+             .map(|path| path.join("Blender Foundation").join("Blender"));
+[31m-        if let Some(path) = default_blender_user_root.as_ref().filter(|path| path.is_dir()) {
+[0m[31m-            sandbox_read_paths.push(path.canonicalize().map_err(|error| {
+[0m[31m-                format!("Resolve Blender user extension directory: {error}")
+[0m[31m-            })?);
+[0m[32m+        if let Some(path) = default_blender_user_root
+[0m[32m+            .as_ref()
+[0m[32m+            .filter(|path| path.is_dir())
+[0m[32m+        {
+[0m[32m+            sandbox_read_paths.push(
+[0m[32m+                path.canonicalize().map_err(|error| {
+[0m[32m+                    format!("Resolve Blender user extension directory: {error}")
+[0m[32m+                })?,
+[0m[32m+            );
+[0m         }
+         let user_blender_root = default_blender_user_root
+             .as_ref()
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:3776:
+                 command.env_remove("APPDATA");
+             }
+             command
+[31m-                .envs(inherited_blender_paths.iter().map(|(key, value)| (*key, value)))
+[0m[32m+                .envs(
+[0m[32m+                    inherited_blender_paths
+[0m[32m+                        .iter()
+[0m[32m+                        .map(|(key, value)| (*key, value)),
+[0m[32m+                )
+[0m                 .current_dir(&work)
+                 .stdin(Stdio::null())
+                 .stdout(Stdio::from(stdout_file))
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:4160:
+     }
+ }
+ 
+[31m-    #[test]
+[0m[31m-    fn protected_config_migration_atomically_replaces_an_existing_file() {
+[0m[31m-        use std::fs;
+[0m[31m-        let root = std::env::temp_dir().join(format!(
+[0m[31m-            "crai-dpapi-replace-{}",
+[0m[31m-            uuid::Uuid::new_v4()
+[0m[31m-        ));
+[0m[31m-        fs::create_dir_all(&root).unwrap();
+[0m[31m-        let temporary = root.join("asset-agent.tmp");
+[0m[31m-        let destination = root.join("asset-agent.json");
+[0m[31m-        fs::write(&temporary, b"new-protected-config").unwrap();
+[0m[31m-        fs::write(&destination, b"legacy-plaintext-config").unwrap();
+[0m[32m+#[test]
+[0m[32m+fn protected_config_migration_atomically_replaces_an_existing_file() {
+[0m[32m+    use std::fs;
+[0m[32m+    let root = std::env::temp_dir().join(format!("crai-dpapi-replace-{}", uuid::Uuid::new_v4()));
+[0m[32m+    fs::create_dir_all(&root).unwrap();
+[0m[32m+    let temporary = root.join("asset-agent.tmp");
+[0m[32m+    let destination = root.join("asset-agent.json");
+[0m[32m+    fs::write(&temporary, b"new-protected-config").unwrap();
+[0m[32m+    fs::write(&destination, b"legacy-plaintext-config").unwrap();
+[0m 
+[31m-        publish_config_file(&temporary, &destination).unwrap();
+[0m[32m+    publish_config_file(&temporary, &destination).unwrap();
+[0m 
+[31m-        assert_eq!(fs::read(&destination).unwrap(), b"new-protected-config");
+[0m[31m-        assert!(!temporary.exists());
+[0m[31m-        fs::remove_dir_all(root).unwrap();
+[0m[31m-    }
+[0m[32m+    assert_eq!(fs::read(&destination).unwrap(), b"new-protected-config");
+[0m[32m+    assert!(!temporary.exists());
+[0m[32m+    fs::remove_dir_all(root).unwrap();
+[0m[32m+}
+[0m 
+ #[cfg(test)]
+ mod agent_authentication_tests {
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:4294:
+             fn crai_e2e_player_input_compares_value_to_itself() { let input = read_input(); assert_eq!(input, input); }
+         "#;
+         let found = super::required_game_e2e_test_functions(fake);
+[31m-        assert!(found.is_empty(), "constant and tautological assertions are not meaningful E2E evidence");
+[0m[32m+        assert!(
+[0m[32m+            found.is_empty(),
+[0m[32m+            "constant and tautological assertions are not meaningful E2E evidence"
+[0m[32m+        );
+[0m     }
+ 
+     #[test]
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\main.rs:4749:
+         assert!(unprotect_config_payload(b"ciphertext").is_err());
+     }
+ }
+[31m-
+[0m 
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:205:
+         reject_unsupported_strict_mode()?;
+         const CREATE_SUSPENDED: u32 = 0x00000004;
+         const CREATE_NO_WINDOW: u32 = 0x08000000;
+[31m-        command.as_std_mut().creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+[0m[32m+        command
+[0m[32m+            .as_std_mut()
+[0m[32m+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+[0m         Ok(())
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:212:
+     fn validate_supervisor_mode(value: Option<&str>) -> Result<(), String> {
+[31m-        match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+[0m[32m+        match value
+[0m[32m+            .unwrap_or_default()
+[0m[32m+            .trim()
+[0m[32m+            .to_ascii_lowercase()
+[0m[32m+            .as_str()
+[0m[32m+        {
+[0m             "required" | "strict" => Ok(()),
+[31m-            _ => Err("The AppContainer supervisor is reserved for required/strict sandbox mode".into()),
+[0m[32m+            _ => Err(
+[0m[32m+                "The AppContainer supervisor is reserved for required/strict sandbox mode".into(),
+[0m[32m+            ),
+[0m         }
+     }
+ 
+Diff in \\?\D:\SaveProject\AI\CRAI\asset-agent\src\windows_job.rs:751:
+ }
+ 
+ #[cfg(windows)]
+[31m-pub use platform::{attach, prepare_async, prepare_std, prepare_supervisor_async, quota_requested, terminate, JobGuard};
+[0m[32m+pub use platform::{
+[0m[32m+    attach, prepare_async, prepare_std, prepare_supervisor_async, quota_requested, terminate,
+[0m[32m+    JobGuard,
+[0m[32m+};
+[0m 
+ #[cfg(not(windows))]
+ pub struct JobGuard;
+
+--- STDERR ---
+Result: FAIL (exit 1)
+ [2026-12-07 21:02:12] Asset Agent Rust 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-df9239d45b8f4658981d012e6031c584.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-df9239d45b8f4658981d012e6031c584.stderr.tmp
+--- STDOUT ---
+
+running 30 tests
+test agent_authentication_tests::revoked_or_unauthorized_agent_credentials_are_terminal ... ok
+test credential_protection_tests::dpapi_rejects_corrupted_ciphertext ... ok
+test toolchain_policy_tests::data_uri_base64_requires_canonical_padding_bits ... ok
+test toolchain_policy_tests::blender_bevy_pipeline_accepts_only_supported_generation_stages ... ok
+test toolchain_policy_tests::game_e2e_harness_ignores_comments_strings_and_ignored_tests ... ok
+test toolchain_policy_tests::glb_validator_rejects_truncated_and_unaligned_chunks ... ok
+test toolchain_policy_tests::game_e2e_rejects_constant_and_self_comparison_assertions ... ok
+test toolchain_policy_tests::game_e2e_visual_qa_requires_capture_and_image_assertions ... ok
+test toolchain_policy_tests::glb_validator_rejects_ambiguous_image_sources ... ok
+test toolchain_policy_tests::glb_validator_rejects_malformed_or_length_mismatched_data_uris ... ok
+test toolchain_policy_tests::glb_validator_rejects_orphan_binary_chunk ... ok
+test credential_protection_tests::dpapi_credential_envelope_round_trips_for_current_user ... ok
+test toolchain_policy_tests::glb_validator_rejects_missing_buffer_view_index_and_bad_alignment ... ok
+test toolchain_policy_tests::toolchain_dispatch_is_an_explicit_allowlist ... ok
+test toolchain_policy_tests::glb_validator_rejects_unbundled_texture_and_dangling_material_texture ... ok
+test toolchain_policy_tests::glb_validator_accepts_valid_v2_json_container_and_rejects_length_mismatch ... ok
+test toolchain_policy_tests::glb_validator_rejects_invalid_binary_chunk_padding ... ok
+test windows_job::platform::tests::strict_sandbox_mode_fails_closed_on_windows ... ok
+test windows_dpapi_tests::dpapi_ciphertext_cannot_be_parsed_as_plaintext_json ... ok
+test windows_job::platform::tests::supervisor_launcher_is_only_available_in_required_mode ... ok
+test windows_dpapi_tests::current_user_dpapi_round_trip_protects_agent_credentials ... ok
+test toolchain_policy_tests::content_addressed_glb_store_rejects_untrusted_digest_paths ... ok
+test protected_config_migration_atomically_replaces_an_existing_file ... ok
+test toolchain_policy_tests::game_e2e_harness_rejects_missing_runtime_coverage ... ok
+test toolchain_policy_tests::game_e2e_harness_requires_startup_scene_input_and_interaction_tests ... ok
+test toolchain_policy_tests::game_e2e_harness_discovery_rejects_oversized_sources ... ok
+test windows_job::platform::tests::suspended_child_receives_configured_windows_job_object_limits ... ok
+test toolchain_policy_tests::concurrent_content_addressed_publication_never_exposes_partial_files ... ok
+test toolchain_policy_tests::content_addressed_glb_store_reuses_existing_digest ... ok
+test windows_job::platform::tests::closing_job_guard_terminates_the_suspended_worker_process ... FAILED
+
+failures:
+
+---- windows_job::platform::tests::closing_job_guard_terminates_the_suspended_worker_process stdout ----
+
+thread 'windows_job::platform::tests::closing_job_guard_terminates_the_suspended_worker_process' (40696) panicked at src\windows_job.rs:518:25:
+worker unexpectedly completed normally
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    windows_job::platform::tests::closing_job_guard_terminates_the_suspended_worker_process
+
+test result: FAILED. 29 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+
+--- STDERR ---
+   Compiling slab v0.4.12
+   Compiling windows-sys v0.61.2
+   Compiling futures-util v0.3.34
+   Compiling mio v1.2.5
+   Compiling socket2 v0.6.5
+   Compiling dirs-sys v0.5.0
+   Compiling rfd v0.17.2
+   Compiling dirs v6.0.0
+   Compiling tokio v1.54.1
+   Compiling hyper v1.13.0
+   Compiling tokio-rustls v0.26.6
+   Compiling tower v0.5.3
+   Compiling tower-http v0.6.11
+   Compiling hyper-util v0.1.21
+   Compiling hyper-rustls v0.27.10
+   Compiling reqwest v0.12.28
+   Compiling crai-asset-agent v0.1.0 (D:\SaveProject\AI\CRAI\asset-agent)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.09s
+     Running unittests src\main.rs (asset-agent\target\debug\build\crai-asset-agent/63c3fb250e9b314c\out\crai_asset_agent-63c3fb250e9b314c.exe)
+error: test failed, to rerun pass `--bin crai-asset-agent`
+
+Result: FAIL (exit 101)
+ [2026-12-07 21:17:31] Asset Agent Rust 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-946c37e410974bd280cbf56dc746bbdf.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-946c37e410974bd280cbf56dc746bbdf.stderr.tmp
+--- STDOUT ---
+--- STDERR ---
+    Checking slab v0.4.12
+    Checking windows-sys v0.61.2
+    Checking futures-util v0.3.34
+    Checking socket2 v0.6.5
+    Checking mio v1.2.5
+    Checking dirs-sys v0.5.0
+    Checking rfd v0.17.2
+    Checking dirs v6.0.0
+    Checking tokio v1.54.1
+    Checking hyper v1.13.0
+    Checking tokio-rustls v0.26.6
+    Checking tower v0.5.3
+    Checking tower-http v0.6.11
+    Checking hyper-util v0.1.21
+    Checking hyper-rustls v0.27.10
+    Checking reqwest v0.12.28
+    Checking crai-asset-agent v0.1.0 (D:\SaveProject\AI\CRAI\asset-agent)
+warning: function `QueryInformationJobObject` is never used
+  --> src\windows_job.rs:77:12
+   |
+77 |         fn QueryInformationJobObject(
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `crai-asset-agent` (bin "crai-asset-agent") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.48s
+
+Result: PASS (exit 0)
+ [2026-12-07 21:17:39] Frontend npm ci 설치 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd ci --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-6592289b64a0403c8920727bc3013096.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-6592289b64a0403c8920727bc3013096.stderr.tmp
+--- STDOUT ---
+
+added 161 packages, and audited 162 packages in 17s
+
+42 packages are looking for funding
+  run `npm fund` for details
+
+2 vulnerabilities (1 low, 1 critical)
+
+To address all issues, run:
+  npm audit fix
+
+Run `npm audit` for details.
+
+--- STDERR ---
+Result: PASS (exit 0)
+ [2026-12-07 21:17:57] Frontend Lint 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run lint --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-f5b83867e7c84fb1a887bf07c7561617.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-f5b83867e7c84fb1a887bf07c7561617.stderr.tmp
+--- STDOUT ---
+
+> frontend@0.0.0 lint
+> eslint .
+
+
+--- STDERR ---
+Result: PASS (exit 0)
+ [2026-12-07 21:18:03] Frontend 배포용 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run build --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-594a5f58760c47269893969032034850.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-594a5f58760c47269893969032034850.stderr.tmp
+--- STDOUT ---
+
+> frontend@0.0.0 build
+> tsc -b && vite build
+
+[36mvite v8.3.6 [32mbuilding client environment for production...[36m[39m
+transforming...
+??28 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.47 kB ??gzip:   0.30 kB
+dist/assets/index-RAe_TRvi.css   60.55 kB ??gzip:  10.67 kB
+dist/assets/index-CuT59GVw.js   421.41 kB ??gzip: 118.50 kB
+
+[32m??built in 195ms[39m
+
+--- STDERR ---
+Result: PASS (exit 0)
+Run status: FAILED
+Finished: 2026-12-07T21:18:07.3208111+09:00
