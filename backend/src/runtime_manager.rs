@@ -538,6 +538,13 @@ impl RuntimeManager {
         admission_store: Option<SqlitePool>,
     ) -> Self {
         let base_url = base_url.trim_end_matches('/').to_string();
+        let text_model_id = text_model_id.trim().to_string();
+        let configured_vision_model_id = vision_model_id.trim().to_string();
+        let vision_model_id = if configured_vision_model_id.is_empty() {
+            text_model_id.clone()
+        } else {
+            configured_vision_model_id
+        };
         let admission_key = std::env::var("CRAI_RUNTIME_ADMISSION_KEY")
             .ok()
             .map(|value| value.trim().to_string())
@@ -547,8 +554,8 @@ impl RuntimeManager {
             client,
             base_url,
             admission_key,
-            text_model_id: text_model_id.trim().to_string(),
-            vision_model_id: vision_model_id.trim().to_string(),
+            text_model_id,
+            vision_model_id,
             failover_url: std::env::var("CRAI_RUNTIME_FAILOVER_URL")
                 .ok()
                 .map(|value| value.trim_end_matches('/').to_string())
@@ -638,6 +645,9 @@ impl RuntimeManager {
     fn model_weights_mib_for_profile(&self, profile: RuntimeProfile) -> Option<u64> {
         let key = match profile {
             RuntimeProfile::General => "CRAI_TEXT_MODEL_WEIGHTS_MIB",
+            RuntimeProfile::Asset if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) => {
+                "CRAI_TEXT_MODEL_WEIGHTS_MIB"
+            }
             RuntimeProfile::Asset => "CRAI_VISION_MODEL_WEIGHTS_MIB",
         };
         std::env::var(key)
@@ -651,6 +661,9 @@ impl RuntimeManager {
     fn moe_cache_mib_for_profile(&self, profile: RuntimeProfile) -> u64 {
         let key = match profile {
             RuntimeProfile::General => "CRAI_TEXT_MOE_CACHE_MIB",
+            RuntimeProfile::Asset if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) => {
+                "CRAI_TEXT_MOE_CACHE_MIB"
+            }
             RuntimeProfile::Asset => "CRAI_VISION_MOE_CACHE_MIB",
         };
         std::env::var(key)
@@ -2111,6 +2124,36 @@ mod tests {
         assert!(error.contains("rollback: restored"));
         assert_eq!(manager.active_profile().await, RuntimeProfile::General);
         server.abort();
+    }
+
+    #[test]
+    fn asset_profile_defaults_to_primary_model_when_vision_model_is_unset() {
+        let manager = RuntimeManager::new(
+            Client::new(),
+            "http://127.0.0.1:1".into(),
+            "qwen4-unified".into(),
+            String::new(),
+        );
+
+        assert_eq!(manager.model_id_for_profile(RuntimeProfile::General), Some("qwen4-unified"));
+        assert_eq!(manager.model_id_for_profile(RuntimeProfile::Asset), Some("qwen4-unified"));
+
+        let status = manager.status_json(RuntimeProfile::Asset, None);
+        assert_eq!(status["vision_model_configured"], true);
+        assert_eq!(status["vision_model_id"], "qwen4-unified");
+        assert_eq!(status["switching_supported"], true);
+    }
+
+    #[test]
+    fn explicitly_configured_vision_model_remains_supported() {
+        let manager = RuntimeManager::new(
+            Client::new(),
+            "http://127.0.0.1:1".into(),
+            "text-model".into(),
+            "legacy-vision-model".into(),
+        );
+        assert_eq!(manager.model_id_for_profile(RuntimeProfile::General), Some("text-model"));
+        assert_eq!(manager.model_id_for_profile(RuntimeProfile::Asset), Some("legacy-vision-model"));
     }
 
     #[test]

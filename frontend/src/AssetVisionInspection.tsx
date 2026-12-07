@@ -86,7 +86,7 @@ export default function AssetVisionInspection() {
           <h2>시각적 Asset 검사</h2>
           <p>Blender Render 또는 Texture 이미지를 Vision Runtime으로 분석합니다. 숨겨진 Mesh·UV·Rig 데이터는 기존 기술 QA가 검사합니다.</p>
         </div>
-        <span className="asset-vision-model">Gemma Vision Runtime</span>
+        <span className="asset-vision-model">Qwen4 Unified Runtime</span>
       </div>
       <div className="asset-vision-controls">
         <label className="asset-vision-file">

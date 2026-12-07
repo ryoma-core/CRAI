@@ -4674,7 +4674,7 @@ async fn analyze_asset_image(
     let model_id = runtime_lease.model_id().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "CRAI_VISION_MODEL_ID is not configured" })),
+            Json(json!({ "error": "Asset Runtime model is not configured" })),
         )
     })?;
 
