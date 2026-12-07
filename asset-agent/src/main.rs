@@ -78,6 +78,154 @@ fn spawn_sandboxed_std(
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONFIG_FILE: &str = "asset-agent.json";
+const CONFIG_DPAPI_MAGIC: &[u8] = b"CRAI-DPAPI-V1\0";
+
+#[cfg(windows)]
+mod windows_dpapi {
+    use std::{ffi::c_void, io, ptr, slice};
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "Crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            data_in: *const DataBlob,
+            description: *const u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt: *mut c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            data_in: *const DataBlob,
+            description: *mut *mut u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt: *mut c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    fn input_blob(data: &[u8]) -> Result<DataBlob, String> {
+        let cb_data = u32::try_from(data.len())
+            .map_err(|_| "Credential payload exceeds the Windows DPAPI size limit".to_string())?;
+        Ok(DataBlob {
+            cb_data,
+            pb_data: data.as_ptr() as *mut u8,
+        })
+    }
+
+    unsafe fn copy_and_free(blob: &mut DataBlob) -> Result<Vec<u8>, String> {
+        if blob.cb_data > 0 && blob.pb_data.is_null() {
+            return Err("Windows DPAPI returned an invalid output buffer".into());
+        }
+        let output = if blob.cb_data == 0 {
+            Vec::new()
+        } else {
+            slice::from_raw_parts(blob.pb_data, blob.cb_data as usize).to_vec()
+        };
+        if !blob.pb_data.is_null() {
+            let _ = LocalFree(blob.pb_data.cast());
+            blob.pb_data = ptr::null_mut();
+        }
+        Ok(output)
+    }
+
+    pub fn protect(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        let input = input_blob(plaintext)?;
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let success = unsafe {
+            CryptProtectData(
+                &input,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if success == 0 {
+            return Err(format!(
+                "CryptProtectData failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        unsafe { copy_and_free(&mut output) }
+    }
+
+    pub fn unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+        let input = input_blob(ciphertext)?;
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let mut description: *mut u16 = ptr::null_mut();
+        let success = unsafe {
+            CryptUnprotectData(
+                &input,
+                &mut description,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if !description.is_null() {
+            unsafe {
+                let _ = LocalFree(description.cast());
+            }
+        }
+        if success == 0 {
+            return Err(format!(
+                "CryptUnprotectData failed for the current Windows user: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        unsafe { copy_and_free(&mut output) }
+    }
+}
+
+fn protect_config_payload(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        windows_dpapi::protect(plaintext)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = plaintext;
+        Err("Asset Agent credentials can only be persisted with Windows DPAPI on Windows".into())
+    }
+}
+
+fn unprotect_config_payload(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        windows_dpapi::unprotect(ciphertext)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ciphertext;
+        Err("DPAPI-protected Asset Agent credentials can only be opened on Windows".into())
+    }
+}
 const GRAPHICS_ENGINEERING_POLICY: &str =
     include_str!("../../docs/engineering/GRAPHICS_PERFORMANCE_POLICY.md");
 
@@ -125,8 +273,25 @@ fn config_path() -> Result<PathBuf, String> {
 }
 fn load_config() -> Result<Config, String> {
     let path = config_path()?;
-    let raw = fs::read_to_string(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
-    serde_json::from_str(&raw).map_err(|e| format!("Parse agent config: {e}"))
+    let stored = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+    let is_protected = stored.starts_with(CONFIG_DPAPI_MAGIC);
+    let plaintext = if is_protected {
+        unprotect_config_payload(&stored[CONFIG_DPAPI_MAGIC.len()..])?
+    } else {
+        stored
+    };
+    let config: Config = serde_json::from_slice(&plaintext)
+        .map_err(|e| format!("Parse agent config: {e}"))?;
+
+    // Migrate legacy plaintext credentials once, after successfully parsing them.
+    // The new file is encrypted for the current Windows user and ACL-restricted.
+    #[cfg(windows)]
+    if !is_protected {
+        save_config(&config)?;
+        println!("Migrated legacy Asset Agent credentials to Windows DPAPI protection.");
+    }
+
+    Ok(config)
 }
 #[cfg(windows)]
 fn restrict_config_file_acl(path: &Path) -> Result<(), String> {
@@ -176,21 +341,22 @@ fn restrict_config_file_acl(_path: &Path) -> Result<(), String> {
 fn save_config(config: &Config) -> Result<(), String> {
     let path = config_path()?;
     let tmp = path.with_extension("tmp");
-    fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let plaintext = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
+    let ciphertext = protect_config_payload(&plaintext)?;
+    let mut stored = Vec::with_capacity(CONFIG_DPAPI_MAGIC.len() + ciphertext.len());
+    stored.extend_from_slice(CONFIG_DPAPI_MAGIC);
+    stored.extend_from_slice(&ciphertext);
+    fs::write(&tmp, stored).map_err(|e| e.to_string())?;
     if let Err(error) = restrict_config_file_acl(&tmp) {
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
     fs::rename(&tmp, &path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("Publish protected agent configuration: {e}")
+        format!("Publish DPAPI-protected agent configuration: {e}")
     })?;
     println!(
-        "Agent configuration saved with a restricted ACL: {}",
+        "Agent configuration saved with current-user DPAPI encryption and a restricted ACL: {}",
         path.display()
     );
     Ok(())
@@ -3558,6 +3724,27 @@ async fn main() {
     if let Err(error) = result {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_dpapi_tests {
+    #[test]
+    fn current_user_dpapi_round_trip_protects_agent_credentials() {
+        let plaintext = br#"{"token":"test-secret-token","device_id":"device-test"}"#;
+        let ciphertext = super::windows_dpapi::protect(plaintext)
+            .expect("CryptProtectData should protect credentials for the current user");
+        assert_ne!(ciphertext, plaintext);
+        let restored = super::windows_dpapi::unprotect(&ciphertext)
+            .expect("CryptUnprotectData should restore credentials for the same user");
+        assert_eq!(restored, plaintext);
+    }
+
+    #[test]
+    fn dpapi_ciphertext_cannot_be_parsed_as_plaintext_json() {
+        let plaintext = br#"{"token":"test-secret-token"}"#;
+        let ciphertext = super::windows_dpapi::protect(plaintext).unwrap();
+        assert!(serde_json::from_slice::<serde_json::Value>(&ciphertext).is_err());
     }
 }
 

@@ -27,7 +27,7 @@ Create an Asset Project in CRAI, generate its one-time pairing code, then:
 .\asset-agent\target\release\crai-asset-agent.exe pair https://YOUR-CRAI-HOST
 ```
 
-Enter the 16-character code. The agent stores its device credential in `%LOCALAPPDATA%\CRAI\asset-agent.json`. Restrict access to this file to your Windows account. Revoke the paired agent in CRAI if the workstation is lost.
+Enter the 16-character code. The agent stores its device credential in `%LOCALAPPDATA%\CRAI\asset-agent.json`, encrypted with current-user Windows DPAPI and protected by a user-only file ACL. Revoke the paired agent in CRAI if the workstation is lost.
 
 ## Run
 
@@ -69,7 +69,7 @@ Supported initial jobs:
 - Toolchain jobs are limited to fixed Cargo, npm and Python commands. Arbitrary shell commands and executable paths are not accepted. The optional Cargo Run job accepts only a validated binary name and up to 16 bounded string arguments, passed directly without a shell.
 - Outputs are isolated under `.crai\jobs\`. No existing project files are overwritten.
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
-- The local credential file is not yet protected with Windows Credential Manager/DPAPI. Run `secure-agent-config.ps1` after pairing to restrict its ACL to your Windows account, and treat it as a secret.
+- The local credential file is encrypted with Windows DPAPI for the current Windows user and ACL-restricted to that account. Legacy plaintext files are migrated on the next successful `status` or `run` load. Back up/re-pair credentials when moving the file to another Windows account or workstation; DPAPI user-scope ciphertext is not portable.
 - Worker process-tree termination and finite OS resource quotas use Windows Job Objects with a CPU hard cap, job-memory ceiling, and active-process limit (default 16, configurable with `CRAI_ASSET_MAX_PROCESSES` from 1 to 1024). The Agent is Windows-only.
 - Windows Job Objects provide process-tree and resource controls; they are not a filesystem/network security sandbox. AppContainer or restricted-token isolation remains future work.
 
