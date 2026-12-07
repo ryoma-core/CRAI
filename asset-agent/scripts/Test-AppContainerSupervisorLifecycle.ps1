@@ -333,12 +333,27 @@ function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [
 
 try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
-$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & echo forbidden > "{1}\project-root-write-denied.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt' -f $projectSource,$root
+$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & echo forbidden > "{1}\project-root-write-denied.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt & timeout.exe /t 2 /nobreak > nul' -f $projectSource,$root
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
         (New-SupervisorArguments $normalProfile @('/d','/c',$normalCommand) $TimeoutSeconds),
         $root
     )
+    $normalJournal = Join-Path $journalRoot ($normalProfile + '.json')
+    $normalSid = $null
+    $normalJournalDeadline = [DateTime]::UtcNow.AddSeconds(20)
+    while ([DateTime]::UtcNow -lt $normalJournalDeadline) {
+        if (Test-Path -LiteralPath $normalJournal -PathType Leaf) {
+            $normalRecord = Get-Content -LiteralPath $normalJournal -Raw | ConvertFrom-Json
+            if ($normalRecord.appcontainer_sid) {
+                $normalSid = [string]$normalRecord.appcontainer_sid
+                break
+            }
+        }
+        if (-not [CraiSupervisorLifecycleTest]::IsRunning()) { throw 'Normal supervisor exited before persisting its AppContainer SID.' }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $normalSid) { throw 'Timed out waiting for the normal worker AppContainer SID journal.' }
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
     if ([CraiSupervisorLifecycleTest]::ExitCode() -ne 0) { throw 'Normal AppContainer worker returned a non-zero exit code.' }
     [CraiSupervisorLifecycleTest]::Close()
@@ -412,6 +427,20 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     Remove-Item -LiteralPath $extensionOutput,$projectSourceOutput -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
+    $createdWorkerFiles = @(
+        (Join-Path $nestedWorkspace 'worker-output-probe.txt'),
+        (Join-Path $workspace 'extension-read-probe.txt'),
+        (Join-Path $workspace 'project-source-read-probe.txt'),
+        (Join-Path $workspace 'appcontainer-temp-copy-probe.txt'),
+        (Join-Path $workspace 'appcontainer-write-probe.txt'),
+        $tempWriteScript
+    )
+    foreach ($createdFile in $createdWorkerFiles) {
+        $createdAcl = Get-Acl -LiteralPath $createdFile
+        if (@($createdAcl.Access | Where-Object { $_.IdentityReference.Value -eq $normalSid }).Count -gt 0) {
+            throw "Worker-created or pre-existing workspace file retained the AppContainer SID ACE: $createdFile"
+        }
+    }
     $cmdAcl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     $cmdDirectoryAcl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($cmdAcl -ne $cmdOriginalSddl -or $cmdDirectoryAcl -ne $cmdDirectoryOriginalSddl) {
