@@ -157,6 +157,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   const [reconcileIdsText, setReconcileIdsText] = useState('')
   const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null)
   const [projection, setProjection] = useState<ProjectionResponse | null>(null)
+  const [projectionError, setProjectionError] = useState('')
   const [projectionBusy, setProjectionBusy] = useState(false)
   const [filter, setFilter] = useState('all')
   const [correlationFilter, setCorrelationFilter] = useState('')
@@ -203,6 +204,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
     if (!response.ok) throw new Error(body?.error || 'Projection checkpoint HTTP ' + response.status)
     if (body?.project_id !== projectId) throw new Error('Projection response does not match the selected project')
     setProjection(body as ProjectionResponse)
+    setProjectionError('')
   }, [projectId])
 
   const rebuildProjection = async () => {
@@ -220,7 +222,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
       setProjection(body as ProjectionResponse)
       void recordUiEvent('ui.project_trace.projection_rebuilt', { mode: body.mode, processed_events: body.processed_events, last_rowid: body.last_rowid })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Projection rebuild failed')
+      setProjectionError(cause instanceof Error ? cause.message : 'Projection rebuild failed')
     } finally {
       setProjectionBusy(false)
     }
@@ -363,7 +365,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   useEffect(() => {
     void refreshProjection().catch((cause) => {
       setProjection(null)
-      setError(cause instanceof Error ? cause.message : 'Projection checkpoint load failed')
+      setProjectionError(cause instanceof Error ? cause.message : 'Projection checkpoint load failed')
     })
   }, [refreshProjection])
 
@@ -444,9 +446,10 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
             </div>
             <div className="project-trace-reconciliation-controls">
               <span>{projection?.status === 'ready' && projection.valid ? `VALID · rowid ${projection.last_rowid ?? 0}` : projection?.status ?? 'UNKNOWN'}{projection?.mode ? ` · ${projection.mode}` : ''}{projection?.processed_events !== undefined ? ` · +${projection.processed_events} events` : ''}</span>
-              <button type="button" onClick={() => void refreshProjection().catch((cause) => setError(cause instanceof Error ? cause.message : 'Projection load failed'))} disabled={projectionBusy}>상태 조회</button>
+              <button type="button" onClick={() => void refreshProjection().catch((cause) => setProjectionError(cause instanceof Error ? cause.message : 'Projection load failed'))} disabled={projectionBusy}>상태 조회</button>
               <button type="button" onClick={() => void rebuildProjection()} disabled={projectionBusy || !window.sessionStorage.getItem('crai-control-token')}>{projectionBusy ? '재구축 중…' : '증분 재구축'}</button>
             </div>
+            {projectionError && <div className="project-engineering-error" role="alert">Projection: {projectionError}</div>}
             {projection?.checkpoint_hash && <div className="project-trace-reconciliation-result">
               <span>Checkpoint SHA-256 · {projection.checkpoint_hash}</span>
               <span>Ledger head · {projection.head_hash || 'EMPTY'}</span>
