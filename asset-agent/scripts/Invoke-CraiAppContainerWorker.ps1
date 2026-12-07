@@ -710,7 +710,9 @@ try {
     foreach ($readRoot in $recursiveReadPaths) {
         $resolvedRoot = [IO.Path]::GetFullPath([string]$readRoot)
         if (-not $recursiveTargets.Add($resolvedRoot)) { continue }
-        if (-not $accessTargets.Contains($resolvedRoot)) { $accessTargets[$resolvedRoot] = 'ReadDirectory' }
+        if ($resolvedRoot -ne $projectRoot -and $resolvedRoot -ne $workerDirectory) {
+            $accessTargets[$resolvedRoot] = 'ReadDirectory'
+        }
         $pendingRead = [Collections.Generic.Stack[string]]::new()
         $pendingRead.Push($resolvedRoot)
         while ($pendingRead.Count -gt 0) {
