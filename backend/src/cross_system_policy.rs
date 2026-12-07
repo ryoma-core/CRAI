@@ -165,6 +165,7 @@ mod tests {
     fn asset_and_toolchain_job_creation_requires_allowlist_and_approval() {
         assert!(evaluate_job_creation("asset", "static_prop", true, 128).is_ok());
         assert!(evaluate_job_creation("toolchain", "game_e2e", true, 128).is_ok());
+        assert!(evaluate_job_creation("toolchain", "cargo_run", true, 128).is_ok());
         assert!(evaluate_job_creation("asset", "powershell", true, 128)
             .unwrap_err().contains("GP-JOB-002"));
         assert!(evaluate_job_creation("asset", "static_prop", false, 128)

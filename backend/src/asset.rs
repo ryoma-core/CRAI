@@ -1042,8 +1042,17 @@ pub async fn create_job(
     } else {
         json!({})
     };
+    let policy_job_class = if matches!(
+        job_type.as_str(),
+        "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e"
+            | "npm_build" | "npm_lint" | "npm_test" | "python_test"
+    ) {
+        "toolchain"
+    } else {
+        "asset"
+    };
     crate::cross_system_ledger::global_policy::evaluate_job_creation(
-        "asset",
+        policy_job_class,
         &job_type,
         true,
         params.to_string().len(),
