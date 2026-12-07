@@ -253,6 +253,10 @@ $extensionInput = Join-Path $extensionNested 'module-probe.txt'
 Set-Content -LiteralPath $extensionInput -Value 'crai-existing-extension-input' -NoNewline
 $extensionRootOriginalSddl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $extensionInputOriginalSddl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+$manifestPath = Join-Path $workspace 'manifest.json'
+@{ asset_project_root = $root } | ConvertTo-Json -Compress | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+$originalAssetManifest = $env:CRAI_ASSET_MANIFEST
+$env:CRAI_ASSET_MANIFEST = $manifestPath
 $originalBlenderUserScripts = $env:BLENDER_USER_SCRIPTS
 $env:BLENDER_USER_SCRIPTS = $extensionRoot
 $nestedOriginalSddl = (Get-Acl -LiteralPath $nestedWorkspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
@@ -522,6 +526,11 @@ finally {
         Remove-Item Env:BLENDER_USER_SCRIPTS -ErrorAction SilentlyContinue
     } else {
         $env:BLENDER_USER_SCRIPTS = $originalBlenderUserScripts
+    }
+    if ($null -eq $originalAssetManifest) {
+        Remove-Item Env:CRAI_ASSET_MANIFEST -ErrorAction SilentlyContinue
+    } else {
+        $env:CRAI_ASSET_MANIFEST = $originalAssetManifest
     }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
