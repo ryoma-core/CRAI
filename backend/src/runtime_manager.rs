@@ -528,8 +528,9 @@ impl RuntimeManager {
     ) -> Result<RuntimeLease, String> {
         // Admission happens before the profile read lock so a saturated model
         // queue cannot block an operator-requested profile switch.
-        let request_slot = tokio::time::timeout(
-            self.request_queue_timeout,
+        let queue_deadline = tokio::time::Instant::now() + self.request_queue_timeout;
+        let request_slot = tokio::time::timeout_at(
+            queue_deadline,
             self.request_slots.clone().acquire_owned(),
         )
         .await
@@ -547,7 +548,7 @@ impl RuntimeManager {
                     pool,
                     &self.admission_key,
                     self.max_in_flight,
-                    self.request_queue_timeout,
+                    queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
                     &self.admission_schema,
                 )
                 .await?,
