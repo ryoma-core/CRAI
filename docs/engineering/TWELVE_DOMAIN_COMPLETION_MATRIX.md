@@ -150,3 +150,22 @@ The runner checks repository PowerShell syntax, backend formatting/tests/release
 - Never claim the Game E2E platform ready from structural discovery alone; do not require the user's real game project to finish the reusable platform.
 - Never claim Runtime Optimization complete without a target-machine workload report.
 - Do not introduce a mandatory Golden Dataset. Evaluation inputs remain operator-provided and human feedback remains separately attributed.
+
+## OCI validation findings and remediation (2026-12-07)
+
+The uploaded `OCI-TEST-LATEST.log` was produced from commit `4e08353e` in full mode on Ubuntu 24.04.5 (2 vCPU, approximately 952 MiB RAM, 4 GiB swap). The run completed with 2 PASS and 3 FAIL:
+
+- PASS: Asset Agent Python QA (18 tests).
+- PASS: Docker Compose configuration.
+- FAIL: Backend Cargo Check and Backend Cargo Test, both blocked by the same four Rust compile errors.
+- FAIL: Frontend Docker image build, blocked by two TypeScript errors in `IntelligenceWorkspace.tsx`.
+
+Source remediation committed after the report:
+
+- `cognitive_memory.rs`: explicit shared lifetime for the two borrowed export cursor values.
+- `agent_execution.rs` / `compiler_check.rs`: split the authenticated HTTP handler from the shared compiler-check implementation. Agent execution now enters through the internal wrapper while retaining the same one-time `process.execute` grant consumption and execution audit; the public HTTP route still requires control-token authentication.
+- `cross_system_ledger.rs`: map producer replay identity conflicts to the endpoint's HTTP 409 error type, while preserving the internal reconciliation helper's string-error contract.
+- `embedding_pipeline.rs`: provide a conservative configured-budget fallback on non-Windows targets where the current RAM telemetry provider is not implemented.
+- `IntelligenceWorkspace.tsx`: retain the typed lifecycle-event collection during memory export so the truncation counter can call `filter`.
+
+**Validation state: remediation is committed but not yet re-run.** The previous OCI log is evidence of the pre-fix failure, not evidence that these fixes pass. The next full `./test.sh` run must confirm Backend Cargo Check, Backend Cargo Test, and Frontend Docker Build. The uploaded log also reported an untracked `update.sh` in the OCI working tree; it was not modified or removed by this remediation.
