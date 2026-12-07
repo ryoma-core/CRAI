@@ -1549,7 +1549,9 @@ mod tests {
         };
 
         fs::write(&acquired_path, format!("pid={}", std::process::id())).unwrap();
-        if mode != "recover" {
+        // "hold" is intentionally killed by its parent to simulate a crashed
+        // owner. It must not require a release-file environment variable.
+        if !matches!(mode.as_str(), "recover" | "hold") {
             let release_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_RELEASE").unwrap());
             while !release_path.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
