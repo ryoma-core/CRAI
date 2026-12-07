@@ -2,8 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][ValidateNotNullOrEmpty()][string]$GameProjectPath,
     [ValidateRange(60,7200)][int]$TimeoutSeconds = 1800,
-    [string]$EvidencePath = 'target\\crai-e2e-evidence.json',
-    [string]$OutputPath = '.\\artifacts\\game-e2e-acceptance.json'
+    [string]$EvidencePath = 'target\crai-e2e-evidence.json',
+    [string]$OutputPath = '.\artifacts\game-e2e-acceptance.json'
 )
 
 $ErrorActionPreference = 'Stop'
