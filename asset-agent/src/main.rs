@@ -139,7 +139,10 @@ fn recover_appcontainer_acl_journal() -> Result<(), String> {
         Err(error) => return Err(format!("Inspect AppContainer ACL recovery directory: {error}")),
     };
     let has_pending_journal = entries.filter_map(Result::ok).any(|entry| {
-        entry.path().extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("json"))
     });
     if !has_pending_journal {
         return Ok(());
