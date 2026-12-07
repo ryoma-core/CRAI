@@ -1422,12 +1422,134 @@ mod tests {
             .bind(now + 300).bind(now - 60).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES ('new-interactive','runtime',?,2,?)")
             .bind(now + 300).bind(now).execute(&pool).await.unwrap();
-        let head = sqlx::query_scalar::<_, String>("SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC, rowid ASC LIMIT 1")
-            .bind("runtime").bind(now).fetch_one(&pool).await.unwrap();
-        assert_eq!(head, "old-background", "aged background work must eventually reach the top priority tier");
-        assert_eq!(effective_runtime_admission_priority(0, now - 60, now), effective_runtime_admission_priority(2, now, now));
+        let queue_head = |at: i64| async {
+            sqlx::query_scalar::<_, String>("SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC, rowid ASC LIMIT 1")
+                .bind("runtime").bind(at).fetch_one(&pool).await.unwrap()
+        };
+        assert_eq!(queue_head(now).await, "new-interactive",
+            "a fresh interactive request must outrank fresh background work");
+        assert_eq!(queue_head(now + 30).await, "new-interactive",
+            "one aging interval must not let background work jump two priority levels");
+        assert_eq!(queue_head(now + 60).await, "old-background",
+            "background work must reach the interactive tier and win the FIFO tie");
+        assert_eq!(effective_runtime_admission_priority(0, now, now + 60),
+            effective_runtime_admission_priority(2, now, now + 60));
         assert_eq!(RuntimeAdmissionPriority::Normal.as_i64(), 1);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn independent_backend_pools_preserve_priority_order_on_shared_sqlite() {
+        use super::{acquire_distributed_admission_with_priority, RuntimeAdmissionPriority};
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::path::PathBuf;
+        use tokio::sync::OnceCell;
+
+        let database_path: PathBuf = std::env::temp_dir().join(format!(
+            "crai-runtime-admission-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let options = || SqliteConnectOptions::new()
+            .filename(&database_path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        let backend_a = SqlitePoolOptions::new().max_connections(4)
+            .connect_with(options()).await.unwrap();
+        let backend_b = SqlitePoolOptions::new().max_connections(4)
+            .connect_with(options()).await.unwrap();
+        let schema_a = OnceCell::new();
+        let initial = acquire_distributed_admission_with_priority(
+            &backend_a, "shared-runtime", 1, Duration::from_secs(5),
+            RuntimeAdmissionPriority::Normal, &schema_a,
+        ).await.unwrap();
+
+        async fn wait_for_queue(pool: &sqlx::SqlitePool, expected: i64) {
+            for _ in 0..300 {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key='shared-runtime'",
+                ).fetch_one(pool).await.unwrap();
+                if count == expected { return; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("shared SQLite queue did not reach {expected} waiters");
+        }
+
+        let background_pool = backend_b.clone();
+        let mut background = tokio::spawn(async move {
+            let schema = OnceCell::new();
+            acquire_distributed_admission_with_priority(
+                &background_pool, "shared-runtime", 1, Duration::from_secs(5),
+                RuntimeAdmissionPriority::Background, &schema,
+            ).await
+        });
+        wait_for_queue(&backend_a, 1).await;
+
+        let interactive_pool = backend_a.clone();
+        let mut interactive = tokio::spawn(async move {
+            let schema = OnceCell::new();
+            acquire_distributed_admission_with_priority(
+                &interactive_pool, "shared-runtime", 1, Duration::from_secs(5),
+                RuntimeAdmissionPriority::Interactive, &schema,
+            ).await
+        });
+        wait_for_queue(&backend_b, 2).await;
+
+        drop(initial);
+        let interactive_lease = tokio::time::timeout(Duration::from_secs(3), &mut interactive)
+            .await.expect("interactive request should be admitted first")
+            .expect("interactive admission task should not panic").unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(150), &mut background)
+            .await.is_err(), "background request must not bypass an admitted interactive lease");
+        drop(interactive_lease);
+
+        let background_lease = tokio::time::timeout(Duration::from_secs(3), background)
+            .await.expect("background request should proceed after interactive lease release")
+            .expect("background admission task should not panic").unwrap();
+        drop(background_lease);
+        backend_a.close().await;
+        backend_b.close().await;
+        let _ = std::fs::remove_file(&database_path);
+    }
+
+    #[tokio::test]
+    async fn expired_lease_from_restarted_backend_is_reclaimed_across_pools() {
+        use super::acquire_distributed_admission;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::path::PathBuf;
+        use tokio::sync::OnceCell;
+
+        let database_path: PathBuf = std::env::temp_dir().join(format!(
+            "crai-runtime-recovery-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let options = SqliteConnectOptions::new()
+            .filename(&database_path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        let crashed_backend = SqlitePoolOptions::new().max_connections(1)
+            .connect_with(options.clone()).await.unwrap();
+        let now = super::unix_time_seconds().unwrap();
+        sqlx::query(
+            "CREATE TABLE runtime_admission_leases (endpoint_key TEXT NOT NULL, slot_index INTEGER NOT NULL, lease_id TEXT NOT NULL UNIQUE, expires_at_unix INTEGER NOT NULL, created_at_unix INTEGER NOT NULL, PRIMARY KEY(endpoint_key,slot_index))",
+        ).execute(&crashed_backend).await.unwrap();
+        sqlx::query(
+            "INSERT INTO runtime_admission_leases (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix) VALUES('restarted-runtime',0,'crashed-backend-owner',?,?)",
+        ).bind(now - 1).bind(now - 301).execute(&crashed_backend).await.unwrap();
+        crashed_backend.close().await;
+
+        let restarted_backend = SqlitePoolOptions::new().max_connections(2)
+            .connect_with(options).await.unwrap();
+        let schema = OnceCell::new();
+        let recovered = acquire_distributed_admission(
+            &restarted_backend, "restarted-runtime", 1, Duration::from_secs(2), &schema,
+        ).await.expect("a restarted Backend must reclaim an expired persisted lease");
+        let old_owner: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runtime_admission_leases WHERE lease_id='crashed-backend-owner'",
+        ).fetch_one(&restarted_backend).await.unwrap();
+        assert_eq!(old_owner, 0, "expired ownership from the crashed Backend must be removed");
+        drop(recovered);
+        restarted_backend.close().await;
+        let _ = std::fs::remove_file(&database_path);
     }
 
     #[tokio::test]
