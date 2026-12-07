@@ -622,8 +622,14 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     } finally {
         $cleanupAcl = Get-Acl -LiteralPath $workspace
         $cleanupAcl.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]::new($overlapSidB))
+        if ($legacySid) {
+            $cleanupAcl.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]::new($legacySid))
+        }
         Set-Acl -LiteralPath $workspace -AclObject $cleanupAcl
         [CraiSupervisorLifecycleTest]::DeleteProfile($overlapProfileB)
+        if ($legacyProfile) {
+            Remove-Item -LiteralPath (Join-Path $overlapJournal ($legacyProfile + '.json')) -Force -ErrorAction SilentlyContinue
+        }
         if ($legacyProfile -and [CraiSupervisorLifecycleTest]::ProfileExists($legacyProfile)) {
             [CraiNativeAppContainer]::DeleteProfile($legacyProfile)
         }
