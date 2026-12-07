@@ -404,6 +404,12 @@ Cross-System Intelligence:
 [ ] Run ledger integrity verification and confirm no event was silently changed.
 [ ] Verify Agent action allowlist and Asset/Toolchain job admission reject
     unknown job classes/types and requests without the approval gate.
+[ ] Create a Revision from a succeeded GLB-producing Asset Job and confirm the
+    revision passes global Asset Job policy and remains awaiting_approval.
+[ ] Trigger a QA rework case and confirm the new follow-up is policy-gated and
+    remains awaiting_approval; if its parameters exceed 16 KiB, confirm the
+    source Job result still commits and the follow-up is reported as
+    blocked_by_global_policy with an asset.job.rework_blocked audit event.
 [ ] Confirm the policy boundary: event admission and job approval do not replace
     project permissions, one-time process.execute grants, or OS isolation.
 
