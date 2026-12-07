@@ -1,0 +1,6 @@
+Describe the current CRAI architecture and identify its major runtime components.
+Explain how the Asset Agent, Backend, Blender Worker, and Bevy validation stages interact.
+Summarize the current Windows AppContainer Supervisor security boundary and its ACL recovery behavior.
+Explain the DAG Scheduler lease, fencing, retry, and crash-recovery model.
+Describe the Cognitive Memory tiers and how consolidation promotes or retains memories.
+Identify the main dependencies and likely impact of changing the Asset Production pipeline.
