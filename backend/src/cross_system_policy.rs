@@ -107,7 +107,7 @@ pub fn evaluate_producer_event_namespace(source: &str, event_type: &str) -> Resu
         "asset" => event_type.starts_with("asset."),
         "agent" => event_type.starts_with("agent."),
         "knowledge" => event_type.starts_with("knowledge.") || event_type.starts_with("query."),
-        "policy" => event_type.starts_with("policy.") || event_type.starts_with("permission."),
+        "policy" => event_type.starts_with("policy.") || event_type.starts_with("permission.") || event_type.starts_with("security."),
         _ => false,
     };
     if !allowed {
