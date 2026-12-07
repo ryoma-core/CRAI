@@ -119,6 +119,8 @@ public static class CraiSupervisorLifecycleTest
         return result.ToString();
     }
 
+    public static string QuoteArgument(string value) { return Quote(value); }
+
     public static void Start(string executable, string[] arguments, string workingDirectory)
     {
         if (job != IntPtr.Zero || process != IntPtr.Zero) throw new InvalidOperationException("A test supervisor is already active.");
@@ -245,26 +247,6 @@ $powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.
 $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
 $report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
 
-function ConvertTo-WindowsArgument([string]$Value) {
-    $builder = [Text.StringBuilder]::new()
-    [void]$builder.Append('"')
-    $slashes = 0
-    foreach ($character in $Value.ToCharArray()) {
-        if ($character -eq '\') { $slashes++; continue }
-        if ($character -eq '"') {
-            if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
-            [void]$builder.Append('\"')
-            $slashes = 0
-            continue
-        }
-        if ($slashes -gt 0) { [void]$builder.Append(('\' * $slashes)); $slashes = 0 }
-        [void]$builder.Append($character)
-    }
-    if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
-    [void]$builder.Append('"')
-    return $builder.ToString()
-}
-
 function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [int]$timeout) {
     $json = ConvertTo-Json -InputObject @($workerArguments) -Compress
     return @(
@@ -335,7 +317,7 @@ try {
     $recovered = $false
     for ($attempt = 0; $attempt -lt 10; $attempt++) {
         $recoveryArguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$SupervisorScript,'-RecoverOnly')
-        $recoveryLine = (@($recoveryArguments | ForEach-Object { ConvertTo-WindowsArgument $_ }) -join ' ')
+        $recoveryLine = (@($recoveryArguments | ForEach-Object { [CraiSupervisorLifecycleTest]::QuoteArgument($_) }) -join ' ')
         $recovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
         if ($recovery.ExitCode -eq 0) { $recovered = $true; break }
         Start-Sleep -Seconds 1
