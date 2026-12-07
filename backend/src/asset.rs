@@ -4266,7 +4266,7 @@ mod pairing_code_lifecycle_tests {
         let first = first.unwrap();
         let second = second.unwrap();
         assert_eq!(
-            usize::from(first.is_some()) + usize::from(second.is_some()),
+            (first.is_some() as usize) + (second.is_some() as usize),
             1,
             "a one-time pairing code must be consumed by exactly one enrollment"
         );
