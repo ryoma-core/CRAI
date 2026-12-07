@@ -358,7 +358,7 @@ function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [
 
 try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
-$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & echo forbidden > "{1}\project-root-write-denied.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt & timeout.exe /t 2 /nobreak > nul' -f $projectSource,$root
+$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & echo %APPDATA% > appcontainer-appdata-probe.txt & echo %USERPROFILE% > appcontainer-userprofile-probe.txt & echo %HOMEDRIVE%%HOMEPATH% > appcontainer-home-probe.txt & echo crai-appdata-write > "%APPDATA%\appdata-write-probe.txt" & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & echo forbidden > "{1}\project-root-write-denied.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt & timeout.exe /t 2 /nobreak > nul' -f $projectSource,$root
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
         (New-SupervisorArguments $normalProfile @('/d','/c',$normalCommand) $TimeoutSeconds),
@@ -396,6 +396,19 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     if (-not $workerLocalAppData -or
         -not $workerTemp.StartsWith($workerLocalAppData.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'AppContainer LOCALAPPDATA/TEMP were not redirected into the private profile folder.'
+    }
+    $workerAppData = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-appdata-probe.txt') -Raw).Trim()
+    $workerUserProfile = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-userprofile-probe.txt') -Raw).Trim()
+    $workerHome = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-home-probe.txt') -Raw).Trim()
+    $privateRoamingRoot = $workerLocalAppData.TrimEnd('\') + '\Roaming'
+    if (-not $workerAppData.StartsWith($privateRoamingRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        -not $workerUserProfile.StartsWith($workerLocalAppData.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) -or
+        -not $workerHome.StartsWith($workerLocalAppData.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'AppContainer APPDATA/USERPROFILE/HOME exposed host user profile paths.'
+    }
+    $appDataWriteFile = Join-Path $workerAppData 'appdata-write-probe.txt'
+    if ((Get-Content -LiteralPath $appDataWriteFile -Raw).Trim() -ne 'crai-appdata-write') {
+        throw 'AppContainer worker could not write to its private APPDATA directory.'
     }
     $nestedOutput = Join-Path $nestedWorkspace 'worker-output-probe.txt'
     if ((Get-Content -LiteralPath $nestedOutput -Raw).Trim() -ne 'crai-existing-workspace-input') {
@@ -449,6 +462,9 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
         $writeProbe,
         $localAppDataProbe,
         $tempProbe,
+        (Join-Path $workspace 'appcontainer-appdata-probe.txt'),
+        (Join-Path $workspace 'appcontainer-userprofile-probe.txt'),
+        (Join-Path $workspace 'appcontainer-home-probe.txt'),
         $nestedOutput,
         $extensionOutput,
         $projectSourceOutput,
@@ -471,6 +487,9 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
         throw 'AppContainer supervisor unexpectedly modified protected Windows runtime ACLs.'
     }
     Assert-WorkerCleanup $normalProfile
+    if (Test-Path -LiteralPath $workerLocalAppData -PathType Container) {
+        throw 'AppContainer LOCALAPPDATA survived profile deletion.'
+    }
     $report.normal_exit = $true
     $report.workspace_write = $true
     $report.private_profile_temp = $true
