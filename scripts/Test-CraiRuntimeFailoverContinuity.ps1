@@ -7,7 +7,7 @@ param(
     [ValidateRange(1,10)][int]$PollIntervalSeconds=2,
     [string]$Model,
     [ValidateRange(1,256)][int]$MaxTokens=48,
-    [string]$ControlToken,
+    [string]$ControlToken = $env:CRAI_CONTROL_TOKEN,
     [string]$OutputPath='.\artifacts\runtime-failover-continuity.json'
 )
 $ErrorActionPreference='Stop'
