@@ -118,6 +118,10 @@ public static class CraiNativeAppContainer
         IntPtr capabilities, uint count, out IntPtr sid);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
     private static extern int DeleteAppContainerProfile(string name);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    private static extern int GetAppContainerFolderPath(string appContainerSid, out IntPtr path);
+    [DllImport("ole32.dll")]
+    private static extern void CoTaskMemFree(IntPtr memory);
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -279,7 +283,7 @@ public static class CraiNativeAppContainer
         throw new TimeoutException("Per-worker Job Object still had active processes after termination.");
     }
 
-    private static IntPtr BuildWorkerEnvironment(string workingDirectory)
+    private static IntPtr BuildWorkerEnvironment(string localAppData, string tempDirectory)
     {
         string[] allowed = new string[] {
             "SystemRoot", "WINDIR", "PATH", "COMSPEC", "PATHEXT",
@@ -295,25 +299,35 @@ public static class CraiNativeAppContainer
             string value = Environment.GetEnvironmentVariable(name);
             if (!String.IsNullOrEmpty(value)) values[name] = value;
         }
-        values["TEMP"] = workingDirectory;
-        values["TMP"] = workingDirectory;
+        values["LOCALAPPDATA"] = localAppData;
+        values["TEMP"] = tempDirectory;
+        values["TMP"] = tempDirectory;
         StringBuilder block = new StringBuilder();
         foreach (KeyValuePair<string, string> entry in values)
-            block.Append(entry.Key).Append('=').Append(entry.Value).Append('\0');
-        block.Append('\0');
+            block.Append(entry.Key).Append('=').Append(entry.Value).Append('\\0');
+        block.Append('\\0');
         return Marshal.StringToHGlobalUni(block.ToString());
     }
-
     public static int RunWorker(string profileName, string executable, string[] arguments,
         string workingDirectory, int timeoutSeconds)
     {
-        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero, workerJob = IntPtr.Zero;
+        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero, workerJob = IntPtr.Zero, appContainerFolder = IntPtr.Zero;
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
         bool resumed = false;
         try
         {
             int hr = DeriveAppContainerSidFromAppContainerName(profileName, out sid);
             if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            string packageSidText = SidToString(sid);
+            hr = GetAppContainerFolderPath(packageSidText, out appContainerFolder);
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            if (appContainerFolder == IntPtr.Zero)
+                throw new InvalidOperationException("GetAppContainerFolderPath returned a null path.");
+            string localAppData = Marshal.PtrToStringUni(appContainerFolder);
+            string tempDirectory = System.IO.Path.Combine(localAppData, "Temp");
+            // Keep transient Blender files inside the AppContainer's private data
+            // root rather than redirecting TEMP/TMP into the shared workspace.
+            System.IO.Directory.CreateDirectory(tempDirectory);
             IntPtr size = IntPtr.Zero;
             InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref size);
             if (size == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -359,7 +373,7 @@ public static class CraiNativeAppContainer
             startup.StartupInfo.hStdOutput = stdout;
             startup.StartupInfo.hStdError = stderr;
             startup.lpAttributeList = attributes;
-            environment = BuildWorkerEnvironment(workingDirectory);
+            environment = BuildWorkerEnvironment(localAppData, tempDirectory);
             if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, environment, workingDirectory,
                 ref startup, out process))
@@ -415,6 +429,7 @@ public static class CraiNativeAppContainer
             if (security != IntPtr.Zero) Marshal.FreeHGlobal(security);
             if (inheritedHandles != IntPtr.Zero) Marshal.FreeHGlobal(inheritedHandles);
             if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
+            if (appContainerFolder != IntPtr.Zero) CoTaskMemFree(appContainerFolder);
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
     }
@@ -423,30 +438,6 @@ public static class CraiNativeAppContainer
 
 if (-not ('CraiNativeAppContainer' -as [type])) {
     Add-Type -TypeDefinition $nativeSource -Language CSharp
-}
-
-function Invoke-WithAclLock([string]$Path, [scriptblock]$Action) {
-    $canonical = [IO.Path]::GetFullPath($Path).ToUpperInvariant()
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '')
-    } finally {
-        $sha.Dispose()
-    }
-    $mutex = [Threading.Mutex]::new($false, "Local\CRAI.AssetAgent.Acl.$digest")
-    $acquired = $false
-    try {
-        try {
-            $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
-        } catch [Threading.AbandonedMutexException] {
-            $acquired = $true
-        }
-        if (-not $acquired) { throw "Timed out waiting for the per-directory ACL lock: $Path" }
-        & $Action
-    } finally {
-        if ($acquired) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
-    }
 }
 
 function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
@@ -494,30 +485,28 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
         }
 
         $target = [IO.Path]::GetFullPath([string]$entry.path)
-        Invoke-WithAclLock $target {
-            if (Test-Path -LiteralPath $target) {
-                $item = Get-Item -LiteralPath $target -Force
-                if (-not $item.PSIsContainer -or
-                    ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                    throw "ACL recovery target is no longer a safe directory: $target"
-                }
-
-                $acl = Get-Acl -LiteralPath $target
-                if ($record.schema_version -eq 1) {
-                    # Preserve compatibility with journals written by the previous
-                    # snapshot-based recovery implementation.
-                    $acl.SetSecurityDescriptorSddlForm(
-                        [string]$entry.original_dacl_sddl,
-                        [System.Security.AccessControl.AccessControlSections]::Access
-                    )
-                } elseif ($null -ne $packageSid) {
-                    # Remove only this job's unique AppContainer SID. Replacing the
-                    # whole DACL can erase another concurrent worker's ACE or replay
-                    # a stale ACE from its snapshot.
-                    $acl.PurgeAccessRules($packageSid)
-                }
-                Set-Acl -LiteralPath $target -AclObject $acl
+        if (Test-Path -LiteralPath $target) {
+            $item = Get-Item -LiteralPath $target -Force
+            if (-not $item.PSIsContainer -or
+                ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "ACL recovery target is no longer a safe directory: $target"
             }
+
+            $acl = Get-Acl -LiteralPath $target
+            if ($record.schema_version -eq 1) {
+                # Preserve compatibility with journals written by the previous
+                # snapshot-based recovery implementation.
+                $acl.SetSecurityDescriptorSddlForm(
+                    [string]$entry.original_dacl_sddl,
+                    [System.Security.AccessControl.AccessControlSections]::Access
+                )
+            } elseif ($null -ne $packageSid) {
+                # Remove only this job's unique AppContainer SID. Replacing the
+                # whole DACL can erase another concurrent worker's ACE or replay
+                # a stale ACE from its snapshot.
+                $acl.PurgeAccessRules($packageSid)
+            }
+            Set-Acl -LiteralPath $target -AclObject $acl
         }
     }
 
@@ -627,25 +616,23 @@ try {
     $packageSid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
 
     foreach ($target in $accessTargets.Keys) {
-        Invoke-WithAclLock $target {
-            $targetAcl = Get-Acl -LiteralPath $target
-            $rights = if ($accessTargets[$target] -eq 'Modify') {
-                [System.Security.AccessControl.FileSystemRights]::Modify
-            } elseif ($target -eq $workerDirectory) {
-                [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
-            } else {
-                [System.Security.AccessControl.FileSystemRights]::Read
-            }
-            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-                $packageSid,
-                $rights,
-                ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
-                [System.Security.AccessControl.PropagationFlags]::None,
-                [System.Security.AccessControl.AccessControlType]::Allow
-            )
-            [void]$targetAcl.AddAccessRule($rule)
-            Set-Acl -LiteralPath $target -AclObject $targetAcl
+        $targetAcl = Get-Acl -LiteralPath $target
+        $rights = if ($accessTargets[$target] -eq 'Modify') {
+            [System.Security.AccessControl.FileSystemRights]::Modify
+        } elseif ($target -eq $workerDirectory) {
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+        } else {
+            [System.Security.AccessControl.FileSystemRights]::Read
         }
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $packageSid,
+            $rights,
+            ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$targetAcl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $target -AclObject $targetAcl
     }
 
     $exitCode = [CraiNativeAppContainer]::RunWorker($ProfileName, $worker, [string[]]$arguments, $working, $TimeoutSeconds)
