@@ -4844,9 +4844,9 @@ async fn runtime_probe_candidates(
     .map_err(|error| format!("Read Agent runtime probe health: {error}"))?;
     let mut health = std::collections::HashMap::with_capacity(rows.len());
     for row in rows {
-        let runtime_url: String = sqlx::Row::get(&row, "runtime_url");
-        let failures: i64 = sqlx::Row::get(&row, "consecutive_failures");
-        let open_until_unix: Option<i64> = sqlx::Row::get(&row, "open_until_unix");
+        let runtime_url: String = row.get("runtime_url");
+        let failures: i64 = row.get("consecutive_failures");
+        let open_until_unix: Option<i64> = row.get("open_until_unix");
         let open_until = open_until_unix
             .filter(|until| *until > now_unix)
             .map(|until| now + Duration::from_secs((until - now_unix) as u64));
