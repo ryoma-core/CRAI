@@ -177,11 +177,15 @@ public static class CraiSupervisorLifecycleTest
             CloseHandle(child.thread);
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
-        if (ResumeThread(child.thread) == 0xffffffff)
+        uint previousSuspendCount = ResumeThread(child.thread);
+        if (previousSuspendCount == 0xffffffff || previousSuspendCount != 1)
         {
+            int error = Marshal.GetLastWin32Error();
             TerminateJobObject(job, 125);
             CloseHandle(child.thread);
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+            throw previousSuspendCount == 0xffffffff
+                ? new Win32Exception(error)
+                : new InvalidOperationException("Supervisor primary thread did not have the expected single CREATE_SUSPENDED count.");
         }
         CloseHandle(child.thread);
     }

@@ -409,8 +409,11 @@ public static class CraiNativeAppContainer
             if (!IsProcessInJob(process.hProcess, workerJob, out inWorkerJob) || !inWorkerJob)
                 throw new InvalidOperationException("Created worker is not contained by its per-worker Job Object.");
 
-            if (ResumeThread(process.hThread) == 0xffffffff)
+            uint previousSuspendCount = ResumeThread(process.hThread);
+            if (previousSuspendCount == 0xffffffff)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (previousSuspendCount != 1)
+                throw new InvalidOperationException("Worker primary thread did not have the expected single CREATE_SUSPENDED count.");
             resumed = true;
             uint wait = WaitForSingleObject(process.hProcess, checked((uint)timeoutSeconds * 1000));
             if (wait == WAIT_TIMEOUT)
