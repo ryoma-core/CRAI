@@ -2,7 +2,7 @@ use crai_game_e2e_sdk::{run_host_process, HostTermination};
 use std::{process::Command, time::Duration};
 
 fn fixture(mode: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_crai-game-e2e-fixture"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_conformance_fixture"));
     command.arg(mode);
     command
 }
