@@ -20,8 +20,8 @@ The strict background Blender path is now connected to a per-job AppContainer su
 1. The Agent builds a bounded worker specification containing an absolute Blender executable, explicit argument vector, working directory, manifest, and validated read paths.
 2. The Agent starts the trusted Windows PowerShell supervisor with CREATE_SUSPENDED, assigns it to the existing finite Job Object, and only then resumes it.
 3. The supervisor creates a unique AppContainer profile with CreateAppContainerProfile and derives its SID.
-4. Before changing any DACL, the supervisor persists the target directory list, per-job profile identity, AppContainer SID, and supervisor PID/start time to a protected, flushed recovery journal under %LOCALAPPDATA%\CRAI\AssetAgent\AclRecovery. The journal is written before profile creation; the SID is durably recorded before the first ACE is granted.
-5. It grants the AppContainer SID read access to the Asset Project root, Blender installation, and approved Blender extension paths. Modify access is granted only to the current job workspace.
+4. Before changing any DACL, the supervisor persists the complete ACL target path list (workspace tree, approved extension trees, runtime directory, and executable), per-job profile identity, AppContainer SID, and supervisor PID/start time to a protected, flushed recovery journal under %LOCALAPPDATA%\CRAI\AssetAgent\AclRecovery. The journal is written before profile creation; the SID is durably recorded before the first ACE is granted.
+5. It grants read-only access to the Asset Project root and approved Blender paths. Existing Blender extension directories receive explicit traversal rights and existing files receive read-only ACEs; the Blender executable and its runtime directory receive the execute rights required to launch it. Modify access is limited to the current job workspace, including pre-existing files and nested directories. Newly created workspace objects inherit the job grant and are recursively cleaned during recovery.
 6. It creates the real Blender process with CreateProcessW, STARTUPINFOEX, and PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES. No network capabilities are added.
 7. While Blender is still suspended, the supervisor verifies TokenIsAppContainer and TokenIsRestricted, creates a per-worker kill-on-close Job Object, assigns the process, and verifies membership.
 8. Only after those checks does it resume the worker's primary thread.
@@ -60,7 +60,7 @@ This exercises the actual supervisor with disposable worker processes and verifi
 - timeout termination and process-tree cleanup;
 - forced supervisor Job Object termination;
 - recovery of the persisted SID/ACL journal, including concurrent ACL preservation;
-- exact restoration of the original workspace DACL and profile cleanup;\n- AppContainer-private LOCALAPPDATA/TEMP path availability.
+- exact restoration of the original workspace and extension ACLs;\n- read access to pre-existing nested workspace files and approved Blender extension files;\n- denial of writes to read-only extension paths;\n- preservation of live supervisor journals and recovery of stale journals;\n- AppContainer-private LOCALAPPDATA/TEMP path availability.
 
 The acceptance script is wired into the twelve-domain runner with:
 
