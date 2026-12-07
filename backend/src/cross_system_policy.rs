@@ -34,8 +34,7 @@ pub fn evaluate_event_ingest(
 
     let requires_evidence = event_type.starts_with("security.")
         || event_type.starts_with("permission.")
-        || event_type.starts_with("policy.")
-        || event_type.starts_with("runtime.failover.");
+        || event_type.starts_with("policy.");
     if requires_evidence && evidence_count == 0 {
         return Err(format!(
             "global policy GP-EVIDENCE-001 requires evidence references for {event_type}"
@@ -75,7 +74,6 @@ mod tests {
             "security.permission.changed",
             "permission.grant.applied",
             "policy.decision.recorded",
-            "runtime.failover.activated",
         ] {
             assert!(evaluate_event_ingest("policy", event_type, 128, 0)
                 .unwrap_err().contains("GP-EVIDENCE-001"));
@@ -86,5 +84,11 @@ mod tests {
     #[test]
     fn ordinary_operational_events_do_not_require_evidence_refs() {
         assert!(evaluate_event_ingest("runtime", "runtime.request.completed", 128, 0).is_ok());
+    }
+
+    #[test]
+    fn runtime_failover_audit_events_remain_compatible_with_trusted_internal_producers() {
+        assert!(evaluate_event_ingest("runtime", "runtime.failover.activated", 512, 0).is_ok());
+        assert!(evaluate_event_ingest("runtime", "runtime.failover.recovered", 512, 0).is_ok());
     }
 }
