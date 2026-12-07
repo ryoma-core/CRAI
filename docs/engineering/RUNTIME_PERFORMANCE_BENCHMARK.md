@@ -62,3 +62,12 @@ The JSON report contains:
 3. Repeat with the same model/context and compare p50/p95/p99, throughput, error rate, and GPU memory.
 4. Use the existing backend/evaluation/stress-knowledge-query.ps1 for concurrent Knowledge API load. Do not interpret it as direct model-inference throughput.
 5. Test failover and memory pressure separately, recording the active model ID and runtime transition events for every run.
+
+## Live runtime metadata and VRAM telemetry
+
+Run `scripts/Measure-CraiRuntimeTelemetry.ps1` alongside an active llama.cpp server. It samples `/props` and `nvidia-smi`, records observed context/model fields, and explicitly reports `NOT_EXPOSED_BY_RUNTIME_PROPS` when KV allocator fields are absent. Context length is never represented as KV memory usage. Example:
+
+```powershell
+.\\scripts\\Measure-CraiRuntimeTelemetry.ps1 -RuntimeBaseUrl 'http://127.0.0.1:8081' -DurationSeconds 300 -SampleIntervalSeconds 2 -ExpectedModelId $env:CRAI_TEXT_MODEL_ID -OutputPath '.\\artifacts\\runtime-telemetry.json'
+```
+

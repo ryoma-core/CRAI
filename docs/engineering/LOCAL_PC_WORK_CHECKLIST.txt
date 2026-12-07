@@ -363,6 +363,8 @@ Asset Production / Windows boundary:
 [ ] Preserve job ID, Git HEAD, logs, report JSON, and artifact SHA-256 values.
 
 Runtime Optimization:
+[ ] Run scripts\\Measure-CraiRuntimeTelemetry.ps1 for at least 300 seconds and preserve runtime-telemetry.json.
+[ ] Inspect runtime-reported KV fields; do not treat n_ctx as KV usage.
 [ ] Run scripts\\Measure-CraiRuntimeSoak.ps1 with representative prompts,
     target model, concurrency 4, and at least 300 seconds.
 [ ] Record per-device VRAM, compute-process memory, p50/p95/p99, throughput,
