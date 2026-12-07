@@ -38,7 +38,7 @@ $tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureTok
 try { $env:CRAI_CONTROL_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPointer) }
 finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenPointer); $secureToken.Dispose() }
 
-.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 `
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 `
     -Full `
     -RunRuntimeMemoryPressure `
     -RunAssetPipelineE2E `
