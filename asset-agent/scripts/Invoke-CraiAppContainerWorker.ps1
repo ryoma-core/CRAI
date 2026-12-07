@@ -709,8 +709,7 @@ try {
         if (-not (Test-PathWithinRoot $sourceBlendPath $projectRoot)) {
             throw 'The manifest source_blend must resolve inside the registered Asset Project root.'
         }
-        if (-not (Test-PathWithinRoot $sourceBlendPath $projectRoot) -or
-            -not [IO.Path]::GetExtension($sourceBlendPath).Equals('.blend', [StringComparison]::OrdinalIgnoreCase) -or
+        if (-not [IO.Path]::GetExtension($sourceBlendPath).Equals('.blend', [StringComparison]::OrdinalIgnoreCase) -or
             -not (Test-Path -LiteralPath $sourceBlendPath -PathType Leaf)) {
             throw "The manifest source_blend is not a valid project-local .blend file: $sourceBlendRelative"
         }
