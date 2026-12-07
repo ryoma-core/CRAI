@@ -4208,6 +4208,79 @@ mod pairing_code_lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn concurrent_enrollment_transactions_have_exactly_one_pairing_winner() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::time::Duration;
+
+        let path = std::env::temp_dir().join(format!(
+            "crai-asset-pairing-contention-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        let first_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let second_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE asset_pairing_codes(
+                code_hash TEXT PRIMARY KEY,
+                asset_project_id TEXT NOT NULL,
+                expires_at_unix INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                consumed_at_unix INTEGER
+             )",
+        )
+        .execute(&first_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix)
+             VALUES('race-code-hash','project-race',200,10)",
+        )
+        .execute(&first_pool)
+        .await
+        .unwrap();
+
+        async fn consume(pool: sqlx::SqlitePool) -> Result<Option<String>, String> {
+            let mut tx = pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| error.to_string())?;
+            let result = super::consume_pairing_code(&mut tx, "race-code-hash", 100)
+                .await
+                .map_err(|error| error.to_string())?;
+            tx.commit().await.map_err(|error| error.to_string())?;
+            Ok(result)
+        }
+
+        let (first, second) = tokio::join!(consume(first_pool.clone()), consume(second_pool.clone()));
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert_eq!(
+            usize::from(first.is_some()) + usize::from(second.is_some()),
+            1,
+            "a one-time pairing code must be consumed by exactly one enrollment"
+        );
+        assert_eq!(
+            first.or(second),
+            Some("project-race".to_string())
+        );
+
+        first_pool.close().await;
+        second_pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn expired_or_unknown_pairing_codes_are_not_consumed() {
         let pool = test_database().await;
         sqlx::query(
