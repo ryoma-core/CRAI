@@ -5,7 +5,7 @@ param(
     [string]$ExpectedText = 'CRAI',
     [string]$ProjectId,
     [ValidateRange(5,120)][int]$TimeoutSeconds = 20,
-    [string]$OutputPath = '.\\artifacts\\browser-e2e.json'
+    [string]$OutputPath = '.\artifacts\browser-e2e.json'
 )
 
 $ErrorActionPreference = 'Stop'
