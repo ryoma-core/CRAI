@@ -1436,6 +1436,28 @@ pub async fn create_check(
     payload: Option<Json<CreateCheckRequest>>,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
+    create_check_inner(state, project_id, payload).await
+}
+
+/// Internal agent entry point. The shared implementation still consumes the
+/// project's one-time process.execute grant and records the same execution audit.
+pub(crate) async fn create_check_for_agent(
+    state: Arc<AppState>,
+    project_id: String,
+) -> ApiResult {
+    create_check_inner(
+        state,
+        project_id,
+        Some(Json(CreateCheckRequest { command: None })),
+    )
+    .await
+}
+
+async fn create_check_inner(
+    state: Arc<AppState>,
+    project_id: String,
+    payload: Option<Json<CreateCheckRequest>>,
+) -> ApiResult {
     ensure_schema(&state.agent_db).await.map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
