@@ -15,7 +15,6 @@ param(
     [switch]$RunAssetStudioE2E,
     [string]$AssetProjectId,
     [string]$BackendBaseUrl = 'http://127.0.0.1:1869',
-    [string]$ControlToken = $env:CRAI_CONTROL_TOKEN,
     [ValidateRange(1,65535)][int]$BrowserDevToolsPort = 9222,
     [switch]$RunRuntimeSoak,
     [switch]$RunRuntimeTelemetry,
@@ -35,6 +34,7 @@ param(
     [int]$RuntimeProcessId = 0
 )
 $ErrorActionPreference = 'Stop'
+$ControlToken = $env:CRAI_CONTROL_TOKEN
 if ($Full) {
     if (-not $RunRuntimeMemoryPressure) {
         throw '-Full also requires explicit -RunRuntimeMemoryPressure because it allocates bounded host RAM while exercising live inference.'
@@ -265,7 +265,6 @@ try {
                 '-AssetProjectId',$AssetProjectId,'-BackendBaseUrl',$BackendBaseUrl,
                 '-ConfirmDisposableTestAgent','-OutputPath',$assetLifecycleOutput
             )
-            if ($ControlToken) { $assetLifecycleArgs += @('-ControlToken',$ControlToken) }
             $assetLifecycleRun = Invoke-CraiCommand 'Asset Agent pairing lifecycle' $powerShell.Source $assetLifecycleArgs $RepositoryRoot
             $assetAgentLifecycleStatus = $assetLifecycleRun.status
         }
@@ -284,7 +283,6 @@ try {
                 '-AssetProjectId',$AssetProjectId,'-BackendBaseUrl',$BackendBaseUrl,
                 '-ConfirmAssetPipelineExecution','-TimeoutSeconds',[string]([Math]::Min(3600,$CommandTimeoutSeconds - 60)),'-OutputPath',$pipelineOutput
             )
-            if ($ControlToken) { $pipelineArgs += @('-ControlToken',$ControlToken) }
             $pipelineRun = Invoke-CraiCommand 'Asset Pipeline Blender GLB Bevy E2E' $powerShell.Source $pipelineArgs $RepositoryRoot
             $assetPipelineE2EStatus = $pipelineRun.status
         }
@@ -365,7 +363,6 @@ try {
             $continuityOutput = Join-Path $temp 'runtime-failover-continuity.json'
             $continuityArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$continuityScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-Concurrency',[string]([Math]::Min(8,$RuntimeSoakConcurrency)),'-DurationSeconds',[string]([Math]::Max(60,$RuntimeSoakDurationSeconds)),'-OutputPath',$continuityOutput)
             if ($RuntimeModelId) { $continuityArgs += @('-Model',$RuntimeModelId) }
-            if ($ControlToken) { $continuityArgs += @('-ControlToken',$ControlToken) }
             $continuityRun = Invoke-CraiCommand 'Runtime failover continuity' $powerShell.Source $continuityArgs $RepositoryRoot
             $runtimeFailoverContinuityStatus = $continuityRun.status
         }
@@ -381,7 +378,6 @@ try {
             $memoryOutput = Join-Path $temp 'runtime-memory-pressure.json'
             $memoryArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$memoryScript,'-BackendBaseUrl',$RuntimeBackendBaseUrl,'-QueriesFile',$RuntimeQueriesFile,'-MemoryPressureMiB',[string]$RuntimeMemoryPressureMiB,'-DurationSeconds',[string]([Math]::Max(30,$RuntimeSoakDurationSeconds)),'-OutputPath',$memoryOutput,'-Confirm:$false')
             if ($RuntimeModelId) { $memoryArgs += @('-Model',$RuntimeModelId) }
-            if ($ControlToken) { $memoryArgs += @('-ControlToken',$ControlToken) }
             $memoryRun = Invoke-CraiCommand 'Runtime bounded memory pressure' $powerShell.Source $memoryArgs $RepositoryRoot
             $runtimeMemoryPressureStatus = $memoryRun.status
         }
