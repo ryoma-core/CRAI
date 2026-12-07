@@ -168,7 +168,6 @@ public static class CraiNativeAppContainer
     public static string EnsureProfileAndGetSid(string name)
     {
         IntPtr sid = IntPtr.Zero;
-        IntPtr text = IntPtr.Zero;
         try
         {
             int hr = CreateAppContainerProfile(name, name, "CRAI per-job asset worker", IntPtr.Zero, 0, out sid);
@@ -179,13 +178,42 @@ public static class CraiNativeAppContainer
                 if (hr != 0) Marshal.ThrowExceptionForHR(hr);
             }
             if (sid == IntPtr.Zero) throw new InvalidOperationException("AppContainer SID was null.");
-            if (!ConvertSidToStringSid(sid, out text)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return SidToString(sid);
+        }
+        finally
+        {
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
+
+    public static string GetSidString(string name)
+    {
+        IntPtr sid = IntPtr.Zero;
+        try
+        {
+            int hr = DeriveAppContainerSidFromAppContainerName(name, out sid);
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            if (sid == IntPtr.Zero) throw new InvalidOperationException("AppContainer SID was null.");
+            return SidToString(sid);
+        }
+        finally
+        {
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
+
+    private static string SidToString(IntPtr sid)
+    {
+        IntPtr text = IntPtr.Zero;
+        try
+        {
+            if (!ConvertSidToStringSid(sid, out text))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
             return Marshal.PtrToStringUni(text);
         }
         finally
         {
             if (text != IntPtr.Zero) LocalFree(text);
-            if (sid != IntPtr.Zero) FreeSid(sid);
         }
     }
 
@@ -399,21 +427,172 @@ if (-not ('CraiNativeAppContainer' -as [type])) {
 
 function Restore-Journal([string]$journalFile) {
     $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
-    if ($record.schema_version -ne 1 -or -not $record.entries -or
-        $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') {
+    if ($record.schema_version -notin @(1, 2) -or -not $record.entries -or
+        $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}
+
+if ($RecoverOnly) {
+    Get-ChildItem -LiteralPath $journalRoot -Filter '*.json' -File | ForEach-Object { Restore-Journal $_.FullName }
+    exit 0
+}
+
+if (-not $WorkerPath -or -not $WorkingDirectory -or -not $WorkspacePath -or -not $ProfileName) {
+    throw 'WorkerPath, WorkingDirectory, WorkspacePath and ProfileName are required.'
+}
+$worker = [IO.Path]::GetFullPath($WorkerPath)
+$working = [IO.Path]::GetFullPath($WorkingDirectory)
+$workspace = [IO.Path]::GetFullPath($WorkspacePath)
+if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw "Worker executable not found: $worker" }
+if (-not (Test-Path -LiteralPath $working -PathType Container)) { throw "Worker working directory not found: $working" }
+if (-not (Test-Path -LiteralPath $workspace -PathType Container)) { throw "Workspace ACL target not found: $workspace" }
+if ($ProfileName -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') { throw 'ProfileName must be a CRAI-generated per-job profile identifier.' }
+$workspaceItem = Get-Item -LiteralPath $workspace -Force
+$workingItem = Get-Item -LiteralPath $working -Force
+if (($workspaceItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($workingItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw 'Workspace and working directory cannot be reparse points.'
+}
+if (-not $working.StartsWith($workspace.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase) -and $working -ne $workspace) {
+    throw 'Working directory must be the workspace or a descendant of it.'
+}
+$arguments = @($ArgumentsJson | ConvertFrom-Json)
+if ($arguments | Where-Object { $_ -isnot [string] }) { throw 'Worker arguments must be a JSON array of strings.' }
+
+$journalFile = Join-Path $journalRoot ($ProfileName + '.json')
+$profileCreated = $false
+$exitCode = 1
+try {
+    $accessTargets = [ordered]@{}
+    $accessTargets[$workspace] = 'Modify'
+    $readPaths = @()
+    $configuredReadPaths = [Environment]::GetEnvironmentVariable('CRAI_ASSET_SANDBOX_READ_PATHS')
+    if ($configuredReadPaths) {
+        $readPaths += $configuredReadPaths.Split([IO.Path]::PathSeparator) | Where-Object { $_ }
+    }
+    $workerDirectory = [IO.Path]::GetFullPath((Split-Path -Parent $worker))
+    $readPaths += $workerDirectory
+    $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+    $defaultBlenderUserRoot = Join-Path $appData 'Blender Foundation\Blender'
+    if ($appData -and (Test-Path -LiteralPath $defaultBlenderUserRoot -PathType Container)) {
+        $readPaths += $defaultBlenderUserRoot
+    }
+    foreach ($variable in @('BLENDER_USER_CONFIG','BLENDER_USER_SCRIPTS','BLENDER_USER_DATAFILES','BLENDER_SYSTEM_SCRIPTS','BLENDER_SYSTEM_DATAFILES')) {
+        $configured = [Environment]::GetEnvironmentVariable($variable)
+        if ($configured) { $readPaths += $configured }
+    }
+    foreach ($readPath in $readPaths) {
+        $resolved = [IO.Path]::GetFullPath([string]$readPath)
+        if (-not (Test-Path -LiteralPath $resolved -PathType Container)) {
+            throw "Configured AppContainer read path does not exist: $resolved"
+        }
+        $item = Get-Item -LiteralPath $resolved -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "AppContainer read path cannot be a reparse point: $resolved"
+        }
+        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'ReadAndExecute' }
+    }
+
+    $entries = @()
+    foreach ($target in $accessTargets.Keys) {
+        $entries += [ordered]@{ path = $target }
+    }
+    $journal = [ordered]@{
+        schema_version = 2
+        entries = $entries
+        profile_name = $ProfileName
+        appcontainer_sid = $null
+        created_utc = [DateTime]::UtcNow.ToString('o')
+    }
+    $temporaryJournal = $journalFile + '.tmp'
+    $writeJournal = {
+        $json = ConvertTo-Json -InputObject $journal -Depth 8
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($json)
+        $stream = [IO.File]::Open($temporaryJournal, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally {
+            $stream.Dispose()
+        }
+        if (Test-Path -LiteralPath $journalFile -PathType Leaf) {
+            [IO.File]::Replace($temporaryJournal, $journalFile, $null)
+        } else {
+            [IO.File]::Move($temporaryJournal, $journalFile)
+        }
+    }
+    & $writeJournal
+
+    # The durable path journal precedes profile creation. Persist the unique SID
+    # before granting its first ACE so recovery can remove only this worker's rules.
+    $sidText = [CraiNativeAppContainer]::EnsureProfileAndGetSid($ProfileName)
+    $profileCreated = $true
+    $journal.appcontainer_sid = $sidText
+    & $writeJournal
+    $packageSid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
+
+    foreach ($target in $accessTargets.Keys) {
+        $targetAcl = Get-Acl -LiteralPath $target
+        $rights = if ($accessTargets[$target] -eq 'Modify') {
+            [System.Security.AccessControl.FileSystemRights]::Modify
+        } elseif ($target -eq $workerDirectory) {
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+        } else {
+            [System.Security.AccessControl.FileSystemRights]::Read
+        }
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $packageSid,
+            $rights,
+            ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$targetAcl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $target -AclObject $targetAcl
+    }
+
+    $exitCode = [CraiNativeAppContainer]::RunWorker($ProfileName, $worker, [string[]]$arguments, $working, $TimeoutSeconds)
+}
+finally {
+    if (Test-Path -LiteralPath $journalFile -PathType Leaf) {
+        Restore-Journal $journalFile
+    } elseif ($profileCreated) {
+        [CraiNativeAppContainer]::DeleteProfile($ProfileName)
+    }
+}
+exit $exitCode
+) {
         throw "Invalid ACL recovery journal: $journalFile"
     }
+    $packageSid = $null
+    if ($record.schema_version -eq 2 -and $record.appcontainer_sid) {
+        $packageSid = [System.Security.Principal.SecurityIdentifier]::new([string]$record.appcontainer_sid)
+    }
     foreach ($entry in @($record.entries)) {
-        if (-not $entry.path -or -not $entry.original_dacl_sddl) {
+        if (-not $entry.path) {
             throw "Invalid ACL recovery entry in journal: $journalFile"
         }
+        if ($record.schema_version -eq 1 -and -not $entry.original_dacl_sddl) {
+            throw "Invalid legacy ACL recovery entry in journal: $journalFile"
+        }
         $target = [IO.Path]::GetFullPath([string]$entry.path)
-        if (Test-Path -LiteralPath $target -PathType Container) {
+        if (Test-Path -LiteralPath $target) {
+            $item = Get-Item -LiteralPath $target -Force
+            if (-not $item.PSIsContainer -or
+                ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "ACL recovery target is no longer a safe directory: $target"
+            }
             $acl = Get-Acl -LiteralPath $target
-            $acl.SetSecurityDescriptorSddlForm(
-                [string]$entry.original_dacl_sddl,
-                [System.Security.AccessControl.AccessControlSections]::Access
-            )
+            if ($record.schema_version -eq 1) {
+                # Preserve compatibility with journals written by the previous
+                # snapshot-based recovery implementation.
+                $acl.SetSecurityDescriptorSddlForm(
+                    [string]$entry.original_dacl_sddl,
+                    [System.Security.AccessControl.AccessControlSections]::Access
+                )
+            } elseif ($null -ne $packageSid) {
+                # Remove only this job's unique AppContainer SID. Replacing the
+                # whole DACL can erase another concurrent worker's ACE or replay
+                # a stale ACE from its snapshot.
+                $acl.PurgeAccessRules($packageSid)
+            }
             Set-Acl -LiteralPath $target -AclObject $acl
         }
     }

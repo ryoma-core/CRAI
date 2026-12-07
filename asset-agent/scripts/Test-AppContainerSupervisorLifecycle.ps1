@@ -338,6 +338,60 @@ try {
     Assert-WorkerCleanup $crashProfile
     $report.supervisor_crash_recovery = $true
     $report.original_acl_restored = $true
+
+    # Simulate overlapping workers sharing a read-only directory. Recovery for
+    # worker A must remove A's unique ACE without erasing worker B's live grant.
+    $overlapProfileA = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $overlapProfileB = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $overlapSidA = [CraiNativeAppContainer]::EnsureProfileAndGetSid($overlapProfileA)
+    $overlapSidB = [CraiNativeAppContainer]::EnsureProfileAndGetSid($overlapProfileB)
+    try {
+        $overlapAcl = Get-Acl -LiteralPath $workspace
+        foreach ($sidText in @($overlapSidA, $overlapSidB)) {
+            $sid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
+            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                $sid,
+                [System.Security.AccessControl.FileSystemRights]::Read,
+                ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+                [System.Security.AccessControl.PropagationFlags]::None,
+                [System.Security.AccessControl.AccessControlType]::Allow
+            )
+            [void]$overlapAcl.AddAccessRule($rule)
+        }
+        Set-Acl -LiteralPath $workspace -AclObject $overlapAcl
+        $overlapJournal = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
+        $overlapRecord = [ordered]@{
+            schema_version = 2
+            entries = @(@{ path = $workspace })
+            profile_name = $overlapProfileA
+            appcontainer_sid = $overlapSidA
+            created_utc = [DateTime]::UtcNow.ToString('o')
+        }
+        $overlapFile = Join-Path $overlapJournal ($overlapProfileA + '.json')
+        $overlapRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $overlapFile -Encoding UTF8
+        $recoveryLine = (@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$SupervisorScript,'-RecoverOnly') | ForEach-Object { [CraiSupervisorLifecycleTest]::QuoteArgument($_) }) -join ' '
+        $recovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
+        if ($recovery.ExitCode -ne 0) { throw 'Overlapping worker ACL recovery returned a non-zero exit code.' }
+        $afterOverlapAcl = Get-Acl -LiteralPath $workspace
+        if (@($afterOverlapAcl.Access | Where-Object { $_.IdentityReference.Value -eq $overlapSidA }).Count -ne 0) {
+            throw 'Recovery left the completed worker A ACE behind.'
+        }
+        if (@($afterOverlapAcl.Access | Where-Object { $_.IdentityReference.Value -eq $overlapSidB }).Count -eq 0) {
+            throw 'Recovery for worker A erased the still-active worker B ACE.'
+        }
+        if ([CraiSupervisorLifecycleTest]::ProfileExists($overlapProfileA)) {
+            throw 'Recovery left worker A AppContainer profile behind.'
+        }
+        $report.concurrent_acl_isolation = $true
+    } finally {
+        $cleanupAcl = Get-Acl -LiteralPath $workspace
+        $cleanupAcl.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]::new($overlapSidB))
+        Set-Acl -LiteralPath $workspace -AclObject $cleanupAcl
+        [CraiNativeAppContainer]::DeleteProfile($overlapProfileB)
+        if ([CraiSupervisorLifecycleTest]::ProfileExists($overlapProfileA)) {
+            [CraiNativeAppContainer]::DeleteProfile($overlapProfileA)
+        }
+    }
     $report.result = 'PASS'
     $report.workspace = $workspace
     $report.checks = 'normal exit; abnormal exit; timeout process-tree termination; supervisor Job Object termination; exact ACL recovery; profile and journal cleanup'
