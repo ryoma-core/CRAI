@@ -488,4 +488,144 @@ mod tests {
     fn sha256_helper_matches_known_empty_digest() {
         assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     }
+
+    fn exit_command(code: i32) -> std::process::Command {
+        #[cfg(windows)]
+        {
+            let mut command = std::process::Command::new("cmd.exe");
+            command.args(["/d", "/c", &format!("exit {code}")]);
+            command
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", &format!("exit {code}")]);
+            command
+        }
+    }
+
+    fn sleep_command(seconds: u64) -> std::process::Command {
+        #[cfg(windows)]
+        {
+            let mut command = std::process::Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("Start-Sleep -Seconds {seconds}"),
+            ]);
+            command
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", &format!("sleep {seconds}")]);
+            command
+        }
+    }
+
+    #[test]
+    fn host_runner_preserves_normal_exit_code() {
+        let report = run_host_process(
+            &mut exit_command(7),
+            std::time::Duration::from_secs(10),
+            || false,
+        )
+        .expect("host process should exit normally");
+        assert_eq!(report.termination, HostTermination::Exited);
+        assert_eq!(report.exit_code, Some(7));
+    }
+
+    #[test]
+    fn host_runner_terminates_and_reaps_timed_out_process() {
+        let report = run_host_process(
+            &mut sleep_command(10),
+            std::time::Duration::from_millis(100),
+            || false,
+        )
+        .expect("timed-out host should be terminated and reaped");
+        assert_eq!(report.termination, HostTermination::TimedOut);
+        assert!(report.exit_code.is_some());
+    }
+
+    #[test]
+    fn host_runner_terminates_and_reaps_cancelled_process() {
+        let mut cancellation_checks = 0usize;
+        let report = run_host_process(
+            &mut sleep_command(10),
+            std::time::Duration::from_secs(10),
+            || {
+                cancellation_checks += 1;
+                cancellation_checks >= 1
+            },
+        )
+        .expect("cancelled host should be terminated and reaped");
+        assert_eq!(report.termination, HostTermination::Cancelled);
+        assert!(report.exit_code.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn host_runner_kills_descendants_when_timed_out_parent_is_reaped() {
+        use std::{ffi::c_void, fs, io};
+        use std::os::windows::ffi::OsStrExt;
+
+        type Handle = *mut c_void;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const WAIT_OBJECT_0: u32 = 0;
+        const WAIT_TIMEOUT: u32 = 0x0000_0102;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
+            fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: Handle) -> i32;
+        }
+
+        fn wait_until_exited(process_id: u32) -> io::Result<bool> {
+            let process = unsafe { OpenProcess(SYNCHRONIZE, 0, process_id) };
+            if process.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let result = unsafe { WaitForSingleObject(process, 5_000) };
+            unsafe { CloseHandle(process) };
+            match result {
+                WAIT_OBJECT_0 => Ok(true),
+                WAIT_TIMEOUT => Ok(false),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+
+        let unique = format!("crai-game-e2e-child-{}-{}.pid", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let pid_file = std::env::temp_dir().join(unique);
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$child = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d','/c','ping -n 30 127.0.0.1 > nul') -PassThru; [IO.File]::WriteAllText($env:CRAI_HOST_CHILD_PID_FILE, [string]$child.Id); Start-Sleep -Seconds 30",
+            ])
+            .env("CRAI_HOST_CHILD_PID_FILE", &pid_file);
+
+        let report = run_host_process(
+            &mut command,
+            std::time::Duration::from_secs(5),
+            || false,
+        )
+        .expect("timed-out parent should be terminated");
+
+        assert_eq!(report.termination, HostTermination::TimedOut);
+        let pid_text = fs::read_to_string(&pid_file)
+            .expect("parent must publish descendant PID before timeout");
+        let child_pid = pid_text.trim().parse::<u32>().expect("valid child PID");
+        assert!(
+            wait_until_exited(child_pid).expect("descendant process must be queryable"),
+            "Job Object must terminate descendants after parent timeout"
+        );
+        let _ = fs::remove_file(pid_file);
+        let _ = OsStrExt::encode_wide; // Keep the Windows-only imports explicit for this test target.
+    }
+
 }
