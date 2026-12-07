@@ -16,7 +16,7 @@
 | 9 | Runtime Optimization | Runtime profiles, health probes, failover, lease-drained switching, KV-cache estimate, live VRAM input, context budgeting, Windows sequential inference benchmark | Live per-process VRAM accounting, KV metadata validation, queue-aware routing, concurrent load and soak/failover tests under memory pressure |
 | 10 | Game E2E | Blender structural QA, GLB validation, Bevy AssetServer load/spawn checks, animation and facial runtime harnesses | Gameplay assertions, deterministic replay, multiplayer session tests, physics validation and visual QA |
 | 11 | Unified UI | Project trace, control-token-gated operations, bounded event playback, resource monitoring and runtime controls, UI navigation of backend causal-event neighborhoods | Unified cross-domain timeline, richer trace correlation, reproducible read-only replay and authorized rerun workflow |
-| 12 | Cross-System Intelligence | Append-only SHA-256 event ledger, idempotent producer keys, causation links, evidence references, integrity verification API, bounded causal-neighborhood API | Durable projection checkpoints, incremental rebuild, producer reconciliation, global policy enforcement and evidence conflict handling |
+| 12 | Cross-System Intelligence | Append-only SHA-256 event ledger, idempotent producer keys, causation links, evidence references, integrity verification API, bounded causal-neighborhood API, read-only producer reconciliation | Durable projection checkpoints, incremental rebuild, producer reconciliation, global policy enforcement and evidence conflict handling |
 
 ## Recent additive implementation notes (2026-12-04)
 

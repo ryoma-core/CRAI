@@ -30,7 +30,7 @@ This matrix is the acceptance contract for the twelve CRAI capability areas. A d
 | 9 | Runtime Optimization | VRAM budget, KV-cache estimate, model routing, primary/failover leases, Windows sequential inference benchmark | Live per-process VRAM accounting; runtime-reported KV metadata validation; queue-aware routing; memory-pressure and failover soak report with p50/p95/p99 |
 | 10 | Game E2E | Project-owned Cargo harness contract, GLB/Bevy loading checks, animation runtime helpers | Real gameplay assertions; two-peer multiplayer; replication and reconnect; deterministic input replay/state hash; screenshot-based visual QA; physics checks |
 | 11 | Unified UI | Intelligence, Asset, Evaluation, Project Engineering and Trace workspaces | Browser E2E for critical workflows; one correlated timeline; trace-to-artifact navigation; safe replay and explicit approval for reruns |
-| 12 | Cross-System Intelligence | Append-only hash-chained event ledger, idempotency, causation links, evidence references | Producer reconciliation; durable projection checkpoints/rebuild; global policy enforcement; cross-domain conflict handling and causal completeness |
+| 12 | Cross-System Intelligence | Append-only hash-chained event ledger, idempotency, causation links, evidence references, bounded read-only producer reconciliation | Producer reconciliation; durable projection checkpoints/rebuild; global policy enforcement; cross-domain conflict handling and causal completeness |
 
 ## Current known boundaries
 
