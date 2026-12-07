@@ -13,13 +13,19 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
+use sqlx::SqlitePool;
+use tokio::sync::{watch, OnceCell, OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
+use uuid::Uuid;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const PRIMARY_RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 const MODEL_STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
 const DEFAULT_RUNTIME_MAX_IN_FLIGHT: usize = 1;
 const MAX_RUNTIME_MAX_IN_FLIGHT: usize = 16;
 const DEFAULT_RUNTIME_QUEUE_TIMEOUT_SECS: u64 = 180;
+const RUNTIME_ADMISSION_LEASE_TTL_SECS: i64 = 300;
+const RUNTIME_ADMISSION_RENEW_INTERVAL_SECS: u64 = 60;
+const RUNTIME_ADMISSION_POLL_INTERVAL_MS: u64 = 100;
 
 fn runtime_max_in_flight_from(value: Option<&str>) -> usize {
     value
@@ -62,6 +68,7 @@ impl RuntimeProfile {
 pub struct RuntimeLease {
     _guard: OwnedRwLockReadGuard<()>,
     _request_slot: OwnedSemaphorePermit,
+    _distributed_admission: Option<DistributedAdmissionLease>,
     model_id: Option<String>,
     base_url: String,
     failover_transition: Option<&'static str>,
@@ -112,11 +119,153 @@ pub struct RuntimeManager {
     request_slots: Arc<Semaphore>,
     max_in_flight: usize,
     request_queue_timeout: Duration,
+    admission_store: Option<SqlitePool>,
+    admission_schema: OnceCell<Result<(), String>>,
     active_profile: RwLock<RuntimeProfile>,
     failover_active: AtomicBool,
     last_primary_probe: Mutex<Instant>,
     model_status_cache: Mutex<HashMap<(String, String), (Instant, String)>>,
     operation_timeout: Duration,
+}
+
+struct DistributedAdmissionLease {
+    pool: SqlitePool,
+    lease_id: String,
+    stop: watch::Sender<bool>,
+}
+
+impl Drop for DistributedAdmissionLease {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        let pool = self.pool.clone();
+        let lease_id = self.lease_id.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+                    .bind(lease_id)
+                    .execute(&pool)
+                    .await;
+            });
+        }
+    }
+}
+
+fn unix_time_seconds() -> Result<i64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .map_err(|error| format!("System clock is before Unix epoch: {error}"))
+}
+
+async fn acquire_distributed_admission(
+    pool: &SqlitePool,
+    endpoint_key: &str,
+    limit: usize,
+    timeout: Duration,
+    schema: &OnceCell<Result<(), String>>,
+) -> Result<DistributedAdmissionLease, String> {
+    let initialized = schema
+        .get_or_init(|| async {
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS runtime_admission_leases (\
+                    endpoint_key TEXT NOT NULL,\
+                    slot_index INTEGER NOT NULL,\
+                    lease_id TEXT NOT NULL UNIQUE,\
+                    expires_at_unix INTEGER NOT NULL,\
+                    created_at_unix INTEGER NOT NULL,\
+                    PRIMARY KEY(endpoint_key, slot_index)\
+                )",
+            )
+            .execute(pool)
+            .await
+            .map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
+            Ok(())
+        })
+        .await;
+    initialized.as_ref().map_err(Clone::clone)?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let now = unix_time_seconds()?;
+        let lease_id = Uuid::new_v4().to_string();
+        let mut transaction = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|error| format!("Begin shared runtime admission transaction: {error}"))?;
+        sqlx::query("DELETE FROM runtime_admission_leases WHERE expires_at_unix <= ?")
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| format!("Expire stale runtime admission leases: {error}"))?;
+
+        let mut acquired = false;
+        for slot_index in 0..limit {
+            let result = sqlx::query(
+                "INSERT OR IGNORE INTO runtime_admission_leases \
+                 (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix) \
+                 VALUES(?,?,?,?,?)",
+            )
+            .bind(endpoint_key)
+            .bind(slot_index as i64)
+            .bind(&lease_id)
+            .bind(now + RUNTIME_ADMISSION_LEASE_TTL_SECS)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| format!("Claim shared runtime admission slot: {error}"))?;
+            if result.rows_affected() == 1 {
+                acquired = true;
+                break;
+            }
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|error| format!("Commit shared runtime admission slot: {error}"))?;
+
+        if acquired {
+            let (stop, mut stop_rx) = watch::channel(false);
+            let renew_pool = pool.clone();
+            let renew_lease_id = lease_id.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(RUNTIME_ADMISSION_RENEW_INTERVAL_SECS)) => {
+                            let expires_at = match unix_time_seconds() {
+                                Ok(now) => now + RUNTIME_ADMISSION_LEASE_TTL_SECS,
+                                Err(_) => break,
+                            };
+                            match sqlx::query("UPDATE runtime_admission_leases SET expires_at_unix = ? WHERE lease_id = ?")
+                                .bind(expires_at)
+                                .bind(&renew_lease_id)
+                                .execute(&renew_pool)
+                                .await
+                            {
+                                Ok(result) if result.rows_affected() == 1 => {}
+                                _ => break,
+                            }
+                        }
+                        changed = stop_rx.changed() => {
+                            if changed.is_err() || *stop_rx.borrow() { break; }
+                        }
+                    }
+                }
+            });
+            return Ok(DistributedAdmissionLease {
+                pool: pool.clone(),
+                lease_id,
+                stop,
+            });
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "Shared runtime admission queue is full; no cross-process slot became available within {} seconds",
+                timeout.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(RUNTIME_ADMISSION_POLL_INTERVAL_MS)).await;
+    }
 }
 
 impl RuntimeManager {
@@ -125,6 +274,32 @@ impl RuntimeManager {
         base_url: String,
         text_model_id: String,
         vision_model_id: String,
+    ) -> Self {
+        Self::new_inner(client, base_url, text_model_id, vision_model_id, None)
+    }
+
+    pub fn new_with_admission_store(
+        client: Client,
+        base_url: String,
+        text_model_id: String,
+        vision_model_id: String,
+        admission_store: SqlitePool,
+    ) -> Self {
+        Self::new_inner(
+            client,
+            base_url,
+            text_model_id,
+            vision_model_id,
+            Some(admission_store),
+        )
+    }
+
+    fn new_inner(
+        client: Client,
+        base_url: String,
+        text_model_id: String,
+        vision_model_id: String,
+        admission_store: Option<SqlitePool>,
     ) -> Self {
         Self {
             client,
@@ -154,6 +329,8 @@ impl RuntimeManager {
                     .ok()
                     .as_deref(),
             ),
+            admission_store,
+            admission_schema: OnceCell::new(),
             active_profile: RwLock::new(RuntimeProfile::General),
             failover_active: AtomicBool::new(false),
             last_primary_probe: Mutex::new(
@@ -275,7 +452,8 @@ impl RuntimeManager {
                 "max_in_flight": self.max_in_flight,
                 "available_slots": self.request_slots.available_permits(),
                 "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
-                "policy": "bounded_fifo_semaphore_admission"
+                "policy": "bounded_fifo_semaphore_admission",
+                "scope": if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
             }
         })
     }
@@ -299,6 +477,25 @@ impl RuntimeManager {
         })?
         .map_err(|_| "Runtime request admission is unavailable".to_string())?;
         let mut request_slot = Some(request_slot);
+        let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
+            let endpoint_key = format!(
+                "{}|{}",
+                self.base_url,
+                self.failover_url.as_deref().unwrap_or("")
+            );
+            Some(
+                acquire_distributed_admission(
+                    pool,
+                    &endpoint_key,
+                    self.max_in_flight,
+                    self.request_queue_timeout,
+                    &self.admission_schema,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
 
         loop {
             let guard = self.gate.clone().read_owned().await;
@@ -312,6 +509,7 @@ impl RuntimeManager {
                         _request_slot: request_slot
                             .take()
                             .expect("runtime request slot must be present"),
+                        _distributed_admission: distributed_admission,
                         model_id: None,
                         base_url: self.base_url.clone(),
                         failover_transition: None,
@@ -375,6 +573,7 @@ impl RuntimeManager {
                                 _request_slot: request_slot
                                     .take()
                                     .expect("runtime request slot must be present"),
+                                _distributed_admission: distributed_admission,
                                 model_id: Some(failover_model.to_string()),
                                 base_url: failover_url.to_string(),
                                 failover_transition: None,
