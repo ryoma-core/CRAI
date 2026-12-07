@@ -3868,6 +3868,10 @@ async fn run_job_internal(
         }
     };
     if strict_appcontainer {
+        // The supervisor may have exited unexpectedly while a descendant was
+        // still attached to the outer Job Object. Terminate the whole job before
+        // attempting to remove the AppContainer SID and profile.
+        windows_job::terminate(job_guard.as_ref());
         recover_appcontainer_acl_journal().map_err(|error| {
             format!("Blender worker exited but AppContainer ACL recovery failed: {error}")
         })?;
