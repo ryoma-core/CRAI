@@ -82,7 +82,7 @@ The acceptance script is wired into the twelve-domain runner with:
 5. Add explicit outbound network-egress tests beyond loopback. The current no-capability profile is intended to deny network access, but this has not yet been certified across all Windows networking paths.
 6. Extend the AppContainer supervisor contract to Cargo/npm/Python toolchain jobs and Bevy checks before claiming required mode covers every worker type.
 7. Decide whether interactive Blender review should use a separate desktop-compatible restricted-token design or remain unsupported in strict mode.
-8. Add remaining fault injection for ACL restore failure, profile deletion failure, nested Job Object assignment failure, and concurrent Agent startup. The lifecycle acceptance now injects a malformed JSON journal and verifies startup recovery fails closed while preserving the journal for diagnosis.
+8. Add remaining fault injection for ACL restore failure, profile deletion failure, and nested Job Object assignment failure. The lifecycle acceptance now verifies malformed JSON journals fail closed without deletion and launches two concurrent startup-recovery processes against the same stale journal to verify mutex serialization, exact DACL restoration, profile cleanup, and journal cleanup.
 9. Record exact Git HEAD, PowerShell version, Windows build, commands, exit codes, logs, and acceptance JSON.
 
 ## Security invariants
