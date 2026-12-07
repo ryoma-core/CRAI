@@ -211,10 +211,10 @@ impl std::fmt::Display for HostRunnerError {
 
 impl std::error::Error for HostRunnerError {}
 
-/// Runs one conformance host process with bounded wait and cooperative
-/// cancellation. stdout/stderr are detached to avoid pipe-buffer deadlocks.
-/// The caller must place the child in a Windows Job Object when process-tree
-/// containment is required; this portable runner only owns the direct child.
+/// Runs one conformance host process with bounded wait and cancellation.
+/// On Windows the process is created suspended, assigned to a kill-on-close
+/// Job Object, and only then resumed. Closing the job terminates surviving
+/// descendants, including when the direct host exits before its children.
 pub fn run_host_process<F>(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
@@ -231,6 +231,25 @@ where
     }
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let started = Instant::now();
+
+    #[cfg(windows)]
+    let (mut child, _job) = {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x00000004); // CREATE_SUSPENDED
+        let child = command.spawn().map_err(HostRunnerError::Spawn)?;
+        let job = match windows_host_job::assign_suspended_child(child.id()) {
+            Ok(job) => job,
+            Err(error) => {
+                let mut child = child;
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(HostRunnerError::Kill(error));
+            }
+        };
+        (child, job)
+    };
+
+    #[cfg(not(windows))]
     let mut child = command.spawn().map_err(HostRunnerError::Spawn)?;
 
     loop {
@@ -268,6 +287,125 @@ where
     }
 }
 
+#[cfg(windows)]
+mod windows_host_job {
+    use std::{ffi::c_void, io};
+
+    type Handle = *mut c_void;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
+
+    #[repr(C)]
+    struct BasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: Handle) -> i32;
+    }
+
+    pub struct JobGuard(Handle);
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // KILL_ON_JOB_CLOSE is the final process-tree cleanup boundary.
+                unsafe { CloseHandle(self.0) };
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
+    pub fn assign_suspended_child(process_id: u32) -> io::Result<JobGuard> {
+        let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let guard = JobGuard(job);
+        let mut limits: ExtendedLimitInformation = unsafe { std::mem::zeroed() };
+        limits.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let configured = unsafe {
+            SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&limits as *const ExtendedLimitInformation).cast(),
+                std::mem::size_of::<ExtendedLimitInformation>() as u32,
+            )
+        };
+        if configured == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION | PROCESS_SUSPEND_RESUME,
+                0,
+                process_id,
+            )
+        };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+
+        let assigned = unsafe { AssignProcessToJobObject(job, process) };
+        if assigned == 0 {
+            let error = io::Error::last_os_error();
+            unsafe { CloseHandle(process) };
+            return Err(error);
+        }
+
+        let resumed = unsafe { NtResumeProcess(process) };
+        unsafe { CloseHandle(process) };
+        if resumed < 0 {
+            unsafe { TerminateJobObject(job, 1) };
+            return Err(io::Error::from_raw_os_error(resumed));
+        }
+        Ok(guard)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
