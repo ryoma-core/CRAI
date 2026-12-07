@@ -11,9 +11,9 @@ This exit record closes the third implementation slice focused on multi-endpoint
 - Runtime model identity is checked independently from transport responsiveness.
 - Reviewer and Tester isolation excludes the shared runtime before candidate selection.
 - Per-endpoint concurrency is bounded by a Semaphore.
-- Runtime probe health uses a process-local circuit breaker: three consecutive unsuccessful/non-responsive probes open the circuit for 30 seconds.
+- Runtime probe health uses a SQLite-persisted circuit breaker: three consecutive unsuccessful/non-responsive probes open the circuit for 30 seconds, and the state survives backend restarts and is visible to other backend processes.
 - A responsive endpoint resets transport-health failures even if its model identity does not match the requested model. Identity mismatch still prevents selection where identity verification is required.
-- Candidate and health registries are bounded to 128 endpoint URLs.
+- Persisted circuit-health rows are bounded to 128 endpoint URLs. Semaphore registries remain process-local and bounded to 128 endpoints.
 - If every candidate circuit is open, one configured endpoint is eligible for a recovery probe.
 - Runtime Pool behavior and process-local lifecycle are documented in `AGENT_RUNTIME_POOLS.md`.
 
@@ -21,6 +21,7 @@ This exit record closes the third implementation slice focused on multi-endpoint
 
 The Agent execution unit tests include coverage for:
 - circuit opening after three failures and recovery after a successful probe;
+- persistent circuit state surviving a new SQLite pool/backend restart;
 - filtering open candidates and retaining one recovery candidate;
 - shared-runtime exclusion for isolated specialist roles;
 - bounded/default pool capacity.
@@ -29,7 +30,7 @@ These are source-level tests only until executed against the current commit.
 
 ## Validation status
 
-**Not yet runtime-verified.** The latest master commit at the time of this record is `d02cc9b4c56039b17a8f6448e79180a612e1da7e`. Its GitLab pipeline was skipped because the commit message contains `[skip ci]`. A skipped pipeline is not evidence of compilation or test success.
+**Not yet runtime-verified.** The SQLite-backed circuit state and its restart regression test are committed, but the current HEAD has not been built or tested on the target Windows workstation. All commits in this implementation batch use `[skip ci]`; a skipped pipeline is not evidence of compilation or test success.
 
 Before treating this slice as production-accepted, run from a clean checkout:
 
@@ -45,8 +46,8 @@ Also run the runtime-pool integration checks against independent Architect, Deve
 
 ## Explicit limitations carried forward
 
-- Circuit health and semaphore permits are process-local; they are not shared across multiple backend processes and are reset on restart.
-- The all-circuits-open fallback is a bounded candidate selection policy, not a distributed half-open lease. Concurrent backend requests may probe the same recovery endpoint.
+- Circuit health is persisted in the Agent SQLite database. Semaphore permits remain process-local and are not shared across multiple backend processes.
+- The all-circuits-open fallback is a bounded candidate selection policy, not a distributed half-open lease. Concurrent backend processes may probe the same recovery endpoint.
 - Transport health is advisory and distinct from requested-model identity.
 - A model endpoint that responds but reports an unexpected model remains transport-responsive; identity policy still controls whether it can be selected.
 - The pool does not replace RuntimeManager's primary/failover lifecycle.
