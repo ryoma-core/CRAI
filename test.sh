@@ -180,8 +180,11 @@ run_step() {
         # lockfile mutations remain observable. Bash's SECONDS provides a
         # low-overhead elapsed-time metric without a subshell/duplicate tee.
         local function_started=$SECONDS
-        "$@"
-        status=$?
+        if "$@"; then
+            status=0
+        else
+            status=$?
+        fi
         local function_elapsed=$((SECONDS - function_started))
         log "[METRIC] elapsed_seconds=${function_elapsed} user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=${status} (shell function)"
     elif [ -x /usr/bin/time ]; then
@@ -479,6 +482,7 @@ publish_rust_formatting_and_lockfiles() {
     log "[INFO] Publish formatter-only source changes and package lockfiles to GitLab master."
     CRAI_GITLAB_TOKEN="$CRAI_GITLAB_TOKEN" \
     CRAI_GITLAB_PROJECT="${CRAI_GITLAB_PROJECT:-jim186918/CRAI}" \
+    CRAI_GITLAB_BRANCH="${CRAI_GITLAB_BRANCH:-master}" \
     CRAI_GITLAB_API_URL="${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}" \
     python3 - "$ROOT_DIR" "$format_manifest" <<'PY' | tee -a "$PIPELINE_LOG"
 import json
@@ -493,6 +497,7 @@ root = pathlib.Path(sys.argv[1])
 manifest = pathlib.Path(sys.argv[2])
 token = os.environ["CRAI_GITLAB_TOKEN"].strip()
 project = urllib.parse.quote(os.environ["CRAI_GITLAB_PROJECT"], safe="")
+branch = os.environ["CRAI_GITLAB_BRANCH"]
 api_base = os.environ["CRAI_GITLAB_API_URL"].rstrip("/")
 actions = []
 for raw in manifest.read_text(encoding="utf-8").splitlines():
@@ -513,7 +518,7 @@ for raw in manifest.read_text(encoding="utf-8").splitlines():
 if not actions:
     raise SystemExit("No formatter or lockfile actions to publish")
 payload = {
-    "branch": "master",
+    "branch": branch,
     "commit_message": "style: normalize Rust formatting and lock package dependencies [skip ci]",
     "actions": actions,
 }
