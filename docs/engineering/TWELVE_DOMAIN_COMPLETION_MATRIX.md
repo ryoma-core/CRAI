@@ -50,7 +50,7 @@ These changes are implementation foundations. No Windows, Blender, Bevy, browser
 4. Windows Job Objects constrain process trees and resource use. They do not restrict filesystem or network access. Do not describe the current worker boundary as a strict filesystem/network sandbox until an actual isolation mechanism is implemented and tested.
 5. The Game E2E harness checks project-owned tests. Test names or non-empty screenshots alone are not meaningful gameplay or visual assertions.
 6. Runtime performance is not a source-code property. It requires measurements on the target machine and configured models.
-7. Event Ledger records evidence and causality. It does not execute recorded actions or automatically enforce every global policy.
+7. Event Ledger records evidence and causality. Global Policy now gates producer ingestion, Agent action allowlists, and Asset/Toolchain job admission; it still does not replace project permissions, one-time process.execute grants, worker-side OS isolation, or policy enforcement for every external execution surface.
 
 ## Windows acceptance runner
 
