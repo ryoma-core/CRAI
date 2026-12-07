@@ -58,6 +58,42 @@ public static class CraiAppContainerProbe
         public uint Reserved;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOB_OBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOB_OBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
     [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
     private static extern int CreateAppContainerProfile(
         string pszAppContainerName, string pszDisplayName, string pszDescription,
@@ -102,6 +138,22 @@ public static class CraiAppContainerProbe
     private static extern bool GetTokenInformation(
         IntPtr TokenHandle, int TokenInformationClass, out int TokenInformation,
         int TokenInformationLength, out int ReturnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(IntPtr hJob, int jobObjectInformationClass,
+        ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInformation, uint cbJobObjectInformationLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool IsProcessInJob(IntPtr processHandle, IntPtr jobHandle, out bool result);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint ResumeThread(IntPtr hThread);
@@ -154,14 +206,17 @@ public static class CraiAppContainerProbe
     }
 
     public static int RunReadProbe(string appContainerName, string commandPath, string commandArguments,
-        out bool appContainerTokenVerified, out bool timedOut)
+        out bool appContainerTokenVerified, out bool jobObjectVerified, out bool timedOut)
     {
         appContainerTokenVerified = false;
+        jobObjectVerified = false;
         timedOut = false;
         IntPtr sid = IntPtr.Zero;
         IntPtr attributeList = IntPtr.Zero;
         IntPtr securityCapabilities = IntPtr.Zero;
         IntPtr token = IntPtr.Zero;
+        IntPtr job = IntPtr.Zero;
+        bool resumed = false;
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
 
         try
@@ -222,14 +277,35 @@ public static class CraiAppContainerProbe
             if (!appContainerTokenVerified)
                 throw new InvalidOperationException("Child process token is not an AppContainer token.");
 
+            // Configure and assign a finite kill-on-close Job Object while the
+            // AppContainer child is still suspended. It must never execute
+            // outside the resource/process-tree boundary.
+            job = CreateJobObjectW(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            limits.BasicLimitInformation.LimitFlags = 0x00002000 | 0x00000008; // KILL_ON_JOB_CLOSE | ACTIVE_PROCESS
+            limits.BasicLimitInformation.ActiveProcessLimit = 4;
+            if (!SetInformationJobObject(job, 9, ref limits,
+                (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!AssignProcessToJobObject(job, process.hProcess))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            bool inExpectedJob;
+            if (!IsProcessInJob(process.hProcess, job, out inExpectedJob))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            jobObjectVerified = inExpectedJob;
+            if (!jobObjectVerified)
+                throw new InvalidOperationException("Child process was not assigned to the configured Job Object.");
+
             if (ResumeThread(process.hThread) == 0xFFFFFFFF)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
+            resumed = true;
 
             uint wait = WaitForSingleObject(process.hProcess, 30000);
             if (wait == WAIT_TIMEOUT)
             {
                 timedOut = true;
-                TerminateProcess(process.hProcess, 124);
+                TerminateJobObject(job, 124);
                 WaitForSingleObject(process.hProcess, 5000);
                 return 124;
             }
@@ -242,6 +318,9 @@ public static class CraiAppContainerProbe
         }
         finally
         {
+            if (process.hProcess != IntPtr.Zero && !resumed)
+                TerminateProcess(process.hProcess, 125);
+            if (job != IntPtr.Zero) CloseHandle(job);
             if (token != IntPtr.Zero) CloseHandle(token);
             if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
             if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
@@ -309,33 +388,39 @@ try {
     $allowedWriteFile = Join-Path $allowedRoot 'worker-write-canary.txt'
     $commandPath = Join-Path $env:WINDIR 'System32\cmd.exe'
     $tokenVerified = $false
+    $jobVerified = $false
     $timedOut = $false
     $exitCode = [CraiAppContainerProbe]::RunReadProbe(
         'CRAI.AssetAgent.Worker.Probe',
         $commandPath,
         ('/d /c type "' + $filePath + '"'),
         [ref]$tokenVerified,
+        [ref]$jobVerified,
         [ref]$timedOut
     )
 
     $readDenied = $exitCode -ne 0 -and -not $timedOut
     $allowedReadTokenVerified = $false
+    $allowedReadJobVerified = $false
     $allowedReadTimedOut = $false
     $allowedReadExitCode = [CraiAppContainerProbe]::RunReadProbe(
         $profileName,
         $commandPath,
         ('/d /c type "' + $allowedFile + '"'),
         [ref]$allowedReadTokenVerified,
+        [ref]$allowedReadJobVerified,
         [ref]$allowedReadTimedOut
     )
     $allowedWorkspaceReadSucceeded = $allowedReadTokenVerified -and $allowedReadExitCode -eq 0 -and -not $allowedReadTimedOut
     $writeTokenVerified = $false
+    $writeJobVerified = $false
     $writeTimedOut = $false
     $writeExitCode = [CraiAppContainerProbe]::RunReadProbe(
         $profileName,
         $commandPath,
         ('/d /c echo CRAI_APP_CONTAINER_WRITE_PROBE > "' + $allowedWriteFile + '"'),
         [ref]$writeTokenVerified,
+        [ref]$writeJobVerified,
         [ref]$writeTimedOut
     )
     $allowedWriteContents = if (Test-Path -LiteralPath $allowedWriteFile -PathType Leaf) { Get-Content -LiteralPath $allowedWriteFile -Raw } else { '' }
@@ -348,12 +433,14 @@ try {
         $encodedNetworkScript = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($networkScript))
         $powershellPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $networkTokenVerified = $false
+        $networkJobVerified = $false
         $networkTimedOut = $false
         $networkExitCode = [CraiAppContainerProbe]::RunReadProbe(
             'CRAI.AssetAgent.Worker.Probe',
             $powershellPath,
             ('-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $encodedNetworkScript),
             [ref]$networkTokenVerified,
+            [ref]$networkJobVerified,
             [ref]$networkTimedOut
         )
         $networkLoopbackDenied = $networkTokenVerified -and $networkExitCode -eq 42 -and -not $networkTimedOut
@@ -368,6 +455,10 @@ try {
         appcontainer_profile = $profileName
         appcontainer_sid = $appContainerSid
         appcontainer_token_verified = $tokenVerified
+        job_object_assigned_before_resume = $jobVerified
+        allowed_read_job_object_assigned = $allowedReadJobVerified
+        allowed_write_job_object_assigned = $writeJobVerified
+        network_probe_job_object_assigned = $networkJobVerified
         allowed_workspace_read_succeeded = $allowedWorkspaceReadSucceeded
         allowed_workspace_write_succeeded = $allowedWorkspaceWriteSucceeded
         capability_count = 0
@@ -380,7 +471,8 @@ try {
         network_child_exit_code = $networkExitCode
         network_isolation = 'LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION'
         worker_runtime_integration = 'NOT_IMPLEMENTED'
-        result = if ($tokenVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
+        job_object_policy = 'KILL_ON_JOB_CLOSE_AND_ACTIVE_PROCESS_LIMIT_4'
+        result = if ($tokenVerified -and $jobVerified -and $allowedReadJobVerified -and $writeJobVerified -and $networkJobVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
     }
 
     $json = $report | ConvertTo-Json -Depth 5
