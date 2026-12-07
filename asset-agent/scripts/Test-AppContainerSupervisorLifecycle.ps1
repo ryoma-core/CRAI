@@ -276,7 +276,7 @@ try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
-        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\\worker-input-probe.txt > nested\\worker-output-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
         $root
     )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }

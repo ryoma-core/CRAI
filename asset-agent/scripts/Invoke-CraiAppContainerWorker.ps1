@@ -645,7 +645,7 @@ try {
     }
 
     $entries = @()
-    $workspacePrefix = $workspace.TrimEnd('\\') + '\\'
+    $workspacePrefix = $workspace.TrimEnd('\') + '\'
     foreach ($target in $accessTargets.Keys) {
         $isWorkspaceRoot = $target.Equals($workspace, [StringComparison]::OrdinalIgnoreCase)
         $isWorkspaceChild = $target.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)
