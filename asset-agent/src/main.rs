@@ -3735,8 +3735,20 @@ async fn run_job_internal(
                 .env_remove("BLENDER_USER_DATAFILES")
                 .env_remove("BLENDER_SYSTEM_SCRIPTS")
                 .env_remove("BLENDER_SYSTEM_DATAFILES")
-                .env("PATH", format!("{};{}", env::var("WINDIR").unwrap_or_default() + r"\System32", blender_directory.display()))
-                .env("APPDATA", app_data.as_ref().map(|path| path.as_os_str()).unwrap_or_default())
+                .env(
+                    "PATH",
+                    format!(
+                        "{};{}",
+                        env::var("WINDIR").unwrap_or_default() + r"\System32",
+                        blender_directory.display()
+                    ),
+                );
+            if let Some(app_data) = app_data.as_ref() {
+                command.env("APPDATA", app_data);
+            } else {
+                command.env_remove("APPDATA");
+            }
+            command
                 .envs(inherited_blender_paths.iter().map(|(key, value)| (*key, value)))
                 .current_dir(&work)
                 .stdout(Stdio::from(stdout_file))
