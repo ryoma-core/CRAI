@@ -158,6 +158,26 @@ fn unix_time_seconds() -> Result<i64, String> {
         .map_err(|error| format!("System clock is before Unix epoch: {error}"))
 }
 
+async fn renew_distributed_admission_lease(
+    pool: &SqlitePool,
+    lease_id: &str,
+    now_unix: i64,
+    expires_at_unix: i64,
+) -> Result<bool, String> {
+    let result = sqlx::query(
+        "UPDATE runtime_admission_leases
+         SET expires_at_unix = ?
+         WHERE lease_id = ? AND expires_at_unix > ?",
+    )
+    .bind(expires_at_unix)
+    .bind(lease_id)
+    .bind(now_unix)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("Renew shared runtime admission lease: {error}"))?;
+    Ok(result.rows_affected() == 1)
+}
+
 async fn acquire_distributed_admission(
     pool: &SqlitePool,
     endpoint_key: &str,
@@ -292,14 +312,18 @@ async fn acquire_distributed_admission(
                                 Ok(now) => now + RUNTIME_ADMISSION_LEASE_TTL_SECS,
                                 Err(_) => break,
                             };
-                            match sqlx::query("UPDATE runtime_admission_leases SET expires_at_unix = ? WHERE lease_id = ?")
-                                .bind(expires_at)
-                                .bind(&renew_lease_id)
-                                .execute(&renew_pool)
-                                .await
-                            {
-                                Ok(result) if result.rows_affected() == 1 => {}
-                                _ => break,
+                            // Renewal is fenced by the current expiry. An owner that
+                            // wakes after expiry must not resurrect a slot that another
+                            // Backend may already have reclaimed.
+                            let now = expires_at - RUNTIME_ADMISSION_LEASE_TTL_SECS;
+                            match renew_distributed_admission_lease(
+                                &renew_pool,
+                                &renew_lease_id,
+                                now,
+                                expires_at,
+                            ).await {
+                                Ok(true) => {}
+                                Ok(false) | Err(_) => break,
                             }
                         }
                         changed = stop_rx.changed() => {
@@ -1041,6 +1065,71 @@ mod tests {
         .await
         .expect("expired lease from a crashed Backend must be reclaimed");
         drop(recovered);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn expired_or_replaced_admission_lease_cannot_be_resurrected() {
+        use super::renew_distributed_admission_lease;
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runtime_admission_leases (
+                endpoint_key TEXT NOT NULL,
+                slot_index INTEGER NOT NULL,
+                lease_id TEXT NOT NULL UNIQUE,
+                expires_at_unix INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                PRIMARY KEY(endpoint_key, slot_index)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runtime_admission_leases
+             (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix)
+             VALUES('runtime',0,'expired-owner',99,0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(!renew_distributed_admission_lease(&pool, "expired-owner", 100, 400)
+            .await
+            .unwrap());
+
+        sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id='expired-owner'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO runtime_admission_leases
+             (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix)
+             VALUES('runtime',0,'replacement-owner',500,100)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(!renew_distributed_admission_lease(&pool, "expired-owner", 101, 401)
+            .await
+            .unwrap());
+        assert!(renew_distributed_admission_lease(&pool, "replacement-owner", 101, 401)
+            .await
+            .unwrap());
+        let expiry: i64 = sqlx::query_scalar(
+            "SELECT expires_at_unix FROM runtime_admission_leases WHERE lease_id='replacement-owner'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(expiry, 401);
         pool.close().await;
     }
 
