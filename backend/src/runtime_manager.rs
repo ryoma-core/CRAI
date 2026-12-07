@@ -451,7 +451,7 @@ impl RuntimeManager {
                 "max_in_flight": self.max_in_flight,
                 "available_slots": self.request_slots.available_permits(),
                 "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
-                "policy": "bounded_fifo_semaphore_admission",
+                "policy": "local_fifo_plus_shared_sqlite_slot_lease",
                 "scope": if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
             }
         })
