@@ -3797,7 +3797,10 @@ mod windows_dpapi_tests {
     #[test]
     fn protected_config_migration_atomically_replaces_an_existing_file() {
         use std::fs;
-        let root = std::env::temp_dir().join(format!("crai-dpapi-replace-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "crai-dpapi-replace-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&root).unwrap();
         let temporary = root.join("asset-agent.tmp");
         let destination = root.join("asset-agent.json");
