@@ -28,6 +28,24 @@ fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
+async fn require_asset_project_read(
+    state: &AppState,
+    asset_project_id: &str,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
+        .bind(asset_project_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
+    let target_project_id: Option<String> = row.get("target_project_id");
+    if let Some(project_id) = target_project_id.as_deref() {
+        crate::agent_control::require_permission(state, project_id, "workspace.read", "project")
+            .await?;
+    }
+    Ok(target_project_id)
+}
+
 async fn require_asset_project_write(
     state: &AppState,
     asset_project_id: &str,
@@ -494,7 +512,9 @@ pub async fn create_project(
 }
 pub async fn list_projects(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
     let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at,
         g.display_label AS game_project_directory_label,
         a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p
@@ -2088,7 +2108,10 @@ pub async fn create_asset_revision(
 pub async fn list_jobs(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_read(&state, &id).await?;
     let rows=sqlx::query("SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,j.revision_number,j.created_at_unix,j.updated_at_unix,j.result_json,(SELECT COUNT(*) FROM asset_jobs child WHERE child.parent_job_id=j.id) AS revision_child_count FROM asset_jobs j WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
         .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
 
@@ -2248,7 +2271,10 @@ pub async fn update_job_priority(
 pub async fn list_conversation(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_read(&state, &project_id).await?;
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
         .bind(&project_id)
         .fetch_one(&state.agent_db)
@@ -2621,7 +2647,10 @@ pub async fn upload_artifact(
 pub async fn get_artifact(
     State(state): State<Arc<AppState>>,
     Path((project_id, job_id, filename)): Path<(String, String, String)>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let _target_project_id = require_asset_project_read(&state, &project_id).await?;
     if !matches!(
         filename.as_str(),
         "asset.glb"
