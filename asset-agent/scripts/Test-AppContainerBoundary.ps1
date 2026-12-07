@@ -338,7 +338,8 @@ try {
         [ref]$writeTokenVerified,
         [ref]$writeTimedOut
     )
-    $allowedWorkspaceWriteSucceeded = $writeTokenVerified -and $writeExitCode -eq 0 -and -not $writeTimedOut -and (Test-Path -LiteralPath $allowedWriteFile -PathType Leaf)
+    $allowedWriteContents = if (Test-Path -LiteralPath $allowedWriteFile -PathType Leaf) { Get-Content -LiteralPath $allowedWriteFile -Raw } else { '' }
+    $allowedWorkspaceWriteSucceeded = $writeTokenVerified -and $writeExitCode -eq 0 -and -not $writeTimedOut -and $allowedWriteContents.Trim() -eq 'CRAI_APP_CONTAINER_WRITE_PROBE'
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     try {
@@ -376,6 +377,7 @@ try {
         child_timed_out = $timedOut
         network_loopback_probe = $networkProbe
         network_loopback_denied = $networkLoopbackDenied
+        network_child_exit_code = $networkExitCode
         network_isolation = 'LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION'
         worker_runtime_integration = 'NOT_IMPLEMENTED'
         result = if ($tokenVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
