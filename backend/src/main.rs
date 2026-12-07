@@ -365,13 +365,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Application state
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
-        runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
+        runtime_manager: Arc::new(runtime_manager::RuntimeManager::new_with_admission_store(
             Client::builder()
                 .timeout(Duration::from_secs(190))
                 .build()?,
             runtime_url.clone(),
             env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default(),
             env::var("CRAI_VISION_MODEL_ID").unwrap_or_default(),
+            databases.agent.clone(),
         )),
         client: Client::builder()
             .timeout(Duration::from_secs(300))
