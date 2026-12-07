@@ -80,6 +80,112 @@ const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONFIG_FILE: &str = "asset-agent.json";
 const CONFIG_DPAPI_MAGIC: &[u8] = b"CRAI-DPAPI-V1\0";
 
+const APPCONTAINER_SUPERVISOR_SCRIPT: &str =
+    include_str!("../scripts/Invoke-CraiAppContainerWorker.ps1");
+
+#[cfg(windows)]
+fn powershell_executable() -> Result<PathBuf, String> {
+    let windows = env::var_os("WINDIR").ok_or("WINDIR is not set")?;
+    let executable = PathBuf::from(windows)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if !executable.is_file() {
+        return Err(format!("Windows PowerShell was not found: {}", executable.display()));
+    }
+    Ok(executable)
+}
+
+#[cfg(windows)]
+fn appcontainer_supervisor_script_path() -> Result<PathBuf, String> {
+    let directory = dirs::data_local_dir()
+        .ok_or("Could not resolve LOCALAPPDATA for AppContainer supervisor")?
+        .join("CRAI")
+        .join("AssetAgent")
+        .join("Supervisor");
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("Create AppContainer supervisor directory: {error}"))?;
+    let destination = directory.join("Invoke-CraiAppContainerWorker.ps1");
+    if fs::read(&destination).ok().as_deref() == Some(APPCONTAINER_SUPERVISOR_SCRIPT.as_bytes()) {
+        return Ok(destination);
+    }
+    let temporary = destination.with_extension("ps1.tmp");
+    fs::write(&temporary, APPCONTAINER_SUPERVISOR_SCRIPT)
+        .map_err(|error| format!("Write AppContainer supervisor script: {error}"))?;
+    if let Err(error) = restrict_config_file_acl(&temporary) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = publish_config_file(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    restrict_config_file_acl(&destination)?;
+    Ok(destination)
+}
+
+#[cfg(windows)]
+fn recover_appcontainer_acl_journal() -> Result<(), String> {
+    let script = appcontainer_supervisor_script_path()?;
+    let executable = powershell_executable()?;
+    let output = Command::new(executable)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script)
+        .arg("-RecoverOnly")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("Start AppContainer ACL recovery: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "AppContainer ACL recovery failed ({}): {}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn recover_appcontainer_acl_journal() -> Result<(), String> {
+    Ok(())
+}
+
+async fn spawn_sandboxed_supervisor_async(
+    mut command: AsyncCommand,
+    context: &str,
+) -> Result<(tokio::process::Child, Option<windows_job::JobGuard>), String> {
+    if !windows_job::quota_requested() {
+        return Err(format!("{context}: Windows Job Object containment is unavailable"));
+    }
+    windows_job::prepare_supervisor_async(&mut command)
+        .map_err(|error| format!("{context}: supervisor configuration failed: {error}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{context}: {error}"))?;
+    let Some(process_id) = child.id() else {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return Err(format!("{context}: supervisor process ID is unavailable"));
+    };
+    match windows_job::attach(process_id) {
+        Ok(guard) => Ok((child, guard)),
+        Err(error) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(format!("{context}: could not contain AppContainer supervisor: {error}"))
+        }
+    }
+}
+
 #[cfg(windows)]
 mod windows_dpapi {
     use std::{ffi::c_void, io, ptr, slice};
@@ -3533,23 +3639,78 @@ async fn run_job_internal(
     sandbox_read_paths.push(root.clone());
     let sandbox_read_paths = env::join_paths(sandbox_read_paths)
         .map_err(|error| format!("Build Blender sandbox read grants: {error}"))?;
-    let mut command = AsyncCommand::new(&blender);
-    // Load the dedicated Windows account's enabled Blender extensions, including
-    // the glTF exporter and MPFB for humanoid jobs.
-    command
-        .arg("--background")
-        .arg("--python")
-        .arg(&script)
-        .arg("--")
-        .arg("--manifest")
-        .arg(&manifest)
-        .env("CRAI_ASSET_MANIFEST", &manifest)
-        .env("CRAI_ASSET_SANDBOX_READ_PATHS", &sandbox_read_paths)
-        .current_dir(&work)
-        .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(stderr_file))
-        .kill_on_drop(true);
-    let (mut child, job_guard) = spawn_sandboxed_async(command, "Launch Blender").await?;
+    let strict_appcontainer = env::var("CRAI_ASSET_SANDBOX_MODE")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "required" | "strict"))
+        .unwrap_or(false);
+    let (mut child, job_guard) = if strict_appcontainer {
+        #[cfg(windows)]
+        {
+            let supervisor = appcontainer_supervisor_script_path()?;
+            let powershell = powershell_executable()?;
+            let profile_name = format!("CRAI.AssetAgent.Worker.{}", Uuid::new_v4().simple());
+            let worker_arguments = serde_json::to_string(&vec![
+                "--background",
+                "--python",
+                script.to_string_lossy().as_ref(),
+                "--",
+                "--manifest",
+                manifest.to_string_lossy().as_ref(),
+            ])
+            .map_err(|error| format!("Serialize AppContainer worker arguments: {error}"))?;
+            let mut command = AsyncCommand::new(powershell);
+            command
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&supervisor)
+                .arg("-WorkerPath")
+                .arg(&blender)
+                .arg("-WorkingDirectory")
+                .arg(&work)
+                .arg("-WorkspacePath")
+                .arg(&work)
+                .arg("-ProfileName")
+                .arg(profile_name)
+                .arg("-ArgumentsJson")
+                .arg(worker_arguments)
+                .arg("-TimeoutSeconds")
+                .arg("900")
+                .env("CRAI_ASSET_MANIFEST", &manifest)
+                .env("CRAI_ASSET_SANDBOX_READ_PATHS", &sandbox_read_paths)
+                .current_dir(&work)
+                .stdout(Stdio::from(stdout_file))
+                .stderr(Stdio::from(stderr_file))
+                .kill_on_drop(true);
+            spawn_sandboxed_supervisor_async(command, "Launch AppContainer Blender worker").await?
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("CRAI_ASSET_SANDBOX_MODE=required is supported only by the Windows AppContainer supervisor".into());
+        }
+    } else {
+        let mut command = AsyncCommand::new(&blender);
+        // Load the dedicated Windows account's enabled Blender extensions, including
+        // the glTF exporter and MPFB for humanoid jobs.
+        command
+            .arg("--background")
+            .arg("--python")
+            .arg(&script)
+            .arg("--")
+            .arg("--manifest")
+            .arg(&manifest)
+            .env("CRAI_ASSET_MANIFEST", &manifest)
+            .env("CRAI_ASSET_SANDBOX_READ_PATHS", &sandbox_read_paths)
+            .current_dir(&work)
+            .stdout(Stdio::from(stdout_file))
+            .stderr(Stdio::from(stderr_file))
+            .kill_on_drop(true);
+        spawn_sandboxed_async(command, "Launch Blender").await?
+    };
     let mut cancelled = false;
     let monitored = timeout(Duration::from_secs(900), async {
         loop {
@@ -3825,6 +3986,10 @@ async fn run() -> Result<(), String> {
 }
 #[tokio::main]
 async fn main() {
+    if let Err(error) = recover_appcontainer_acl_journal() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     let args: Vec<String> = env::args().collect();
     let result = match args.get(1).map(String::as_str) {
         Some("pair") => match args.get(2) {
