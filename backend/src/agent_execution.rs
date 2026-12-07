@@ -10765,19 +10765,18 @@ mod tests {
 
     #[tokio::test]
     async fn persisted_runtime_probe_circuit_survives_pool_recreation() {
-        use sqlx::sqlite::SqlitePoolOptions;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
         let database_path = std::env::temp_dir().join(format!(
             "crai-runtime-probe-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let database_url = format!(
-            "sqlite://{}?mode=rwc",
-            database_path.to_string_lossy().replace('\\', "/")
-        );
+        let database_options = SqliteConnectOptions::new()
+            .filename(&database_path)
+            .create_if_missing(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect(&database_url)
+            .connect_with(database_options.clone())
             .await
             .unwrap();
         sqlx::query(
@@ -10803,7 +10802,7 @@ mod tests {
         // still suppress the unhealthy endpoint while retaining a recovery route.
         let restarted_pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect(&database_url)
+            .connect_with(database_options)
             .await
             .unwrap();
         let selected = super::runtime_probe_candidates(
