@@ -262,24 +262,28 @@ async fn acquire_distributed_admission_with_priority(
 
             // CREATE TABLE IF NOT EXISTS does not evolve an existing database.
             // Add columns in place so existing FIFO waiters remain valid.
+            let mut migration = pool.begin_with("BEGIN IMMEDIATE").await
+                .map_err(|error| format!("Begin runtime admission schema migration: {error}"))?;
             let columns = sqlx::query_scalar::<_, String>(
                 "SELECT name FROM pragma_table_info('runtime_admission_waiters')",
-            ).fetch_all(pool).await
+            ).fetch_all(&mut *migration).await
                 .map_err(|error| format!("Inspect shared runtime admission wait queue schema: {error}"))?;
             if !columns.iter().any(|column| column == "priority") {
                 sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
-                    .execute(pool).await
+                    .execute(&mut *migration).await
                     .map_err(|error| format!("Migrate runtime admission priority: {error}"))?;
             }
             if !columns.iter().any(|column| column == "enqueued_at_unix") {
                 sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN enqueued_at_unix INTEGER NOT NULL DEFAULT 0")
-                    .execute(pool).await
+                    .execute(&mut *migration).await
                     .map_err(|error| format!("Migrate runtime admission enqueue time: {error}"))?;
                 let migration_now = unix_time_seconds()?;
                 sqlx::query("UPDATE runtime_admission_waiters SET enqueued_at_unix = ? WHERE enqueued_at_unix = 0")
-                    .bind(migration_now).execute(pool).await
+                    .bind(migration_now).execute(&mut *migration).await
                     .map_err(|error| format!("Backfill runtime admission enqueue time: {error}"))?;
             }
+            migration.commit().await
+                .map_err(|error| format!("Commit runtime admission schema migration: {error}"))?;
             Ok::<(), String>(())
         })
         .await?;
@@ -1400,13 +1404,16 @@ mod tests {
         sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix) VALUES ('legacy-waiter','legacy-endpoint',?)")
             .bind(now + 300).execute(&pool).await.unwrap();
         let schema = OnceCell::new();
-        let lease = super::acquire_distributed_admission(&pool, "legacy-endpoint", 1, Duration::from_secs(1), &schema)
+        let lease = super::acquire_distributed_admission(&pool, "fresh-endpoint", 1, Duration::from_secs(1), &schema)
             .await.unwrap();
         drop(lease);
         let columns = sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info('runtime_admission_waiters')")
             .fetch_all(&pool).await.unwrap();
         assert!(columns.iter().any(|column| column == "priority"));
         assert!(columns.iter().any(|column| column == "enqueued_at_unix"));
+        let preserved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runtime_admission_waiters WHERE waiter_id='legacy-waiter'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(preserved, 1, "an existing unexpired FIFO waiter must survive the additive migration");
         pool.close().await;
     }
 
