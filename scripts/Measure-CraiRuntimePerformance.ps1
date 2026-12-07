@@ -139,8 +139,9 @@ $failed = @($results | Where-Object { -not $_.success })
 $latencies = [double[]]@($successful | ForEach-Object { $_.latency_ms })
 $completionTokens = [double](@($successful | Where-Object { $_.completion_tokens -ne $null } | Measure-Object -Property completion_tokens -Sum).Sum)
 $sumLatencySeconds = ($latencies | Measure-Object -Sum).Sum / 1000
+$osCaption = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { [Environment]::OSVersion.VersionString }
 $hardware = [ordered]@{
-    computer=$env:COMPUTERNAME;os=[Runtime.InteropServices.RuntimeInformation]::OSDescription
+    computer=$env:COMPUTERNAME;os=$osCaption
     cpu=$env:PROCESSOR_IDENTIFIER;logical_processors=$env:NUMBER_OF_PROCESSORS
     runtime_process_id=if($RuntimeProcessId -gt 0){$RuntimeProcessId}else{$null}
     runtime_process_working_set_before_mib=if($processBefore){[Math]::Round($processBefore.WorkingSet64/1MB,1)}else{$null}
