@@ -80,3 +80,13 @@ authorize commands, toolchain jobs, Blender execution, filesystem access,
 network access, or agent actions. Those require separate policy checks at the
 actual execution boundaries. The policy module has deterministic unit tests,
 but they have not been executed on this commit because CI is skipped.
+
+## Game E2E execution evidence runner (2026-12-07)
+
+`scripts/Test-CraiGameE2E.ps1` runs the fixed project-owned command
+`cargo test --locked --workspace --test crai_e2e -- --nocapture`, applies a
+bounded timeout, and records the exact project HEAD, exit code, test output,
+and execution result for all nine required categories. It does not generate
+or modify the user's game harness. A passing category is only as strong as
+the actual assertion body; inspect replay hashes, screenshot diffs, peer
+replication, and physics evidence before accepting the result.

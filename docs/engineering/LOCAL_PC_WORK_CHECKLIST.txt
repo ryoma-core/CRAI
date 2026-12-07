@@ -378,6 +378,7 @@ Runtime Optimization:
 
 Game E2E:
 [ ] Link the real game workspace and run the project-owned crai_e2e target.
+[ ] Run scripts\\Test-CraiGameE2E.ps1 -GameProjectPath 'D:\\Path\\To\\Game' and preserve game-e2e-acceptance.json.
 [ ] Verify two independent peers, replication convergence, disconnect/reconnect,
     deterministic input replay/state hash, screenshot pixel/perceptual checks,
     and physics behavior.
