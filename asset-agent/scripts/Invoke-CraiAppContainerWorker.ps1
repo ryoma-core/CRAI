@@ -425,6 +425,30 @@ if (-not ('CraiNativeAppContainer' -as [type])) {
     Add-Type -TypeDefinition $nativeSource -Language CSharp
 }
 
+function Invoke-WithAclLock([string]$Path, [scriptblock]$Action) {
+    $canonical = [IO.Path]::GetFullPath($Path).ToUpperInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '')
+    } finally {
+        $sha.Dispose()
+    }
+    $mutex = [Threading.Mutex]::new($false, "Local\CRAI.AssetAgent.Acl.$digest")
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
+        } catch [Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        if (-not $acquired) { throw "Timed out waiting for the per-directory ACL lock: $Path" }
+        & $Action
+    } finally {
+        if ($acquired) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
 function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
     $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
     if ($record.schema_version -notin @(1, 2) -or -not $record.entries -or
@@ -470,28 +494,30 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
         }
 
         $target = [IO.Path]::GetFullPath([string]$entry.path)
-        if (Test-Path -LiteralPath $target) {
-            $item = Get-Item -LiteralPath $target -Force
-            if (-not $item.PSIsContainer -or
-                ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw "ACL recovery target is no longer a safe directory: $target"
-            }
+        Invoke-WithAclLock $target {
+            if (Test-Path -LiteralPath $target) {
+                $item = Get-Item -LiteralPath $target -Force
+                if (-not $item.PSIsContainer -or
+                    ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "ACL recovery target is no longer a safe directory: $target"
+                }
 
-            $acl = Get-Acl -LiteralPath $target
-            if ($record.schema_version -eq 1) {
-                # Preserve compatibility with journals written by the previous
-                # snapshot-based recovery implementation.
-                $acl.SetSecurityDescriptorSddlForm(
-                    [string]$entry.original_dacl_sddl,
-                    [System.Security.AccessControl.AccessControlSections]::Access
-                )
-            } elseif ($null -ne $packageSid) {
-                # Remove only this job's unique AppContainer SID. Replacing the
-                # whole DACL can erase another concurrent worker's ACE or replay
-                # a stale ACE from its snapshot.
-                $acl.PurgeAccessRules($packageSid)
+                $acl = Get-Acl -LiteralPath $target
+                if ($record.schema_version -eq 1) {
+                    # Preserve compatibility with journals written by the previous
+                    # snapshot-based recovery implementation.
+                    $acl.SetSecurityDescriptorSddlForm(
+                        [string]$entry.original_dacl_sddl,
+                        [System.Security.AccessControl.AccessControlSections]::Access
+                    )
+                } elseif ($null -ne $packageSid) {
+                    # Remove only this job's unique AppContainer SID. Replacing the
+                    # whole DACL can erase another concurrent worker's ACE or replay
+                    # a stale ACE from its snapshot.
+                    $acl.PurgeAccessRules($packageSid)
+                }
+                Set-Acl -LiteralPath $target -AclObject $acl
             }
-            Set-Acl -LiteralPath $target -AclObject $acl
         }
     }
 
@@ -601,23 +627,25 @@ try {
     $packageSid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
 
     foreach ($target in $accessTargets.Keys) {
-        $targetAcl = Get-Acl -LiteralPath $target
-        $rights = if ($accessTargets[$target] -eq 'Modify') {
-            [System.Security.AccessControl.FileSystemRights]::Modify
-        } elseif ($target -eq $workerDirectory) {
-            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
-        } else {
-            [System.Security.AccessControl.FileSystemRights]::Read
+        Invoke-WithAclLock $target {
+            $targetAcl = Get-Acl -LiteralPath $target
+            $rights = if ($accessTargets[$target] -eq 'Modify') {
+                [System.Security.AccessControl.FileSystemRights]::Modify
+            } elseif ($target -eq $workerDirectory) {
+                [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+            } else {
+                [System.Security.AccessControl.FileSystemRights]::Read
+            }
+            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                $packageSid,
+                $rights,
+                ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+                [System.Security.AccessControl.PropagationFlags]::None,
+                [System.Security.AccessControl.AccessControlType]::Allow
+            )
+            [void]$targetAcl.AddAccessRule($rule)
+            Set-Acl -LiteralPath $target -AclObject $targetAcl
         }
-        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-            $packageSid,
-            $rights,
-            ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
-            [System.Security.AccessControl.PropagationFlags]::None,
-            [System.Security.AccessControl.AccessControlType]::Allow
-        )
-        [void]$targetAcl.AddAccessRule($rule)
-        Set-Acl -LiteralPath $target -AclObject $targetAcl
     }
 
     $exitCode = [CraiNativeAppContainer]::RunWorker($ProfileName, $worker, [string[]]$arguments, $working, $TimeoutSeconds)
