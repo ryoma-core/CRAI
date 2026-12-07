@@ -3224,12 +3224,9 @@ async fn dispatch_action(
             inspect_project_architecture(state, project_id).await
         }
         AgentAction::RunCompilerCheck {} => {
-            let Json(value) = crate::compiler_check::create_check(
-                State(state.clone()),
-                Path(project_id.to_string()),
-                Some(Json(crate::compiler_check::CreateCheckRequest {
-                    command: None,
-                })),
+            let Json(value) = crate::compiler_check::create_check_for_agent(
+                state.clone(),
+                project_id.to_string(),
             )
             .await
             .map_err(|(_, Json(error))| {
