@@ -57,7 +57,7 @@ try {
     $log=@($combined -split '\r?\n')
     $passed=@{}
     foreach ($line in $log) {
-        if ($line -match '^test\s+(crai_e2e_[A-Za-z0-9_]+)\s+\\.\\.\\.\s+ok\s*$') {
+        if ($line -match '^test\s+(crai_e2e_[A-Za-z0-9_]+)\s+\.\.\.\s+ok\s*$') {
             $passed[$Matches[1]]=$true
         }
     }
