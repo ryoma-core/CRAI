@@ -27,97 +27,54 @@ PENDING   = user action still required.
 VERIFY    = action may have run, but the result/evidence is not sufficient.
 BLOCKED   = do not proceed until the listed dependency is resolved.
 
-1. Gemma 3 Vision model installation
-------------------------------------
-Status: IN PROGRESS / VERIFY
+1. Qwen4 unified Generation / Asset Runtime
+-------------------------------------------
+Status: CODE MIGRATION COMMITTED / WORKSTATION VERIFY PENDING
 
-User action already taken:
-- Set HF_HOME to C:\RYOMA-AI\Models\HuggingFace.
-- Started llama-server.exe -hf ggml-org/gemma-3-4b-it-GGUF on
-  127.0.0.1:8083 with ctx-size 8192 and 99 GPU layers.
-- Download log showed both:
-  gemma-3-4b-it-Q4_K_M.gguf
-  mmproj-model-f16.gguf
-- Download was still in progress when this checklist was written.
-
-Important distinction:
-- The direct -hf server on port 8083 is currently an isolated model download/
-  smoke-test path. It is NOT yet proof that CRAI's model router is configured.
-- HF_HOME is a Hugging Face cache root. Do not assume the downloaded GGUF files
-  are already in the router's expected model directory.
-- The repository router script currently defaults to:
-  C:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M\gemma-3-4b-it-Q4_K_M.gguf
-- The matching mmproj file must be discoverable by llama.cpp with the model.
+Current model:
+- Qwen4-35B-A3B Q4_K_M, three GGUF shards.
+- Primary shard:
+  D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
+- General and Asset profiles must use the same discovered model ID.
+- Qwen3-Embedding-0.6B remains a separate Runtime on port 8082.
+- No second Generation model or separate multimodal projector is part of this architecture.
 
 Required local checks:
-[ ] Wait for both model and mmproj downloads to complete without errors.
-[ ] Record the final download log and locate both exact files on disk.
-[ ] Confirm file sizes are non-zero and paths are known.
-[ ] Place/download the files into the router's expected model directory, or
-    pass an explicit compatible model path. Avoid downloading the same large
-    files again unnecessarily.
-[ ] Verify the matching mmproj is loaded and image input is advertised.
-[ ] Run a text inference test and a real image-input test.
-[ ] Run nvidia-smi during inference and record VRAM use, GPU utilization,
-    process PID, and whether the model spills to CPU.
-[ ] Record startup and inference logs.
-
-Repository helper:
-- scripts/Install-CraiGemma3Vision.ps1
-- It uses the Hugging Face CLI (hf) and targets
-  C:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M by default.
-- Before using it, inspect the current cache and avoid an unnecessary duplicate
-  download.
-
-Acceptance:
-- Both GGUF and mmproj files exist at known paths.
-- llama.cpp loads the model and projector successfully.
-- Text and image requests both return valid responses.
-- VRAM usage is measured, not guessed.
-
-2. Qwen4 / Gemma local Runtime and model switching
--------------------------------------------------
-Status: MODEL DOWNLOAD / RUNTIME MIGRATION PENDING
-
-Qwen4 migration requirements:
-- Target: Qwen4-35B-A3B Q4_K_M GGUF, 3 shards (~36 GB total).
-- Required llama.cpp: a build containing Qwen4-35B-A3B support; the previously recorded 0.9.0-dev build 12144 is too old and must not be assumed compatible.
-- Installer: scripts\\Install-CraiQwen4.ps1. It stages the official Windows Vulkan build, preserves the previous llama.cpp directory as a backup, downloads the three GGUF shards, and updates user model-path environment variables.
-- Keep Qwen3.6 Q3 files until Qwen4 loads and completes a real inference test. Remove only after acceptance.
-- RTX 4070 SUPER 12 GB cannot hold the full model; host RAM is 64 GB. Measure real VRAM/RAM use and decode speed. Do not infer that 3B active parameters means only 3B weights need storage.
-
-Intended local behavior:
-- Qwen = General Runtime.
-- Gemma 3 4B IT = Asset Vision Runtime.
-- Only one model should be loaded at a time on the 12 GB GPU unless actual
-  measurements prove a safe alternative. The current router helper defaults
-  MaxLoadedModels=1.
-- This is a runtime switching design, not two independent models permanently
-  resident in VRAM.
-
-Required local checks:
-[ ] Confirm all three Qwen4 Q4_K_M shard files exist and the first shard is configured. The current helper default is
-    D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf;
-    override it if the workstation currently uses a different Qwen model.
-[ ] Confirm the installed llama.cpp build supports Qwen4 architecture and exposes router options required by the helper:
+[ ] Confirm all three Qwen4 shards exist and have non-zero sizes.
+[ ] Confirm the installed llama.cpp build supports Qwen4 and router options:
     --models-dir, --models-preset, --models-max, --no-models-autoload.
-[ ] Inspect port 8081 before changing anything. Do not terminate an unknown
-    listener or disrupt a working CRAI Runtime without identifying its PID.
-[ ] Start scripts/Start-CraiModelRouter.ps1 with explicit model paths if the
-    defaults do not match the workstation.
+[ ] Inspect port 8081 and identify its owning PID before starting/replacing a Runtime.
+[ ] Start scripts/Start-CraiModelRouter.ps1 using the actual llama-server.exe path.
 [ ] Verify GET http://127.0.0.1:8081/health and GET /models.
-[ ] Confirm the Text model ID and Vision model ID are both discovered and that
-    the Vision model advertises image input.
-[ ] Confirm CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID are saved correctly.
-[ ] Restart CRAI Backend after environment-variable changes.
-[ ] Switch General -> Asset -> General and verify model load/unload behavior.
-[ ] Confirm the previous model is unloaded before the next model consumes VRAM.
-[ ] Record VRAM, startup latency, model-switch latency, and failure behavior.
+[ ] Confirm the Qwen4 model advertises image in architecture.input_modalities.
+[ ] Confirm CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID are identical.
+[ ] Restart CRAI Backend and verify both Runtime Profile IDs are identical.
+[ ] Run scripts/Test-CraiVisionRuntime.ps1 -RunSwitchTest.
+[ ] Run scripts/Test-CraiVisionRuntime.ps1 -ImagePath '<real image path>' and preserve output.
+[ ] Measure VRAM, host RAM, startup latency, image inference latency, and failures.
+[ ] Confirm Qwen3-Embedding-0.6B remains independently available on port 8082.
 
 Acceptance:
-- General requests reach Qwen; Asset Vision requests reach Gemma.
-- Model switching works without port conflicts, stale model state, or VRAM OOM.
-- Backend uses the model IDs returned by the router, not guessed IDs.
+- General and Asset requests use the same Qwen4 model ID.
+- The same loaded model remains resident across General/Asset profile transitions.
+- A real image request returns a completed response from the Qwen4 model.
+- Embedding Runtime remains separate and Knowledge data is not partitioned by generation model.
+
+2. Qwen4 model / llama.cpp upgrade acceptance
+------------------------------------------------
+Status: VERIFY
+
+- Installer: scripts\Install-CraiQwen4.ps1.
+- The installer stages the Windows Vulkan llama.cpp build and preserves the previous runtime as a backup.
+- Keep legacy Qwen3.6 files until Qwen4 loads and completes real text and image inference tests.
+- RTX 4070 SUPER 12 GB cannot hold the full Qwen4 model; host RAM is 64 GB. Measure actual VRAM/RAM and decode speed. Do not infer memory use from active parameter count.
+
+Required local checks:
+[ ] Verify the installed llama.cpp version and build.
+[ ] Run text inference through CRAI.
+[ ] Run the Qwen4 image inference acceptance test above.
+[ ] Record model shard SHA-256 values and runtime logs.
+[ ] Only after acceptance, decide whether legacy model files can be removed.
 
 3. CRAI local service lifecycle
 -------------------------------
@@ -254,8 +211,8 @@ Required user-side checks:
 [ ] Confirm Blender executable and background invocation work.
 [ ] Confirm the Asset Agent can dispatch a job to the local Blender worker.
 [ ] Run a small deterministic Asset generation/preview job.
-[ ] Confirm Gemma Vision can inspect the preview/image.
-[ ] Confirm the Vision QA result and vision-report.json are produced.
+[ ] Confirm Qwen4 Unified Runtime can inspect the preview/image.
+[ ] Confirm the Qwen4 Vision QA result and vision-report.json are produced.
 [ ] Confirm the generated GLB exists and is structurally valid.
 [ ] Load the GLB in the target Bevy v0.20.1 application.
 [ ] Verify materials, textures, scale, transforms, and asset references.
@@ -312,9 +269,8 @@ Acceptance:
 Execution order / dependencies
 ------------------------------
 1. Install Qwen4 GGUF and a Qwen4-compatible llama.cpp build; keep Qwen3.6 until Qwen4 inference is accepted.
-2. Finish Gemma download; locate both files and validate the isolated 8083 run.
 3. Configure the model files in the expected CRAI model directory.
-4. Validate the model-router capability and configure Qwen4/Gemma routing on
+4. Validate the model-router capability and configure the unified Qwen4 model on
    port 8081. Restart Backend only after router configuration is verified.
 5. Verify crai status and safe start/stop behavior.
 6. Inspect active Manifest and preserve existing Generations/Checkpoints.
@@ -322,7 +278,7 @@ Execution order / dependencies
 8. Run optional missing-source collectors only when required.
 9. Run explicit incremental crai sync (never FullRebuild for this workflow).
 10. Verify embedding generation/reuse and keyword/vector/hybrid retrieval.
-11. Run Blender -> Gemma Vision -> GLB -> Bevy E2E.
+11. Run Blender -> Qwen4 Vision -> GLB -> Bevy E2E.
 12. Run DAG, Multi-Agent, Self-Repair, and Experience Memory acceptance tests.
 13. Run Evaluation Harness and record measurable results.
 

@@ -10,79 +10,19 @@
 
 | 역할 | 모델 | 용도 | Runtime 포트 |
 |---|---|---|---|
-| General Runtime | Qwen | 일반 대화, 코드 및 엔지니어링 작업 | `8081` |
-| Asset/Vision Runtime | 선택 사항: Gemma 3 4B IT Q4_K_M | 구성된 경우 Asset 작업 및 이미지 입력 기반 Vision QA | 모델 Router를 통한 `8081` |
+| General Profile | Qwen4-35B-A3B Q4_K_M | 대화, 코드, 추론 및 엔지니어링 작업 | 8081 |
+| Asset Profile | General과 동일한 Qwen4 모델 | 이미지 이해, Blender Render 및 Asset Vision QA | 8081 |
+| Embedding Runtime | Qwen3-Embedding-0.6B | Knowledge Retrieval 및 Vector Embedding | 8082 |
 
-Text 모델은 필수이며 Vision 모델은 선택 사항이다. Gemma 3 GGUF와 mmproj가 설치·구성된 경우에만 Asset/Vision Runtime을 활성화한다. Vision 모델이 없으면 Router는 Text-only 모드로 시작하고 이미지 기반 Asset QA는 사용할 수 없다. 두 모델이 모두 구성된 경우 Router 기본값 `MaxLoadedModels=1`에 따라 요청 역할별로 전환해 사용한다.
+General과 Asset은 별도 모델이 아니다. 두 Profile은 동일한 Qwen4 모델 ID를 공유하며, Profile 전환은 요청 정책과 자원 분류를 바꾸지만 같은 모델을 unload/reload하지 않는다. Embedding Runtime은 독립 프로세스와 모델을 유지한다.
 
-Embedding Runtime은 별도 프로세스이며 기존 구성의 포트는 `8082`다. 이번 문서의 General/Vision 모델 전환과 혼동하지 않는다.
+## 2. Unified Qwen4 Runtime
 
-## 2. 현재 확인된 Gemma 설치 및 단독 실행
+현재 Generation 모델의 기본 경로:
 
-2026-11-25 사용자 실행 로그에서 다음 항목이 확인됐다.
+    D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 
-- `llama.cpp`: `0.9.0-dev`, build `12144`, commit `69ee2ecc0`
-- `gemma-3-4b-it-Q4_K_M.gguf` 다운로드 완료
-- `mmproj-model-f16.gguf` 다운로드 완료
-- llama.cpp가 multimodal model 및 projector를 로드하고 `127.0.0.1:8083`에서 대기 상태로 진입
-
-사용한 실행 명령:
-
-```powershell
-$env:HF_HOME = "D:\\RYOMA-AI\\Models\\HuggingFace"
-New-Item -ItemType Directory -Force $env:HF_HOME | Out-Null
-
-llama-server.exe --version
-
-llama-server.exe `
-    -hf ggml-org/gemma-3-4b-it-GGUF `
-    --host 127.0.0.1 `
-    --port 8083 `
-    --ctx-size 8192 `
-    --n-gpu-layers 99
-```
-
-**중요:** 이 실행은 Hugging Face 캐시를 이용한 Gemma 단독 기동 확인이다. CRAI Model Router에 등록되었거나 Backend가 Gemma를 호출한다는 증거는 아니다. 또한 시작 로그의 Vulkan 장치 및 CPU fallback 경고가 있었으므로 NVIDIA CUDA 가속이 정상 동작한다고 단정하지 않는다. 실제 가속 여부는 별도로 측정해야 한다.
-
-## 3. Qwen4-35B-A3B 설치 및 llama.cpp 호환성
-
-기본 Text 모델은 `Qwen4-35B-A3B Q4_K_M`이다. 공식 GGUF는 `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`부터 `00003-of-00003.gguf`까지 3개 shard로 구성된다. Router에는 첫 번째 shard를 지정하고, 나머지 shard는 같은 디렉터리에 둔다.
-
-```powershell
-.\\scripts\\Install-CraiQwen4.ps1
-```
-
-이 스크립트는 `D:\\RYOMA-AI\\Models\\Qwen4-35B-A3B`에 모델을 내려받고, 공식 GitHub 최신 안정판의 Windows Vulkan llama.cpp를 `D:\\RYOMA-AI\\bin\\llama.cpp`에 설치한다. 기존 llama.cpp 디렉터리는 timestamp 백업으로 보존한다. `llama-server.exe`가 실행 중이면 교체하지 않는다. Qwen4 다운로드는 약 36GB이므로 최소 40GiB 이상의 여유 공간을 확보한다.
-
-설치 스크립트는 `CRAI_MODEL`, `CRAI_TEXT_MODEL_PATH`, `CRAI_LLAMA_SERVER_PATH` 사용자 환경 변수를 갱신한다. 새 모델의 실제 로드/추론이 검증되기 전에는 Qwen3.6 모델을 삭제하지 않는다. 검증 후 필요하면 `-RemoveLegacyModel` 옵션으로 Q3 모델을 제거한다. Qwen4는 기존 Qwen3.6과 다른 아키텍처이므로 이전 `llama.cpp 0.9.0-dev build 12144`로 실행하지 않는다.
-
-## 4. 저장소에 포함된 관련 스크립트
-
-### Gemma 파일 설치
-
-파일: `scripts/Install-CraiGemma3Vision.ps1`
-
-기본 저장 위치:
-
-```text
-D:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M
-```
-
-필수 파일:
-
-- `gemma-3-4b-it-Q4_K_M.gguf`
-- `mmproj-model-f16.gguf`
-
-기본 동작은 Hugging Face CLI `hf download`를 호출해 두 파일을 지정 디렉터리에 다운로드하는 것이다. 이미 HF 캐시에 파일이 존재한다고 해서 이 스크립트의 대상 디렉터리에도 파일이 있다고 가정하면 안 된다. 재다운로드 전에 실제 파일 위치와 크기를 확인한다.
-
-다른 모델 루트를 사용할 경우:
-
-```powershell
-$env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
-.\\scripts\\Install-CraiGemma3Vision.ps1
-```
-
-위 명령은 예시다. 실제 대상 디렉터리에 파일이 이미 있는지 먼저 확인한다.
+Qwen4 GGUF는 3개 shard 전체가 필요하다. Router는 shard 집합을 확인하고 전체 파일 크기를 계산한다. CRAI_TEXT_MODEL_PATH를 Generation 모델의 기준 경로로 사용한다. 별도 CRAI_VISION_MODEL_PATH와 별도 Vision 모델은 더 이상 구성하지 않는다.
 
 ### Model Router 시작
 
@@ -96,9 +36,7 @@ $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 | Port | `8081` |
 | Models Directory | `D:\\RYOMA-AI\\Models` 또는 `CRAI_MODELS_DIR` |
 | Qwen 경로 | `D:\\RYOMA-AI\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` |
-| Gemma 경로 | `D:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M\\gemma-3-4b-it-Q4_K_M.gguf` |
 | Qwen Context | `32768` |
-| Gemma Context | `8192` |
 | GPU Layers | `99` (AutoFit 미지원 빌드의 fallback) |
 | AutoFit | `true` (지원 빌드에서 자동 GPU layer fitting) |
 | Fit Target | `1024 MiB` |
@@ -136,7 +74,6 @@ Router는 다음 llama.cpp 옵션이 `llama-server.exe --help`에 존재하는�
 ```powershell
 $env:CRAI_MODELS_DIR = "D:\\RYOMA-AI\\Models"
 $env:CRAI_TEXT_MODEL_PATH = "D:\\RYOMA-AI\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
-$env:CRAI_VISION_MODEL_PATH = "D:\\RYOMA-AI\\Models\\Gemma3-4B-Q4_K_M\\gemma-3-4b-it-Q4_K_M.gguf"
 
 .\\scripts\\Start-CraiModelRouter.ps1
 ```
@@ -153,8 +90,8 @@ Router 시작에 성공하면 다음 작업을 수행한다.
 1. `http://127.0.0.1:8081/health` 응답 확인
 2. `http://127.0.0.1:8081/models`에서 모델 ID 확인
 3. Text 모델이 정확히 한 항목으로 식별되는지 확인
-4. Vision 모델을 구성한 경우에만 해당 모델의 `architecture.input_modalities`에 `image`가 포함되는지 확인. Vision 미구성 상태에서는 Text-only Router로 시작하며 Vision ID/가중치 환경 변수는 비워져 있어야 한다.
-5. 현재 Windows 사용자 환경 변수에 `CRAI_TEXT_MODEL_ID`, `CRAI_VISION_MODEL_ID`가 저장됐는지 확인
+4. Qwen4 모델의 `architecture.input_modalities`에 `image`가 포함되는지 확인. 미포함이면 이미지 추론을 지원한다고 간주하지 않는다.
+5. `CRAI_TEXT_MODEL_ID`와 `CRAI_VISION_MODEL_ID`가 같은 모델 ID인지 확인
 6. CRAI Backend를 재시작해 변경된 사용자 환경 변수를 반영
 
 Router는 `--no-models-autoload`로 시작한다. 즉, 시작만으로 모델이 자동 로드되는 구성이 아니다. CRAI Backend가 요청에 맞는 모델을 명시적으로 로드하는 동작까지 확인해야 한다.
@@ -187,7 +124,7 @@ $listener | ForEach-Object {
 Model Router 시작 스크립트는 선택된 GGUF 파일 크기를 계산해 다음 사용자 환경 변수를 기록한다.
 
 - `CRAI_TEXT_MODEL_WEIGHTS_MIB`: Text GGUF 전체 크기. 표준 `-00001-of-NNNNN.gguf` 분할 파일이면 모든 shard 크기를 합산한다.
-- `CRAI_VISION_MODEL_WEIGHTS_MIB`: Vision GGUF 및 같은 디렉터리의 유일한 `mmproj*.gguf` 크기 합계.
+- `CRAI_VISION_MODEL_WEIGHTS_MIB`: 하위 호환성을 위해 같은 Qwen4 모델 크기를 기록한다. 별도 Vision GGUF나 projector는 사용하지 않는다.
 
 Backend를 재시작한 뒤 Runtime 상태에서 계층형 배치 계획을 확인한다.
 
@@ -258,12 +195,11 @@ Router 로그 및 설정 파일 위치:
 아래 항목은 실제 PC에서 결과를 수집하기 전까지 미완료다.
 
 - [ ] 현재 Qwen GGUF의 실제 경로와 파일 크기 확인
-- [ ] Vision 기능을 사용할 경우에만 Gemma GGUF와 일치하는 mmproj를 Router 검색 디렉터리에 배치
 - [ ] Router 옵션 지원 여부 확인
 - [ ] Router 시작 및 `/health`, `/models` 검증
-- [ ] Text 모델 ID 확인 및 (Vision 구성 시) Vision 모델 ID와 Image modality 확인
+- [ ] General/Asset 모델 ID가 동일하고 Qwen4의 Image modality가 확인되는지 검증
 - [ ] Backend 재시작 후 General 요청이 Qwen으로 전달되는지 확인
-- [ ] Asset Vision 요청이 Gemma로 전달되는지 확인
+- [ ] Asset Vision 요청이 동일한 Qwen4 모델로 전달되는지 실제 이미지로 확인
 - [ ] General → Asset → General 전환 시 이전 모델 unload 및 다음 모델 load 확인
 - [ ] 실제 이미지 입력 요청 성공 확인
 - [ ] `nvidia-smi`로 VRAM, GPU 사용률, 프로세스 및 CPU fallback 여부 측정
@@ -271,7 +207,7 @@ Router 로그 및 설정 파일 위치:
 
 ## 8. 다음 작업 범위
 
-이번 문서는 Runtime 운영 경로와 검증 절차를 기록한다. Knowledge Base 문서를 General/Qwen용과 Asset/Gemma용으로 분류하는 작업은 포함하지 않는다. Runtime 전환이 실제로 검증된 다음 별도 작업으로 진행한다.
+이번 문서는 Runtime 운영 경로와 검증 절차를 기록한다. Knowledge Base는 모델별로 분리하지 않는다. Generation 모델과 Embedding 모델의 역할은 Runtime 구성으로 관리하며 Knowledge Source/Scope는 별도 기준을 따른다.
 
 ---
 
