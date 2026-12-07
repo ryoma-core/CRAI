@@ -63,18 +63,18 @@ Fields:
 
 A producer can compare its bounded expected external IDs with the project ledger:
 
-\`\`\`http
+```http
 POST /api/projects/{project_id}/events/reconcile
 Content-Type: application/json
 x-crai-control-token: <control token>
-\`\`\`
+```
 
-\`\`\`json
+```json
 {
   "source": "blender",
   "expected_external_event_ids": ["export-2026-12-01-00042", "export-2026-12-01-00043"]
 }
-\`\`\`
+```
 
 The request accepts 1 to 500 unique IDs, each at most 128 bytes. It requires a project-scoped workspace.read grant and returns present event IDs/hashes plus missing producer IDs. It is read-only: reconciliation never inserts, repairs, or deletes ledger events.
 
