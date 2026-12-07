@@ -70,7 +70,7 @@ function Invoke-CraiInference([string]$Query,[System.Net.Http.HttpClient]$Client
         $bodyText = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
         $watch.Stop()
         if (-not $response.IsSuccessStatusCode) {
-            return [pscustomobject]@{success=$false;status_code=[int]$response.StatusCode;latency_ms=[Math]::Round($watch.Elapsed.TotalMilliseconds,2);prompt_tokens=$null;completion_tokens=$null;error=$bodyText}
+            return [pscustomobject]@{success=$false;status_code=[int]$response.StatusCode;latency_ms=[Math]::Round($watch.Elapsed.TotalMilliseconds,2);prompt_tokens=$null;completion_tokens=$null;error=if($bodyText.Length -gt 2048){$bodyText.Substring(0,2048)}else{$bodyText}}
         }
         $body = $bodyText | ConvertFrom-Json
         return [pscustomobject]@{
@@ -87,7 +87,10 @@ function Invoke-CraiInference([string]$Query,[System.Net.Http.HttpClient]$Client
 }
 
 $models = Invoke-RestMethod -Method Get -Uri $modelsUri -TimeoutSec 15
-$modelIds = @($models.data | ForEach-Object { [string]$_.id })
+$modelIds = @($models.data | ForEach-Object {
+    if ($_ -is [string]) { $_ }
+    elseif ($_.PSObject.Properties['id']) { [string]$_.id }
+})
 if ($modelIds -notcontains $ModelId) { throw "Configured model '$ModelId' was not returned by $modelsUri. Discovered: $($modelIds -join ', ')" }
 
 $handler = [System.Net.Http.HttpClientHandler]::new()
