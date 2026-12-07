@@ -349,8 +349,7 @@ Repository baseline:
 - The AppContainer probe is diagnostic; it is not production isolation.
 
 Asset Production / Windows boundary:
-[ ] Run .\\asset-agent\\scripts\\Test-AppContainerBoundary.ps1 and preserve
-    appcontainer-probe.json.
+[ ] Run .\\asset-agent\\scripts\\Test-AppContainerBoundary.ps1 -OutputPath '.\\artifacts\\appcontainer-probe.json' and preserve the report.
 [ ] Confirm appcontainer_token_verified=true, private_file_read_denied=true, and network_loopback_denied=true.
 [ ] Record network_isolation and worker_runtime_integration separately; do not
     mark either PASS unless the report proves it.
@@ -382,7 +381,7 @@ Runtime Optimization:
 Game E2E:
 [ ] Link the real game workspace and run the project-owned crai_e2e target.
 [ ] Run scripts\Test-CraiGameE2E.ps1 -GameProjectPath 'D:\Path\To\Game' and preserve game-e2e-acceptance.json.
-[ ] Make the game harness write target\\crai-e2e-evidence.json using docs\\engineering\\GAME_E2E_EVIDENCE_SCHEMA.json.
+[ ] Make the game harness write target\\crai-e2e-evidence.json using docs\\engineering\\GAME_E2E_EVIDENCE_SCHEMA.json; the runner measures screenshot pixel differences from actual image files.
 [ ] Verify two independent peers, replication convergence, disconnect/reconnect,
     deterministic input replay/state hash, screenshot pixel/perceptual checks,
     and physics behavior.
@@ -398,12 +397,15 @@ Unified UI:
 Cross-System Intelligence:
 [ ] Submit valid events from Blender, Game, UI, Runtime, Asset, Agent, Knowledge,
     and Policy producers; verify idempotency and causal links.
-[ ] Verify security.*, permission.*, policy.*, and runtime.failover.* events
-    without evidence references are rejected by global producer admission.
+[ ] Verify security.*, permission.*, and policy.* events without evidence
+    references are rejected by global producer admission. Runtime failover audit
+    events currently remain compatible with the trusted internal producer.
 [ ] Verify unknown producers and oversized evidence payloads are rejected.
 [ ] Run ledger integrity verification and confirm no event was silently changed.
-[ ] Confirm the policy enforcement boundary is documented: event-ingestion
-    policy does not replace execution authorization or OS isolation.
+[ ] Verify Agent action allowlist and Asset/Toolchain job admission reject
+    unknown job classes/types and requests without the approval gate.
+[ ] Confirm the policy boundary: event admission and job approval do not replace
+    project permissions, one-time process.execute grants, or OS isolation.
 
 Acceptance:
 - Attach the exact Git HEAD, command line, exit code, timestamps, JSON reports,
