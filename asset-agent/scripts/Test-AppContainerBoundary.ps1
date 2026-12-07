@@ -22,6 +22,7 @@ public static class CraiAppContainerProbe
     private const int PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009;
     private const int TOKEN_QUERY = 0x0008;
     private const int TokenIsAppContainer = 29;
+    private const int TokenIsRestricted = 40;
     private const uint WAIT_OBJECT_0 = 0;
     private const uint WAIT_TIMEOUT = 0x102;
 
@@ -206,9 +207,11 @@ public static class CraiAppContainerProbe
     }
 
     public static int RunReadProbe(string appContainerName, string commandPath, string commandArguments,
-        out bool appContainerTokenVerified, out bool jobObjectVerified, out bool timedOut)
+        out bool appContainerTokenVerified, out bool restrictedTokenVerified,
+        out bool jobObjectVerified, out bool timedOut)
     {
         appContainerTokenVerified = false;
+        restrictedTokenVerified = false;
         jobObjectVerified = false;
         timedOut = false;
         IntPtr sid = IntPtr.Zero;
@@ -276,6 +279,14 @@ public static class CraiAppContainerProbe
             appContainerTokenVerified = tokenValue == 1;
             if (!appContainerTokenVerified)
                 throw new InvalidOperationException("Child process token is not an AppContainer token.");
+
+            int restrictedValue;
+            if (!GetTokenInformation(token, TokenIsRestricted, out restrictedValue,
+                sizeof(int), out returned))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            restrictedTokenVerified = restrictedValue == 1;
+            if (!restrictedTokenVerified)
+                throw new InvalidOperationException("Child process token is not a restricted token.");
 
             // Configure and assign a finite kill-on-close Job Object while the
             // AppContainer child is still suspended. It must never execute
@@ -388,6 +399,7 @@ try {
     $allowedWriteFile = Join-Path $allowedRoot 'worker-write-canary.txt'
     $commandPath = Join-Path $env:WINDIR 'System32\cmd.exe'
     $tokenVerified = $false
+    $restrictedTokenVerified = $false
     $jobVerified = $false
     $timedOut = $false
     $exitCode = [CraiAppContainerProbe]::RunReadProbe(
@@ -395,12 +407,14 @@ try {
         $commandPath,
         ('/d /c type "' + $filePath + '"'),
         [ref]$tokenVerified,
+        [ref]$restrictedTokenVerified,
         [ref]$jobVerified,
         [ref]$timedOut
     )
 
     $readDenied = $exitCode -ne 0 -and -not $timedOut
     $allowedReadTokenVerified = $false
+    $allowedReadRestrictedTokenVerified = $false
     $allowedReadJobVerified = $false
     $allowedReadTimedOut = $false
     $allowedReadExitCode = [CraiAppContainerProbe]::RunReadProbe(
@@ -408,11 +422,13 @@ try {
         $commandPath,
         ('/d /c type "' + $allowedFile + '"'),
         [ref]$allowedReadTokenVerified,
+        [ref]$allowedReadRestrictedTokenVerified,
         [ref]$allowedReadJobVerified,
         [ref]$allowedReadTimedOut
     )
     $allowedWorkspaceReadSucceeded = $allowedReadTokenVerified -and $allowedReadExitCode -eq 0 -and -not $allowedReadTimedOut
     $writeTokenVerified = $false
+    $writeRestrictedTokenVerified = $false
     $writeJobVerified = $false
     $writeTimedOut = $false
     $writeExitCode = [CraiAppContainerProbe]::RunReadProbe(
@@ -420,6 +436,7 @@ try {
         $commandPath,
         ('/d /c echo CRAI_APP_CONTAINER_WRITE_PROBE > "' + $allowedWriteFile + '"'),
         [ref]$writeTokenVerified,
+        [ref]$writeRestrictedTokenVerified,
         [ref]$writeJobVerified,
         [ref]$writeTimedOut
     )
@@ -433,6 +450,7 @@ try {
         $encodedNetworkScript = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($networkScript))
         $powershellPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $networkTokenVerified = $false
+        $networkRestrictedTokenVerified = $false
         $networkJobVerified = $false
         $networkTimedOut = $false
         $networkExitCode = [CraiAppContainerProbe]::RunReadProbe(
@@ -440,6 +458,7 @@ try {
             $powershellPath,
             ('-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $encodedNetworkScript),
             [ref]$networkTokenVerified,
+        [ref]$networkRestrictedTokenVerified,
             [ref]$networkJobVerified,
             [ref]$networkTimedOut
         )
@@ -451,10 +470,14 @@ try {
     }
 
     $report = [ordered]@{
-        schema_version = 2
+        schema_version = 3
         appcontainer_profile = $profileName
         appcontainer_sid = $appContainerSid
         appcontainer_token_verified = $tokenVerified
+        restricted_token_verified = $restrictedTokenVerified
+        allowed_read_restricted_token_verified = $allowedReadRestrictedTokenVerified
+        allowed_write_restricted_token_verified = $writeRestrictedTokenVerified
+        network_restricted_token_verified = $networkRestrictedTokenVerified
         job_object_assigned_before_resume = $jobVerified
         allowed_read_job_object_assigned = $allowedReadJobVerified
         allowed_write_job_object_assigned = $writeJobVerified
@@ -472,7 +495,7 @@ try {
         network_isolation = 'LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION'
         worker_runtime_integration = 'NOT_IMPLEMENTED'
         job_object_policy = 'KILL_ON_JOB_CLOSE_AND_ACTIVE_PROCESS_LIMIT_4'
-        result = if ($tokenVerified -and $jobVerified -and $allowedReadJobVerified -and $writeJobVerified -and $networkJobVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
+        result = if ($tokenVerified -and $restrictedTokenVerified -and $allowedReadRestrictedTokenVerified -and $writeRestrictedTokenVerified -and $networkRestrictedTokenVerified -and $jobVerified -and $allowedReadJobVerified -and $writeJobVerified -and $networkJobVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
     }
 
     $json = $report | ConvertTo-Json -Depth 5
