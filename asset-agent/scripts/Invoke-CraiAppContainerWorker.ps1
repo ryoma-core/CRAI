@@ -307,7 +307,7 @@ public static class CraiNativeAppContainer
         string[] allowed = new string[] {
             "SystemRoot", "WINDIR", "PATH", "COMSPEC", "PATHEXT",
             "PROCESSOR_ARCHITECTURE", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
-            "NUMBER_OF_PROCESSORS", "OS", "PUBLIC", "HOMEDRIVE", "HOMEPATH", "APPDATA",
+            "NUMBER_OF_PROCESSORS", "OS",
             "BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_DATAFILES",
             "BLENDER_SYSTEM_SCRIPTS", "BLENDER_SYSTEM_DATAFILES",
             "CRAI_ASSET_MANIFEST", "CRAI_ASSET_SANDBOX_READ_PATHS"
@@ -317,6 +317,17 @@ public static class CraiNativeAppContainer
         {
             string value = Environment.GetEnvironmentVariable(name);
             if (!String.IsNullOrEmpty(value)) values[name] = value;
+        }
+        string roamingAppData = System.IO.Path.Combine(localAppData, "Roaming");
+        Directory.CreateDirectory(roamingAppData);
+        string profileDrive = System.IO.Path.GetPathRoot(localAppData);
+        values["APPDATA"] = roamingAppData;
+        values["USERPROFILE"] = localAppData;
+        values["HOME"] = localAppData;
+        if (!String.IsNullOrEmpty(profileDrive))
+        {
+            values["HOMEDRIVE"] = profileDrive.TrimEnd('\\');
+            values["HOMEPATH"] = localAppData.Substring(profileDrive.Length - 1);
         }
         values["LOCALAPPDATA"] = localAppData;
         values["TEMP"] = tempDirectory;
