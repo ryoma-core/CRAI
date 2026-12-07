@@ -19,6 +19,11 @@ $base = $RuntimeBaseUrl.TrimEnd('/')
 $modelsUri = "$base/v1/models"
 $chatUri = "$base/v1/chat/completions"
 
+function ConvertTo-NullableInt([string]$Value) {
+    $parsed = 0
+    if ([int]::TryParse($Value.Trim(),[ref]$parsed)) { return $parsed }
+    return $null
+}
 function Get-CraiGpuSnapshot {
     $nvidia = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
     if (-not $nvidia) { return $null }
@@ -29,8 +34,8 @@ function Get-CraiGpuSnapshot {
         if ($parts.Count -lt 7) { continue }
         $gpus += [pscustomobject]@{
             index=$parts[0].Trim(); uuid=$parts[1].Trim(); name=$parts[2].Trim()
-            memory_used_mib=[int]$parts[3].Trim(); memory_free_mib=[int]$parts[4].Trim()
-            memory_total_mib=[int]$parts[5].Trim(); utilization_percent=[int]$parts[6].Trim()
+            memory_used_mib=(ConvertTo-NullableInt $parts[3]); memory_free_mib=(ConvertTo-NullableInt $parts[4])
+            memory_total_mib=(ConvertTo-NullableInt $parts[5]); utilization_percent=(ConvertTo-NullableInt $parts[6])
         }
     }
     $processRows = @(& $nvidia.Source '--query-compute-apps=pid,process_name,used_memory' '--format=csv,noheader,nounits' 2>$null)
