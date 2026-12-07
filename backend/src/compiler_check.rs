@@ -1432,8 +1432,10 @@ fn check_summary(row: &sqlx::sqlite::SqliteRow) -> Value {
 pub async fn create_check(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
+    headers: HeaderMap,
     payload: Option<Json<CreateCheckRequest>>,
 ) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
     ensure_schema(&state.agent_db).await.map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1488,6 +1490,12 @@ pub async fn create_check(
     let check_id = Uuid::new_v4().to_string();
     let project_root =
         authorize_and_record_start(&state, &project_id, &check_id, &command_display).await?;
+    crate::cross_system_ledger::global_policy::evaluate_non_job_execution(
+        "compiler_check",
+        if is_test { "cargo_test" } else { "cargo_check" },
+        true,
+    )
+    .map_err(|message| api_error(StatusCode::FORBIDDEN, &message))?;
     let started_at_unix = now_unix();
     let started = Instant::now();
 
@@ -1603,7 +1611,9 @@ pub async fn create_check(
 pub async fn list_checks(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
+    headers: HeaderMap,
 ) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
     ensure_schema(&state.agent_db).await.map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1635,7 +1645,9 @@ pub async fn list_checks(
 pub async fn get_check(
     State(state): State<Arc<AppState>>,
     AxumPath((project_id, check_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
 ) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
     ensure_schema(&state.agent_db).await.map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -46,6 +46,25 @@ pub fn evaluate_job_creation(
     Ok(())
 }
 
+/// Global allowlist for execution surfaces that do not create durable jobs.
+/// The caller must separately enforce a scoped process.execute permission grant.
+pub fn evaluate_non_job_execution(
+    surface: &str,
+    operation: &str,
+    process_permission_granted: bool,
+) -> Result<(), String> {
+    if surface != "compiler_check" {
+        return Err(format!("global policy GP-EXEC-001 denied non-job execution surface: {surface}"));
+    }
+    if !matches!(operation, "cargo_check" | "cargo_test") {
+        return Err(format!("global policy GP-EXEC-002 denied compiler operation: {operation}"));
+    }
+    if !process_permission_granted {
+        return Err("global policy GP-EXEC-003 requires a scoped process.execute grant".into());
+    }
+    Ok(())
+}
+
 pub fn evaluate_agent_action(action: &str, approval_gate_present: bool) -> Result<(), String> {
     const ACTIONS: &[&str] = &[
         "inspect_project_file",
@@ -185,6 +204,18 @@ mod tests {
             .unwrap_err().contains("GP-JOB-002"));
         assert!(evaluate_job_creation("asset", "static_prop", true, 16 * 1024 + 1)
             .unwrap_err().contains("GP-JOB-004"));
+    }
+
+    #[test]
+    fn non_job_execution_is_allowlisted_and_requires_process_permission() {
+        assert!(evaluate_non_job_execution("compiler_check", "cargo_check", true).is_ok());
+        assert!(evaluate_non_job_execution("compiler_check", "cargo_test", true).is_ok());
+        assert!(evaluate_non_job_execution("shell", "powershell", true)
+            .unwrap_err().contains("GP-EXEC-001"));
+        assert!(evaluate_non_job_execution("compiler_check", "cargo_run", true)
+            .unwrap_err().contains("GP-EXEC-002"));
+        assert!(evaluate_non_job_execution("compiler_check", "cargo_check", false)
+            .unwrap_err().contains("GP-EXEC-003"));
     }
 
     #[test]
