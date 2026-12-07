@@ -63,6 +63,7 @@ try {
     if ($ExpectedText -and $pageState.body_text -notmatch [regex]::Escape($ExpectedText)) { throw "Expected page text '$ExpectedText' was not found." }
 
     $apiWorkflow = $null
+    $uiWorkflow = $null
     $apiFailed = $false
     if ($ProjectId) {
         $projectLiteral = ConvertTo-Json -InputObject $ProjectId -Compress
@@ -71,6 +72,14 @@ try {
         if ($apiEvaluation.exceptionDetails) { throw "Browser API workflow JavaScript failed: $($apiEvaluation.exceptionDetails.text)" }
         $apiWorkflow = $apiEvaluation.result.value
         if (-not $apiWorkflow) { throw 'Browser API workflow evaluation returned no result.' }
+        $uiExpression = "(async function(){const projectId=$projectLiteral;const panel=document.querySelector('[aria-label=""Unified execution trace""]');if(!panel)return {panel_present:false,checks:[],reason:'Open the selected project Engineering workspace before running this browser E2E'};const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));const refresh=Array.from(panel.querySelectorAll('.project-trace-heading button')).find(button=>button.textContent.includes('새로고침'));if(refresh){refresh.click();await wait(700)}const headers={Accept:'application/json'};const token=sessionStorage.getItem('crai-control-token')||'';if(token)headers['x-crai-control-token']=token;const response=await fetch('/api/projects/'+encodeURIComponent(projectId)+'/trace',{headers:headers,cache:'no-store'});const body=await response.json();const events=Array.isArray(body.events)?body.events:[];const checks=[];checks.push({name:'trace_panel_present',ok:true});checks.push({name:'refresh_control',ok:!!refresh});const correlationEvent=events.find(event=>event&&typeof event.correlation_id==='string'&&event.correlation_id.length>0);let correlationOk=false;if(correlationEvent){const input=panel.querySelector('input[aria-label=""Correlation ID filter""]');if(input){const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,correlationEvent.correlation_id);input.dispatchEvent(new Event('input',{bubbles:true}));await wait(100);correlationOk=Array.from(panel.querySelectorAll('.project-trace-event')).some(article=>article.innerText.includes(correlationEvent.correlation_id));setter.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));await wait(100)}}checks.push({name:'correlation_filter',ok:correlationOk,skipped:!correlationEvent});const crossEvent=events.find(event=>event&&event.kind==='cross_system_event');let producerFilterOk=false;if(crossEvent){const filterButton=Array.from(panel.querySelectorAll('.project-trace-filters button')).find(button=>button.textContent.trim().startsWith('CROSS SYSTEM'));if(filterButton){filterButton.click();await wait(100);producerFilterOk=filterButton.classList.contains('active');const allButton=Array.from(panel.querySelectorAll('.project-trace-filters button')).find(button=>button.textContent.trim()==='ALL');if(allButton)allButton.click()}}checks.push({name:'producer_filter',ok:producerFilterOk,skipped:!crossEvent});let detailOk=false;const firstArticle=panel.querySelector('.project-trace-event');if(firstArticle){const detailButton=Array.from(firstArticle.querySelectorAll('button')).find(button=>button.textContent.includes('상세 보기'));if(detailButton){detailButton.click();await wait(50);detailOk=!!firstArticle.querySelector('pre');if(detailOk){const close=Array.from(firstArticle.querySelectorAll('button')).find(button=>button.textContent.includes('상세 닫기'));if(close)close.click()}}}checks.push({name:'event_detail_expansion',ok:detailOk,skipped:!firstArticle});let playbackOk=false;if(firstArticle){const playButton=Array.from(firstArticle.querySelectorAll('button')).find(button=>button.textContent.includes('이 이벤트부터 보기'));if(playButton){playButton.click();await wait(100);playbackOk=Array.from(panel.querySelectorAll('.project-trace-replay strong')).some(node=>node.textContent.includes('READ-ONLY EVIDENCE PLAYBACK'));const closePlayback=Array.from(panel.querySelectorAll('.project-trace-replay button')).find(button=>button.textContent.includes('타임라인 닫기'));if(closePlayback)closePlayback.click()}}checks.push({name:'read_only_evidence_playback',ok:playbackOk,skipped:!firstArticle});let reconciliationOk=false;if(crossEvent&&crossEvent.external_event_id){const source=panel.querySelector('select[aria-label=""Event producer source""]');const ids=panel.querySelector('textarea[aria-label=""Expected external event IDs""]');const submit=Array.from(panel.querySelectorAll('button')).find(button=>button.textContent.includes('Ledger 대조'));if(source&&ids&&submit){const selectSetter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;const textSetter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;selectSetter.call(source,crossEvent.source);source.dispatchEvent(new Event('change',{bubbles:true}));textSetter.call(ids,crossEvent.external_event_id);ids.dispatchEvent(new Event('input',{bubbles:true}));await wait(50);submit.click();for(let i=0;i<20;i++){await wait(150);const result=panel.querySelector('.project-trace-reconciliation-result');if(result){reconciliationOk=result.innerText.includes('COMPLETE');break}}}}checks.push({name:'producer_reconciliation',ok:reconciliationOk,skipped:!crossEvent||!crossEvent.external_event_id});return {panel_present:true,project_id:projectId,rendered_event_count:panel.querySelectorAll('.project-trace-event').length,checks:checks}})()"
+        $uiEvaluation = Send-CdpCommand 'Runtime.evaluate' @{ expression=$uiExpression; returnByValue=$true; awaitPromise=$true }
+        if ($uiEvaluation.exceptionDetails) { throw "Browser UI workflow JavaScript failed: $($uiEvaluation.exceptionDetails.text)" }
+        $uiWorkflow = $uiEvaluation.result.value
+        if (-not $uiWorkflow) { throw 'Browser UI workflow returned no result.' }
+        if (-not $uiWorkflow.panel_present) { throw $uiWorkflow.reason }
+        $failedUiChecks = @($uiWorkflow.checks | Where-Object { -not $_.ok -and $_.skipped -ne $true })
+        if ($failedUiChecks.Count -gt 0) { $apiFailed = $true }
         $requiredChecks = @($apiWorkflow.checks | Where-Object { $_.name -ne 'causal_trace' })
         $failedChecks = @($requiredChecks | Where-Object { -not $_.ok })
         if ($failedChecks.Count -gt 0) { $apiFailed = $true }
@@ -101,13 +110,15 @@ try {
         project_id=$ProjectId
         page_state=$pageState
         api_workflow=$apiWorkflow
+        ui_workflow=$uiWorkflow
         screenshot_path=$screenshot
         browser_errors=$events.ToArray()
         warnings=$warnings.ToArray()
         limitations=@(
             'Without ProjectId this is a shell-only React mount smoke test.',
             'With ProjectId the browser executes trace, ledger integrity, lock status and available causal trace requests using the current CRAI session token.',
-            'This does not test write approvals, mutation replay, full timeline interactions, or every UI route.',
+            'The UI workflow exercises correlation filtering, producer filtering, event detail expansion, read-only evidence playback, and read-only producer reconciliation when matching events exist.',
+            'This does not test write approvals, mutation replay, or every UI route.',
             'A missing ledger event causes causal trace to be reported as skipped, not passed.'
         )
     }
