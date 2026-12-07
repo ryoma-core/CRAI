@@ -720,7 +720,13 @@ try {
                     throw "Blender extension path contains a reparse point: $($child.FullName)"
                 }
                 if (-not $accessTargets.Contains($child.FullName)) {
-                    $accessTargets[$child.FullName] = if ($child.PSIsContainer) { 'ReadDirectory' } else { 'Read' }
+                    if ($child.PSIsContainer) {
+                        $accessTargets[$child.FullName] = 'ReadDirectory'
+                    } elseif (@('.pyd','.dll','.exe') -contains $child.Extension) {
+                        $accessTargets[$child.FullName] = 'ReadAndExecute'
+                    } else {
+                        $accessTargets[$child.FullName] = 'Read'
+                    }
                 }
                 if ($child.PSIsContainer) { $pendingRead.Push($child.FullName) }
             }
@@ -796,7 +802,7 @@ try {
             } else {
                 [System.Security.AccessControl.FileSystemRights]::Read
             }
-            $inheritance = if ($targetItem.PSIsContainer -and $accessTargets[$target] -eq 'Modify') {
+            $inheritance = if ($targetItem.PSIsContainer) {
                 [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
             } else {
                 [System.Security.AccessControl.InheritanceFlags]::None
