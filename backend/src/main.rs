@@ -394,7 +394,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
         project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
         asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
-        sync_jobs: knowledge_sync_job::SyncJobManager::open(&knowledge_root)?,
+        sync_jobs: knowledge_sync_job::SyncJobManager::open(&knowledge_root).map_err(|error| std::io::Error::other(format!("Sync job state initialization failed: {error}")))?,
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());

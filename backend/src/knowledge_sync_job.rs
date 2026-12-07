@@ -71,7 +71,7 @@ impl SyncJobManager {
         let mut record = match guard.as_ref() {
             Some(existing) if existing.status == "running" =>
                 return Err(format!("Knowledge Sync job {} is already running", existing.job_id)),
-            Some(existing) if existing.status == "paused" || existing.status == "interrupted" => {
+            Some(existing) if existing.status == "paused" || existing.status == "interrupted" || (existing.status == "failed" && existing.resumable) => {
                 let mut resumed = existing.clone();
                 resumed.status = "running".into();
                 resumed.pause_requested = false;
@@ -230,11 +230,23 @@ fn append_event(root: &Path, event: &serde_json::Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+
+    struct TestDirectory(PathBuf);
+    impl TestDirectory {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("crai-sync-job-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path { &self.0 }
+    }
+    impl Drop for TestDirectory {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
 
     #[test]
     fn running_job_becomes_resumable_after_restart() {
-        let temp = tempdir().unwrap();
+        let temp = TestDirectory::new();
         let manager = SyncJobManager::open(temp.path()).unwrap();
         let first = manager.begin().unwrap();
         manager.set_stage("embedding").unwrap();
@@ -252,7 +264,7 @@ mod tests {
 
     #[test]
     fn pause_request_is_durable_and_can_be_resumed() {
-        let temp = tempdir().unwrap();
+        let temp = TestDirectory::new();
         let manager = SyncJobManager::open(temp.path()).unwrap();
         let started = manager.begin().unwrap();
         manager.request_pause().unwrap();
