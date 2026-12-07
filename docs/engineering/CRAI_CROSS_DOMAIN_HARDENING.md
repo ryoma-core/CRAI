@@ -16,7 +16,7 @@
 | 9 | Runtime Optimization | Runtime profiles, health probes, failover, lease-drained switching, KV-cache estimate, live VRAM input, context budgeting, Windows sequential inference benchmark, SQLite-backed cross-process RuntimeManager admission | Live per-process VRAM accounting, KV metadata validation, lease-expiry/crash-recovery contention tests, queue-aware routing, concurrent load and soak/failover tests under memory pressure |
 | 10 | Game E2E | Blender structural QA, GLB validation, Bevy AssetServer load/spawn checks, animation and facial runtime harnesses | Gameplay assertions, deterministic replay, multiplayer session tests, physics validation and visual QA |
 | 11 | Unified UI | Project trace, control-token-gated operations, bounded event playback, resource monitoring and runtime controls, UI navigation of backend causal-event neighborhoods | Unified cross-domain timeline, richer trace correlation, reproducible read-only replay and authorized rerun workflow |
-| 12 | Cross-System Intelligence | Append-only SHA-256 event ledger, idempotent producer keys, causation links, evidence references, integrity verification API, bounded causal-neighborhood API, read-only producer reconciliation, global Agent action allowlist and approval gate, central Asset/Toolchain job admission | Durable projection checkpoints, incremental rebuild, full producer reconciliation, conflict handling, and policy enforcement across every external execution boundary |
+| 12 | Cross-System Intelligence | Append-only SHA-256 event ledger, idempotent producer keys, causation links, evidence references, integrity verification API, bounded causal-neighborhood API, read-only producer reconciliation, global Agent action allowlist and approval gate, central Asset/Toolchain job admission, durable projection checkpoint schema and integrity-checked incremental rebuild/recovery API | Producer-specific reconciliation adapters, conflict handling, causal completeness, and policy enforcement across every external execution boundary |
 
 ## Recent additive implementation notes (2026-12-04)
 
@@ -196,3 +196,12 @@ This is a request-admission control, not a replacement for the existing
 project-scoped workspace permissions, one-time `process.execute` grants,
 Asset job approval, OS process isolation, or worker-side validation. Every
 execution boundary must retain its own permission and approval checks.
+
+
+## Durable Cross-System Projection (2026-12-07)
+
+- Added a per-project durable checkpoint for deterministic source/event-type count projections, including schema version, last processed ledger rowid, chain head hash, canonical count maps, checkpoint digest, and update time.
+- Added authenticated `POST /api/projects/{project_id}/events/projection/rebuild`. It requires the CRAI control token and project-scoped `workspace.write`.
+- Rebuild resumes from a valid checkpoint and verifies each newly consumed event against the previous hash and canonical SHA-256 event hash. Invalid checkpoint digests or missing anchors trigger a full rebuild from the immutable ledger.
+- Projection persistence and ledger scanning run in one SQLite `BEGIN IMMEDIATE` transaction. A detected chain error aborts without persisting a partial checkpoint. The operation never mutates or replays ledger events.
+- This is the first durable projection primitive, not complete producer reconciliation or game-data integration. Windows execution remains separately required.

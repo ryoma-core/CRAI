@@ -901,6 +901,148 @@ pub async fn ingest_event(
     })))
 }
 
+
+const PROJECTION_BATCH_SIZE: i64 = 512;
+
+fn projection_checkpoint_hash(project_id: &str, last_rowid: i64, head_hash: Option<&str>, source_counts_json: &str, event_type_counts_json: &str) -> String {
+    let canonical = json!([1, project_id, last_rowid, head_hash.unwrap_or(""), source_counts_json, event_type_counts_json]).to_string();
+    hex::encode(Sha256::digest(canonical.as_bytes()))
+}
+
+async fn ensure_projection_schema(pool: &SqlitePool) -> Result<(), String> {
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS cross_system_projection_checkpoints (
+            project_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL, last_rowid INTEGER NOT NULL,
+            head_hash TEXT, source_counts_json TEXT NOT NULL, event_type_counts_json TEXT NOT NULL,
+            checkpoint_hash TEXT NOT NULL, updated_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cross_system_projection_updated
+            ON cross_system_projection_checkpoints(updated_at_unix);"
+    ).execute(pool).await.map_err(|error| format!("Projection checkpoint schema initialization failed: {error}"))?;
+    Ok(())
+}
+
+/// Rebuilds a deterministic projection from a verified checkpoint. Invalid checkpoints recover from row zero.
+pub async fn rebuild_project_projection(pool: &SqlitePool, project_id: &str) -> Result<Value, String> {
+    ensure_projection_schema(pool).await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await
+        .map_err(|error| format!("Projection rebuild transaction begin failed: {error}"))?;
+    let checkpoint = sqlx::query(
+        "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash
+         FROM cross_system_projection_checkpoints WHERE project_id=?"
+    ).bind(project_id).fetch_optional(&mut *tx).await
+      .map_err(|error| format!("Projection checkpoint lookup failed: {error}"))?;
+
+    let mut last_rowid = 0i64;
+    let mut previous_hash: Option<String> = None;
+    let mut source_counts = BTreeMap::<String, usize>::new();
+    let mut event_type_counts = BTreeMap::<String, usize>::new();
+    let mut recovery_reason: Option<&'static str> = None;
+
+    if let Some(row) = checkpoint {
+        let version: i64 = row.get("schema_version");
+        let stored_rowid: i64 = row.get("last_rowid");
+        let stored_head: Option<String> = row.get("head_hash");
+        let source_json: String = row.get("source_counts_json");
+        let event_json: String = row.get("event_type_counts_json");
+        let stored_digest: String = row.get("checkpoint_hash");
+        let expected_digest = projection_checkpoint_hash(project_id, stored_rowid, stored_head.as_deref(), &source_json, &event_json);
+        let parsed_sources = serde_json::from_str::<BTreeMap<String, usize>>(&source_json);
+        let parsed_types = serde_json::from_str::<BTreeMap<String, usize>>(&event_json);
+        let anchor_matches = if stored_rowid == 0 {
+            stored_head.is_none()
+        } else {
+            let anchor: Option<String> = sqlx::query_scalar(
+                "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?"
+            ).bind(project_id).bind(stored_rowid).fetch_optional(&mut *tx).await
+              .map_err(|error| format!("Projection checkpoint anchor lookup failed: {error}"))?;
+            anchor == stored_head
+        };
+        if version == 1 && stored_rowid >= 0 && stored_digest == expected_digest && anchor_matches && parsed_sources.is_ok() && parsed_types.is_ok() {
+            last_rowid = stored_rowid;
+            previous_hash = stored_head;
+            source_counts = parsed_sources.unwrap_or_default();
+            event_type_counts = parsed_types.unwrap_or_default();
+        } else {
+            recovery_reason = Some("checkpoint_invalid_or_anchor_missing");
+        }
+    }
+    if recovery_reason.is_some() {
+        last_rowid = 0;
+        previous_hash = None;
+        source_counts.clear();
+        event_type_counts.clear();
+    }
+    let rebuild_mode = if recovery_reason.is_some() { "full_recovery" } else if last_rowid == 0 { "full_initial" } else { "incremental" };
+    let mut processed = 0usize;
+
+    loop {
+        let rows = sqlx::query(
+            "SELECT rowid AS ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
+                    occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+             FROM cross_system_events WHERE project_id=? AND rowid>? ORDER BY rowid ASC LIMIT ?"
+        ).bind(project_id).bind(last_rowid).bind(PROJECTION_BATCH_SIZE).fetch_all(&mut *tx).await
+          .map_err(|error| format!("Projection ledger scan failed: {error}"))?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let rowid: i64 = row.get("ledger_rowid");
+            let id: String = row.get("id");
+            let event = ValidatedEvent {
+                source: row.get("source"), event_type: row.get("event_type"),
+                external_event_id: row.get("external_event_id"), correlation_id: row.get("correlation_id"),
+                actor: row.get("actor"), occurred_at_unix: row.get("occurred_at_unix"),
+                occurred_at_explicit: true, payload_json: row.get("payload_json"),
+                evidence_refs_json: row.get("evidence_refs_json"),
+            };
+            let stored_previous: Option<String> = row.get("previous_hash");
+            let stored_hash: String = row.get("event_hash");
+            let received_at: i64 = row.get("received_at_unix");
+            if stored_previous != previous_hash {
+                tx.rollback().await.ok();
+                return Err(format!("Projection rebuild detected a broken previous_hash at event {id}"));
+            }
+            let expected = event_hash(&id, project_id, &event, previous_hash.as_deref(), received_at);
+            if expected != stored_hash {
+                tx.rollback().await.ok();
+                return Err(format!("Projection rebuild detected an event_hash mismatch at event {id}"));
+            }
+            previous_hash = Some(stored_hash);
+            *source_counts.entry(event.source).or_default() += 1;
+            *event_type_counts.entry(event.event_type).or_default() += 1;
+            last_rowid = rowid;
+            processed += 1;
+        }
+    }
+
+    let source_json = serde_json::to_string(&source_counts).map_err(|error| format!("Projection source count serialization failed: {error}"))?;
+    let event_json = serde_json::to_string(&event_type_counts).map_err(|error| format!("Projection event count serialization failed: {error}"))?;
+    let digest = projection_checkpoint_hash(project_id, last_rowid, previous_hash.as_deref(), &source_json, &event_json);
+    sqlx::query(
+        "INSERT INTO cross_system_projection_checkpoints(project_id,schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash,updated_at_unix)
+         VALUES(?,1,?,?,?,?,?,?)
+         ON CONFLICT(project_id) DO UPDATE SET schema_version=excluded.schema_version,last_rowid=excluded.last_rowid,
+         head_hash=excluded.head_hash,source_counts_json=excluded.source_counts_json,event_type_counts_json=excluded.event_type_counts_json,
+         checkpoint_hash=excluded.checkpoint_hash,updated_at_unix=excluded.updated_at_unix"
+    ).bind(project_id).bind(last_rowid).bind(&previous_hash).bind(&source_json).bind(&event_json).bind(&digest).bind(now_unix())
+     .execute(&mut *tx).await.map_err(|error| format!("Projection checkpoint persistence failed: {error}"))?;
+    tx.commit().await.map_err(|error| format!("Projection rebuild transaction commit failed: {error}"))?;
+    Ok(json!({
+        "project_id":project_id,"status":"rebuilt","mode":rebuild_mode,"processed_events":processed,
+        "last_rowid":last_rowid,"head_hash":previous_hash,"source_counts":source_counts,
+        "event_type_counts":event_type_counts,"checkpoint_hash":digest,"recovery_reason":recovery_reason,
+        "ledger_mutated":false
+    }))
+}
+
+pub async fn rebuild_projection(State(state): State<Arc<AppState>>, Path(project_id): Path<String>, headers: HeaderMap) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let report = rebuild_project_projection(&state.agent_db, &project_id).await.map_err(|error| {
+        (StatusCode::CONFLICT, Json(json!({"error":error})))
+    })?;
+    Ok(Json(report))
+}
+
 #[cfg(test)]
 mod reconciliation_tests {
     use super::*;

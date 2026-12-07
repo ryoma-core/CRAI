@@ -813,6 +813,13 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON cross_system_events(project_id);
         CREATE INDEX IF NOT EXISTS idx_cross_system_events_correlation
             ON cross_system_events(project_id, correlation_id);
+        CREATE TABLE IF NOT EXISTS cross_system_projection_checkpoints (
+            project_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL, last_rowid INTEGER NOT NULL,
+            head_hash TEXT, source_counts_json TEXT NOT NULL, event_type_counts_json TEXT NOT NULL,
+            checkpoint_hash TEXT NOT NULL, updated_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cross_system_projection_updated
+            ON cross_system_projection_checkpoints(updated_at_unix);
         CREATE TRIGGER IF NOT EXISTS trg_cross_system_events_no_update
         BEFORE UPDATE ON cross_system_events
         BEGIN

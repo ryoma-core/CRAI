@@ -517,6 +517,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(cross_system_ledger::verify_ledger),
         )
         .route(
+            "/api/projects/{project_id}/events/projection/rebuild",
+            post(cross_system_ledger::rebuild_projection),
+        )
+        .route(
             "/api/projects/{project_id}/events/{event_id}/trace",
             get(cross_system_ledger::trace_event),
         )
