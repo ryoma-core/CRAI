@@ -109,6 +109,15 @@ try {
     Write-Host "CRAI twelve-domain acceptance: $runId"
     Write-Host "Git HEAD: $head"
 
+    $powerShell = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    if (-not $powerShell) { $powerShell = Get-Command powershell.exe -ErrorAction SilentlyContinue }
+    $syntaxValidator = Join-Path $RepositoryRoot 'scripts\Test-CraiPowerShellSyntax.ps1'
+    if ($powerShell -and (Test-Path -LiteralPath $syntaxValidator -PathType Leaf)) {
+        [void](Invoke-CraiCommand 'PowerShell syntax validation' $powerShell.Source @('-NoProfile','-ExecutionPolicy','Bypass','-File',$syntaxValidator,'-RepositoryRoot',$RepositoryRoot) $RepositoryRoot)
+    } else {
+        Add-SkippedCommand 'PowerShell syntax validation' 'PowerShell executable or syntax validator script was not found.'
+    }
+
     [void](Invoke-CraiCommand 'Backend Rust format' $cargo.Source @('fmt','--manifest-path',$backendManifest,'--all','--','--check') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Backend workspace tests' $cargo.Source @('test','--manifest-path',$backendManifest,'--locked','--workspace','--','--nocapture') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Backend release build' $cargo.Source @('build','--manifest-path',$backendManifest,'--release','--locked') $RepositoryRoot)
@@ -153,7 +162,7 @@ try {
         Write-Host "[GAME E2E] $($game.status)"
     }
 
-    $requiredNames = @('Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build')
+    $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build')
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
     $optionalFailures = @($results | Where-Object { $_.name -like 'Frontend *' -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
