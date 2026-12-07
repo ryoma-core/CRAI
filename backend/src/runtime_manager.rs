@@ -1419,18 +1419,18 @@ mod tests {
             .execute(&pool).await.unwrap();
         let now = super::unix_time_seconds().unwrap();
         sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES ('old-background','runtime',?,0,?)")
-            .bind(now + 300).bind(now - 60).execute(&pool).await.unwrap();
+            .bind(now + 300).bind(now).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES ('new-interactive','runtime',?,2,?)")
             .bind(now + 300).bind(now).execute(&pool).await.unwrap();
-        let queue_head = |at: i64| async {
+        async fn queue_head(pool: &sqlx::SqlitePool, at: i64) -> String {
             sqlx::query_scalar::<_, String>("SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC, rowid ASC LIMIT 1")
-                .bind("runtime").bind(at).fetch_one(&pool).await.unwrap()
-        };
-        assert_eq!(queue_head(now).await, "new-interactive",
+                .bind("runtime").bind(at).fetch_one(pool).await.unwrap()
+        }
+        assert_eq!(queue_head(&pool, now).await, "new-interactive",
             "a fresh interactive request must outrank fresh background work");
-        assert_eq!(queue_head(now + 30).await, "new-interactive",
+        assert_eq!(queue_head(&pool, now + 30).await, "new-interactive",
             "one aging interval must not let background work jump two priority levels");
-        assert_eq!(queue_head(now + 60).await, "old-background",
+        assert_eq!(queue_head(&pool, now + 60).await, "old-background",
             "background work must reach the interactive tier and win the FIFO tie");
         assert_eq!(effective_runtime_admission_priority(0, now, now + 60),
             effective_runtime_admission_priority(2, now, now + 60));
