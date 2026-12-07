@@ -15,6 +15,38 @@ This matrix is the acceptance contract for the twelve CRAI capability areas. A d
 - **Complete:** all domain-specific exit evidence below exists and known limitations are documented.
 - **Blocked:** a required external runtime, device, or operator evidence is unavailable. Missing future game-project evidence must not block or be misreported as a failure of the reusable platform itself.
 
+## Windows acceptance invocation
+
+The unified runner is `backend/evaluation/Invoke-TwelveDomainAcceptance.ps1`. It always runs backend, Asset Agent, and Game E2E SDK formatting/tests/builds, plus frontend lint/build when dependencies are installed. Optional live checks are explicitly selected.
+
+For the broad non-destructive and bounded-resource pass, prepare the following first:
+
+- Start CRAI Backend and the local inference runtime.
+- Open CRAI Asset Studio in Edge/Chrome started with remote debugging port 9222.
+- Set the existing Asset Project ID and control token. The Agent lifecycle probe creates and revokes one temporary test Agent; it does not modify the Asset Project itself.
+- Prepare a small operator-owned query file with non-empty prompts and confirm the target runtime model ID.
+- Review the memory-pressure allocation before enabling it. The test reserves host memory and can reduce available RAM temporarily.
+
+Example:
+
+```powershell
+$AssetProjectId = 'YOUR_EXISTING_ASSET_PROJECT_ID'
+$RuntimeModelId = 'YOUR_RUNTIME_MODEL_ID'
+$RuntimeQueriesFile = 'D:\RYOMA-AI\Config\acceptance-queries.txt'
+$env:CRAI_CONTROL_TOKEN = Read-Host 'CRAI control token'
+
+.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 `
+    -Full `
+    -RunRuntimeMemoryPressure `
+    -AssetProjectId $AssetProjectId `
+    -RuntimeModelId $RuntimeModelId `
+    -RuntimeQueriesFile $RuntimeQueriesFile `
+    -RuntimeProcessId (Get-Process llama-server -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Id) `
+    -InstallFrontendDependencies
+```
+
+`-Full` enables AppContainer probes/lifecycle, Asset Agent pairing/heartbeat/revocation API lifecycle, browser E2E, Asset Studio E2E, runtime soak/telemetry/failover continuity, and the normal build/test suites. It deliberately requires the separate `-RunRuntimeMemoryPressure` opt-in. A report can still return `PARTIAL`: that is intentional while live Blender-to-Bevy generation, outbound network-egress certification, local Agent process reconnect, priority-class scheduling, and the remaining domain-specific evidence are outstanding. A core suite PASS is never promoted to a twelve-domain completion PASS.
+
 ## Twelve-domain acceptance gates
 
 | # | Domain | Existing foundation | Remaining completion evidence |
