@@ -3796,7 +3796,7 @@ mod windows_dpapi_tests {
 
     #[test]
     fn protected_config_migration_atomically_replaces_an_existing_file() {
-        use std::{fs, path::PathBuf};
+        use std::fs;
         let root = std::env::temp_dir().join(format!("crai-dpapi-replace-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let temporary = root.join("asset-agent.tmp");
@@ -3807,7 +3807,7 @@ mod windows_dpapi_tests {
         super::publish_config_file(&temporary, &destination).unwrap();
 
         assert_eq!(fs::read(&destination).unwrap(), b"new-protected-config");
-        assert!(!PathBuf::from(&temporary).exists());
+        assert!(!temporary.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
