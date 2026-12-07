@@ -72,6 +72,7 @@ Supported initial jobs:
 - The local credential file is encrypted with Windows DPAPI for the current Windows user and ACL-restricted to that account. Legacy plaintext files are migrated on the next successful `status` or `run` load. Back up/re-pair credentials when moving the file to another Windows account or workstation; DPAPI user-scope ciphertext is not portable.
 - Worker process-tree termination and finite OS resource quotas use Windows Job Objects with a CPU hard cap, job-memory ceiling, and active-process limit (default 16, configurable with `CRAI_ASSET_MAX_PROCESSES` from 1 to 1024). The Agent is Windows-only.
 - Windows Job Objects provide process-tree and resource controls; they are not a filesystem/network security sandbox. Strict AppContainer isolation is currently integrated only for background Blender asset jobs; generic toolchain, Bevy, and interactive-review launch paths remain fail-closed in required mode.
+- The supervisor uses native Win32 CreateProcessW/STARTUPINFOEX/SECURITY_CAPABILITIES APIs hosted by trusted Windows PowerShell 5.1 with embedded C# P/Invoke. It is not yet a separately compiled Rust/C++ supervisor executable.
 
 ## Artifact storage
 

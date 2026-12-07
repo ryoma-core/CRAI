@@ -60,7 +60,12 @@ This exercises the actual supervisor with disposable worker processes and verifi
 - timeout termination and process-tree cleanup;
 - forced supervisor Job Object termination;
 - recovery of the persisted SID/ACL journal, including concurrent ACL preservation;
-- exact restoration of the original workspace and extension ACLs;\n- read access to pre-existing nested workspace files and approved Blender extension files;\n- denial of writes to read-only extension paths;\n- preservation of live supervisor journals and recovery of stale journals;\n- AppContainer-private LOCALAPPDATA/TEMP mapping and an actual write probe into the private TEMP directory.
+- exact restoration of the original workspace, project-source, and extension ACLs;
+- read access to pre-existing nested workspace files and approved Blender extension files;
+- read-only access to a declared project-local source .blend file and its parent traversal chain;
+- denial of writes to the Asset Project root and read-only extension paths;
+- preservation of live supervisor journals and recovery of stale journals;
+- AppContainer-private LOCALAPPDATA/TEMP mapping and an actual write probe into the private TEMP directory.
 
 The acceptance script is wired into the twelve-domain runner with:
 
