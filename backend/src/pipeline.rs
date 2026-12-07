@@ -3316,7 +3316,13 @@ mod content_tests {
         };
         fs::write(&lock, serde_json::to_vec(&record).unwrap()).unwrap();
 
-        let error = acquire_knowledge_build_lock(&root).unwrap_err();
+        let error = match acquire_knowledge_build_lock(&root) {
+            Ok(guard) => {
+                drop(guard);
+                panic!("unsupported platform unexpectedly recovered a stale lock");
+            }
+            Err(error) => error,
+        };
         assert!(error.contains("supported only on Windows"));
         let still_present: KnowledgeBuildLockRecord =
             serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
