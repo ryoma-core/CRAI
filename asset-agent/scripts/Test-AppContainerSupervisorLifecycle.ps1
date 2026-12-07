@@ -247,13 +247,28 @@ public static class CraiSupervisorLifecycleTest
         {
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
-        return AppContainerSid(name);
+        string sidText = AppContainerSid(name);
+        IntPtr folderPath = IntPtr.Zero;
+        try
+        {
+            int folderHr = GetAppContainerFolderPath(sidText, out folderPath);
+            if (folderHr != 0) Marshal.ThrowExceptionForHR(folderHr);
+            string folder = Marshal.PtrToStringUni(folderPath);
+            if (String.IsNullOrEmpty(folder))
+                throw new InvalidOperationException("GetAppContainerFolderPath returned an empty lifecycle test profile path.");
+            Directory.CreateDirectory(folder);
+        }
+        finally
+        {
+            if (folderPath != IntPtr.Zero) CoTaskMemFree(folderPath);
+        }
+        return sidText;
     }
     public static void DeleteProfile(string name)
     {
         int hr = DeleteAppContainerProfile(name);
         uint result = unchecked((uint)hr);
-        if (hr != 0 && result != 0x80070002 && result != 0x80070490)
+        if (hr != 0 && result != 0x80070002 && result != 0x80070003 && result != 0x80070490)
             Marshal.ThrowExceptionForHR(hr);
     }
     public static bool ProfileExists(string name)
