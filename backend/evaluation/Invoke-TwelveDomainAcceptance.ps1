@@ -4,6 +4,7 @@ param(
     [ValidateRange(30,7200)][int]$CommandTimeoutSeconds = 1800,
     [string]$OutputPath = ".\artifacts\twelve-domain-acceptance.json",
     [switch]$InstallFrontendDependencies,
+    [switch]$Full,
     [string]$GameProjectPath,
     [switch]$RunAppContainerProbe,
     [switch]$RunAppContainerSupervisorLifecycle,
@@ -32,6 +33,19 @@ param(
     [int]$RuntimeProcessId = 0
 )
 $ErrorActionPreference = 'Stop'
+if ($Full) {
+    if (-not $RunRuntimeMemoryPressure) {
+        throw '-Full also requires explicit -RunRuntimeMemoryPressure because it allocates bounded host RAM while exercising live inference.'
+    }
+    $RunAppContainerProbe = $true
+    $RunAppContainerSupervisorLifecycle = $true
+    $RunAssetAgentLifecycle = $true
+    $RunBrowserE2E = $true
+    $RunAssetStudioE2E = $true
+    $RunRuntimeSoak = $true
+    $RunRuntimeTelemetry = $true
+    $RunRuntimeFailoverContinuity = $true
+}
 $RepositoryRoot = [IO.Path]::GetFullPath($RepositoryRoot)
 $backendManifest = Join-Path $RepositoryRoot 'backend\Cargo.toml'
 $assetManifest = Join-Path $RepositoryRoot 'asset-agent\Cargo.toml'
@@ -49,6 +63,9 @@ if (($RunAssetAgentLifecycle -or $RunAssetStudioE2E) -and -not $AssetProjectId) 
 }
 if ($RunAssetAgentLifecycle -and -not $ControlToken) {
     throw '-RunAssetAgentLifecycle requires -ControlToken or CRAI_CONTROL_TOKEN.'
+}
+if ($Full -and (-not $AssetProjectId -or -not $ControlToken -or -not $RuntimeModelId -or -not $RuntimeQueriesFile)) {
+    throw '-Full requires -AssetProjectId, -ControlToken (or CRAI_CONTROL_TOKEN), -RuntimeModelId, and -RuntimeQueriesFile.'
 }
 if ($RunRuntimeSoak -and -not $RuntimeModelId) { throw '-RunRuntimeSoak requires -RuntimeModelId.' }
 if (($RunRuntimeSoak -or $RunRuntimeFailoverContinuity -or $RunRuntimeMemoryPressure) -and -not $RuntimeQueriesFile) {
