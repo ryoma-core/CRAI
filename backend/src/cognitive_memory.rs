@@ -1383,11 +1383,11 @@ pub struct MemoryExportQuery {
     pub limit: Option<usize>,
 }
 
-fn validate_memory_export_query(
-    after_created_at: Option<&str>,
-    after_id: Option<&str>,
+fn validate_memory_export_query<'a>(
+    after_created_at: Option<&'a str>,
+    after_id: Option<&'a str>,
     limit: Option<usize>,
-) -> Result<(usize, Option<&str>, Option<&str>), &'static str> {
+) -> Result<(usize, Option<&'a str>, Option<&'a str>), &'static str> {
     match (after_created_at, after_id) {
         (None, None) => Ok((limit.unwrap_or(25).clamp(1, 50), None, None)),
         (Some(created_at), Some(id))
