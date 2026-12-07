@@ -854,26 +854,47 @@ try {
                 throw "AppContainer ACL target became a reparse point: $target"
             }
             $targetAcl = Get-Acl -LiteralPath $target
-            $rights = if ($accessTargets[$target] -eq 'Modify') {
-                [System.Security.AccessControl.FileSystemRights]::Modify
-            } elseif ($accessTargets[$target] -eq 'ReadAndExecute' -or $accessTargets[$target] -eq 'ReadDirectory') {
-                [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+            if ($target -eq $projectRoot) {
+                # The project root itself needs traverse/list access, while its
+                # descendants receive read-only access without execute rights.
+                $traverseRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                    $packageSid,
+                    [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+                    [System.Security.AccessControl.InheritanceFlags]::None,
+                    [System.Security.AccessControl.PropagationFlags]::None,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                $inheritedReadRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                    $packageSid,
+                    [System.Security.AccessControl.FileSystemRights]::Read,
+                    ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+                    [System.Security.AccessControl.PropagationFlags]::None,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                [void]$targetAcl.AddAccessRule($traverseRule)
+                [void]$targetAcl.AddAccessRule($inheritedReadRule)
             } else {
-                [System.Security.AccessControl.FileSystemRights]::Read
+                $rights = if ($accessTargets[$target] -eq 'Modify') {
+                    [System.Security.AccessControl.FileSystemRights]::Modify
+                } elseif ($accessTargets[$target] -eq 'ReadAndExecute' -or $accessTargets[$target] -eq 'ReadDirectory') {
+                    [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+                } else {
+                    [System.Security.AccessControl.FileSystemRights]::Read
+                }
+                $inheritance = if ($targetItem.PSIsContainer -and $accessTargets[$target] -ne 'ReadDirectory') {
+                    [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+                } else {
+                    [System.Security.AccessControl.InheritanceFlags]::None
+                }
+                $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                    $packageSid,
+                    $rights,
+                    $inheritance,
+                    [System.Security.AccessControl.PropagationFlags]::None,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                [void]$targetAcl.AddAccessRule($rule)
             }
-            $inheritance = if ($targetItem.PSIsContainer -and $accessTargets[$target] -ne 'ReadDirectory') {
-                [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-            } else {
-                [System.Security.AccessControl.InheritanceFlags]::None
-            }
-            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-                $packageSid,
-                $rights,
-                $inheritance,
-                [System.Security.AccessControl.PropagationFlags]::None,
-                [System.Security.AccessControl.AccessControlType]::Allow
-            )
-            [void]$targetAcl.AddAccessRule($rule)
             Set-Acl -LiteralPath $target -AclObject $targetAcl
         }
     }
