@@ -90,3 +90,19 @@ and execution result for all nine required categories. It does not generate
 or modify the user's game harness. A passing category is only as strong as
 the actual assertion body; inspect replay hashes, screenshot diffs, peer
 replication, and physics evidence before accepting the result.
+
+## API-backed browser workflow E2E (2026-12-07)
+
+The Chromium DevTools harness now accepts a project ID and executes these
+read-only API workflows from the actual CRAI browser origin using the current
+session control token:
+- project trace load and project identity validation;
+- cross-system ledger integrity verification;
+- runtime lock-order status;
+- causal trace for an available cross-system event.
+
+It also captures a browser screenshot when DevTools permits it. The harness
+does not mutate project state, approve jobs, replay actions, or certify every
+timeline interaction. Without `-ProjectId`, the result is explicitly
+`PASS_SHELL_ONLY`; with a project ID, it is `PASS_API_WORKFLOW` only when
+the required read-only APIs succeed.

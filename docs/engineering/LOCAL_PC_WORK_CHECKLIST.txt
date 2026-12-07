@@ -388,7 +388,7 @@ Game E2E:
 
 Unified UI:
 [ ] Start Edge or Chrome with --remote-debugging-port=9222 and open CRAI.
-[ ] Run scripts\\Test-CraiBrowserE2E.ps1 and preserve browser-e2e.json.
+[ ] Run scripts\\Test-CraiBrowserE2E.ps1 -ProjectId '<project-id>' and preserve browser-e2e.json plus browser screenshot.
 [ ] Exercise project selection, timeline filtering, event details, causal trace,
     producer reconciliation, and read-only evidence playback in the browser.
 [ ] Verify approvals are required before any action replay or rerun.
