@@ -3707,7 +3707,7 @@ async fn run() -> Result<(), String> {
                         let job_id = job.id.clone();
                         // Job execution can exceed the Backend's 30-minute stale-lease
                         // window. Keep the lease alive independently of the worker future.
-                        let heartbeat_client = client.clone();
+                        let heartbeat_client = control_client.clone();
                         let heartbeat_config = config.clone();
                         let heartbeat = tokio::spawn(async move {
                             loop {
