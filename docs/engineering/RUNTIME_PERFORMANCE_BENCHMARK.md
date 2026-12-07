@@ -77,7 +77,7 @@ Run `scripts/Measure-CraiRuntimeTelemetry.ps1` alongside an active llama.cpp ser
 Run this while the primary and fallback runtimes are configured:
 
 ~~~powershell
-.\\scripts\\Test-CraiRuntimeFailoverContinuity.ps1 -BackendBaseUrl 'http://127.0.0.1:1869' -QueriesFile '.\\runtime-queries.txt' -Concurrency 2 -DurationSeconds 300 -OutputPath '.\\artifacts\\runtime-failover-continuity.json'
+.\\scripts\\Test-CraiRuntimeFailoverContinuity.ps1 -BackendBaseUrl 'http://127.0.0.1:1869' -QueriesFile '.\\scripts\\runtime-queries.sample.txt' -Concurrency 2 -DurationSeconds 300 -OutputPath '.\\artifacts\\runtime-failover-continuity.json'
 ~~~
 
 The harness sends concurrent requests through Backend `/api/chat`, while
