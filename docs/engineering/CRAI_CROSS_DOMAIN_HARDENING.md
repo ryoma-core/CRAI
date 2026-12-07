@@ -45,7 +45,7 @@ The repository has received source changes, but the latest commits use `[skip ci
 ## Additive completion work (2026-12-07)
 
 - Asset Agent paired credentials are now protected with current-user Windows DPAPI. Existing plaintext configuration is migrated after successful parsing, the protected file retains a restricted ACL, and replacement uses Windows MoveFileExW with replace-existing/write-through flags. DPAPI data is intentionally not portable across Windows users or workstations.
-- Asset Agent stops its polling loop when the backend returns HTTP 401 or 403 for heartbeat or command/job polling. The operator must revoke/re-pair rather than leaving an unauthorized agent in a rapid retry loop.
+- Asset Agent stops further polling when the backend returns HTTP 401 or 403 for heartbeat or command/job polling. An already-running local job is not preempted solely by the heartbeat response; it remains subject to its existing cancellation, timeout, and process-tree termination path. The operator must revoke/re-pair before new work.
 - Asset Agent control-plane requests now use a 15-second HTTP timeout separate from the 300-second job/transfer client, so long artifact operations do not inherit the control heartbeat timeout.
 - backend/evaluation/Invoke-TwelveDomainAcceptance.ps1 now checks backend format/tests/release build, Asset Agent format/tests/release build, frontend lint/build when dependencies are present, and an optional project-owned Game E2E target. Its report preserves PARTIAL, SKIPPED, and NOT_MEASURED states rather than treating them as success.
 - scripts/Test-CraiPowerShellSyntax.ps1 parses repository PowerShell scripts as part of the Windows acceptance run.
