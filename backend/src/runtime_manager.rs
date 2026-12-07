@@ -238,8 +238,8 @@ async fn acquire_distributed_admission(
                 .map_err(|error| format!("Count active shared runtime admission leases: {error}"))?;
                 if active_leases > 0 {
                     return Err(format!(
-                        "Runtime admission capacity mismatch for endpoint '{}': database={}, process={}; stop all Backend instances before changing CRAI_RUNTIME_MAX_IN_FLIGHT",
-                        endpoint_key, existing, limit
+                        "Runtime admission capacity mismatch for the configured cluster: database={}, process={}; stop all Backend instances before changing CRAI_RUNTIME_MAX_IN_FLIGHT",
+                        existing, limit
                     ));
                 }
                 sqlx::query(

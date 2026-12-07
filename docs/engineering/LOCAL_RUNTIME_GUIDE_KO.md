@@ -219,7 +219,7 @@ $status.model_memory | ConvertTo-Json -Depth 8
 
 ## Runtime request admission
 
-Router와 Backend의 동시 요청 수를 동일하게 맞춘다. `Start-CraiModelRouter.ps1 -MaxParallel 1`이 기본값이며, 이 값은 llama.cpp의 `parallel` preset/CLI 옵션과 Backend의 `CRAI_RUNTIME_MAX_IN_FLIGHT`에 함께 적용된다. Backend는 최대 16개까지 설정을 허용하지만 실제 Router parallel 값과 일치시켜야 한다. `CRAI_RUNTIME_QUEUE_TIMEOUT_SECS`는 Backend가 슬롯을 기다리는 최대 시간이며 기본 180초, 허용 범위 1~600초다. 대기열이 가득 차면 Backend는 무한정 요청을 쌓지 않고 admission timeout을 반환한다. Runtime status의 `request_admission`에서 최대 슬롯, 가용 슬롯, 대기 timeout을 확인할 수 있다.
+Router와 Backend의 동시 요청 수를 동일하게 맞춘다. `Start-CraiModelRouter.ps1 -MaxParallel 1`이 기본값이며, 이 값은 llama.cpp의 `parallel` preset/CLI 옵션과 Backend의 `CRAI_RUNTIME_MAX_IN_FLIGHT`에 함께 적용된다. Backend는 최대 16개까지 설정을 허용하지만 실제 Router parallel 값과 일치시켜야 한다. `CRAI_RUNTIME_QUEUE_TIMEOUT_SECS`는 Backend가 슬롯을 기다리는 최대 시간이며 기본 180초, 허용 범위 1~600초다. 대기열이 가득 차면 Backend는 무한정 요청을 쌓지 않고 admission timeout을 반환한다. Runtime status의 `request_admission`에서 최대 슬롯, 가용 슬롯, 대기 timeout을 확인할 수 있다. 동일한 llama.cpp 런타임을 여러 Backend 프로세스가 공유하면 RuntimeManager는 Agent SQLite DB의 만료형 admission lease로 전체 슬롯을 조정한다. 기본 클러스터 키는 정규화된 primary runtime URL이며, 서로 다른 URL 별칭이나 동일한 failover cluster를 공유하는 Backend는 모든 프로세스에 동일한 `CRAI_RUNTIME_ADMISSION_KEY`를 설정해야 한다. Backend 프로세스 간 `CRAI_RUNTIME_MAX_IN_FLIGHT` 값이 다르면 활성 lease가 있는 동안 새 프로세스는 설정 불일치로 fail-closed 된다. 설정을 변경하려면 모든 Backend를 중지한 뒤 다시 시작한다.
 
 ## 6. 중지 및 안전 수칙
 
