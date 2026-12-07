@@ -1,0 +1,377 @@
+==================================================
+CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
+Started (UTC): 20261207_063157_UTC
+Project: /home/ubuntu/CRAI
+==================================================
+
+========== ENVIRONMENT ==========
+[INFO] Host: rust-server
+[INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+[INFO] Git branch: master
+[INFO] Git commit: 4e08353edbb7d9bdc1b37a3859c25cd6fb6226ef
+[INFO] Git status:
+?? update.sh
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.5 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+[INFO] CPU cores: 2
+               total        used        free      shared  buff/cache   available
+Mem:           952Mi       413Mi        71Mi       4.2Mi       616Mi       538Mi
+Swap:          4.0Gi       164Mi       3.8Gi
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1        45G   31G   14G  69% /
+[OK] cargo: /home/ubuntu/.cargo/bin/cargo
+[OK] rustc: /home/ubuntu/.cargo/bin/rustc
+[INFO] Cargo: cargo 1.99.1 (5f94df478 2026-08-27)
+[INFO] Rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+[INFO] Docker: Docker version 29.10.0, build fdd4b8e
+[INFO] Test mode: full
+[INFO] Test group: all
+[INFO] Cargo build jobs: 1
+[INFO] Cargo incremental: 1
+
+========== Backend Cargo Check (automatic lockfile diagnosis and reproducible check) ==========
+[INFO] First, verify the committed dependency lockfile.
+    Checking crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
+error[E0106]: missing lifetime specifiers
+    --> src/cognitive_memory.rs:1390:28
+     |
+1387 |     after_created_at: Option<&str>,
+     |                       ------------
+1388 |     after_id: Option<&str>,
+     |               ------------
+1389 |     limit: Option<usize>,
+1390 | ) -> Result<(usize, Option<&str>, Option<&str>), &'static str> {
+     |                            ^             ^ expected named lifetime parameter
+     |                            |
+     |                            expected named lifetime parameter
+     |
+     = help: this function's return type contains a borrowed value, but the signature does not say whether it is borrowed from `after_created_at` or `after_id`
+help: consider introducing a named lifetime parameter
+     |
+1386 ~ fn validate_memory_export_query<'a>(
+1387 ~     after_created_at: Option<&'a str>,
+1388 ~     after_id: Option<&'a str>,
+1389 |     limit: Option<usize>,
+1390 ~ ) -> Result<(usize, Option<&'a str>, Option<&'a str>), &'static str> {
+     |
+
+error[E0061]: this function takes 4 arguments but 3 arguments were supplied
+    --> src/agent_execution.rs:3227:31
+     |
+3227 |               let Json(value) = crate::compiler_check::create_check(
+     |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3230 | /                 Some(Json(crate::compiler_check::CreateCheckRequest {
+3231 | |                     command: None,
+3232 | |                 })),
+     | |___________________- argument #3 of type `HeaderMap` is missing
+     |
+note: function defined here
+    --> src/compiler_check.rs:1432:14
+     |
+1432 | pub async fn create_check(
+     |              ^^^^^^^^^^^^
+...
+1435 |     headers: HeaderMap,
+     |     ------------------
+help: provide the argument
+     |
+3227 |             let Json(value) = crate::compiler_check::create_check(
+3228 |                 State(state.clone()),
+3229 |                 Path(project_id.to_string()),
+3230 ~                 /* HeaderMap */,
+3231 ~                 Some(Json(crate::compiler_check::CreateCheckRequest {
+     |
+
+error[E0277]: `?` couldn't convert the error to `(reqwest::StatusCode, axum::Json<JsonValue>)`
+   --> src/cross_system_ledger.rs:824:81
+    |
+820 |           let payload_disposition = global_policy::classify_producer_event(
+    |  ___________________________________-
+821 | |             &identity,
+822 | |             Some(&persisted_digest),
+823 | |         )
+    | |_________- this has type `Result<_, std::string::String>`
+824 |           .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+    |                                                                                   ^ unsatisfied trait bound
+    |
+    = help: the trait `From<std::string::String>` is not implemented for `(reqwest::StatusCode, axum::Json<JsonValue>)`
+    = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+    = help: the following other types implement trait `From<T>`:
+              `(T,)` implements `From<[T; 1]>`
+              `(T, T)` implements `From<[T; 2]>`
+              `(T, T, T)` implements `From<[T; 3]>`
+              `(_, Option<Script>, Option<Region>)` implements `From<&icu_locale_core::langid::LanguageIdentifier>`
+              `(T, T, T, T)` implements `From<[T; 4]>`
+              `(T, T, T, T, T)` implements `From<[T; 5]>`
+              `(T, T, T, T, T, T)` implements `From<[T; 6]>`
+              `(T, T, T, T, T, T, T)` implements `From<[T; 7]>`
+            and 5 others
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/deps/crai_backend-e87e05d08886ba89.long-type-4246563316020302229.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0308]: mismatched types
+  --> src/embedding_pipeline.rs:71:33
+   |
+71 | fn query_available_ram_mib() -> Option<u64> {
+   |    -----------------------      ^^^^^^^^^^^ expected `Option<u64>`, found `()`
+   |    |
+   |    implicitly returns `()` as its body has no tail or `return` expression
+   |
+   = note:   expected enum `std::option::Option<u64>`
+           found unit type `()`
+
+warning: unused variable: `pid`
+   --> src/pipeline.rs:941:39
+    |
+941 | fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
+    |                                       ^^^ help: if this is intentional, prefix it with an underscore: `_pid`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0061, E0106, E0277, E0308.
+For more information about an error, try `rustc --explain E0061`.
+warning: `crai-backend` (bin "crai-backend") generated 1 warning
+error: could not compile `crai-backend` (bin "crai-backend") due to 4 previous errors; 1 warning emitted
+[ERROR] cargo check --locked failed for a reason other than a lockfile update.
+[METRIC] elapsed_seconds=459 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=101 (shell function)
+[FAIL] Backend Cargo Check (automatic lockfile diagnosis and reproducible check) (exit=101)
+[INFO] Cargo test debug info: 0
+[INFO] Cargo test codegen units: 16
+[INFO] Rust test threads: 1
+
+========== Backend Cargo Test (full suite, locked, memory constrained) ==========
+   Compiling crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
+error[E0106]: missing lifetime specifiers
+    --> src/cognitive_memory.rs:1390:28
+     |
+1387 |     after_created_at: Option<&str>,
+     |                       ------------
+1388 |     after_id: Option<&str>,
+     |               ------------
+1389 |     limit: Option<usize>,
+1390 | ) -> Result<(usize, Option<&str>, Option<&str>), &'static str> {
+     |                            ^             ^ expected named lifetime parameter
+     |                            |
+     |                            expected named lifetime parameter
+     |
+     = help: this function's return type contains a borrowed value, but the signature does not say whether it is borrowed from `after_created_at` or `after_id`
+help: consider introducing a named lifetime parameter
+     |
+1386 ~ fn validate_memory_export_query<'a>(
+1387 ~     after_created_at: Option<&'a str>,
+1388 ~     after_id: Option<&'a str>,
+1389 |     limit: Option<usize>,
+1390 ~ ) -> Result<(usize, Option<&'a str>, Option<&'a str>), &'static str> {
+     |
+
+error[E0061]: this function takes 4 arguments but 3 arguments were supplied
+    --> src/agent_execution.rs:3227:31
+     |
+3227 |               let Json(value) = crate::compiler_check::create_check(
+     |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3230 | /                 Some(Json(crate::compiler_check::CreateCheckRequest {
+3231 | |                     command: None,
+3232 | |                 })),
+     | |___________________- argument #3 of type `HeaderMap` is missing
+     |
+note: function defined here
+    --> src/compiler_check.rs:1432:14
+     |
+1432 | pub async fn create_check(
+     |              ^^^^^^^^^^^^
+...
+1435 |     headers: HeaderMap,
+     |     ------------------
+help: provide the argument
+     |
+3227 |             let Json(value) = crate::compiler_check::create_check(
+3228 |                 State(state.clone()),
+3229 |                 Path(project_id.to_string()),
+3230 ~                 /* HeaderMap */,
+3231 ~                 Some(Json(crate::compiler_check::CreateCheckRequest {
+     |
+
+error[E0277]: `?` couldn't convert the error to `(reqwest::StatusCode, axum::Json<JsonValue>)`
+   --> src/cross_system_ledger.rs:824:81
+    |
+820 |           let payload_disposition = global_policy::classify_producer_event(
+    |  ___________________________________-
+821 | |             &identity,
+822 | |             Some(&persisted_digest),
+823 | |         )
+    | |_________- this has type `Result<_, std::string::String>`
+824 |           .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+    |                                                                                   ^ unsatisfied trait bound
+    |
+    = help: the trait `From<std::string::String>` is not implemented for `(reqwest::StatusCode, axum::Json<JsonValue>)`
+    = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+    = help: the following other types implement trait `From<T>`:
+              `(T,)` implements `From<[T; 1]>`
+              `(T, T)` implements `From<[T; 2]>`
+              `(T, T, T)` implements `From<[T; 3]>`
+              `(_, Option<Script>, Option<Region>)` implements `From<&icu_locale_core::langid::LanguageIdentifier>`
+              `(T, T, T, T)` implements `From<[T; 4]>`
+              `(T, T, T, T, T)` implements `From<[T; 5]>`
+              `(T, T, T, T, T, T)` implements `From<[T; 6]>`
+              `(T, T, T, T, T, T, T)` implements `From<[T; 7]>`
+            and 5 others
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/deps/crai_backend-9a6df895e6ef2d9c.long-type-17126766963612638249.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0308]: mismatched types
+  --> src/embedding_pipeline.rs:71:33
+   |
+71 | fn query_available_ram_mib() -> Option<u64> {
+   |    -----------------------      ^^^^^^^^^^^ expected `Option<u64>`, found `()`
+   |    |
+   |    implicitly returns `()` as its body has no tail or `return` expression
+   |
+   = note:   expected enum `std::option::Option<u64>`
+           found unit type `()`
+
+warning: unused variable: `pid`
+   --> src/pipeline.rs:941:39
+    |
+941 | fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
+    |                                       ^^^ help: if this is intentional, prefix it with an underscore: `_pid`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0061, E0106, E0277, E0308.
+For more information about an error, try `rustc --explain E0061`.
+warning: `crai-backend` (bin "crai-backend" test) generated 1 warning
+error: could not compile `crai-backend` (bin "crai-backend" test) due to 4 previous errors; 1 warning emitted
+[METRIC] elapsed_seconds=779.273 user_seconds=75.723 system_seconds=43.424 peak_rss_kb=559900 exit_code=101
+[FAIL] Backend Cargo Test (full suite, locked, memory constrained) (exit=101)
+
+========== Asset Agent Python QA Unit Tests ==========
+..................
+----------------------------------------------------------------------
+Ran 18 tests in 0.034s
+
+OK
+[METRIC] elapsed_seconds=0.287 user_seconds=0.141 system_seconds=0.036 peak_rss_kb=15104 exit_code=0
+[PASS] Asset Agent Python QA Unit Tests
+[OK] backend/Cargo.lock unchanged.
+
+========== OCI Docker Compose Configuration ==========
+[METRIC] elapsed_seconds=0.947 user_seconds=0.198 system_seconds=0.177 peak_rss_kb=31688 exit_code=0
+[PASS] OCI Docker Compose Configuration
+
+========== OCI Frontend Docker Image Build ==========
+ Image crai-frontend-ui:local Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 530B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 1.06kB 0.0s done
+#2 DONE 0.1s
+
+#3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
+#3 ...
+
+#4 [internal] load metadata for docker.io/library/node:22-bookworm-slim
+#4 DONE 2.1s
+
+#3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
+#3 DONE 2.2s
+
+#5 [internal] load .dockerignore
+#5 transferring context:
+#5 transferring context: 131B done
+#5 DONE 0.1s
+
+#6 [internal] load build context
+#6 ...
+
+#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.4s done
+#7 DONE 0.4s
+
+#8 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.4s done
+#8 DONE 0.4s
+
+#6 [internal] load build context
+#6 transferring context: 549.83kB 0.3s done
+#6 DONE 0.5s
+
+#9 [frontend-build 2/6] WORKDIR /app
+#9 CACHED
+
+#10 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
+#10 CACHED
+
+#11 [frontend-build 4/6] RUN npm ci
+#11 CACHED
+
+#12 [frontend-build 5/6] COPY frontend/ ./
+#12 DONE 0.2s
+
+#13 [frontend-build 6/6] RUN npm run build
+#13 10.00 
+#13 10.00 > frontend@0.0.0 build
+#13 10.00 > tsc -b && vite build
+#13 10.00 
+#13 51.14 src/IntelligenceWorkspace.tsx(262,124): error TS2339: Property 'filter' does not exist on type '{}'.
+#13 51.14 src/IntelligenceWorkspace.tsx(262,132): error TS7006: Parameter 'event' implicitly has an 'any' type.
+#13 55.94 npm notice
+#13 55.94 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+#13 55.94 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+#13 55.94 npm notice To update run: npm install -g npm@12.2.3
+#13 55.94 npm notice
+#13 ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 2
+------
+ > [frontend-build 6/6] RUN npm run build:
+10.00 > frontend@0.0.0 build
+10.00 > tsc -b && vite build
+10.00 
+51.14 src/IntelligenceWorkspace.tsx(262,124): error TS2339: Property 'filter' does not exist on type '{}'.
+51.14 src/IntelligenceWorkspace.tsx(262,132): error TS7006: Parameter 'event' implicitly has an 'any' type.
+55.94 npm notice
+55.94 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+55.94 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+55.94 npm notice To update run: npm install -g npm@12.2.3
+55.94 npm notice
+------
+Dockerfile:6
+
+--------------------
+
+   4 |     RUN npm ci
+
+   5 |     COPY frontend/ ./
+
+   6 | >>> RUN npm run build
+
+   7 |     
+
+   8 |     FROM nginx:1.27-alpine AS frontend-runtime
+
+--------------------
+
+failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 2
+
+[METRIC] elapsed_seconds=65.887 user_seconds=0.884 system_seconds=0.844 peak_rss_kb=61668 exit_code=1
+[FAIL] OCI Frontend Docker Image Build (exit=1)
+
+==================================================
+CRAI PIPELINE SUMMARY
+==================================================
+Total steps : 5
+Passed      : 2
+Failed      : 3
+Skipped     : 0
+Local logs  : /home/ubuntu/CRAI/test-logs/20261207_063157_UTC
+[FAILED] CRAI PIPELINE
+
+[EXIT] test.sh exit code: 1
