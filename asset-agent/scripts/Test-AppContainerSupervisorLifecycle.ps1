@@ -716,7 +716,7 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
 
     $report.result = 'PASS'
     $report.workspace = $workspace
-    $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private TEMP write; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation including legacy schema-1 SID migration; live-journal preservation; stale-journal recovery; exact ACL restoration including recursive removal of worker-created SID ACEs; profile and journal cleanup'
+    $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private APPDATA/USERPROFILE/HOME isolation and APPDATA/TEMP writes; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation including legacy schema-1 SID migration; live-journal preservation; stale-journal recovery; exact ACL restoration including recursive removal of worker-created SID ACEs; profile and journal cleanup'
     $report | ConvertTo-Json -Depth 8
 }
 finally {
