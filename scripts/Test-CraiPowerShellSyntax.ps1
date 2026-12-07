@@ -11,7 +11,7 @@ foreach ($file in $files) {
     $tokens = $null
     $parseErrors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$parseErrors)
-    foreach ($parseError in @($parseErrors)) {
+    foreach ($parseError in $parseErrors) {
         $failures.Add([pscustomobject]@{
             path = $file.FullName.Substring($RepositoryRoot.Length).TrimStart([char[]]@(92,47))
             line = $parseError.Extent.StartLineNumber
