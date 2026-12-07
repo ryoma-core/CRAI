@@ -71,10 +71,10 @@ if ($GameProjectPath) {
     if (-not (Test-Path -LiteralPath (Join-Path $GameProjectPath 'Cargo.toml') -PathType Leaf)) { throw "Game workspace Cargo.toml missing: $GameProjectPath" }
 }
 if (($RunAssetAgentLifecycle -or $RunAssetPipelineE2E -or $RunAssetStudioE2E) -and -not $AssetProjectId) {
-    throw '-RunAssetAgentLifecycle and -RunAssetStudioE2E require -AssetProjectId.'
+    throw '-RunAssetAgentLifecycle, -RunAssetPipelineE2E, and -RunAssetStudioE2E require -AssetProjectId.'
 }
 if (($RunAssetAgentLifecycle -or $RunAssetPipelineE2E) -and -not $ControlToken) {
-    throw 'Asset Agent lifecycle and Asset Pipeline E2E require -ControlToken or CRAI_CONTROL_TOKEN.'
+    throw 'Asset Agent lifecycle and Asset Pipeline E2E require CRAI_CONTROL_TOKEN in the process environment.'
 }
 if ($RunAssetPipelineE2E -and -not $ConfirmAssetPipelineExecution) {
     throw '-RunAssetPipelineE2E is state-changing; supply -ConfirmAssetPipelineExecution only for a disposable Asset Project.'
@@ -87,7 +87,7 @@ if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
 }
 if ($Full -and (-not $AssetProjectId -or -not $ControlToken -or -not $RuntimeModelId -or -not $RuntimeQueriesFile)) {
-    throw '-Full requires -AssetProjectId, -ControlToken (or CRAI_CONTROL_TOKEN), -RuntimeModelId, and -RuntimeQueriesFile.'
+    throw '-Full requires -AssetProjectId, CRAI_CONTROL_TOKEN, -RuntimeModelId, and -RuntimeQueriesFile.'
 }
 if ($RunRuntimeSoak -and -not $RuntimeModelId) { throw '-RunRuntimeSoak requires -RuntimeModelId.' }
 if (($RunRuntimeSoak -or $RunRuntimeFailoverContinuity -or $RunRuntimeMemoryPressure) -and -not $RuntimeQueriesFile) {
