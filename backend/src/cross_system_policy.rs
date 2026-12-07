@@ -96,6 +96,28 @@ pub fn evaluate_agent_action(action: &str, approval_gate_present: bool) -> Resul
 const MAX_EVENT_BYTES: usize = 64 * 1024;
 const MAX_EVIDENCE_REFS: usize = 64;
 
+/// Producer namespace contract. Each producer may emit only its own
+/// event namespace; the two deliberate aliases mirror audit projection routing.
+pub fn evaluate_producer_event_namespace(source: &str, event_type: &str) -> Result<(), String> {
+    let allowed = match source {
+        "blender" => event_type.starts_with("scene.") || event_type.starts_with("blender."),
+        "game" => event_type.starts_with("game.") || event_type.starts_with("gameplay."),
+        "ui" => event_type.starts_with("ui."),
+        "runtime" => event_type.starts_with("runtime."),
+        "asset" => event_type.starts_with("asset."),
+        "agent" => event_type.starts_with("agent."),
+        "knowledge" => event_type.starts_with("knowledge.") || event_type.starts_with("query."),
+        "policy" => event_type.starts_with("policy.") || event_type.starts_with("permission."),
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!(
+            "global policy GP-PRODUCER-001 denied event namespace {event_type} for producer {source}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn evaluate_event_ingest(
     source: &str,
     event_type: &str,
@@ -109,6 +131,7 @@ pub fn evaluate_event_ingest(
     if !SOURCES.contains(&source) {
         return Err(format!("global policy GP-EVENT-001 denied unknown producer source: {source}"));
     }
+    evaluate_producer_event_namespace(source, event_type)?;
     if encoded_bytes > MAX_EVENT_BYTES {
         return Err(format!(
             "global policy GP-EVENT-002 denied event larger than {MAX_EVENT_BYTES} bytes"
@@ -135,6 +158,17 @@ pub fn evaluate_event_ingest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn producer_event_namespaces_are_isolated() {
+        assert!(evaluate_producer_event_namespace("blender", "scene.export.completed").is_ok());
+        assert!(evaluate_producer_event_namespace("knowledge", "query.retrieval.completed").is_ok());
+        assert!(evaluate_producer_event_namespace("policy", "policy.permission.granted").is_ok());
+        assert!(evaluate_producer_event_namespace("ui", "ui.project_trace.filter_changed").is_ok());
+        assert!(evaluate_producer_event_namespace("runtime", "policy.permission.granted").is_err());
+        assert!(evaluate_producer_event_namespace("blender", "runtime.request.completed").is_err());
+        assert!(evaluate_producer_event_namespace("unknown", "unknown.event").is_err());
+    }
 
     #[test]
     fn allows_known_bounded_producer_event() {
