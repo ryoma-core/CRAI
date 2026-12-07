@@ -4750,29 +4750,62 @@ fn runtime_probe_next_health(
     }
 }
 
-fn runtime_probe_health_registry(
-) -> &'static std::sync::Mutex<std::collections::HashMap<String, RuntimeProbeHealth>> {
-    static HEALTH: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, RuntimeProbeHealth>>,
-    > = std::sync::OnceLock::new();
-    HEALTH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+fn unix_now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .min(i64::MAX as u64) as i64
 }
 
-fn record_runtime_probe_health(runtime_url: &str, succeeded: bool) -> Result<(), String> {
-    let mut health = runtime_probe_health_registry()
-        .lock()
-        .map_err(|_| "Agent runtime health registry lock is poisoned".to_string())?;
-    if !health.contains_key(runtime_url) && health.len() >= 128 {
-        // Health state is advisory. Do not grow a process-lifetime registry
-        // without bound when persisted runtime URLs are frequently rotated.
-        return Ok(());
+async fn record_runtime_probe_health(
+    pool: &sqlx::SqlitePool,
+    runtime_url: &str,
+    succeeded: bool,
+) -> Result<(), String> {
+    if canonical_runtime_identity(runtime_url).is_none() {
+        return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
     }
-    let next = runtime_probe_next_health(
-        health.get(runtime_url).copied(),
-        succeeded,
-        std::time::Instant::now(),
-    );
-    health.insert(runtime_url.to_string(), next);
+    let now = unix_now_seconds();
+    sqlx::query(
+        "INSERT INTO agent_runtime_probe_health(
+            runtime_url,consecutive_failures,open_until_unix,updated_at_unix
+         ) VALUES(?,CASE WHEN ? THEN 0 ELSE 1 END,NULL,?)
+         ON CONFLICT(runtime_url) DO UPDATE SET
+            consecutive_failures=CASE
+                WHEN ? THEN 0
+                ELSE MIN(255,agent_runtime_probe_health.consecutive_failures+1)
+            END,
+            open_until_unix=CASE
+                WHEN ? THEN NULL
+                WHEN agent_runtime_probe_health.consecutive_failures+1>=3 THEN excluded.updated_at_unix+30
+                ELSE agent_runtime_probe_health.open_until_unix
+            END,
+            updated_at_unix=excluded.updated_at_unix",
+    )
+    .bind(runtime_url.trim_end_matches('/'))
+    .bind(succeeded)
+    .bind(now)
+    .bind(succeeded)
+    .bind(succeeded)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("Persist Agent runtime probe health: {error}"))?;
+
+    // Keep the persistent health registry bounded while always retaining the
+    // endpoint whose state was just updated.
+    sqlx::query(
+        "DELETE FROM agent_runtime_probe_health
+         WHERE runtime_url<>?
+           AND runtime_url NOT IN (
+             SELECT runtime_url FROM agent_runtime_probe_health
+             ORDER BY updated_at_unix DESC,runtime_url LIMIT 127
+           )",
+    )
+    .bind(runtime_url.trim_end_matches('/'))
+    .execute(pool)
+    .await
+    .map_err(|error| format!("Prune Agent runtime probe health: {error}"))?;
     Ok(())
 }
 
@@ -4796,15 +4829,36 @@ fn filter_runtime_probe_candidates(
     eligible
 }
 
-fn runtime_probe_candidates(candidates: Vec<String>) -> Result<Vec<String>, String> {
-    let health = runtime_probe_health_registry()
-        .lock()
-        .map_err(|_| "Agent runtime health registry lock is poisoned".to_string())?;
-    Ok(filter_runtime_probe_candidates(
-        candidates,
-        &health,
-        std::time::Instant::now(),
-    ))
+async fn runtime_probe_candidates(
+    pool: &sqlx::SqlitePool,
+    candidates: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let now_unix = unix_now_seconds();
+    let now = std::time::Instant::now();
+    let rows = sqlx::query(
+        "SELECT runtime_url,consecutive_failures,open_until_unix
+         FROM agent_runtime_probe_health",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("Read Agent runtime probe health: {error}"))?;
+    let mut health = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        let runtime_url: String = sqlx::Row::get(&row, "runtime_url");
+        let failures: i64 = sqlx::Row::get(&row, "consecutive_failures");
+        let open_until_unix: Option<i64> = sqlx::Row::get(&row, "open_until_unix");
+        let open_until = open_until_unix
+            .filter(|until| *until > now_unix)
+            .map(|until| now + Duration::from_secs((until - now_unix) as u64));
+        health.insert(
+            runtime_url,
+            RuntimeProbeHealth {
+                consecutive_failures: failures.clamp(0, u8::MAX as i64) as u8,
+                open_until,
+            },
+        );
+    }
+    Ok(filter_runtime_probe_candidates(candidates, &health, now))
 }
 
 fn parse_agent_runtime_pool_capacity(value: Option<&str>) -> usize {
@@ -4851,6 +4905,7 @@ fn preserves_runtime_isolation(candidate: &str, shared_runtime: &str) -> bool {
 
 async fn select_agent_runtime_candidate(
     client: &reqwest::Client,
+    pool: &sqlx::SqlitePool,
     role: AgentRole,
     request_payload: &Value,
     fallback_runtime_url: &str,
@@ -4887,7 +4942,7 @@ async fn select_agent_runtime_candidate(
         .collect();
     // Open circuits suppress repeated five-second timeouts for unhealthy
     // endpoints. When every circuit is open, one bounded recovery probe remains.
-    let candidates = runtime_probe_candidates(candidates)?;
+    let candidates = runtime_probe_candidates(pool, candidates).await?;
     // Probe the bounded candidate set concurrently. Sequential five-second
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
@@ -4912,7 +4967,7 @@ async fn select_agent_runtime_candidate(
                 .get("selected_model")
                 .and_then(Value::as_str)
                 .is_some();
-        record_runtime_probe_health(&candidate, responsive)?;
+        record_runtime_probe_health(pool, &candidate, responsive).await?;
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
         let requested_model_matches = requested_model
@@ -5044,6 +5099,7 @@ async fn run_tool_followup_inner(
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
         &state.client,
+        &state.agent_db,
         role,
         request_payload,
         &state.runtime_url,

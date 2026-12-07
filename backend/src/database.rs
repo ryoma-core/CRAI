@@ -1253,6 +1253,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_knowledge_refresh_schedules_due
             ON knowledge_refresh_schedules(enabled, next_refresh_at_unix);
 
+        CREATE TABLE IF NOT EXISTS agent_runtime_probe_health (
+            runtime_url TEXT PRIMARY KEY,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures >= 0),
+            open_until_unix INTEGER,
+            updated_at_unix INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runtime_probe_health_updated
+            ON agent_runtime_probe_health(updated_at_unix DESC);
         CREATE TABLE IF NOT EXISTS cognitive_profiles (
             id TEXT PRIMARY KEY CHECK(id = 'default'),
             personality_json TEXT NOT NULL DEFAULT '{}',
