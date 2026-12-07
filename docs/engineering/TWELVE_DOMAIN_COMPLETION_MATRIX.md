@@ -190,3 +190,22 @@ The Asset Agent and Game E2E SDK packages currently do not commit package-local 
 OCI cannot execute Windows-only AppContainer, DPAPI, Windows process/Job Object, Blender desktop, or Windows runtime acceptance. PowerShell syntax validation is run only when `pwsh` is available; target-platform acceptance remains a separate Windows run using `backend/evaluation/Invoke-TwelveDomainAcceptance.ps1`. A passing OCI run is not a twelve-domain completion claim.
 
 **Validation state:** runner and Dockerfile changes are committed; the expanded suite has not yet been executed against this revision. The next uploaded `OCI-TEST-LATEST.log` is the evidence source.
+
+## OCI full-suite findings and remediation (2026-12-07)
+
+The full run uploaded as commit `906c2180` tested source commit `52252e05` on Ubuntu 24.04.5 (2 vCPU, 952 MiB RAM, 4 GiB swap). Result: 5 PASS, 7 FAIL, 1 SKIP. Backend Cargo Check passed. Backend Cargo Test executed 905 tests: 893 passed, 10 failed, 2 ignored. Asset Agent Python QA (18 tests), Docker Compose validation, Bash syntax validation, and Git whitespace validation passed. PowerShell syntax was skipped because `pwsh` was unavailable.
+
+Root causes identified from the log:
+
+- Runtime admission SQLite DDL used literal backslash characters in normal Rust strings, causing SQLite `unrecognized token: "\\``. DDL is now expressed as multiline raw SQL strings.
+- Policy producer namespace validation rejected `security.*` events even though global event ingestion requires evidence for security events. The policy producer now accepts its security audit namespace.
+- The temporal graph test fixture unintentionally overlapped its third relation with the second and duplicated a conflicting interval. Fixture intervals were corrected to isolate the intended single conflict.
+- A Knowledge build stale-lock recovery test assumed Windows process inspection on Linux. The process-recovery test is Windows-gated; a non-Windows test now verifies conservative refusal without deleting the lock.
+- Asset Agent's top-level migration test incorrectly used `super::` outside a nested module. It now calls the crate-root helper directly.
+- Game E2E SDK tests incorrectly required `ExitStatus::code()` to be populated after a Unix signal kill. They now assert the platform-specific contract: Unix signal termination has no numeric exit code; Windows returns a process termination code.
+- Frontend `ProjectTracePanel` projection loading was invoked synchronously from an effect. It is now deferred and cancellable with `AbortController`, preventing stale requests from updating state after cleanup.
+- Asset Agent's `reqwest` dependency now disables default TLS features and uses rustls only, avoiding unnecessary OpenSSL/native-TLS compilation on OCI.
+
+The runner now has a full-mode normalization stage: it runs rustfmt for all three Rust packages, generates standalone package lockfiles, and publishes only formatter changes plus the two package lockfiles as a dedicated `[skip ci]` GitLab commit. It refuses to mix pre-existing tracked user edits into that commit, restores its local formatter diff after publication, and fast-forwards the checkout to the published master commit before testing.
+
+**Validation state:** remediation and the self-publishing normalization stage are committed but have not yet been executed. The next `OCI-TEST-LATEST.log` must confirm all repaired tests, all three formatting checks, locked package tests, and the Frontend lint/build.
