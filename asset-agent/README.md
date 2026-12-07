@@ -206,7 +206,9 @@ Windows Job Objects remain the resource and process-tree boundary. For backgroun
 - A second kill-on-close Job Object is assigned to the suspended worker before resume. Worker descendants inherit the job boundary; timeout terminates the worker job, while supervisor/Agent termination closes the parent job hierarchy.
 - No network capabilities are granted. This is a deny-by-default AppContainer capability set, not yet a complete network-egress certification.
 - The AppContainer SID receives read access to the Asset Project root, Blender installation, and validated Blender extension directories. Modify access is limited to the current job workspace.
-- Original DACLs are persisted to a per-job recovery journal before profile creation or ACL mutation. Normal/abnormal completion restores them; the next Agent startup recovers journals left by supervisor/Agent termination and removes the per-job profile.
+- A durable per-job journal records the target directories, unique AppContainer SID, and supervisor PID/start time before ACL mutation. Per-directory named mutexes serialize DACL read/modify/write across concurrent jobs and Windows sessions. Cleanup removes only this job's SID ACE, preserving other workers' grants; legacy snapshot journals remain recoverable.
+- The next Agent startup recovers abandoned journals but leaves a journal alone while its recorded supervisor process is still alive. DACL cleanup and AppContainer profile deletion must both succeed before the journal is removed.
+- Blender's LOCALAPPDATA, TEMP, and TMP are redirected to the AppContainer's private profile folder via GetAppContainerFolderPath. Temporary Blender data therefore does not need write access to the shared Asset Project workspace.
 
 The supervisor is a Win32 `CreateProcessW` launcher hosted by the trusted Windows PowerShell process, not a standalone native executable. The actual Blender worker is created directly with the AppContainer security attributes.
 
