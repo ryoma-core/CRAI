@@ -602,6 +602,23 @@ $exitCode = 1
 try {
     $accessTargets = [ordered]@{}
     $accessTargets[$workspace] = 'Modify'
+    $manifestPath = [Environment]::GetEnvironmentVariable('CRAI_ASSET_MANIFEST')
+    if (-not $manifestPath -or -not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw 'The AppContainer supervisor requires the generated asset manifest.'
+    }
+    $manifestData = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if (-not $manifestData.asset_project_root) {
+        throw 'The asset manifest does not contain asset_project_root.'
+    }
+    $projectRoot = [IO.Path]::GetFullPath([string]$manifestData.asset_project_root)
+    if (-not (Test-Path -LiteralPath $projectRoot -PathType Container)) {
+        throw "Asset Project root does not exist: $projectRoot"
+    }
+    $projectRootItem = Get-Item -LiteralPath $projectRoot -Force
+    if (($projectRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'Asset Project root cannot be a reparse point.'
+    }
+    if (-not $accessTargets.Contains($projectRoot)) { $accessTargets[$projectRoot] = 'Read' }
     # Existing files do not automatically receive a newly added inherited ACE.
     # Explicitly grant this worker's SID to the current workspace tree, while
     # rejecting reparse points so traversal cannot escape the job directory.
