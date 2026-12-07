@@ -235,7 +235,8 @@ async fn acquire_distributed_admission(
 
     let deadline = tokio::time::Instant::now() + timeout;
     let waiter_id = Uuid::new_v4().to_string();
-    let waiter_expires_at = unix_time_seconds()?.saturating_add(timeout.as_secs() as i64).saturating_add(30);
+    let timeout_seconds = i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX);
+    let waiter_expires_at = unix_time_seconds()?.saturating_add(timeout_seconds).saturating_add(30);
     sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix) VALUES(?,?,?)")
         .bind(&waiter_id)
         .bind(endpoint_key)
@@ -318,32 +319,32 @@ async fn acquire_distributed_admission(
 
         let mut acquired = false;
         if is_queue_head {
-        for slot_index in 0..limit {
-            let result = sqlx::query(
-                "INSERT OR IGNORE INTO runtime_admission_leases \
-                 (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix) \
-                 VALUES(?,?,?,?,?)",
-            )
-            .bind(endpoint_key)
-            .bind(slot_index as i64)
-            .bind(&lease_id)
-            .bind(now + RUNTIME_ADMISSION_LEASE_TTL_SECS)
-            .bind(now)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| format!("Claim shared runtime admission slot: {error}"))?;
-            if result.rows_affected() == 1 {
-                acquired = true;
-                break;
-            }
-        }
-        if acquired {
-            sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
-                .bind(&waiter_id)
+            for slot_index in 0..limit {
+                let result = sqlx::query(
+                    "INSERT OR IGNORE INTO runtime_admission_leases \
+                     (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix) \
+                     VALUES(?,?,?,?,?)",
+                )
+                .bind(endpoint_key)
+                .bind(slot_index as i64)
+                .bind(&lease_id)
+                .bind(now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS))
+                .bind(now)
                 .execute(&mut *transaction)
                 .await
-                .map_err(|error| format!("Remove admitted runtime waiter: {error}"))?;
-        }
+                .map_err(|error| format!("Claim shared runtime admission slot: {error}"))?;
+                if result.rows_affected() == 1 {
+                    acquired = true;
+                    break;
+                }
+            }
+            if acquired {
+                sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
+                    .bind(&waiter_id)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|error| format!("Remove admitted runtime waiter: {error}"))?;
+            }
         }
         transaction
             .commit()
@@ -361,8 +362,11 @@ async fn acquire_distributed_admission(
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(RUNTIME_ADMISSION_RENEW_INTERVAL_SECS)) => {
                             let expires_at = match unix_time_seconds() {
-                                Ok(now) => now + RUNTIME_ADMISSION_LEASE_TTL_SECS,
-                                Err(_) => break,
+                                Ok(now) => now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS),
+                                Err(_) => {
+                                    let _ = lost_signal.send(true);
+                                    break;
+                                }
                             };
                             // Renewal is fenced by the current expiry. An owner that
                             // wakes after expiry must not resurrect a slot that another
