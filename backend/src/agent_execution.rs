@@ -10763,6 +10763,75 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn persisted_runtime_probe_circuit_survives_pool_recreation() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let database_path = std::env::temp_dir().join(format!(
+            "crai-runtime-probe-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let database_url = format!(
+            "sqlite://{}?mode=rwc",
+            database_path.to_string_lossy().replace('\\', "/")
+        );
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&database_url)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_runtime_probe_health(
+                runtime_url TEXT PRIMARY KEY,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                open_until_unix INTEGER,
+                updated_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for _ in 0..3 {
+            super::record_runtime_probe_health(&pool, "http://runtime-a", false)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+
+        // A fresh pool simulates a backend process restart. Circuit state must
+        // still suppress the unhealthy endpoint while retaining a recovery route.
+        let restarted_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&database_url)
+            .await
+            .unwrap();
+        let selected = super::runtime_probe_candidates(
+            &restarted_pool,
+            vec!["http://runtime-a".into(), "http://runtime-b".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(selected, vec!["http://runtime-b".to_string()]);
+
+        super::record_runtime_probe_health(&restarted_pool, "http://runtime-a", true)
+            .await
+            .unwrap();
+        let selected = super::runtime_probe_candidates(
+            &restarted_pool,
+            vec!["http://runtime-a".into(), "http://runtime-b".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            selected,
+            vec!["http://runtime-a".to_string(), "http://runtime-b".to_string()]
+        );
+
+        restarted_pool.close().await;
+        let _ = std::fs::remove_file(database_path);
+    }
+
     #[test]
     fn runtime_probe_circuit_opens_after_three_failures_and_recovers_on_success() {
         let now = std::time::Instant::now();
