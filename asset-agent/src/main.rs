@@ -4189,6 +4189,7 @@ mod windows_dpapi_tests {
     }
 }
 
+#[cfg(all(test, windows))]
 #[test]
 fn protected_config_migration_atomically_replaces_an_existing_file() {
     use std::fs;
