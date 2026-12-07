@@ -106,3 +106,16 @@ does not mutate project state, approve jobs, replay actions, or certify every
 timeline interaction. Without `-ProjectId`, the result is explicitly
 `PASS_SHELL_ONLY`; with a project ID, it is `PASS_API_WORKFLOW` only when
 the required read-only APIs succeed.
+
+## Game E2E evidence contract (2026-12-07)
+
+The Windows runner now requires \`target/crai-e2e-evidence.json\` (override with
+\`-EvidencePath\`) in addition to successful named Cargo tests. The schema
+requires startup/scene/gameplay assertions, at least two multiplayer peers,
+replication convergence, disconnect/reconnect success, deterministic replay
+with identical 64-character SHA-256 state hashes, nonzero physics assertions,
+and actual/baseline screenshot files with a measured pixel-difference ratio
+within the declared limit. Missing or incomplete evidence fails acceptance.
+The schema example is in
+\`docs/engineering/GAME_E2E_EVIDENCE_SCHEMA.json\`. The runner validates evidence;
+it does not fabricate it or create game-engine assertions.

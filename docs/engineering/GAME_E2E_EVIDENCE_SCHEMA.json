@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "run_id": "unique-run-id",
+  "git_head": "64-character-game-project-commit-sha",
+  "startup": { "ready": true },
+  "scene": { "spawned_entities": 1 },
+  "gameplay": { "assertions_passed": 1, "assertions_failed": 0 },
+  "multiplayer": {
+    "peer_count": 2,
+    "replication_converged": true,
+    "disconnect_reconnect_success": true
+  },
+  "replay": {
+    "deterministic": true,
+    "input_event_count": 1,
+    "initial_state_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "replayed_state_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "physics": { "assertions_passed": 1, "assertions_failed": 0 },
+  "visual_qa": {
+    "screenshots": [
+      {
+        "actual_path": "target/crai-e2e/actual.png",
+        "baseline_path": "tests/baselines/scene.png",
+        "pixel_difference_ratio": 0.0,
+        "max_pixel_difference_ratio": 0.01
+      }
+    ]
+  }
+}

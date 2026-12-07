@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory=$true)][ValidateNotNullOrEmpty()][string]$GameProjectPath,
     [ValidateRange(60,7200)][int]$TimeoutSeconds = 1800,
+    [string]$EvidencePath = 'target\\crai-e2e-evidence.json',
     [string]$OutputPath = '.\\artifacts\\game-e2e-acceptance.json'
 )
 
@@ -67,7 +68,212 @@ try {
         $coverage += [pscustomobject]@{category=$category;passed=($matching.Count -gt 0);tests=$matching}
     }
     $missing=@($coverage | Where-Object { -not $_.passed } | ForEach-Object { $_.category })
+    $evidenceFull=if([IO.Path]::IsPathRooted($EvidencePath)){[IO.Path]::GetFullPath($EvidencePath)}else{[IO.Path]::GetFullPath((Join-Path $root $EvidencePath))}
+    $evidence=$null
+    $evidenceErrors=[Collections.Generic.List[string]]::new()
+    if(Test-Path -LiteralPath $evidenceFull -PathType Leaf){
+        try{$evidence=Get-Content -LiteralPath $evidenceFull -Raw|ConvertFrom-Json}catch{$evidenceErrors.Add('Evidence JSON is invalid: '+$_.Exception.Message)}
+    }else{$evidenceErrors.Add('Required game E2E evidence JSON is missing: '+$evidenceFull)}
+    if($evidence){
+        if($evidence.schema_version -ne 1){$evidenceErrors.Add('schema_version must be 1')}
+        if(-not $evidence.startup.ready){$evidenceErrors.Add('startup.ready must be true')}
+        if([int]$evidence.scene.spawned_entities -lt 1){$evidenceErrors.Add('scene.spawned_entities must be at least 1')}
+        if([int]$evidence.gameplay.assertions_passed -lt 1 -or [int]$evidence.gameplay.assertions_failed -ne 0){$evidenceErrors.Add('gameplay assertions must have passed>0 and failed=0')}
+        if([int]$evidence.multiplayer.peer_count -lt 2){$evidenceErrors.Add('multiplayer.peer_count must be at least 2')}
+        if(-not $evidence.multiplayer.replication_converged){$evidenceErrors.Add('multiplayer.replication_converged must be true')}
+        if(-not $evidence.multiplayer.disconnect_reconnect_success){$evidenceErrors.Add('multiplayer.disconnect_reconnect_success must be true')}
+        if(-not $evidence.replay.deterministic){$evidenceErrors.Add('replay.deterministic must be true')}
+        if([int]$evidence.replay.input_event_count -lt 1){$evidenceErrors.Add('replay.input_event_count must be positive')}
+        $hashA=[string]$evidence.replay.initial_state_sha256
+        $hashB=[string]$evidence.replay.replayed_state_sha256
+        if($hashA -notmatch '^[0-9a-fA-F]{64}
+        schema_version=1
+        test='project_owned_game_e2e'
+        result=$status
+        project_path=$root
+        git_head=$head
+        started_at_utc=$started.ToString('o')
+        finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command='cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code=$exitCode
+        timed_out=$timedOut
+        harness_files=@($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count=$required.Count
+        passed_category_count=@($coverage | Where-Object passed).Count
+        missing_categories=$missing
+        coverage=$coverage
+        evidence_path=$evidenceFull
+        evidence_validation_errors=$evidenceErrors.ToArray()
+        evidence_summary=if($evidence){@{peer_count=$evidence.multiplayer.peer_count;replication_converged=$evidence.multiplayer.replication_converged;reconnect_success=$evidence.multiplayer.disconnect_reconnect_success;replay_hash_match=($hashA -eq $hashB);screenshot_comparisons=@($evidence.visual_qa.screenshots).Count;physics_assertions_passed=$evidence.physics.assertions_passed}}else{$null}
+        output_tail=@($log | Select-Object -Last 160)
+        limitations=@(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Inspect replay state hashes, screenshot diffs, peer topology, replication evidence, and physics assertions before accepting their quality.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+    $full=[IO.Path]::GetFullPath($OutputPath)
+    $parent=Split-Path -Parent $full
+    if($parent){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
+    $report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report|ConvertTo-Json -Depth 12)
+    if($status -ne 'PASS'){throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full"}
+    Write-Host "PASS: all $($required.Count) Game E2E categories executed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+) {
+            $passed[$Matches[1]]=$true
+        }
+    }
+    $coverage=@()
+    foreach ($category in $required) {
+        $matching=@($passed.Keys | Where-Object { $_ -eq $category -or $_.StartsWith($category+'_') })
+        $coverage += [pscustomobject]@{category=$category;passed=($matching.Count -gt 0);tests=$matching}
+    }
+    $missing=@($coverage | Where-Object { -not $_.passed } | ForEach-Object { $_.category })
     $status=if($timedOut){'TIMEOUT'}elseif($exitCode -ne 0){'FAIL'}elseif($missing.Count -gt 0){'FAIL_COVERAGE'}else{'PASS'}
+    $report=[ordered]@{
+        schema_version=1
+        test='project_owned_game_e2e'
+        result=$status
+        project_path=$root
+        git_head=$head
+        started_at_utc=$started.ToString('o')
+        finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command='cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code=$exitCode
+        timed_out=$timedOut
+        harness_files=@($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count=$required.Count
+        passed_category_count=@($coverage | Where-Object passed).Count
+        missing_categories=$missing
+        coverage=$coverage
+        output_tail=@($log | Select-Object -Last 160)
+        limitations=@(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Inspect replay state hashes, screenshot diffs, peer topology, replication evidence, and physics assertions before accepting their quality.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+    $full=[IO.Path]::GetFullPath($OutputPath)
+    $parent=Split-Path -Parent $full
+    if($parent){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
+    $report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report|ConvertTo-Json -Depth 12)
+    if($status -ne 'PASS'){throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full"}
+    Write-Host "PASS: all $($required.Count) Game E2E categories executed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+ -or $hashB -notmatch '^[0-9a-fA-F]{64}
+        schema_version=1
+        test='project_owned_game_e2e'
+        result=$status
+        project_path=$root
+        git_head=$head
+        started_at_utc=$started.ToString('o')
+        finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command='cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code=$exitCode
+        timed_out=$timedOut
+        harness_files=@($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count=$required.Count
+        passed_category_count=@($coverage | Where-Object passed).Count
+        missing_categories=$missing
+        coverage=$coverage
+        output_tail=@($log | Select-Object -Last 160)
+        limitations=@(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Inspect replay state hashes, screenshot diffs, peer topology, replication evidence, and physics assertions before accepting their quality.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+    $full=[IO.Path]::GetFullPath($OutputPath)
+    $parent=Split-Path -Parent $full
+    if($parent){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
+    $report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report|ConvertTo-Json -Depth 12)
+    if($status -ne 'PASS'){throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full"}
+    Write-Host "PASS: all $($required.Count) Game E2E categories executed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+) {
+            $passed[$Matches[1]]=$true
+        }
+    }
+    $coverage=@()
+    foreach ($category in $required) {
+        $matching=@($passed.Keys | Where-Object { $_ -eq $category -or $_.StartsWith($category+'_') })
+        $coverage += [pscustomobject]@{category=$category;passed=($matching.Count -gt 0);tests=$matching}
+    }
+    $missing=@($coverage | Where-Object { -not $_.passed } | ForEach-Object { $_.category })
+    $status=if($timedOut){'TIMEOUT'}elseif($exitCode -ne 0){'FAIL'}elseif($missing.Count -gt 0){'FAIL_COVERAGE'}else{'PASS'}
+    $report=[ordered]@{
+        schema_version=1
+        test='project_owned_game_e2e'
+        result=$status
+        project_path=$root
+        git_head=$head
+        started_at_utc=$started.ToString('o')
+        finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command='cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code=$exitCode
+        timed_out=$timedOut
+        harness_files=@($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count=$required.Count
+        passed_category_count=@($coverage | Where-Object passed).Count
+        missing_categories=$missing
+        coverage=$coverage
+        output_tail=@($log | Select-Object -Last 160)
+        limitations=@(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Inspect replay state hashes, screenshot diffs, peer topology, replication evidence, and physics assertions before accepting their quality.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+    $full=[IO.Path]::GetFullPath($OutputPath)
+    $parent=Split-Path -Parent $full
+    if($parent){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
+    $report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report|ConvertTo-Json -Depth 12)
+    if($status -ne 'PASS'){throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full"}
+    Write-Host "PASS: all $($required.Count) Game E2E categories executed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+ -or $hashA -ne $hashB){$evidenceErrors.Add('Replay state SHA-256 values must be valid and identical')}
+        if([int]$evidence.physics.assertions_passed -lt 1 -or [int]$evidence.physics.assertions_failed -ne 0){$evidenceErrors.Add('physics assertions must have passed>0 and failed=0')}
+        $screens=@($evidence.visual_qa.screenshots)
+        if($screens.Count -eq 0){$evidenceErrors.Add('visual_qa.screenshots must contain at least one screenshot comparison')}
+        foreach($shot in $screens){
+            foreach($field in @('actual_path','baseline_path')){
+                $relative=[string]$shot.$field
+                if(-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains('..')){$evidenceErrors.Add("visual QA $field must be a safe project-relative path");continue}
+                $resolved=[IO.Path]::GetFullPath((Join-Path $root $relative))
+                if(-not $resolved.StartsWith($root.TrimEnd([char]92)+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){$evidenceErrors.Add("visual QA $field escapes the game project root");continue}
+                if(-not (Test-Path -LiteralPath $resolved -PathType Leaf)){$evidenceErrors.Add("visual QA file is missing: $relative")}
+                elseif((Get-Item -LiteralPath $resolved).Length -le 0){$evidenceErrors.Add("visual QA file is empty: $relative")}
+            }
+            $diff=[double]$shot.pixel_difference_ratio
+            $limit=[double]$shot.max_pixel_difference_ratio
+            if($diff -lt 0 -or $diff -gt 1 -or $limit -lt 0 -or $limit -gt 1 -or $diff -gt $limit){$evidenceErrors.Add('visual QA pixel_difference_ratio must be within its declared maximum')}
+        }
+    }
+    $status=if($timedOut){'TIMEOUT'}elseif($exitCode -ne 0){'FAIL'}elseif($missing.Count -gt 0){'FAIL_COVERAGE'}elseif($evidenceErrors.Count -gt 0){'FAIL_EVIDENCE'}else{'PASS'}
     $report=[ordered]@{
         schema_version=1
         test='project_owned_game_e2e'
