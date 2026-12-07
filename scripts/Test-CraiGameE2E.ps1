@@ -69,7 +69,11 @@ New-Item -ItemType Directory -Path $temp -Force | Out-Null
 $stdout = Join-Path $temp 'stdout.log'
 $stderr = Join-Path $temp 'stderr.log'
 $runId = [Guid]::NewGuid().ToString('N')
-if ($head -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})
+if ($head -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$') {
+    throw 'A valid Game Project Git HEAD is required for evidence provenance.'
+}
+$previousRunId = $env:CRAI_GAME_E2E_RUN_ID
+$previousGameHead = $env:CRAI_GAME_E2E_GIT_HEAD
 $started = (Get-Date).ToUniversalTime()
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $exitCode = -1
@@ -95,6 +99,11 @@ try {
             Remove-Item Env:CRAI_GAME_E2E_RUN_ID -ErrorAction SilentlyContinue
         } else {
             $env:CRAI_GAME_E2E_RUN_ID = $previousRunId
+        }
+        if ($null -eq $previousGameHead) {
+            Remove-Item Env:CRAI_GAME_E2E_GIT_HEAD -ErrorAction SilentlyContinue
+        } else {
+            $env:CRAI_GAME_E2E_GIT_HEAD = $previousGameHead
         }
     }
 
