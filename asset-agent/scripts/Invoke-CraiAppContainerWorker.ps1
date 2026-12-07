@@ -231,7 +231,7 @@ public static class CraiNativeAppContainer
     {
         int hr = DeleteAppContainerProfile(name);
         uint result = unchecked((uint)hr);
-        if (hr != 0 && result != 0x80070002 && result != 0x80070490)
+        if (hr != 0 && result != 0x80070002 && result != 0x80070003 && result != 0x80070490)
             Marshal.ThrowExceptionForHR(hr);
     }
 
