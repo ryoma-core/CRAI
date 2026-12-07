@@ -318,13 +318,11 @@ public static class CraiNativeAppContainer
             string value = Environment.GetEnvironmentVariable(name);
             if (!String.IsNullOrEmpty(value)) values[name] = value;
         }
-        string systemRoot = Environment.GetEnvironmentVariable("SystemRoot");
-        if (String.IsNullOrWhiteSpace(systemRoot))
-            systemRoot = Environment.GetEnvironmentVariable("WINDIR");
-        if (String.IsNullOrWhiteSpace(systemRoot))
-            throw new InvalidOperationException("SystemRoot/WINDIR is unavailable for the worker environment.");
-        systemRoot = System.IO.Path.GetFullPath(systemRoot);
-        string system32 = System.IO.Path.Combine(systemRoot, "System32");
+        string system32 = Environment.SystemDirectory;
+        if (String.IsNullOrWhiteSpace(system32) || !System.IO.Directory.Exists(system32))
+            throw new InvalidOperationException("The Windows system directory is unavailable for the worker environment.");
+        system32 = System.IO.Path.GetFullPath(system32);
+        string systemRoot = System.IO.Directory.GetParent(system32).FullName;
         List<string> pathEntries = new List<string>();
         if (String.IsNullOrWhiteSpace(workerDirectory))
             throw new InvalidOperationException("The worker executable directory is required for the bounded PATH.");
