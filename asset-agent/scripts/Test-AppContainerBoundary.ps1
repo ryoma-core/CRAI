@@ -95,12 +95,15 @@ public static class CraiAppContainerProbe
         public UIntPtr PeakJobMemoryUsed;
     }
 
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int CreateAppContainerProfile(
         string pszAppContainerName, string pszDisplayName, string pszDescription,
         IntPtr pCapabilities, uint dwCapabilityCount, out IntPtr ppSid);
 
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int DeleteAppContainerProfile(string pszAppContainerName);
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int DeriveAppContainerSidFromAppContainerName(
         string pszAppContainerName, out IntPtr ppSid);
 
@@ -170,6 +173,14 @@ public static class CraiAppContainerProbe
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    public static void DeleteProfile(string appContainerName)
+    {
+        int hr = DeleteAppContainerProfile(appContainerName);
+        uint result = unchecked((uint)hr);
+        if (hr != 0 && result != 0x80070002 && result != 0x80070490)
+            Marshal.ThrowExceptionForHR(hr);
+    }
 
     public static void EnsureAppContainerProfile(string appContainerName)
     {
@@ -350,6 +361,9 @@ public static class CraiAppContainerProbe
 $probeRoot = Join-Path $env:TEMP ("crai-appcontainer-probe-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $probeRoot -Force | Out-Null
 $filePath = Join-Path $probeRoot 'private-canary.txt'
+$profileName = 'CRAI.AssetAgent.Worker.Probe.' + [Guid]::NewGuid().ToString('N')
+$profileCreated = $false
+$probeTypeLoaded = $false
 
 try {
     $acl = New-Object System.Security.AccessControl.DirectorySecurity
@@ -369,8 +383,9 @@ try {
     Set-Content -LiteralPath $filePath -Value 'CRAI_APP_CONTAINER_PRIVATE_CANARY' -NoNewline
 
     Add-Type -TypeDefinition $source -Language CSharp
-    $profileName = 'CRAI.AssetAgent.Worker.Probe'
+    $probeTypeLoaded = $true
     [CraiAppContainerProbe]::EnsureAppContainerProfile($profileName)
+    $profileCreated = $true
     $appContainerSid = [CraiAppContainerProbe]::GetAppContainerSidString($profileName)
     $packageSid = [System.Security.Principal.SecurityIdentifier]::new($appContainerSid)
     $allowedRoot = Join-Path $env:TEMP ('crai-appcontainer-allowed-' + [Guid]::NewGuid().ToString('N'))
@@ -513,4 +528,7 @@ try {
 finally {
     Remove-Item -LiteralPath $probeRoot -Recurse -Force -ErrorAction SilentlyContinue
     if ($allowedRoot) { Remove-Item -LiteralPath $allowedRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($probeTypeLoaded -and $profileCreated) {
+        [CraiAppContainerProbe]::DeleteProfile($profileName)
+    }
 }
