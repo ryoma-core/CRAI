@@ -244,36 +244,36 @@ async fn acquire_distributed_admission_with_priority(
     schema
         .get_or_try_init(|| async {
             sqlx::query(
-                "CREATE TABLE IF NOT EXISTS runtime_admission_leases (\\
-                    endpoint_key TEXT NOT NULL,\\
-                    slot_index INTEGER NOT NULL,\\
-                    lease_id TEXT NOT NULL UNIQUE,\\
-                    expires_at_unix INTEGER NOT NULL,\\
-                    created_at_unix INTEGER NOT NULL,\\
-                    PRIMARY KEY(endpoint_key, slot_index)\\
-                )",
+                r#"CREATE TABLE IF NOT EXISTS runtime_admission_leases (
+                    endpoint_key TEXT NOT NULL,
+                    slot_index INTEGER NOT NULL,
+                    lease_id TEXT NOT NULL UNIQUE,
+                    expires_at_unix INTEGER NOT NULL,
+                    created_at_unix INTEGER NOT NULL,
+                    PRIMARY KEY(endpoint_key, slot_index)
+                )"#,
             )
             .execute(pool)
             .await
             .map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
             sqlx::query(
-                "CREATE TABLE IF NOT EXISTS runtime_admission_limits (\\
-                    endpoint_key TEXT PRIMARY KEY,\\
-                    max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),\\
-                    updated_at_unix INTEGER NOT NULL\\
-                )",
+                r#"CREATE TABLE IF NOT EXISTS runtime_admission_limits (
+                    endpoint_key TEXT PRIMARY KEY,
+                    max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),
+                    updated_at_unix INTEGER NOT NULL
+                )"#,
             )
             .execute(pool)
             .await
             .map_err(|error| format!("Initialize shared runtime admission limits: {error}"))?;
             sqlx::query(
-                "CREATE TABLE IF NOT EXISTS runtime_admission_waiters (\\
-                    waiter_id TEXT PRIMARY KEY,\\
-                    endpoint_key TEXT NOT NULL,\\
-                    expires_at_unix INTEGER NOT NULL,\\
-                    priority INTEGER NOT NULL DEFAULT 1,\\
-                    enqueued_at_unix INTEGER NOT NULL DEFAULT 0\\
-                )",
+                r#"CREATE TABLE IF NOT EXISTS runtime_admission_waiters (
+                    waiter_id TEXT PRIMARY KEY,
+                    endpoint_key TEXT NOT NULL,
+                    expires_at_unix INTEGER NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 1,
+                    enqueued_at_unix INTEGER NOT NULL DEFAULT 0
+                )"#,
             )
             .execute(pool)
             .await
