@@ -3842,15 +3842,36 @@ async fn run_job_internal(
         }
     })
     .await;
-    let status = match monitored {
-        Ok(result) => result?,
+    let status_result = match monitored {
+        Ok(result) => result,
         Err(_) => {
             windows_job::terminate(job_guard.as_ref());
             let _ = child.kill().await;
             let _ = child.wait().await;
+            if strict_appcontainer {
+                recover_appcontainer_acl_journal().map_err(|error| {
+                    format!("Blender timed out and AppContainer ACL recovery failed: {error}")
+                })?;
+            }
             return Err("Blender job exceeded the 15-minute execution timeout".into());
         }
     };
+    let status = match status_result {
+        Ok(status) => status,
+        Err(error) => {
+            if strict_appcontainer {
+                recover_appcontainer_acl_journal().map_err(|recovery| {
+                    format!("Blender wait failed ({error}) and AppContainer ACL recovery failed: {recovery}")
+                })?;
+            }
+            return Err(error);
+        }
+    };
+    if strict_appcontainer {
+        recover_appcontainer_acl_journal().map_err(|error| {
+            format!("Blender worker exited but AppContainer ACL recovery failed: {error}")
+        })?;
+    }
     let mut log = read_tail(&stdout_path, 6000);
     log.push_str(&read_tail(&stderr_path, 6000));
     let blender_success = status.success()
