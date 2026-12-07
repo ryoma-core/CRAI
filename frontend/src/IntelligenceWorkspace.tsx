@@ -7,9 +7,14 @@ type Experience = { id: string; category: string; situation: string; decision: s
 type DomainPack = { id: string; name: string; description: string; focus: string[]; source_policy: string[]; evaluation: string[]; instructions: string }
 type Grant = { id: string; capability: string; resource_scope: string; expires_at_unix: number | null; one_time: boolean; consumed_at_unix: number | null; revoked_at_unix: number | null }
 type AuditEvent = { id: string; event_type: string; resource_id: string | null; actor: string; event_hash: string; created_at_unix: number }
+type MemoryExportLifecycleEvent = { evidence_truncated?: boolean }
+type MemoryExportExperience = Record<string, unknown> & {
+  lifecycle_events_truncated?: boolean
+  lifecycle_events?: MemoryExportLifecycleEvent[]
+}
 type MemoryExportPage = {
   profile: Profile | null
-  experiences: Record<string, unknown>[]
+  experiences: MemoryExportExperience[]
   next_after_created_at: string | null
   next_after_id: string | null
   has_more: boolean
@@ -253,6 +258,8 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         afterId = page.next_after_id
       }
 
+      const lifecycleTruncatedCount = experiences.filter((experience) => experience.lifecycle_events_truncated === true).length
+      const evidenceTruncatedCount = experiences.reduce((count, experience) => count + (experience.lifecycle_events || []).filter((event) => event.evidence_truncated === true).length, 0)
       const payload = {
         schema_version: 1,
         exported_at_utc: new Date().toISOString(),
@@ -262,6 +269,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         experiences,
         deletion_audit: deletionAudit,
         deletion_audit_truncated: deletionAuditTruncated,
+        truncation_summary: { experiences_with_lifecycle_history_truncated: lifecycleTruncatedCount, evidence_payloads_truncated: evidenceTruncatedCount },
         export_pages: pageCount,
       }
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
@@ -273,7 +281,11 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       anchor.click()
       anchor.remove()
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
-      setNotice('Cognitive Memory ' + experiences.length + '개 Export 완료' + (deletionAuditTruncated ? ' · 삭제 감사 기록은 최근 1,000건만 포함' : ''))
+      const truncationWarnings = []
+      if (deletionAuditTruncated) truncationWarnings.push('삭제 감사 기록은 최근 1,000건만 포함')
+      if (lifecycleTruncatedCount > 0) truncationWarnings.push(lifecycleTruncatedCount + '개 경험의 Lifecycle History가 최근 50건으로 제한됨')
+      if (evidenceTruncatedCount > 0) truncationWarnings.push(evidenceTruncatedCount + '개 Evidence JSON이 4KB로 제한됨')
+      setNotice('Cognitive Memory ' + experiences.length + '개 Export 완료' + (truncationWarnings.length ? ' · 제한 사항: ' + truncationWarnings.join('; ') : ''))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Cognitive Memory export failed')
     } finally { setBusy(false) }
