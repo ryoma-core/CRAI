@@ -47,6 +47,8 @@ Required local checks:
 [ ] Start scripts/Start-CraiModelRouter.ps1 using the actual llama-server.exe path.
 [ ] Verify GET http://127.0.0.1:8081/health and GET /models.
 [ ] If GET /models exposes input_modalities, confirm image is listed; otherwise rely on the real image inference test.
+[ ] Configure CRAI Backend NSSM environment with scripts/Set-CraiRuntimeModel.ps1.
+[ ] Configure Backend Router URL with scripts/Set-CraiRuntimeEndpoint.ps1.
 [ ] Confirm GET /api/runtime/profile reports the same Qwen4 model ID for General and Asset.
 [ ] Restart CRAI Backend and verify both Runtime Profile IDs are identical.
 [ ] Run scripts/Test-CraiVisionRuntime.ps1 -RunSwitchTest and confirm model_reused=true.

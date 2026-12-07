@@ -92,7 +92,9 @@ Router 시작에 성공하면 다음 작업을 수행한다.
 3. Text 모델이 정확히 한 항목으로 식별되는지 확인
 4. GET /models가 `architecture.input_modalities`를 제공하면 `image` 포함 여부를 확인한다. 메타데이터가 없으면 실제 이미지 추론 테스트로 검증한다.
 5. `CRAI_TEXT_MODEL_ID`가 Qwen4의 실제 Router model ID인지 확인
-6. CRAI Backend를 재시작해 변경된 사용자 환경 변수를 반영
+6. 관리자 PowerShell에서 scripts\Set-CraiRuntimeModel.ps1을 실행해 NSSM Backend 서비스 환경에 모델 ID와 가중치 예산을 반영
+7. scripts\Set-CraiRuntimeEndpoint.ps1 -RuntimeUrl "http://127.0.0.1:8081"로 Backend 서비스의 Router 주소를 설정
+8. CRAI Backend를 재시작해 서비스 환경 변수를 반영
 
 Router는 `--no-models-autoload`로 시작한다. 즉, 시작만으로 모델이 자동 로드되는 구성이 아니다. CRAI Backend가 요청에 맞는 모델을 명시적으로 로드하는 동작까지 확인해야 한다.
 
@@ -103,6 +105,7 @@ Invoke-RestMethod http://127.0.0.1:8081/health
 Invoke-RestMethod http://127.0.0.1:8081/models | ConvertTo-Json -Depth 10
 
 [Environment]::GetEnvironmentVariable("CRAI_TEXT_MODEL_ID", "User")
+(Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\CRAI-Backend\Parameters" -Name AppEnvironmentExtra).AppEnvironmentExtra
 
 Get-NetTCPConnection -LocalPort 8081 -State Listen |
     Select-Object LocalAddress, LocalPort, OwningProcess

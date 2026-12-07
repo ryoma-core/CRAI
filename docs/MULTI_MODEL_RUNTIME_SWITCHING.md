@@ -39,6 +39,13 @@ Example:
 
     .\scripts\Start-CraiModelRouter.ps1 -LlamaServerPath "D:\RYOMA-AI\bin\llama.cpp\llama-server.exe"
 
+The router writes model settings to the interactive user's environment. When CRAI Backend runs as a Windows service, copy those settings into its NSSM service environment from an elevated PowerShell session:
+
+    .\scripts\Set-CraiRuntimeModel.ps1
+    .\scripts\Set-CraiRuntimeEndpoint.ps1 -RuntimeUrl "http://127.0.0.1:8081"
+
+Restart CRAI Backend after both service settings are configured. Do not assume a Windows service inherits the interactive user's environment.
+
 For the Qwen4 MoE architecture, CPU expert placement is opt-in and must be supported by the installed llama.cpp build:
 
     .\scripts\Start-CraiModelRouter.ps1 -EnableCpuMoe -MoeCacheMiB 4096 -MoeCacheCpuShare 0.15
@@ -79,6 +86,7 @@ The test requires:
 - Exactly one discovered Qwen4 model entry.
 - If GET /models exposes input modalities, the model must include image; otherwise a real image inference request is mandatory.
 - Backend General and Asset model IDs to match.
+- The Windows Backend service environment to contain the primary Qwen4 model ID and weight budget.
 - Asset profile readiness, reuse of the already-loaded Qwen4 model, and restoration of the previously active profile.
 - For image tests, a completed Asset API response using the same Qwen4 model ID.
 
