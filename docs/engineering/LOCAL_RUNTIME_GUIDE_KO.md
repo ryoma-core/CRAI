@@ -36,7 +36,7 @@ Qwen4 GGUF는 3개 shard 전체가 필요하다. Router는 shard 집합을 확�
 | Port | `8081` |
 | Models Directory | `D:\\RYOMA-AI\\Models` 또는 `CRAI_MODELS_DIR` |
 | Qwen 경로 | `D:\\RYOMA-AI\\Models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` |
-| Qwen Context | `32768` |
+| Qwen Context | `8192` |
 | GPU Layers | `99` (AutoFit 미지원 빌드의 fallback) |
 | AutoFit | `true` (지원 빌드에서 자동 GPU layer fitting) |
 | Fit Target | `1024 MiB` |

@@ -935,7 +935,10 @@ impl RuntimeManager {
         let previous_model = self.model_id(previous).map(str::to_string);
 
         let same_model_loaded = previous_model.as_deref() == Some(target_model.as_str())
-            && self.model_is_loaded(&target_model).await.unwrap_or(false);
+            && self
+                .model_is_loaded(&target_model)
+                .await
+                .unwrap_or(false);
         if same_model_loaded {
             *self.active_profile.write().await = requested;
             self.failover_active.store(false, Ordering::Release);

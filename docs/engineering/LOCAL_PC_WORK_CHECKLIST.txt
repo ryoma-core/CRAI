@@ -47,7 +47,7 @@ Required local checks:
 [ ] Start scripts/Start-CraiModelRouter.ps1 using the actual llama-server.exe path.
 [ ] Verify GET http://127.0.0.1:8081/health and GET /models.
 [ ] Confirm the Qwen4 model advertises image in architecture.input_modalities.
-[ ] Confirm CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID are identical.
+[ ] Confirm GET /api/runtime/profile reports the same Qwen4 model ID for General and Asset.
 [ ] Restart CRAI Backend and verify both Runtime Profile IDs are identical.
 [ ] Run scripts/Test-CraiVisionRuntime.ps1 -RunSwitchTest.
 [ ] Run scripts/Test-CraiVisionRuntime.ps1 -ImagePath '<real image path>' and preserve output.
