@@ -896,6 +896,57 @@ mod tests {
     };
     use serde_json::json;
 
+    #[tokio::test]
+    async fn sqlite_admission_slots_are_shared_between_backend_instances() {
+        use super::acquire_distributed_admission;
+        use sqlx::sqlite::SqlitePoolOptions;
+        use tokio::sync::OnceCell;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let first_schema = OnceCell::new();
+        let second_schema = OnceCell::new();
+        let first = acquire_distributed_admission(
+            &pool,
+            "http://runtime.test|",
+            1,
+            Duration::from_secs(2),
+            &first_schema,
+        )
+        .await
+        .unwrap();
+
+        let second_pool = pool.clone();
+        let mut second = tokio::spawn(async move {
+            acquire_distributed_admission(
+                &second_pool,
+                "http://runtime.test|",
+                1,
+                Duration::from_secs(2),
+                &second_schema,
+            )
+            .await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut second)
+                .await
+                .is_err(),
+            "a second Backend instance must not exceed the shared endpoint capacity"
+        );
+
+        drop(first);
+        let second_lease = tokio::time::timeout(Duration::from_secs(2), second)
+            .await
+            .expect("the second Backend should acquire the released shared slot")
+            .expect("the second admission task should not panic")
+            .unwrap();
+        drop(second_lease);
+        pool.close().await;
+    }
+
     #[test]
     fn runtime_admission_configuration_is_bounded() {
         assert_eq!(runtime_max_in_flight_from(None), 1);
