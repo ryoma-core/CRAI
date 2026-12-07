@@ -472,10 +472,13 @@ function Test-PathWithinRoot([string]$Path, [string]$Root) {
 
 function Assert-AllApplicationPackagesReadExecute([string]$Path) {
     $acl = Get-Acl -LiteralPath $Path
+    $item = Get-Item -LiteralPath $Path -Force
     $allPackagesSid = 'S-1-15-2-1'
     $required = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+    $requiredInheritance = ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit)
+    $allowed = $false
+    $denied = $false
     foreach ($rule in $acl.Access) {
-        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
         try {
             $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
         } catch {
@@ -483,9 +486,24 @@ function Assert-AllApplicationPackagesReadExecute([string]$Path) {
         }
         if ($sid -ne $allPackagesSid) { continue }
         $granted = [System.Security.AccessControl.FileSystemRights]$rule.FileSystemRights
-        if (($granted -band $required) -eq $required) { return }
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny -and
+            ($granted -band $required) -ne 0) {
+            $denied = $true
+        }
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            ($granted -band $required) -eq $required) {
+            if ($item.PSIsContainer -and
+                ($rule.InheritanceFlags -band $requiredInheritance) -ne $requiredInheritance) {
+                continue
+            }
+            if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) {
+                continue
+            }
+            $allowed = $true
+        }
     }
-    throw "Blender runtime path must grant ALL APPLICATION PACKAGES read/execute access: $Path"
+    if ($allowed -and -not $denied) { return }
+    throw "Blender runtime path must grant inheritable ALL APPLICATION PACKAGES read/execute access: $Path"
 }
 
 function Restore-Journal([string]$journalFile, [switch]$FromStartup) {

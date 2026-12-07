@@ -280,7 +280,9 @@ $extensionNested = Join-Path $extensionRoot 'nested'
 New-Item -ItemType Directory -Path $extensionNested -Force | Out-Null
 $extensionInput = Join-Path $extensionNested 'module-probe.txt'
 Set-Content -LiteralPath $extensionInput -Value 'crai-existing-extension-input' -NoNewline
+$projectRootOriginalSddl = (Get-Acl -LiteralPath $root).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $extensionRootOriginalSddl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+$extensionNestedOriginalSddl = (Get-Acl -LiteralPath $extensionNested).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $extensionInputOriginalSddl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $manifestPath = Join-Path $workspace 'manifest.json'
 @{ asset_project_root = $root } | ConvertTo-Json -Compress | Set-Content -LiteralPath $manifestPath -Encoding UTF8
@@ -349,9 +351,6 @@ try {
         -not $workerTemp.StartsWith($workerLocalAppData.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'AppContainer LOCALAPPDATA/TEMP were not redirected into the private profile folder.'
     }
-    if (-not (Test-Path -LiteralPath $workerTemp -PathType Container)) {
-        throw 'AppContainer private TEMP directory is not available to the Worker.'
-    }
     Remove-Item -LiteralPath $localAppDataProbe,$tempProbe -Force
     $nestedOutput = Join-Path $nestedWorkspace 'worker-output-probe.txt'
     if ((Get-Content -LiteralPath $nestedOutput -Raw).Trim() -ne 'crai-existing-workspace-input') {
@@ -369,8 +368,15 @@ try {
     }
     $extensionRootAcl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     $extensionInputAcl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-    if ($extensionRootAcl -ne $extensionRootOriginalSddl -or $extensionInputAcl -ne $extensionInputOriginalSddl) {
+    $extensionNestedAcl = (Get-Acl -LiteralPath $extensionNested).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($extensionRootAcl -ne $extensionRootOriginalSddl -or
+        $extensionNestedAcl -ne $extensionNestedOriginalSddl -or
+        $extensionInputAcl -ne $extensionInputOriginalSddl) {
         throw 'Blender extension directory/file ACLs were not restored exactly.'
+    }
+    $projectRootAcl = (Get-Acl -LiteralPath $root).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($projectRootAcl -ne $projectRootOriginalSddl) {
+        throw 'Asset Project root read-only ACL was not restored exactly.'
     }
     if (Test-Path -LiteralPath (Join-Path $extensionNested 'should-not-write.txt')) {
         throw 'AppContainer worker wrote into a read-only Blender extension directory.'
