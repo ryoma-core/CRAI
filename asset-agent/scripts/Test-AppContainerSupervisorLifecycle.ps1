@@ -289,7 +289,7 @@ try {
     $workerLocalAppData = (Get-Content -LiteralPath $localAppDataProbe -Raw).Trim()
     $workerTemp = (Get-Content -LiteralPath $tempProbe -Raw).Trim()
     if (-not $workerLocalAppData -or
-        -not $workerTemp.StartsWith($workerLocalAppData.TrimEnd('\\') + '\\',[StringComparison]::OrdinalIgnoreCase)) {
+        -not $workerTemp.StartsWith($workerLocalAppData.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'AppContainer LOCALAPPDATA/TEMP were not redirected into the private profile folder.'
     }
     if (-not (Test-Path -LiteralPath $workerTemp -PathType Container)) {

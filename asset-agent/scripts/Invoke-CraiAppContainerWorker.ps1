@@ -304,8 +304,8 @@ public static class CraiNativeAppContainer
         values["TMP"] = tempDirectory;
         StringBuilder block = new StringBuilder();
         foreach (KeyValuePair<string, string> entry in values)
-            block.Append(entry.Key).Append('=').Append(entry.Value).Append('\\0');
-        block.Append('\\0');
+            block.Append(entry.Key).Append('=').Append(entry.Value).Append('\0');
+        block.Append('\0');
         return Marshal.StringToHGlobalUni(block.ToString());
     }
     public static int RunWorker(string profileName, string executable, string[] arguments,
