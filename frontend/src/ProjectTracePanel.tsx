@@ -21,6 +21,7 @@ type TraceEvent = {
   timestamp_unix: number
   kind: string
   event_type?: string
+  external_event_id?: string
   status?: string
   actor?: string
   source?: string
