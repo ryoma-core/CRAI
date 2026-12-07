@@ -2,125 +2,93 @@
 
 Updated: 2026-12-07
 
-CRAI's supported execution platform is Windows 10/11 x64. The product uses Windows-native process isolation and resource controls only.
+CRAI's supported execution platform is Windows 10/11 x64. Asset Agent isolation uses Windows-native process and security APIs.
 
-## Current production worker boundary
+## Current implementation status
 
-- Asset Agent workers are created suspended and assigned to a Windows Job Object before resume.
-- Job Objects enforce configured CPU and memory ceilings and terminate descendants when the job is closed or cancelled.
-- Backend Toolchain execution fails closed if Job Object creation, configuration, assignment, or resume fails, even when optional CPU/memory quotas are unset. A suspended child is terminated rather than resumed outside the Job Object.
-- Job Objects are not a filesystem or network sandbox.
-- AppContainer worker launch is not integrated into the production Asset Agent execution path. Do not enable `CRAI_ASSET_SANDBOX_MODE=required` until the production launcher applies and verifies an AppContainer/restricted token for every worker type.
+### Resource and process-tree boundary
 
-## Production AppContainer integration gate (2026-12-07)
+- Existing Asset Agent worker launches use CREATE_SUSPENDED, then assign the child to a configured Windows Job Object before resume.
+- Job Objects enforce the configured CPU/memory ceilings and active-process limit.
+- Job handles use JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; cancellation and supervisor termination are expected to terminate the contained process tree.
+- Job Objects alone do not provide filesystem or network isolation.
 
-The current Asset Agent launch path uses Tokio `Command` and Windows
-`CREATE_SUSPENDED`, then assigns the process to a Job Object and resumes it.
-That guarantees the Job Object is assigned before worker code runs, but Tokio's
-public `Command` API does not expose the Windows
-`STARTUPINFOEX/PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` attribute needed
-to create the child directly as an AppContainer process.
+### AppContainer boundary for background Blender jobs
 
-Do not work around this by launching an unrestricted helper, granting broad
-ACLs to the whole user profile, or setting environment variables and calling
-them a sandbox. A production launcher must create the actual worker with the
-AppContainer security capabilities attribute, verify `TokenIsAppContainer`
-while the child is still suspended, assign it to the same finite Job Object,
-apply least-privilege per-job filesystem ACLs, and only then resume its primary
-thread. It must also preserve the existing cancellation, output-pipe, child
-process, and resource-limit semantics.
+The strict background Blender path is now connected to a per-job AppContainer supervisor:
 
-The current implementation has not crossed this gate. `CRAI_ASSET_SANDBOX_MODE=required`
-must continue to fail closed. A separate launcher executable or direct
-`CreateProcessW` implementation may be evaluated, but it must be tested on
-Windows before becoming the default.
+1. The Agent builds a bounded worker specification containing an absolute Blender executable, explicit argument vector, working directory, manifest, and validated read paths.
+2. The Agent starts the trusted Windows PowerShell supervisor with CREATE_SUSPENDED, assigns it to the existing finite Job Object, and only then resumes it.
+3. The supervisor creates a unique AppContainer profile with CreateAppContainerProfile and derives its SID.
+4. Before changing any DACL, the supervisor persists the original DACLs and profile identity to a protected per-job recovery journal under %LOCALAPPDATA%\CRAI\AssetAgent\AclRecovery.
+5. It grants the AppContainer SID read access to the Asset Project root, Blender installation, and approved Blender extension paths. Modify access is granted only to the current job workspace.
+6. It creates the real Blender process with CreateProcessW, STARTUPINFOEX, and PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES. No network capabilities are added.
+7. While Blender is still suspended, the supervisor verifies TokenIsAppContainer and TokenIsRestricted, creates a per-worker kill-on-close Job Object, assigns the process, and verifies membership.
+8. Only after those checks does it resume the worker's primary thread.
+9. Normal exit, abnormal exit, and timeout restore the original DACLs and delete the per-job AppContainer profile. Timeout terminates the worker Job Object, including descendants.
+10. If the supervisor or Agent is forcibly terminated, Job Object closure terminates the worker tree. The next Agent startup runs journal recovery before processing commands; recovery restores every recorded DACL and removes the AppContainer profile.
 
-## Native worker launcher design decision (2026-12-07)
+The supervisor is currently a Win32 CreateProcessW implementation hosted by the trusted Windows PowerShell process using embedded C# P/Invoke. It is not yet a standalone native executable.
 
-The production integration must preserve the existing Asset Agent child-process
-contract. Replacing every Tokio/std Child call site with raw process handles
-would break async pipe reads, timeout handling, cancellation, interactive
-Blender lifetime, and `wait_with_output`.
+### Strict-mode scope
 
-The selected implementation direction is a same-installation native worker
-supervisor executable, launched by the Asset Agent through the existing
-suspended + Job Object boundary:
+CRAI_ASSET_SANDBOX_MODE=required (or strict) currently supports background Blender asset-generation jobs only.
 
-1. The Asset Agent serializes a bounded worker specification (absolute
-   executable path, argv, sanitized environment, working directory, explicit
-   read/write grants, stdout/stderr destinations) to the supervisor.
-2. The supervisor is itself created suspended and assigned to the existing
-   finite Job Object before it executes.
-3. The supervisor creates or derives the per-job AppContainer profile SID.
-4. It builds `STARTUPINFOEX` with
-   `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`, zero implicit network
-   capabilities, and a restricted inherited-handle list.
-5. It launches the real worker using `CreateProcessW` with
-   `CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT`.
-6. Before resume, it verifies `TokenIsAppContainer`, confirms the child is
-   still in the expected Job Object, applies only the job's filesystem ACL
-   grants, and validates the configured network policy.
-7. Only after every check succeeds does it resume the primary thread. Any
-   failure terminates the suspended process and returns a structured failure
-   to the Agent. The supervisor remains alive to forward output and wait for
-   worker completion; closing the parent Job Object must terminate the full
-   process tree.
+The generic Tokio/std launchers continue to reject required mode. This deliberately keeps Cargo/npm/Python toolchain jobs, Bevy checks, Blender version probes, and interactive Blender review fail-closed rather than silently running without AppContainer isolation. Interactive desktop Blender is not currently supported inside this AppContainer worker path.
 
-The inherited Job Object membership assumption must be tested on supported
-Windows builds. If the child is not demonstrably in the expected Job Object,
-the supervisor must explicitly assign it before resume or fail closed. The
-supervisor must not use `CREATE_BREAKAWAY_FROM_JOB`.
+The supervisor's explicit environment block excludes general Agent credentials and unrelated user environment variables. It passes only the Windows runtime variables, a bounded PATH, the manifest/read-path metadata, and validated Blender extension variables. The worker's TEMP/TMP directories point to its job workspace.
 
-This is an architecture decision, not an implementation claim. The supervisor,
-per-job ACL lifecycle, and production wiring are still NOT_IMPLEMENTED. Until
-those code paths and hostile-child tests exist, `CRAI_ASSET_SANDBOX_MODE=required`
-continues to reject worker creation.
+## Validation scripts
 
-## AppContainer boundary probe
+Diagnostic boundary probe:
 
-A Windows-only smoke probe is available:
-
-```powershell
+~~~powershell
 .\asset-agent\scripts\Test-AppContainerBoundary.ps1 -OutputPath .\artifacts\appcontainer-probe.json
-```
+~~~
 
-The probe creates or reuses a dedicated AppContainer profile, launches a suspended child with an AppContainer security capability attribute and zero additional capabilities, verifies `TokenIsAppContainer`, creates a finite Job Object with `KILL_ON_JOB_CLOSE` and an active-process limit, assigns the child and verifies `IsProcessInJob` before resume, attempts to read a canary file whose directory ACL grants access only to the invoking user, and attempts to connect to a parent-owned loopback TCP listener. It reports file and loopback results separately; loopback denial is not full network certification.
+This checks AppContainer/restricted-token state, allowed workspace read/write, denial of a private canary, Job Object assignment, and a loopback TCP probe. Loopback denial is not full network-egress certification.
 
-This probe is diagnostic only. It does not change the Asset Agent worker launcher, does not prove network egress denial, and does not prove Blender/Cargo/Bevy/Python compatibility. A passing probe must never be reported as production worker isolation.
+Supervisor lifecycle acceptance:
 
-## Required production work
+~~~powershell
+.\asset-agent\scripts\Test-AppContainerSupervisorLifecycle.ps1
+~~~
 
-1. Integrate AppContainer/restricted-token creation into the single worker-launch path before any worker code executes.
-2. Preserve Job Object assignment before resume and fail closed if either security boundary cannot be applied.
-3. Define per-job filesystem grants for project input, toolchain binaries/libraries, temporary workspace, and output; deny unrelated user data and credential locations.
-4. Define network policy separately. Start with no network capabilities and add only explicit, reviewed capabilities or brokered access.
-5. Validate Blender, Cargo, Bevy, Python, npm, child processes, DLL loading, temporary files, and interactive review under the selected boundary.
-6. Add hostile-child tests for denied file reads/writes, denied network access, process-tree escape, cancellation, and cleanup.
-7. Run the Windows MSVC build and complete Rust test suites on the target workstation.
+This exercises the actual supervisor with disposable worker processes and verifies:
+- normal worker exit and profile cleanup;
+- non-zero worker exit propagation and profile cleanup;
+- timeout termination and process-tree cleanup;
+- forced supervisor Job Object termination;
+- recovery of the persisted DACL journal;
+- exact restoration of the original workspace DACL and profile cleanup.
 
-## Required validation
+The acceptance script is wired into the twelve-domain runner with:
 
-- Verify Job Object setup/assignment failure always fails closed, including when optional CPU/memory quotas are unset.
-- Run the Windows-only `closing_job_guard_terminates_the_suspended_worker_process` test and confirm KILL_ON_JOB_CLOSE terminates a suspended worker after Job Object assignment.
-- Verify cancellation terminates descendants and closes inherited output pipes.
-- Verify CPU and memory limits with bounded child-process fixtures.
-- Run Blender-to-GLB-to-Bevy E2E on Windows and record exact commit, commands, exit codes, and logs.
-- Do not treat cross-target compilation or the AppContainer probe as proof of production worker enforcement.
+~~~powershell
+.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -RunAppContainerSupervisorLifecycle
+~~~
 
-## AppContainer loopback probe extension (2026-12-07)
+## Remaining gates
 
-The Windows diagnostic probe now verifies three distinct facts:
-- the child token is an AppContainer token with zero explicit capabilities;
-- the child can read and write an explicitly AppContainer-SID-ACL-granted workspace directory;
-- the child cannot read a separate canary protected by the invoking user's DACL;
-- a child in the same AppContainer cannot connect to a parent-owned loopback TCP listener.
+1. Run PowerShell syntax validation, Asset Agent Rust format/tests/release build, and the lifecycle acceptance on the target Windows 11/MSVC workstation.
+2. Run a real approved Blender static-prop and humanoid job in a disposable Asset Project with CRAI_ASSET_SANDBOX_MODE=required.
+3. Verify the Blender installation and configured add-ons load correctly with the sanitized environment and read-only ACL grants.
+4. Verify generated GLB, preview, QA report, and Blender log output; re-import the exact GLB into Bevy.
+5. Add explicit outbound network-egress tests beyond loopback. The current no-capability profile is intended to deny network access, but this has not yet been certified across all Windows networking paths.
+6. Extend the AppContainer supervisor contract to Cargo/npm/Python toolchain jobs and Bevy checks before claiming required mode covers every worker type.
+7. Decide whether interactive Blender review should use a separate desktop-compatible restricted-token design or remain unsupported in strict mode.
+8. Add fault injection for ACL restore failure, corrupt recovery journals, profile deletion failure, nested Job Object assignment failure, and concurrent Agent startup.
+9. Record exact Git HEAD, PowerShell version, Windows build, commands, exit codes, logs, and acceptance JSON.
 
-Every probe child must report both AppContainer-token verification and
-Job-Object membership before it is resumed. A Job Object assignment failure
-terminates the still-suspended child. The Job Object is closed after each
-probe and uses \`KILL_ON_JOB_CLOSE\`.
+## Security invariants
 
-The network result is intentionally named \`LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION\`.
-A loopback denial is evidence for the tested boundary, not a complete proof
-against every Windows networking path. Production worker integration remains
-\`NOT_IMPLEMENTED\`; strict Asset Agent mode must remain fail-closed.
+- Never resume a worker unless AppContainer token, restricted-token state, and per-worker Job Object assignment have all been verified.
+- Never grant Modify access to the entire Asset Project root or the user's whole profile.
+- Never add internetClient, privateNetworkClientServer, or other network capabilities implicitly.
+- Never remove a recovery journal until all recorded DACL restorations and AppContainer profile cleanup succeed.
+- If recovery fails at Agent startup, do not accept new work.
+- Generic worker launchers must continue to fail closed in required mode until each job type is routed through an equally verified boundary.
+
+## Historical design note
+
+The earlier design gate proposed a separate native supervisor executable because Tokio's public Command API cannot attach STARTUPINFOEX/SECURITY_CAPABILITIES to process creation. The current implementation uses a trusted PowerShell-hosted Win32 supervisor instead. This removes the AppContainer creation limitation for background Blender jobs without pretending that the generic Tokio child-process contract has been migrated.
