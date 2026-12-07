@@ -6,7 +6,7 @@ param(
  [string]$ExpectedModelId,
  [ValidateRange(0,1048576)][int]$ExpectedContextTokens=0,
  [int]$RuntimeProcessId=0,
- [string]$OutputPath='.\\artifacts\\runtime-telemetry.json'
+ [string]$OutputPath='.\artifacts\runtime-telemetry.json'
 )
 $ErrorActionPreference='Stop'
 if($PSVersionTable.PSVersion -lt [Version]'5.1'){throw 'PowerShell 5.1 or later is required.'}
