@@ -143,7 +143,7 @@ try {
     const rollback = buttonByText('변경 되돌리기');
     if (!rollback || rollback.disabled) throw new Error('Rollback button is missing or disabled.');
     rollback.click();
-    await waitFor(async () => false, 'rollback completion', 50).catch(() => {});
+    await wait(300);
     await waitFor(() => panel.querySelector('.project-engineering-result')?.textContent.includes('rolled_back'), 'rollback result');
     const restoredContent = await readFile();
     if (restoredContent !== original) throw new Error('Rollback did not restore the exact original file bytes.');
@@ -152,7 +152,7 @@ try {
       refresh.click();
       await wait(300);
     }
-    const auditResponse = await fetch('/api/projects/' + encodeURIComponent(projectId) + '/audit/verify', { credentials: 'same-origin', cache: 'no-store' });
+    const auditResponse = await fetch('/api/projects/' + encodeURIComponent(projectId) + '/execution-audit/verify', { credentials: 'same-origin', cache: 'no-store' });
     const auditBody = await auditResponse.json().catch(() => null);
     return {
       result: 'PASS',
