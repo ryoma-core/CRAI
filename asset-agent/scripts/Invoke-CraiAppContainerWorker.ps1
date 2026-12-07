@@ -37,7 +37,10 @@ public static class CraiNativeAppContainer
 {
     private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
     private const uint CREATE_SUSPENDED = 0x00000004;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
     private const int PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009;
+    private const int PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002;
+    private const uint HANDLE_FLAG_INHERIT = 0x00000001;
     private const int TOKEN_QUERY = 0x0008;
     private const int TokenIsAppContainer = 29;
     private const int TokenIsRestricted = 40;
@@ -114,6 +117,8 @@ public static class CraiNativeAppContainer
     private static extern bool TerminateProcess(IntPtr process, uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetStdHandle(int handle);
 
@@ -177,7 +182,7 @@ public static class CraiNativeAppContainer
     public static int RunWorker(string profileName, string executable, string[] arguments,
         string workingDirectory, int timeoutSeconds)
     {
-        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero;
+        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero;
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
         bool resumed = false;
         try
@@ -185,10 +190,10 @@ public static class CraiNativeAppContainer
             int hr = DeriveAppContainerSidFromAppContainerName(profileName, out sid);
             if (hr != 0) Marshal.ThrowExceptionForHR(hr);
             IntPtr size = IntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref size);
             if (size == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             attributes = Marshal.AllocHGlobal(size);
-            if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size))
+            if (!InitializeProcThreadAttributeList(attributes, 2, 0, ref size))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             SECURITY_CAPABILITIES caps = new SECURITY_CAPABILITIES {
                 AppContainerSid = sid, Capabilities = IntPtr.Zero, CapabilityCount = 0, Reserved = 0
@@ -200,17 +205,36 @@ public static class CraiNativeAppContainer
                 new IntPtr(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))), IntPtr.Zero, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
+            IntPtr stdin = GetStdHandle(-10);
+            IntPtr stdout = GetStdHandle(-11);
+            IntPtr stderr = GetStdHandle(-12);
+            IntPtr[] handles = new IntPtr[] { stdin, stdout, stderr };
+            foreach (IntPtr handle in handles)
+            {
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                    throw new InvalidOperationException("Supervisor standard handles are not inheritable worker handles.");
+                if (!SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            inheritedHandles = Marshal.AllocHGlobal(IntPtr.Size * handles.Length);
+            for (int index = 0; index < handles.Length; index++)
+                Marshal.WriteIntPtr(inheritedHandles, index * IntPtr.Size, handles[index]);
+            if (!UpdateProcThreadAttribute(attributes, 0,
+                new IntPtr(PROC_THREAD_ATTRIBUTE_HANDLE_LIST), inheritedHandles,
+                new IntPtr(IntPtr.Size * handles.Length), IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
             StringBuilder commandLine = new StringBuilder(Quote(executable));
             foreach (string argument in arguments) commandLine.Append(' ').Append(Quote(argument));
             STARTUPINFOEX startup = new STARTUPINFOEX();
             startup.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-            startup.StartupInfo.hStdInput = GetStdHandle(-10);
-            startup.StartupInfo.hStdOutput = GetStdHandle(-11);
-            startup.StartupInfo.hStdError = GetStdHandle(-12);
+            startup.StartupInfo.hStdInput = stdin;
+            startup.StartupInfo.hStdOutput = stdout;
+            startup.StartupInfo.hStdError = stderr;
             startup.lpAttributeList = attributes;
             if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, IntPtr.Zero, workingDirectory,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, IntPtr.Zero, workingDirectory,
                 ref startup, out process))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
@@ -249,6 +273,7 @@ public static class CraiNativeAppContainer
             if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
             if (attributes != IntPtr.Zero) { DeleteProcThreadAttributeList(attributes); Marshal.FreeHGlobal(attributes); }
             if (security != IntPtr.Zero) Marshal.FreeHGlobal(security);
+            if (inheritedHandles != IntPtr.Zero) Marshal.FreeHGlobal(inheritedHandles);
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
     }
