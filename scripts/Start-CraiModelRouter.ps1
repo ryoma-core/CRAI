@@ -5,11 +5,8 @@ param(
     [ValidateRange(1024, 65535)]
     [int]$Port = 8081,
     [string]$TextModelPath = $(if ($env:CRAI_TEXT_MODEL_PATH) { $env:CRAI_TEXT_MODEL_PATH } elseif ($env:CRAI_MODELS_DIR) { Join-Path $env:CRAI_MODELS_DIR "Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" } elseif ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" } else { "D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" }),
-    [string]$VisionModelPath = $(if ($env:CRAI_VISION_MODEL_PATH) { $env:CRAI_VISION_MODEL_PATH } elseif ($env:CRAI_MODELS_DIR) { Join-Path $env:CRAI_MODELS_DIR "Gemma3-4B-Q4_K_M\gemma-3-4b-it-Q4_K_M.gguf" } elseif ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "Models\Gemma3-4B-Q4_K_M\gemma-3-4b-it-Q4_K_M.gguf" } else { "D:\RYOMA-AI\Models\Gemma3-4B-Q4_K_M\gemma-3-4b-it-Q4_K_M.gguf" }),
     [ValidateRange(1024, 131072)]
     [int]$TextContextSize = 32768,
-    [ValidateRange(1024, 32768)]
-    [int]$VisionContextSize = 8192,
     [ValidateRange(0, 999)]
     [int]$GpuLayers = 99,
     [bool]$AutoFit = $true,
@@ -41,28 +38,10 @@ if (-not $resolvedTextModel.StartsWith($modelsPrefix, [StringComparison]::Ordina
     throw "Text model must be located under ModelsDirectory: $resolvedTextModel"
 }
 
-# Vision is optional. Explicitly configured paths must exist; the historical
-# default Gemma path is auto-detected only when the file is present.
-$visionPathExplicit = $PSBoundParameters.ContainsKey("VisionModelPath") -or
-    -not [string]::IsNullOrWhiteSpace($env:CRAI_VISION_MODEL_PATH)
-$resolvedVisionModel = $null
+# General and Asset profiles share one Qwen4 Generation model.
+# Image inference is enabled only if the installed llama.cpp build advertises image input.
+$resolvedVisionModel = $resolvedTextModel
 $visionModelBytes = [uint64]0
-if (-not [string]::IsNullOrWhiteSpace($VisionModelPath) -and
-    (Test-Path -LiteralPath $VisionModelPath -PathType Leaf)) {
-    $resolvedVisionModel = (Resolve-Path -LiteralPath $VisionModelPath -ErrorAction Stop).Path
-    if (-not $resolvedVisionModel.StartsWith($modelsPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Vision model must be located under ModelsDirectory: $resolvedVisionModel"
-    }
-    if ($resolvedTextModel -eq $resolvedVisionModel) {
-        throw "Text and Vision model paths must be different."
-    }
-}
-elseif ($visionPathExplicit) {
-    throw "The explicitly configured Vision model does not exist: $VisionModelPath"
-}
-else {
-    Write-Warning "No Vision model is installed/configured. Starting the Text-only Router; image and Asset Vision features remain unavailable."
-}
 function Get-GgufModelBytes([string]$ModelPath) {
     $modelFile = Get-Item -LiteralPath $ModelPath -ErrorAction Stop
     $files = @($modelFile)
@@ -83,16 +62,8 @@ function Get-GgufModelBytes([string]$ModelPath) {
 }
 
 $textModelBytes = Get-GgufModelBytes $resolvedTextModel
-if ($resolvedVisionModel) {
-    $visionModelBytes = Get-GgufModelBytes $resolvedVisionModel
-    $visionProjectors = @(Get-ChildItem -LiteralPath (Split-Path -Parent $resolvedVisionModel) -File -Filter 'mmproj*.gguf')
-    if ($visionProjectors.Count -ne 1) {
-        throw "Expected exactly one matching mmproj*.gguf beside the Vision model; found $($visionProjectors.Count). Resolve the projector before starting the router."
-    }
-    $visionModelBytes += [uint64]$visionProjectors[0].Length
-}
 $textModelWeightsMiB = [uint64][Math]::Ceiling($textModelBytes / 1MB)
-$visionModelWeightsMiB = if ($resolvedVisionModel) { [uint64][Math]::Ceiling($visionModelBytes / 1MB) } else { [uint64]0 }
+$visionModelWeightsMiB = $textModelWeightsMiB
 function Get-RouterCanonicalModelId([string]$ModelPath, [string]$ModelsRoot) {
     $parentName = [IO.Path]::GetFileName((Split-Path -Parent $ModelPath))
     if (-not [string]::IsNullOrWhiteSpace($parentName) -and
@@ -102,9 +73,6 @@ function Get-RouterCanonicalModelId([string]$ModelPath, [string]$ModelsRoot) {
     return [IO.Path]::GetFileNameWithoutExtension($ModelPath)
 }
 $textModelCanonicalId = Get-RouterCanonicalModelId -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels
-$visionModelCanonicalId = if ($resolvedVisionModel) {
-    Get-RouterCanonicalModelId -ModelPath $resolvedVisionModel -ModelsRoot $resolvedModels
-} else { $null }
 
 $helpText = (& $resolvedServer --help 2>&1 | Out-String)
 $requiredOptions = @("--models-dir", "--models-preset", "--models-max", "--no-models-autoload")
@@ -188,13 +156,6 @@ $presetLines = @(
     "ctx-size = $TextContextSize",
     $textMoePreset
 )
-if ($resolvedVisionModel) {
-    $presetLines += @(
-        "",
-        "[$visionModelCanonicalId]",
-        "ctx-size = $VisionContextSize"
-    )
-}
 $presetContent = $presetLines -join "`n"
 Set-Content -LiteralPath $presetPath -Value $presetContent -Encoding ascii
 
@@ -366,60 +327,39 @@ try {
         return $selected.entry
     }
 
-    $textEntry = Find-RouterModelEntry -Entries $routerEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Text"
-    $visionEntry = $null
-    if ($resolvedVisionModel) {
-        $visionEntry = Find-RouterModelEntry -Entries $routerEntries -ModelPath $resolvedVisionModel -ModelsRoot $resolvedModels -Role "Vision"
-        $visionModalities = @($visionEntry.architecture.input_modalities)
-        if ($visionModalities -notcontains "image") {
-            throw "The configured Vision model does not advertise image input. Verify its matching mmproj GGUF."
-        }
+    $textEntry = Find-RouterModelEntry -Entries $routerEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Generation"
+    $visionEntry = $textEntry
+    $visionModalities = @($textEntry.architecture.input_modalities)
+    if ($visionModalities -notcontains "image") {
+        throw "The configured Qwen4 model does not advertise image input. Router startup was rolled back; verify the llama.cpp build and model support."
     }
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "User")
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", [string]$textEntry.id, "User")
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$textEntry.id, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "User")
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "User")
+    [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", [string]$textEntry.id, "Process")
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$textEntry.id, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "Process")
-    if ($resolvedVisionModel) {
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$visionEntry.id, "User")
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$visionModelWeightsMiB, "User")
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", [string]$visionEntry.id, "Process")
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$visionModelWeightsMiB, "Process")
-    }
-    else {
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", $null, "User")
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", $null, "User")
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_ID", $null, "Process")
-        [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", $null, "Process")
-    }
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MODEL_WEIGHTS_MIB", [string]$textModelWeightsMiB, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MOE_CACHE_MIB", [string]$MoeCacheMiB, "User")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", "0", "User")
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", [string]$MoeCacheMiB, "User")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MOE_CACHE_MIB", [string]$MoeCacheMiB, "Process")
-    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", "0", "Process")
+    [Environment]::SetEnvironmentVariable("CRAI_VISION_MOE_CACHE_MIB", [string]$MoeCacheMiB, "Process")
     Write-Host "CRAI llama.cpp model router is ready."
     Write-Host "Endpoint: http://127.0.0.1:$Port"
     Write-Host "PID: $($process.Id)"
     Write-Host "Max loaded models: $MaxLoadedModels"
     Write-Host "Max parallel requests: $MaxParallel"
-    Write-Host "Text model ID: $($textEntry.id)"
-    Write-Host "Text model weights (GGUF): $textModelWeightsMiB MiB"
-    if ($resolvedVisionModel) {
-        Write-Host "Vision model ID: $($visionEntry.id)"
-        Write-Host "Vision model weights (GGUF + mmproj): $visionModelWeightsMiB MiB"
-    }
-    else {
-        Write-Host "Vision model: not configured (Vision/Asset image inference unavailable)"
-    }
+    Write-Host "Unified model ID: $($textEntry.id)"
+    Write-Host "Unified model weights (all GGUF shards): $textModelWeightsMiB MiB"
+    Write-Host "Image input modalities: $($visionModalities -join ', ')"
+    Write-Host "General and Asset profiles use the same Qwen4 model; no model swap is required between profiles."
     Write-Host "CPU MoE offload: $([bool]$EnableCpuMoe); expert GPU cache: $MoeCacheMiB MiB; CPU cache-miss share: $MoeCacheCpuShare"
     Write-Host "File-backed loading: mmap=$supportsLoadMode; lazy tensor loading=$supportsLazyMode"
-    if ($resolvedVisionModel) {
-        Write-Host "Text context: $TextContextSize · Vision context: $VisionContextSize"
-        Write-Host "CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID were saved to the current Windows user environment. Restart CRAI Backend to apply them."
-    }
-    else {
-        Write-Host "Text context: $TextContextSize · Vision: disabled"
-        Write-Host "CRAI_TEXT_MODEL_ID was saved; stale Vision model settings were cleared. Restart CRAI Backend to apply them."
-    }
+    Write-Host "Context: $TextContextSize"
+    Write-Host "CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID were both saved as the same model ID. Restart CRAI Backend to apply them."
     Write-Host "Discovered models:"
     $modelIds | ForEach-Object { Write-Host "  - $_" }
     Write-Host "Logs: $runtimeRoot"
