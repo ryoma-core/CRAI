@@ -4146,10 +4146,10 @@ mod windows_dpapi_tests {
         let plaintext = br#"{"token":"test-secret-token","device_id":"device-test"}"#;
         let ciphertext = super::windows_dpapi::protect(plaintext)
             .expect("CryptProtectData should protect credentials for the current user");
-        assert_ne!(ciphertext, plaintext);
+        assert_ne!(ciphertext.as_slice(), plaintext);
         let restored = super::windows_dpapi::unprotect(&ciphertext)
             .expect("CryptUnprotectData should restore credentials for the same user");
-        assert_eq!(restored, plaintext);
+        assert_eq!(restored.as_slice(), plaintext);
     }
 
     #[test]
