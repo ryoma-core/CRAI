@@ -331,7 +331,7 @@ $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
 $cmdDirectory = Split-Path -Parent $cmd
 $cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
+$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
 $journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
 function Assert-WorkerCleanup([string]$profileName) {
     if ([CraiSupervisorLifecycleTest]::ProfileExists($profileName)) {
