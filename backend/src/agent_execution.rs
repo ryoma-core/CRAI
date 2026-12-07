@@ -5182,7 +5182,10 @@ async fn run_tool_followup_inner(
         if runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
             let lease = state
                 .runtime_manager
-                .lease(crate::runtime_manager::RuntimeProfile::General)
+                .lease_for_request(
+                    crate::runtime_manager::RuntimeProfile::General,
+                    crate::runtime_manager::RuntimeRequestClass::AgentExecution,
+                )
                 .await?;
             lease.ensure_admission_valid()?;
             // RuntimeManager may activate failover or detect primary recovery.
@@ -7996,7 +7999,10 @@ pub async fn process_chat_response(
     if let Err(parse_error) = &parsed {
         let runtime_lease = state
             .runtime_manager
-            .lease(crate::runtime_manager::RuntimeProfile::General)
+            .lease_for_request(
+                crate::runtime_manager::RuntimeProfile::General,
+                crate::runtime_manager::RuntimeRequestClass::InteractiveChat,
+            )
             .await
             .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
         let mut retry_payload = request_payload.clone();

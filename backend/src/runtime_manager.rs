@@ -38,6 +38,25 @@ impl RuntimeAdmissionPriority {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeRequestClass {
+    InteractiveChat,
+    AgentExecution,
+    KnowledgeProcessing,
+    AssetAnalysis,
+    BackgroundMaintenance,
+}
+
+impl RuntimeRequestClass {
+    pub fn priority(self) -> RuntimeAdmissionPriority {
+        match self {
+            Self::InteractiveChat | Self::AssetAnalysis => RuntimeAdmissionPriority::Interactive,
+            Self::AgentExecution | Self::KnowledgeProcessing => RuntimeAdmissionPriority::Normal,
+            Self::BackgroundMaintenance => RuntimeAdmissionPriority::Background,
+        }
+    }
+}
+
 fn effective_runtime_admission_priority(priority: i64, enqueued_at_unix: i64, now_unix: i64) -> i64 {
     let waited = now_unix.saturating_sub(enqueued_at_unix).max(0);
     (priority + waited / RUNTIME_ADMISSION_AGING_INTERVAL_SECS)
@@ -673,6 +692,14 @@ impl RuntimeManager {
         requested: RuntimeProfile,
     ) -> Result<RuntimeLease, String> {
         self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal).await
+    }
+
+    pub async fn lease_for_request(
+        self: &Arc<Self>,
+        requested: RuntimeProfile,
+        request_class: RuntimeRequestClass,
+    ) -> Result<RuntimeLease, String> {
+        self.lease_with_priority(requested, request_class.priority()).await
     }
 
     pub async fn lease_with_priority(
@@ -1359,6 +1386,16 @@ mod tests {
         pool.close().await;
     }
 
+
+    #[test]
+    fn runtime_request_classes_map_to_expected_admission_priorities() {
+        use super::{RuntimeAdmissionPriority, RuntimeRequestClass};
+        assert_eq!(RuntimeRequestClass::InteractiveChat.priority(), RuntimeAdmissionPriority::Interactive);
+        assert_eq!(RuntimeRequestClass::AssetAnalysis.priority(), RuntimeAdmissionPriority::Interactive);
+        assert_eq!(RuntimeRequestClass::AgentExecution.priority(), RuntimeAdmissionPriority::Normal);
+        assert_eq!(RuntimeRequestClass::KnowledgeProcessing.priority(), RuntimeAdmissionPriority::Normal);
+        assert_eq!(RuntimeRequestClass::BackgroundMaintenance.priority(), RuntimeAdmissionPriority::Background);
+    }
 
     #[test]
     fn runtime_admission_priority_aging_is_bounded_and_promotes_waiters() {

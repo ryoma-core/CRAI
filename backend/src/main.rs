@@ -2625,7 +2625,10 @@ async fn review_knowledge_claim(
     );
     let runtime_lease = state
         .runtime_manager
-        .lease(runtime_manager::RuntimeProfile::General)
+        .lease_for_request(
+            runtime_manager::RuntimeProfile::General,
+            runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+        )
         .await
         .map_err(|error| {
             (
@@ -3432,7 +3435,10 @@ async fn structure_knowledge_artifact(
     );
     let runtime_lease = state
         .runtime_manager
-        .lease(runtime_manager::RuntimeProfile::General)
+        .lease_for_request(
+            runtime_manager::RuntimeProfile::General,
+            runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+        )
         .await
         .map_err(|error| {
             (
@@ -4640,7 +4646,10 @@ async fn analyze_asset_image(
 
     let runtime_lease = state
         .runtime_manager
-        .lease(runtime_manager::RuntimeProfile::Asset)
+        .lease_for_request(
+            runtime_manager::RuntimeProfile::Asset,
+            runtime_manager::RuntimeRequestClass::AssetAnalysis,
+        )
         .await
         .map_err(|error| {
             (
@@ -7977,7 +7986,14 @@ async fn chat(
     let runtime_lease = if chat_runtime_url.trim_end_matches('/')
         == state.runtime_url.trim_end_matches('/')
     {
-        Some(state.runtime_manager.lease(runtime_manager::RuntimeProfile::General).await.map_err(|error| (
+        Some(state.runtime_manager.lease_for_request(
+            runtime_manager::RuntimeProfile::General,
+            if payload.get("project_id").and_then(Value::as_str).is_some() {
+                runtime_manager::RuntimeRequestClass::AgentExecution
+            } else {
+                runtime_manager::RuntimeRequestClass::InteractiveChat
+            },
+        ).await.map_err(|error| (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "General model runtime is unavailable", "details": error }))
         ))?)

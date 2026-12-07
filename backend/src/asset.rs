@@ -280,7 +280,10 @@ async fn run_vision_qa(
 
     let lease = match state
         .runtime_manager
-        .lease(crate::runtime_manager::RuntimeProfile::Asset)
+        .lease_for_request(
+            crate::runtime_manager::RuntimeProfile::Asset,
+            crate::runtime_manager::RuntimeRequestClass::BackgroundMaintenance,
+        )
         .await
     {
         Ok(lease) => lease,
