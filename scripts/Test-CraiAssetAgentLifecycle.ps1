@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Net.Http
 if (-not $ConfirmDisposableTestAgent) {
     throw 'This test creates and revokes a temporary paired Agent. Supply -ConfirmDisposableTestAgent only for an Asset Project where a disposable test Agent is acceptable.'
 }
