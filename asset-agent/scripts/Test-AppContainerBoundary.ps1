@@ -484,6 +484,59 @@ try {
         $listener.Stop()
     }
 
+    # Prove the host can reach a listener on a non-loopback interface, then
+    # verify the AppContainer worker cannot reach that same endpoint without
+    # privateNetworkClientServer capability.
+    $privateAddress = [Net.Dns]::GetHostAddresses([Net.Dns]::GetHostName()) |
+        Where-Object {
+            $_.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork -and
+            -not [Net.IPAddress]::IsLoopback($_) -and
+            -not $_.ToString().StartsWith('169.254.')
+        } |
+        Select-Object -First 1
+    if (-not $privateAddress) {
+        throw 'No non-loopback IPv4 interface is available for the AppContainer network boundary probe.'
+    }
+    $privateListener = [System.Net.Sockets.TcpListener]::new($privateAddress, 0)
+    $privateListener.Start()
+    $privateNetworkDenied = $false
+    $privateNetworkProbe = 'NOT_VERIFIED'
+    $privateNetworkExitCode = -1
+    $privateNetworkTokenVerified = $false
+    $privateNetworkRestrictedTokenVerified = $false
+    $privateNetworkJobVerified = $false
+    $privateNetworkTimedOut = $false
+    try {
+        $privatePort = ([System.Net.IPEndPoint]$privateListener.LocalEndpoint).Port
+        $baselineClient = [System.Net.Sockets.TcpClient]::new()
+        $baselineClient.Connect($privateAddress, $privatePort)
+        $baselineAccepted = $privateListener.AcceptTcpClient()
+        $baselineAccepted.Close()
+        $baselineClient.Close()
+
+        $privateAddressLiteral = ConvertTo-Json -InputObject $privateAddress.ToString() -Compress
+        $privateNetworkScript = 'try { $client = New-Object System.Net.Sockets.TcpClient; $client.Connect(' + $privateAddressLiteral + ',' + $privatePort + '); $client.Close(); exit 0 } catch [System.Net.Sockets.SocketException] { exit 42 } catch { exit 43 }'
+        $encodedPrivateNetworkScript = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($privateNetworkScript))
+        $privateNetworkExitCode = [CraiAppContainerProbe]::RunReadProbe(
+            'CRAI.AssetAgent.Worker.Probe',
+            $powershellPath,
+            ('-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $encodedPrivateNetworkScript),
+            [ref]$privateNetworkTokenVerified,
+            [ref]$privateNetworkRestrictedTokenVerified,
+            [ref]$privateNetworkJobVerified,
+            [ref]$privateNetworkTimedOut
+        )
+        $privateNetworkDenied = $privateNetworkTokenVerified -and $privateNetworkExitCode -eq 42 -and -not $privateNetworkTimedOut
+        $privateNetworkProbe = if ($privateNetworkDenied) { 'PRIVATE_INTERFACE_DENIED' } elseif ($privateNetworkTokenVerified -and $privateNetworkExitCode -eq 0) { 'PRIVATE_INTERFACE_ALLOWED' } else { 'NOT_VERIFIED' }
+        if ($privateListener.Pending()) {
+            $unexpectedClient = $privateListener.AcceptTcpClient()
+            $unexpectedClient.Close()
+        }
+    }
+    finally {
+        $privateListener.Stop()
+    }
+
     $report = [ordered]@{
         schema_version = 3
         appcontainer_profile = $profileName
@@ -507,10 +560,16 @@ try {
         network_loopback_probe = $networkProbe
         network_loopback_denied = $networkLoopbackDenied
         network_child_exit_code = $networkExitCode
-        network_isolation = 'LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION'
+        network_private_interface_probe = $privateNetworkProbe
+        network_private_interface_denied = $privateNetworkDenied
+        network_private_interface_child_exit_code = $privateNetworkExitCode
+        network_private_interface_token_verified = $privateNetworkTokenVerified
+        network_private_interface_restricted_token_verified = $privateNetworkRestrictedTokenVerified
+        network_private_interface_job_object_assigned = $privateNetworkJobVerified
+        network_isolation = 'LOOPBACK_AND_NON_LOOPBACK_PRIVATE_INTERFACE_PROBES_TOKEN_NETWORK_CAPABILITIES_ABSENT'
         worker_runtime_integration = 'STRICT_BLENDER_BACKGROUND_WORKER_PATH_INTEGRATED_LIVE_BLENDER_VERIFICATION_PENDING'
         job_object_policy = 'KILL_ON_JOB_CLOSE_AND_ACTIVE_PROCESS_LIMIT_4'
-        result = if ($tokenVerified -and $restrictedTokenVerified -and $allowedReadRestrictedTokenVerified -and $writeRestrictedTokenVerified -and $networkRestrictedTokenVerified -and $jobVerified -and $allowedReadJobVerified -and $writeJobVerified -and $networkJobVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
+        result = if ($tokenVerified -and $restrictedTokenVerified -and $allowedReadRestrictedTokenVerified -and $writeRestrictedTokenVerified -and $networkRestrictedTokenVerified -and $jobVerified -and $allowedReadJobVerified -and $writeJobVerified -and $networkJobVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied -and $privateNetworkDenied -and $privateNetworkRestrictedTokenVerified -and $privateNetworkJobVerified) { 'APP_CONTAINER_FILESYSTEM_LOOPBACK_AND_PRIVATE_INTERFACE_NETWORK_PROBE_PASS' } else { 'FAIL' }
     }
 
     $json = $report | ConvertTo-Json -Depth 5
@@ -521,8 +580,8 @@ try {
     }
     Write-Output $json
 
-    if ($report.result -ne 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS') {
-        throw 'AppContainer token, filesystem-denial, or loopback-isolation probe failed. Do not enable strict worker mode.'
+    if ($report.result -ne 'APP_CONTAINER_FILESYSTEM_LOOPBACK_AND_PRIVATE_INTERFACE_NETWORK_PROBE_PASS') {
+        throw 'AppContainer token, filesystem-denial, loopback, or non-loopback private-interface isolation probe failed. Do not enable strict worker mode.'
     }
 }
 finally {
