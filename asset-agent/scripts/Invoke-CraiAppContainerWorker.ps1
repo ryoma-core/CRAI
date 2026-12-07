@@ -186,7 +186,7 @@ public static class CraiNativeAppContainer
         string[] allowed = new string[] {
             "SystemRoot", "WINDIR", "PATH", "COMSPEC", "PATHEXT",
             "PROCESSOR_ARCHITECTURE", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
-            "NUMBER_OF_PROCESSORS", "OS", "PUBLIC", "HOMEDRIVE", "HOMEPATH",
+            "NUMBER_OF_PROCESSORS", "OS", "PUBLIC", "HOMEDRIVE", "HOMEPATH", "APPDATA",
             "BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_DATAFILES",
             "BLENDER_SYSTEM_SCRIPTS", "BLENDER_SYSTEM_DATAFILES",
             "CRAI_ASSET_MANIFEST", "CRAI_ASSET_SANDBOX_READ_PATHS"
@@ -372,6 +372,11 @@ try {
         $readPaths += $configuredReadPaths.Split([IO.Path]::PathSeparator) | Where-Object { $_ }
     }
     $readPaths += (Split-Path -Parent $worker)
+    $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+    $defaultBlenderUserRoot = Join-Path $appData 'Blender Foundation\Blender'
+    if ($appData -and (Test-Path -LiteralPath $defaultBlenderUserRoot -PathType Container)) {
+        $readPaths += $defaultBlenderUserRoot
+    }
     foreach ($variable in @('BLENDER_USER_CONFIG','BLENDER_USER_SCRIPTS','BLENDER_USER_DATAFILES','BLENDER_SYSTEM_SCRIPTS','BLENDER_SYSTEM_DATAFILES')) {
         $configured = [Environment]::GetEnvironmentVariable($variable)
         if ($configured) { $readPaths += $configured }
