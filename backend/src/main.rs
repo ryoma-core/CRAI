@@ -43,6 +43,7 @@ mod knowledge_extraction;
 mod knowledge_graph;
 mod knowledge_search;
 mod lock_order;
+mod memory_lifecycle;
 mod patch_engine;
 mod pipeline;
 mod program_analysis;
@@ -306,6 +307,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     engineering_intelligence::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
+    memory_lifecycle::initialize(&databases.user).await?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
@@ -392,6 +394,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
+    memory_lifecycle::spawn_cleanup_worker(state.user_db.clone());
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 
     // CORS
@@ -7625,6 +7628,28 @@ async fn chat(
             execution_owner_id,
             fencing_token,
         ));
+        // Keep only the assembled system context as run-scoped working memory.
+        // Conversation messages remain authoritative in the conversation store.
+        let working_context = payload
+            .get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+            .filter_map(|message| message.get("content").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if let Err(error) = memory_lifecycle::store_context(
+            &state.user_db,
+            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            payload.get("conversation_id").and_then(Value::as_str),
+            &json!({
+                "system_context": working_context,
+                "reasoning_plan": dynamic_reasoning_plan
+            }),
+        ).await {
+            eprintln!("Working Memory persistence skipped: {error}");
+        }
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
             agent_control::require_permission(&state, project_id, "workspace.read", "project")
                 .await?;
@@ -8497,6 +8522,9 @@ async fn chat(
         })?;
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
+        }
+        if let Err(error) = memory_lifecycle::release_run(&state.user_db, &query_execution_id).await {
+            eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
         }
     }
 
