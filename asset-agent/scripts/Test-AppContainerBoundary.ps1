@@ -219,7 +219,6 @@ public static class CraiAppContainerProbe
 $probeRoot = Join-Path $env:TEMP ("crai-appcontainer-probe-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $probeRoot -Force | Out-Null
 $filePath = Join-Path $probeRoot 'private-canary.txt'
-Set-Content -LiteralPath $filePath -Value 'CRAI_APP_CONTAINER_PRIVATE_CANARY' -NoNewline
 
 try {
     $acl = New-Object System.Security.AccessControl.DirectorySecurity
@@ -234,6 +233,9 @@ try {
     )
     [void]$acl.AddAccessRule($rule)
     Set-Acl -LiteralPath $probeRoot -AclObject $acl
+    # Create the canary only after protecting the directory so its DACL
+    # inherits the invoking-user-only grant, not the original temp ACL.
+    Set-Content -LiteralPath $filePath -Value 'CRAI_APP_CONTAINER_PRIVATE_CANARY' -NoNewline
 
     Add-Type -TypeDefinition $source -Language CSharp
     $commandPath = Join-Path $env:WINDIR 'System32\cmd.exe'
