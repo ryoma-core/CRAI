@@ -2163,7 +2163,7 @@ mod memory_export_tests {
         assert_eq!(cursor, Some("memory-100"));
         assert!(super::validate_memory_export_query(Some(" "), None).is_err());
         assert!(super::validate_memory_export_query(Some(" padded "), None).is_err());
-        assert!(super::validate_memory_export_query(Some(&"x".repeat(129)), None).is_err());
+        assert!(super::validate_memory_export_query(Some(&"x".repeat(129)[..]), None).is_err());
         assert_eq!(super::validate_memory_export_query(None, Some(0)).unwrap().0, 1);
     }
 }
