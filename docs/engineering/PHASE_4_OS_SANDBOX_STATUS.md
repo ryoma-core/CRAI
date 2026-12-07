@@ -12,6 +12,29 @@ CRAI's supported execution platform is Windows 10/11 x64. The product uses Windo
 - Job Objects are not a filesystem or network sandbox.
 - AppContainer worker launch is not integrated into the production Asset Agent execution path. Do not enable `CRAI_ASSET_SANDBOX_MODE=required` until the production launcher applies and verifies an AppContainer/restricted token for every worker type.
 
+## Production AppContainer integration gate (2026-12-07)
+
+The current Asset Agent launch path uses Tokio `Command` and Windows
+`CREATE_SUSPENDED`, then assigns the process to a Job Object and resumes it.
+That guarantees the Job Object is assigned before worker code runs, but Tokio's
+public `Command` API does not expose the Windows
+`STARTUPINFOEX/PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` attribute needed
+to create the child directly as an AppContainer process.
+
+Do not work around this by launching an unrestricted helper, granting broad
+ACLs to the whole user profile, or setting environment variables and calling
+them a sandbox. A production launcher must create the actual worker with the
+AppContainer security capabilities attribute, verify `TokenIsAppContainer`
+while the child is still suspended, assign it to the same finite Job Object,
+apply least-privilege per-job filesystem ACLs, and only then resume its primary
+thread. It must also preserve the existing cancellation, output-pipe, child
+process, and resource-limit semantics.
+
+The current implementation has not crossed this gate. `CRAI_ASSET_SANDBOX_MODE=required`
+must continue to fail closed. A separate launcher executable or direct
+`CreateProcessW` implementation may be evaluated, but it must be tested on
+Windows before becoming the default.
+
 ## AppContainer boundary probe
 
 A Windows-only smoke probe is available:

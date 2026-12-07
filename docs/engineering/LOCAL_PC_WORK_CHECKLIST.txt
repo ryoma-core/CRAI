@@ -363,6 +363,7 @@ Asset Production / Windows boundary:
 
 Runtime Optimization:
 [ ] Run scripts\Measure-CraiRuntimeTelemetry.ps1 for at least 300 seconds and preserve runtime-telemetry.json.
+[ ] Confirm sample_coverage_check=PASS and sample_coverage_ratio meets the configured minimum (default 0.80); insufficient sample coverage must fail.
 [ ] Inspect runtime-reported KV fields; do not treat n_ctx as KV usage.
 [ ] Run scripts\\Measure-CraiRuntimeSoak.ps1 with representative prompts,
     target model, concurrency 4, and at least 300 seconds.
@@ -371,7 +372,8 @@ Runtime Optimization:
 [ ] Run scripts\Test-CraiRuntimeFailoverContinuity.ps1 with concurrency 2-4 and representative prompts; manually stop and restore only the primary runtime when prompted.
 [ ] Run scripts\\Test-CraiRuntimeFailover.ps1. While it waits, manually stop
     or isolate the primary runtime; restore it after failover activation.
-[ ] Verify failover activation and primary recovery are both observed.
+[ ] Verify the report contains a false-to-true activation transition and a later true-to-false recovery transition whose active_runtime_url matches expected_primary_runtime_url.
+[ ] Confirm an initial non-failover status sample alone is not accepted as recovery.
 [ ] Run a concurrent request soak during a separate failover trial to measure
     request continuity. The transition probe alone does not prove it.
 [ ] Compare configured KV metadata with the loaded model/runtime's actual
@@ -390,6 +392,8 @@ Game E2E:
 Unified UI:
 [ ] Start Edge or Chrome with --remote-debugging-port=9222, open CRAI, select the target project, and navigate to its Engineering workspace so Unified execution trace is mounted.
 [ ] Run scripts\Test-CraiBrowserE2E.ps1 -ProjectId '<project-id>' and preserve browser-e2e.json plus browser screenshot.
+[ ] Require result=PASS_API_WORKFLOW; PARTIAL means event data or screenshot evidence was insufficient and must not be counted as complete.
+[ ] Confirm correlation/producer filters match expected event counts, detail/playback show the selected event identity, and reconciliation reports COMPLETE.
 [ ] Exercise project selection, timeline filtering, event details, causal trace,
     producer reconciliation, and read-only evidence playback in the browser.
 [ ] Verify approvals are required before any action replay or rerun.

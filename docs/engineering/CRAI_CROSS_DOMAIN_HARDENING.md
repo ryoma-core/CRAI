@@ -72,8 +72,12 @@ event. Current rules:
 - GP-EVENT-001: producer source must be one of the registered domains.
 - GP-EVENT-002: encoded event and evidence payload must remain within 64 KiB.
 - GP-EVENT-003: evidence reference fanout is limited to 64.
-- GP-EVIDENCE-001: security.*, permission.*, policy.*, and
-  runtime.failover.* events require at least one evidence reference.
+- GP-EVIDENCE-001: security.*, permission.*, and policy.* events require at
+  least one evidence reference. Runtime failover transitions remain trusted
+  internal audit events whose primary/active endpoint and model details are
+  recorded in the event payload; they do not currently attach separate
+  evidence_refs. The earlier statement that runtime.failover.* required an
+  evidence reference was inaccurate and has been corrected here.
 
 This is a narrow first enforcement point for evidence ingestion. It does not
 authorize commands, toolchain jobs, Blender execution, filesystem access,
@@ -95,19 +99,21 @@ replication, and physics evidence before accepting the result.
 
 The Chromium DevTools harness now accepts a project ID and executes these
 read-only API workflows from the actual CRAI browser origin using the current
-session control token. It also interacts with the mounted Unified execution
-trace UI to exercise correlation filtering, producer-kind filtering, event
-detail expansion, read-only evidence playback, and producer reconciliation:
+session control token. The UI checks compare expected and rendered event sets,
+verify detail/playback event identity, and exercise producer reconciliation.
+Data-dependent skipped checks and screenshot capture failures now prevent a
+complete PASS and produce PARTIAL instead. The harness exercises:
 - project trace load and project identity validation;
 - cross-system ledger integrity verification;
 - runtime lock-order status;
 - causal trace for an available cross-system event.
 
-It also captures a browser screenshot when DevTools permits it. The harness
-does not mutate project state, approve jobs, replay actions, or certify every
-timeline interaction. Without `-ProjectId`, the result is explicitly
-`PASS_SHELL_ONLY`; with a project ID, it is `PASS_API_WORKFLOW` only when
-the required read-only APIs succeed.
+It also captures a browser screenshot. The harness does not mutate project
+state, approve jobs, replay actions, or certify every timeline interaction.
+With a project ID, it reports `PASS_API_WORKFLOW` only when required APIs and
+data-dependent UI checks are exercised successfully and a screenshot is
+captured. Missing event data or screenshot capture produces
+`PARTIAL_INSUFFICIENT_EVIDENCE`.
 
 ## Game E2E evidence contract (2026-12-07)
 
