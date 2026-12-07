@@ -86,6 +86,14 @@ impl RuntimeLease {
     pub fn failover_transition(&self) -> Option<&'static str> {
         self.failover_transition
     }
+
+    /// Reject dispatch when the cross-process admission slot was lost.
+    pub fn ensure_admission_valid(&self) -> Result<(), String> {
+        if self._distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+            return Err("Runtime admission lease was lost; refusing request dispatch".into());
+        }
+        Ok(())
+    }
 }
 
 fn parse_model_status(status: &Value, model_id: &str) -> Result<String, String> {
@@ -133,6 +141,7 @@ struct DistributedAdmissionLease {
     pool: SqlitePool,
     lease_id: String,
     stop: watch::Sender<bool>,
+    lost: watch::Receiver<bool>,
 }
 
 impl Drop for DistributedAdmissionLease {
@@ -302,8 +311,10 @@ async fn acquire_distributed_admission(
 
         if acquired {
             let (stop, mut stop_rx) = watch::channel(false);
+            let (lost, lost_rx) = watch::channel(false);
             let renew_pool = pool.clone();
             let renew_lease_id = lease_id.clone();
+            let lost_signal = lost.clone();
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
@@ -323,7 +334,10 @@ async fn acquire_distributed_admission(
                                 expires_at,
                             ).await {
                                 Ok(true) => {}
-                                Ok(false) | Err(_) => break,
+                                Ok(false) | Err(_) => {
+                                    let _ = lost_signal.send(true);
+                                    break;
+                                },
                             }
                         }
                         changed = stop_rx.changed() => {
@@ -336,6 +350,7 @@ async fn acquire_distributed_admission(
                 pool: pool.clone(),
                 lease_id,
                 stop,
+                lost: lost_rx,
             });
         }
 
@@ -588,6 +603,9 @@ impl RuntimeManager {
 
             if model_id.is_none() {
                 if active == requested {
+                    if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+                        return Err("Runtime admission lease was lost before dispatch".into());
+                    }
                     return Ok(RuntimeLease {
                         _guard: guard,
                         _request_slot: request_slot
@@ -622,6 +640,9 @@ impl RuntimeManager {
                 false
             };
             if active == requested && model_loaded {
+                if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+                    return Err("Runtime admission lease was lost before dispatch".into());
+                }
                 let recovered = requested == RuntimeProfile::General
                     && self.failover_active.swap(false, Ordering::AcqRel);
                 return Ok(RuntimeLease {
@@ -653,6 +674,9 @@ impl RuntimeManager {
                     {
                         let fallback_guard = self.gate.clone().read_owned().await;
                         if self.failover_active.load(Ordering::Acquire) {
+                            if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+                                return Err("Runtime admission lease was lost before dispatch".into());
+                            }
                             return Ok(RuntimeLease {
                                 _guard: fallback_guard,
                                 _request_slot: request_slot
@@ -717,6 +741,9 @@ impl RuntimeManager {
                         }
                         drop(failover_write_guard);
                         let fallback_guard = self.gate.clone().read_owned().await;
+                        if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+                            return Err("Runtime admission lease was lost before dispatch".into());
+                        }
                         return Ok(RuntimeLease {
                             _guard: fallback_guard,
                             _request_slot: request_slot
