@@ -1,5 +1,5 @@
 use serde_json::Value;
-use sqlx::{sqlite::SqlitePoolOptions, Row, SqlitePool};
+use sqlx::SqlitePool;
 use std::time::Duration;
 use tokio::time::{interval, MissedTickBehavior};
 
@@ -45,6 +45,7 @@ pub async fn store_context(
         ));
     }
 
+    let encoded_bytes = encoded.len() as i64;
     let now = unix_time();
     let expires_at = now.saturating_add(DEFAULT_TTL_SECONDS);
     sqlx::query(
@@ -62,7 +63,7 @@ pub async fn store_context(
     .bind(run_id)
     .bind(session_id)
     .bind(encoded)
-    .bind(context_bytes(context))
+    .bind(encoded_bytes)
     .bind(now)
     .bind(expires_at)
     .execute(pool)
@@ -127,11 +128,6 @@ pub fn spawn_cleanup_worker(pool: SqlitePool) {
     });
 }
 
-fn context_bytes(context: &Value) -> i64 {
-    serde_json::to_vec(context)
-        .map(|bytes| bytes.len() as i64)
-        .unwrap_or_default()
-}
 
 fn unix_time() -> i64 {
     std::time::SystemTime::now()
@@ -144,6 +140,7 @@ fn unix_time() -> i64 {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sqlx::{sqlite::SqlitePoolOptions, Row};
 
     async fn test_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
