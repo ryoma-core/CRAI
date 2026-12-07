@@ -137,7 +137,534 @@ try {
         if ($evidence.schema_version -ne 1) { $evidenceErrors.Add('schema_version must be 1') }
         if ([string]::IsNullOrWhiteSpace([string]$evidence.run_id)) { $evidenceErrors.Add('run_id is required for evidence provenance') }
         $evidenceHead = [string]$evidence.git_head
-        if ($evidenceHead -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})
+        if ($evidenceHead -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64}) { $evidenceErrors.Add('scene.spawned_entities must be at least 1') }
+        if ([int]$evidence.gameplay.assertions_passed -lt 1 -or [int]$evidence.gameplay.assertions_failed -ne 0) {
+            $evidenceErrors.Add('gameplay assertions must have passed>0 and failed=0')
+        }
+        if ([int]$evidence.multiplayer.peer_count -lt 2) { $evidenceErrors.Add('multiplayer.peer_count must be at least 2') }
+        if ($evidence.multiplayer.replication_converged -ne $true) { $evidenceErrors.Add('multiplayer.replication_converged must be true') }
+        if ($evidence.multiplayer.disconnect_reconnect_success -ne $true) { $evidenceErrors.Add('multiplayer.disconnect_reconnect_success must be true') }
+        if ($evidence.replay.deterministic -ne $true) { $evidenceErrors.Add('replay.deterministic must be true') }
+        if ([int]$evidence.replay.input_event_count -lt 1) { $evidenceErrors.Add('replay.input_event_count must be positive') }
+
+        $hashA = [string]$evidence.replay.initial_state_sha256
+        $hashB = [string]$evidence.replay.replayed_state_sha256
+        if ($hashA -notmatch '^[0-9a-fA-F]{64}$' -or $hashB -notmatch '^[0-9a-fA-F]{64}$' -or $hashA -ne $hashB) {
+            $evidenceErrors.Add('Replay state SHA-256 values must be valid and identical')
+        }
+        if ([int]$evidence.physics.assertions_passed -lt 1 -or [int]$evidence.physics.assertions_failed -ne 0) {
+            $evidenceErrors.Add('physics assertions must have passed>0 and failed=0')
+        }
+
+        $screens = @($evidence.visual_qa.screenshots)
+        if ($screens.Count -eq 0) { $evidenceErrors.Add('visual_qa.screenshots must contain at least one screenshot comparison') }
+
+        foreach ($shot in $screens) {
+            $resolvedActual = $null
+            $resolvedBaseline = $null
+            foreach ($field in @('actual_path','baseline_path')) {
+                $relative = [string]$shot.$field
+                if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains('..')) {
+                    $evidenceErrors.Add("visual QA $field must be a safe project-relative path")
+                    continue
+                }
+                $resolved = [IO.Path]::GetFullPath((Join-Path $root $relative))
+                $rootPrefix = $root.TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
+                if (-not $resolved.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) {
+                    $evidenceErrors.Add("visual QA $field escapes the game project root")
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+                    $evidenceErrors.Add("visual QA file is missing: $relative")
+                } elseif ((Get-Item -LiteralPath $resolved).Length -le 0) {
+                    $evidenceErrors.Add("visual QA file is empty: $relative")
+                }
+                if ($field -eq 'actual_path') { $resolvedActual = $resolved } else { $resolvedBaseline = $resolved }
+            }
+
+            if (-not $resolvedActual -or -not $resolvedBaseline) { continue }
+            if (-not (Test-Path -LiteralPath $resolvedActual -PathType Leaf) -or -not (Test-Path -LiteralPath $resolvedBaseline -PathType Leaf)) { continue }
+            if ($null -eq $shot.max_pixel_difference_ratio) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio is required')
+                continue
+            }
+            $limit = [double]$shot.max_pixel_difference_ratio
+            if ($limit -lt 0 -or $limit -gt 1) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio must be between 0 and 1')
+                continue
+            }
+            try {
+                $diff = [CraiImageDiff]::MeasureDifferenceRatio($resolvedActual,$resolvedBaseline,8)
+                $visualComparisons.Add([pscustomobject]@{
+                    actual_path = $shot.actual_path
+                    baseline_path = $shot.baseline_path
+                    measured_pixel_difference_ratio = $diff
+                    maximum_allowed_ratio = $limit
+                    passed = ($diff -le $limit)
+                })
+                if ($diff -gt $limit) { $evidenceErrors.Add("visual QA screenshot difference $diff exceeds maximum $limit") }
+            } catch {
+                $evidenceErrors.Add('visual QA image comparison failed: ' + $_.Exception.Message)
+            }
+        }
+    }
+
+    $status = if ($timedOut) { 'TIMEOUT' } elseif ($exitCode -ne 0) { 'FAIL' } elseif ($missing.Count -gt 0) { 'FAIL_COVERAGE' } elseif ($evidenceErrors.Count -gt 0) { 'FAIL_EVIDENCE' } else { 'PASS' }
+    $report = [ordered]@{
+        schema_version = 3
+        test = 'project_owned_game_e2e'
+        result = $status
+        run_id = $runId
+        evidence_run_id_matches_current_run = ($evidence -and [string]$evidence.run_id -eq $runId)
+        project_path = $root
+        git_head = $head
+        started_at_utc = $started.ToString('o')
+        finished_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds = [Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command = 'cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code = $exitCode
+        timed_out = $timedOut
+        harness_files = @($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count = $required.Count
+        passed_category_count = @($coverage | Where-Object passed).Count
+        missing_categories = $missing
+        coverage = $coverage
+        evidence_path = $evidenceFull
+        evidence_validation_errors = $evidenceErrors.ToArray()
+        visual_qa_comparisons = $visualComparisons.ToArray()
+        evidence_summary = if ($evidence) {
+            @{
+                run_id = $evidence.run_id
+                evidence_git_head = $evidence.git_head
+                peer_count = $evidence.multiplayer.peer_count
+                replication_converged = $evidence.multiplayer.replication_converged
+                reconnect_success = $evidence.multiplayer.disconnect_reconnect_success
+                replay_hash_match = ($hashA -eq $hashB)
+                screenshot_comparisons = @($evidence.visual_qa.screenshots).Count
+                physics_assertions_passed = $evidence.physics.assertions_passed
+            }
+        } else { $null }
+        output_tail = @($log | Select-Object -Last 160)
+        limitations = @(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Screenshot difference is computed from actual PNG/image bytes, not trusted from the evidence JSON.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+
+    $full = [IO.Path]::GetFullPath($OutputPath)
+    $parent = Split-Path -Parent $full
+    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report | ConvertTo-Json -Depth 12)
+    if ($status -ne 'PASS') { throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full" }
+    Write-Host "PASS: all $($required.Count) Game E2E categories and evidence checks passed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+) {
+            $evidenceErrors.Add('git_head must be a 40- or 64-character commit hash')
+        } elseif ($head -and $evidenceHead -ne $head) {
+            $evidenceErrors.Add('Evidence git_head does not match the current game project HEAD')
+        }
+        if ($evidence.startup.ready -ne $true) { $evidenceErrors.Add('startup.ready must be true') }
+        if ([int]$evidence.scene.spawned_entities -lt 1) { $evidenceErrors.Add('scene.spawned_entities must be at least 1') }
+        if ([int]$evidence.gameplay.assertions_passed -lt 1 -or [int]$evidence.gameplay.assertions_failed -ne 0) {
+            $evidenceErrors.Add('gameplay assertions must have passed>0 and failed=0')
+        }
+        if ([int]$evidence.multiplayer.peer_count -lt 2) { $evidenceErrors.Add('multiplayer.peer_count must be at least 2') }
+        if ($evidence.multiplayer.replication_converged -ne $true) { $evidenceErrors.Add('multiplayer.replication_converged must be true') }
+        if ($evidence.multiplayer.disconnect_reconnect_success -ne $true) { $evidenceErrors.Add('multiplayer.disconnect_reconnect_success must be true') }
+        if ($evidence.replay.deterministic -ne $true) { $evidenceErrors.Add('replay.deterministic must be true') }
+        if ([int]$evidence.replay.input_event_count -lt 1) { $evidenceErrors.Add('replay.input_event_count must be positive') }
+
+        $hashA = [string]$evidence.replay.initial_state_sha256
+        $hashB = [string]$evidence.replay.replayed_state_sha256
+        if ($hashA -notmatch '^[0-9a-fA-F]{64}$' -or $hashB -notmatch '^[0-9a-fA-F]{64}$' -or $hashA -ne $hashB) {
+            $evidenceErrors.Add('Replay state SHA-256 values must be valid and identical')
+        }
+        if ([int]$evidence.physics.assertions_passed -lt 1 -or [int]$evidence.physics.assertions_failed -ne 0) {
+            $evidenceErrors.Add('physics assertions must have passed>0 and failed=0')
+        }
+
+        $screens = @($evidence.visual_qa.screenshots)
+        if ($screens.Count -eq 0) { $evidenceErrors.Add('visual_qa.screenshots must contain at least one screenshot comparison') }
+
+        foreach ($shot in $screens) {
+            $resolvedActual = $null
+            $resolvedBaseline = $null
+            foreach ($field in @('actual_path','baseline_path')) {
+                $relative = [string]$shot.$field
+                if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains('..')) {
+                    $evidenceErrors.Add("visual QA $field must be a safe project-relative path")
+                    continue
+                }
+                $resolved = [IO.Path]::GetFullPath((Join-Path $root $relative))
+                $rootPrefix = $root.TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
+                if (-not $resolved.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) {
+                    $evidenceErrors.Add("visual QA $field escapes the game project root")
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+                    $evidenceErrors.Add("visual QA file is missing: $relative")
+                } elseif ((Get-Item -LiteralPath $resolved).Length -le 0) {
+                    $evidenceErrors.Add("visual QA file is empty: $relative")
+                }
+                if ($field -eq 'actual_path') { $resolvedActual = $resolved } else { $resolvedBaseline = $resolved }
+            }
+
+            if (-not $resolvedActual -or -not $resolvedBaseline) { continue }
+            if (-not (Test-Path -LiteralPath $resolvedActual -PathType Leaf) -or -not (Test-Path -LiteralPath $resolvedBaseline -PathType Leaf)) { continue }
+            if ($null -eq $shot.max_pixel_difference_ratio) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio is required')
+                continue
+            }
+            $limit = [double]$shot.max_pixel_difference_ratio
+            if ($limit -lt 0 -or $limit -gt 1) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio must be between 0 and 1')
+                continue
+            }
+            try {
+                $diff = [CraiImageDiff]::MeasureDifferenceRatio($resolvedActual,$resolvedBaseline,8)
+                $visualComparisons.Add([pscustomobject]@{
+                    actual_path = $shot.actual_path
+                    baseline_path = $shot.baseline_path
+                    measured_pixel_difference_ratio = $diff
+                    maximum_allowed_ratio = $limit
+                    passed = ($diff -le $limit)
+                })
+                if ($diff -gt $limit) { $evidenceErrors.Add("visual QA screenshot difference $diff exceeds maximum $limit") }
+            } catch {
+                $evidenceErrors.Add('visual QA image comparison failed: ' + $_.Exception.Message)
+            }
+        }
+    }
+
+    $status = if ($timedOut) { 'TIMEOUT' } elseif ($exitCode -ne 0) { 'FAIL' } elseif ($missing.Count -gt 0) { 'FAIL_COVERAGE' } elseif ($evidenceErrors.Count -gt 0) { 'FAIL_EVIDENCE' } else { 'PASS' }
+    $report = [ordered]@{
+        schema_version = 2
+        test = 'project_owned_game_e2e'
+        result = $status
+        project_path = $root
+        git_head = $head
+        started_at_utc = $started.ToString('o')
+        finished_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds = [Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command = 'cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code = $exitCode
+        timed_out = $timedOut
+        harness_files = @($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count = $required.Count
+        passed_category_count = @($coverage | Where-Object passed).Count
+        missing_categories = $missing
+        coverage = $coverage
+        evidence_path = $evidenceFull
+        evidence_validation_errors = $evidenceErrors.ToArray()
+        visual_qa_comparisons = $visualComparisons.ToArray()
+        evidence_summary = if ($evidence) {
+            @{
+                peer_count = $evidence.multiplayer.peer_count
+                replication_converged = $evidence.multiplayer.replication_converged
+                reconnect_success = $evidence.multiplayer.disconnect_reconnect_success
+                replay_hash_match = ($hashA -eq $hashB)
+                screenshot_comparisons = @($evidence.visual_qa.screenshots).Count
+                physics_assertions_passed = $evidence.physics.assertions_passed
+            }
+        } else { $null }
+        output_tail = @($log | Select-Object -Last 160)
+        limitations = @(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Screenshot difference is computed from actual PNG/image bytes, not trusted from the evidence JSON.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+
+    $full = [IO.Path]::GetFullPath($OutputPath)
+    $parent = Split-Path -Parent $full
+    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report | ConvertTo-Json -Depth 12)
+    if ($status -ne 'PASS') { throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full" }
+    Write-Host "PASS: all $($required.Count) Game E2E categories and evidence checks passed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+) {
+            $evidenceErrors.Add('git_head must be a 40- or 64-character hexadecimal commit ID')
+        } elseif ($head -and $evidenceHead -ne $head) {
+            $evidenceErrors.Add('Evidence git_head does not match the current Game Project HEAD')
+        }
+        if ([string]$evidence.run_id -ne $runId) {
+            $evidenceErrors.Add('Evidence run_id does not match CRAI_GAME_E2E_RUN_ID for this execution')
+        }
+        if ($evidence.startup.ready -ne $true) { $evidenceErrors.Add('startup.ready must be true') }
+        if ([int]$evidence.scene.spawned_entities -lt 1) { $evidenceErrors.Add('scene.spawned_entities must be at least 1') }
+        if ([int]$evidence.gameplay.assertions_passed -lt 1 -or [int]$evidence.gameplay.assertions_failed -ne 0) {
+            $evidenceErrors.Add('gameplay assertions must have passed>0 and failed=0')
+        }
+        if ([int]$evidence.multiplayer.peer_count -lt 2) { $evidenceErrors.Add('multiplayer.peer_count must be at least 2') }
+        if ($evidence.multiplayer.replication_converged -ne $true) { $evidenceErrors.Add('multiplayer.replication_converged must be true') }
+        if ($evidence.multiplayer.disconnect_reconnect_success -ne $true) { $evidenceErrors.Add('multiplayer.disconnect_reconnect_success must be true') }
+        if ($evidence.replay.deterministic -ne $true) { $evidenceErrors.Add('replay.deterministic must be true') }
+        if ([int]$evidence.replay.input_event_count -lt 1) { $evidenceErrors.Add('replay.input_event_count must be positive') }
+
+        $hashA = [string]$evidence.replay.initial_state_sha256
+        $hashB = [string]$evidence.replay.replayed_state_sha256
+        if ($hashA -notmatch '^[0-9a-fA-F]{64}$' -or $hashB -notmatch '^[0-9a-fA-F]{64}$' -or $hashA -ne $hashB) {
+            $evidenceErrors.Add('Replay state SHA-256 values must be valid and identical')
+        }
+        if ([int]$evidence.physics.assertions_passed -lt 1 -or [int]$evidence.physics.assertions_failed -ne 0) {
+            $evidenceErrors.Add('physics assertions must have passed>0 and failed=0')
+        }
+
+        $screens = @($evidence.visual_qa.screenshots)
+        if ($screens.Count -eq 0) { $evidenceErrors.Add('visual_qa.screenshots must contain at least one screenshot comparison') }
+
+        foreach ($shot in $screens) {
+            $resolvedActual = $null
+            $resolvedBaseline = $null
+            foreach ($field in @('actual_path','baseline_path')) {
+                $relative = [string]$shot.$field
+                if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains('..')) {
+                    $evidenceErrors.Add("visual QA $field must be a safe project-relative path")
+                    continue
+                }
+                $resolved = [IO.Path]::GetFullPath((Join-Path $root $relative))
+                $rootPrefix = $root.TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
+                if (-not $resolved.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) {
+                    $evidenceErrors.Add("visual QA $field escapes the game project root")
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+                    $evidenceErrors.Add("visual QA file is missing: $relative")
+                } elseif ((Get-Item -LiteralPath $resolved).Length -le 0) {
+                    $evidenceErrors.Add("visual QA file is empty: $relative")
+                }
+                if ($field -eq 'actual_path') { $resolvedActual = $resolved } else { $resolvedBaseline = $resolved }
+            }
+
+            if (-not $resolvedActual -or -not $resolvedBaseline) { continue }
+            if (-not (Test-Path -LiteralPath $resolvedActual -PathType Leaf) -or -not (Test-Path -LiteralPath $resolvedBaseline -PathType Leaf)) { continue }
+            if ($null -eq $shot.max_pixel_difference_ratio) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio is required')
+                continue
+            }
+            $limit = [double]$shot.max_pixel_difference_ratio
+            if ($limit -lt 0 -or $limit -gt 1) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio must be between 0 and 1')
+                continue
+            }
+            try {
+                $diff = [CraiImageDiff]::MeasureDifferenceRatio($resolvedActual,$resolvedBaseline,8)
+                $visualComparisons.Add([pscustomobject]@{
+                    actual_path = $shot.actual_path
+                    baseline_path = $shot.baseline_path
+                    measured_pixel_difference_ratio = $diff
+                    maximum_allowed_ratio = $limit
+                    passed = ($diff -le $limit)
+                })
+                if ($diff -gt $limit) { $evidenceErrors.Add("visual QA screenshot difference $diff exceeds maximum $limit") }
+            } catch {
+                $evidenceErrors.Add('visual QA image comparison failed: ' + $_.Exception.Message)
+            }
+        }
+    }
+
+    $status = if ($timedOut) { 'TIMEOUT' } elseif ($exitCode -ne 0) { 'FAIL' } elseif ($missing.Count -gt 0) { 'FAIL_COVERAGE' } elseif ($evidenceErrors.Count -gt 0) { 'FAIL_EVIDENCE' } else { 'PASS' }
+    $report = [ordered]@{
+        schema_version = 2
+        test = 'project_owned_game_e2e'
+        result = $status
+        project_path = $root
+        git_head = $head
+        started_at_utc = $started.ToString('o')
+        finished_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds = [Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command = 'cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code = $exitCode
+        timed_out = $timedOut
+        harness_files = @($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count = $required.Count
+        passed_category_count = @($coverage | Where-Object passed).Count
+        missing_categories = $missing
+        coverage = $coverage
+        evidence_path = $evidenceFull
+        evidence_validation_errors = $evidenceErrors.ToArray()
+        visual_qa_comparisons = $visualComparisons.ToArray()
+        evidence_summary = if ($evidence) {
+            @{
+                run_id = $evidence.run_id
+                evidence_git_head = $evidence.git_head
+                peer_count = $evidence.multiplayer.peer_count
+                replication_converged = $evidence.multiplayer.replication_converged
+                reconnect_success = $evidence.multiplayer.disconnect_reconnect_success
+                replay_hash_match = ($hashA -eq $hashB)
+                screenshot_comparisons = @($evidence.visual_qa.screenshots).Count
+                physics_assertions_passed = $evidence.physics.assertions_passed
+            }
+        } else { $null }
+        output_tail = @($log | Select-Object -Last 160)
+        limitations = @(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Screenshot difference is computed from actual PNG/image bytes, not trusted from the evidence JSON.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+
+    $full = [IO.Path]::GetFullPath($OutputPath)
+    $parent = Split-Path -Parent $full
+    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report | ConvertTo-Json -Depth 12)
+    if ($status -ne 'PASS') { throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full" }
+    Write-Host "PASS: all $($required.Count) Game E2E categories and evidence checks passed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+) {
+            $evidenceErrors.Add('git_head must be a 40- or 64-character commit hash')
+        } elseif ($head -and $evidenceHead -ne $head) {
+            $evidenceErrors.Add('Evidence git_head does not match the current game project HEAD')
+        }
+        if ($evidence.startup.ready -ne $true) { $evidenceErrors.Add('startup.ready must be true') }
+        if ([int]$evidence.scene.spawned_entities -lt 1) { $evidenceErrors.Add('scene.spawned_entities must be at least 1') }
+        if ([int]$evidence.gameplay.assertions_passed -lt 1 -or [int]$evidence.gameplay.assertions_failed -ne 0) {
+            $evidenceErrors.Add('gameplay assertions must have passed>0 and failed=0')
+        }
+        if ([int]$evidence.multiplayer.peer_count -lt 2) { $evidenceErrors.Add('multiplayer.peer_count must be at least 2') }
+        if ($evidence.multiplayer.replication_converged -ne $true) { $evidenceErrors.Add('multiplayer.replication_converged must be true') }
+        if ($evidence.multiplayer.disconnect_reconnect_success -ne $true) { $evidenceErrors.Add('multiplayer.disconnect_reconnect_success must be true') }
+        if ($evidence.replay.deterministic -ne $true) { $evidenceErrors.Add('replay.deterministic must be true') }
+        if ([int]$evidence.replay.input_event_count -lt 1) { $evidenceErrors.Add('replay.input_event_count must be positive') }
+
+        $hashA = [string]$evidence.replay.initial_state_sha256
+        $hashB = [string]$evidence.replay.replayed_state_sha256
+        if ($hashA -notmatch '^[0-9a-fA-F]{64}$' -or $hashB -notmatch '^[0-9a-fA-F]{64}$' -or $hashA -ne $hashB) {
+            $evidenceErrors.Add('Replay state SHA-256 values must be valid and identical')
+        }
+        if ([int]$evidence.physics.assertions_passed -lt 1 -or [int]$evidence.physics.assertions_failed -ne 0) {
+            $evidenceErrors.Add('physics assertions must have passed>0 and failed=0')
+        }
+
+        $screens = @($evidence.visual_qa.screenshots)
+        if ($screens.Count -eq 0) { $evidenceErrors.Add('visual_qa.screenshots must contain at least one screenshot comparison') }
+
+        foreach ($shot in $screens) {
+            $resolvedActual = $null
+            $resolvedBaseline = $null
+            foreach ($field in @('actual_path','baseline_path')) {
+                $relative = [string]$shot.$field
+                if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains('..')) {
+                    $evidenceErrors.Add("visual QA $field must be a safe project-relative path")
+                    continue
+                }
+                $resolved = [IO.Path]::GetFullPath((Join-Path $root $relative))
+                $rootPrefix = $root.TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
+                if (-not $resolved.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) {
+                    $evidenceErrors.Add("visual QA $field escapes the game project root")
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+                    $evidenceErrors.Add("visual QA file is missing: $relative")
+                } elseif ((Get-Item -LiteralPath $resolved).Length -le 0) {
+                    $evidenceErrors.Add("visual QA file is empty: $relative")
+                }
+                if ($field -eq 'actual_path') { $resolvedActual = $resolved } else { $resolvedBaseline = $resolved }
+            }
+
+            if (-not $resolvedActual -or -not $resolvedBaseline) { continue }
+            if (-not (Test-Path -LiteralPath $resolvedActual -PathType Leaf) -or -not (Test-Path -LiteralPath $resolvedBaseline -PathType Leaf)) { continue }
+            if ($null -eq $shot.max_pixel_difference_ratio) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio is required')
+                continue
+            }
+            $limit = [double]$shot.max_pixel_difference_ratio
+            if ($limit -lt 0 -or $limit -gt 1) {
+                $evidenceErrors.Add('visual QA max_pixel_difference_ratio must be between 0 and 1')
+                continue
+            }
+            try {
+                $diff = [CraiImageDiff]::MeasureDifferenceRatio($resolvedActual,$resolvedBaseline,8)
+                $visualComparisons.Add([pscustomobject]@{
+                    actual_path = $shot.actual_path
+                    baseline_path = $shot.baseline_path
+                    measured_pixel_difference_ratio = $diff
+                    maximum_allowed_ratio = $limit
+                    passed = ($diff -le $limit)
+                })
+                if ($diff -gt $limit) { $evidenceErrors.Add("visual QA screenshot difference $diff exceeds maximum $limit") }
+            } catch {
+                $evidenceErrors.Add('visual QA image comparison failed: ' + $_.Exception.Message)
+            }
+        }
+    }
+
+    $status = if ($timedOut) { 'TIMEOUT' } elseif ($exitCode -ne 0) { 'FAIL' } elseif ($missing.Count -gt 0) { 'FAIL_COVERAGE' } elseif ($evidenceErrors.Count -gt 0) { 'FAIL_EVIDENCE' } else { 'PASS' }
+    $report = [ordered]@{
+        schema_version = 2
+        test = 'project_owned_game_e2e'
+        result = $status
+        project_path = $root
+        git_head = $head
+        started_at_utc = $started.ToString('o')
+        finished_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds = [Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command = 'cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code = $exitCode
+        timed_out = $timedOut
+        harness_files = @($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count = $required.Count
+        passed_category_count = @($coverage | Where-Object passed).Count
+        missing_categories = $missing
+        coverage = $coverage
+        evidence_path = $evidenceFull
+        evidence_validation_errors = $evidenceErrors.ToArray()
+        visual_qa_comparisons = $visualComparisons.ToArray()
+        evidence_summary = if ($evidence) {
+            @{
+                peer_count = $evidence.multiplayer.peer_count
+                replication_converged = $evidence.multiplayer.replication_converged
+                reconnect_success = $evidence.multiplayer.disconnect_reconnect_success
+                replay_hash_match = ($hashA -eq $hashB)
+                screenshot_comparisons = @($evidence.visual_qa.screenshots).Count
+                physics_assertions_passed = $evidence.physics.assertions_passed
+            }
+        } else { $null }
+        output_tail = @($log | Select-Object -Last 160)
+        limitations = @(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Screenshot difference is computed from actual PNG/image bytes, not trusted from the evidence JSON.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+
+    $full = [IO.Path]::GetFullPath($OutputPath)
+    $parent = Split-Path -Parent $full
+    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report | ConvertTo-Json -Depth 12)
+    if ($status -ne 'PASS') { throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full" }
+    Write-Host "PASS: all $($required.Count) Game E2E categories and evidence checks passed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+) {
+            $evidenceErrors.Add('git_head must be a 40- or 64-character hexadecimal commit ID')
+        } elseif ($head -and $evidenceHead -ne $head) {
+            $evidenceErrors.Add('Evidence git_head does not match the current Game Project HEAD')
+        }
+        if ([string]$evidence.run_id -ne $runId) {
+            $evidenceErrors.Add('Evidence run_id does not match CRAI_GAME_E2E_RUN_ID for this execution')
+        }
+        if ($evidence.startup.ready -ne $true) { $evidenceErrors.Add('startup.ready must be true') }
         if ([int]$evidence.scene.spawned_entities -lt 1) { $evidenceErrors.Add('scene.spawned_entities must be at least 1') }
         if ([int]$evidence.gameplay.assertions_passed -lt 1 -or [int]$evidence.gameplay.assertions_failed -ne 0) {
             $evidenceErrors.Add('gameplay assertions must have passed>0 and failed=0')
