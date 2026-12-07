@@ -1,0 +1,258 @@
+//! CRAI-owned, engine-neutral Game E2E adapter contract.
+//!
+//! This crate validates evidence emitted by an engine adapter. It does not
+//! claim that evidence is truthful: the adapter must bind observations to the
+//! current run and project revision, and the host runner must independently
+//! verify file artifacts and process outcomes.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Component, Path};
+
+pub const EVIDENCE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConformanceError {
+    InvalidRunId,
+    InvalidGitHead,
+    SchemaVersion { expected: u32, actual: u32 },
+    MissingCategory(&'static str),
+    FailedAssertions(&'static str),
+    InvalidReplayHash,
+    ReplayMismatch,
+    InvalidArtifactPath(String),
+    InvalidTimeout,
+}
+
+impl std::fmt::Display for ConformanceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRunId => write!(f, "run_id must be a non-empty bounded identifier"),
+            Self::InvalidGitHead => write!(f, "git_head must be a 40- or 64-character hexadecimal commit"),
+            Self::SchemaVersion { expected, actual } => write!(f, "unsupported evidence schema {actual}; expected {expected}"),
+            Self::MissingCategory(category) => write!(f, "required conformance category is missing: {category}"),
+            Self::FailedAssertions(category) => write!(f, "conformance assertions failed: {category}"),
+            Self::InvalidReplayHash => write!(f, "replay state hashes must be 64-character SHA-256 hex"),
+            Self::ReplayMismatch => write!(f, "initial and replayed state hashes differ"),
+            Self::InvalidArtifactPath(path) => write!(f, "artifact path must be a safe relative path: {path}"),
+            Self::InvalidTimeout => write!(f, "timeout must be greater than zero"),
+        }
+    }
+}
+
+impl std::error::Error for ConformanceError {}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunIdentity {
+    pub run_id: String,
+    pub git_head: String,
+}
+
+impl RunIdentity {
+    pub fn validate(&self) -> Result<(), ConformanceError> {
+        if self.run_id.trim().is_empty() || self.run_id.len() > 128 {
+            return Err(ConformanceError::InvalidRunId);
+        }
+        if !is_commit_id(&self.git_head) {
+            return Err(ConformanceError::InvalidGitHead);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ScreenshotEvidence {
+    pub actual_path: String,
+    pub baseline_path: String,
+    pub max_pixel_difference_ratio: f64,
+}
+
+impl ScreenshotEvidence {
+    pub fn validate_paths(&self) -> Result<(), ConformanceError> {
+        validate_relative_artifact_path(&self.actual_path)?;
+        validate_relative_artifact_path(&self.baseline_path)?;
+        if !self.max_pixel_difference_ratio.is_finite()
+            || !(0.0..=1.0).contains(&self.max_pixel_difference_ratio)
+        {
+            return Err(ConformanceError::MissingCategory("visual_qa.threshold"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GameE2eEvidence {
+    pub schema_version: u32,
+    pub identity: RunIdentity,
+    pub startup_ready: bool,
+    pub spawned_entities: u64,
+    pub gameplay_assertions_passed: u64,
+    pub gameplay_assertions_failed: u64,
+    pub multiplayer_peer_count: u64,
+    pub replication_converged: bool,
+    pub disconnect_reconnect_success: bool,
+    pub replay_input_event_count: u64,
+    pub replay_initial_state_sha256: String,
+    pub replayed_state_sha256: String,
+    pub physics_assertions_passed: u64,
+    pub physics_assertions_failed: u64,
+    pub screenshots: Vec<ScreenshotEvidence>,
+}
+
+impl GameE2eEvidence {
+    pub fn validate(&self, expected: &RunIdentity) -> Result<(), ConformanceError> {
+        if self.schema_version != EVIDENCE_SCHEMA_VERSION {
+            return Err(ConformanceError::SchemaVersion {
+                expected: EVIDENCE_SCHEMA_VERSION,
+                actual: self.schema_version,
+            });
+        }
+        self.identity.validate()?;
+        expected.validate()?;
+        if &self.identity != expected {
+            return Err(ConformanceError::MissingCategory("run_provenance"));
+        }
+        if !self.startup_ready { return Err(ConformanceError::MissingCategory("startup")); }
+        if self.spawned_entities == 0 { return Err(ConformanceError::MissingCategory("scene")); }
+        if self.gameplay_assertions_passed == 0 || self.gameplay_assertions_failed != 0 {
+            return Err(ConformanceError::FailedAssertions("gameplay"));
+        }
+        if self.multiplayer_peer_count < 2 || !self.replication_converged || !self.disconnect_reconnect_success {
+            return Err(ConformanceError::MissingCategory("multiplayer"));
+        }
+        if self.replay_input_event_count == 0 { return Err(ConformanceError::MissingCategory("replay.inputs")); }
+        if !is_sha256(&self.replay_initial_state_sha256) || !is_sha256(&self.replayed_state_sha256) {
+            return Err(ConformanceError::InvalidReplayHash);
+        }
+        if !self.replay_initial_state_sha256.eq_ignore_ascii_case(&self.replayed_state_sha256) {
+            return Err(ConformanceError::ReplayMismatch);
+        }
+        if self.physics_assertions_passed == 0 || self.physics_assertions_failed != 0 {
+            return Err(ConformanceError::FailedAssertions("physics"));
+        }
+        if self.screenshots.is_empty() { return Err(ConformanceError::MissingCategory("visual_qa")); }
+        for screenshot in &self.screenshots { screenshot.validate_paths()?; }
+        Ok(())
+    }
+}
+
+/// Engine adapters expose observations; they must not manufacture PASS from
+/// missing engine state. The host runner owns timeout, cancellation and process
+/// tree cleanup, while adapters report only completed observations.
+pub trait GameE2eAdapter {
+    type Error: std::fmt::Display;
+
+    fn engine_name(&self) -> &'static str;
+    fn engine_version(&self) -> Result<String, Self::Error>;
+    fn collect_evidence(&mut self, identity: &RunIdentity) -> Result<GameE2eEvidence, Self::Error>;
+}
+
+pub fn validate_timeout_seconds(seconds: u64) -> Result<(), ConformanceError> {
+    if seconds == 0 { Err(ConformanceError::InvalidTimeout) } else { Ok(()) }
+}
+
+pub fn validate_relative_artifact_path(value: &str) -> Result<(), ConformanceError> {
+    let path = Path::new(value);
+    let safe = !value.trim().is_empty()
+        && !path.is_absolute()
+        && path.components().all(|component| matches!(component, Component::Normal(_)))
+        && !value.contains(':');
+    if safe { Ok(()) } else { Err(ConformanceError::InvalidArtifactPath(value.to_owned())) }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn is_commit_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity() -> RunIdentity {
+        RunIdentity { run_id: "conformance-run-001".into(), git_head: "a".repeat(40) }
+    }
+
+    fn valid_evidence() -> GameE2eEvidence {
+        GameE2eEvidence {
+            schema_version: EVIDENCE_SCHEMA_VERSION,
+            identity: identity(),
+            startup_ready: true,
+            spawned_entities: 2,
+            gameplay_assertions_passed: 3,
+            gameplay_assertions_failed: 0,
+            multiplayer_peer_count: 2,
+            replication_converged: true,
+            disconnect_reconnect_success: true,
+            replay_input_event_count: 4,
+            replay_initial_state_sha256: "b".repeat(64),
+            replayed_state_sha256: "b".repeat(64),
+            physics_assertions_passed: 2,
+            physics_assertions_failed: 0,
+            screenshots: vec![ScreenshotEvidence {
+                actual_path: "target/e2e/actual.png".into(),
+                baseline_path: "tests/baselines/scene.png".into(),
+                max_pixel_difference_ratio: 0.01,
+            }],
+        }
+    }
+
+    #[test]
+    fn accepts_complete_current_run_evidence() {
+        assert_eq!(valid_evidence().validate(&identity()), Ok(()));
+    }
+
+    #[test]
+    fn rejects_stale_run_or_revision_evidence() {
+        let mut evidence = valid_evidence();
+        evidence.identity.run_id = "previous-run".into();
+        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::MissingCategory("run_provenance")));
+    }
+
+    #[test]
+    fn rejects_failed_assertions_and_missing_categories() {
+        let mut evidence = valid_evidence();
+        evidence.gameplay_assertions_failed = 1;
+        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::FailedAssertions("gameplay")));
+        let mut evidence = valid_evidence();
+        evidence.multiplayer_peer_count = 1;
+        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::MissingCategory("multiplayer")));
+    }
+
+    #[test]
+    fn rejects_non_deterministic_replay_and_malformed_hashes() {
+        let mut evidence = valid_evidence();
+        evidence.replayed_state_sha256 = "c".repeat(64);
+        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::ReplayMismatch));
+        let mut evidence = valid_evidence();
+        evidence.replay_initial_state_sha256 = "not-a-hash".into();
+        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::InvalidReplayHash));
+    }
+
+    #[test]
+    fn rejects_path_traversal_absolute_paths_and_drive_paths() {
+        for path in ["../outside.png", "C:\\outside.png", "/tmp/outside.png", "target/../outside.png"] {
+            assert!(validate_relative_artifact_path(path).is_err(), "accepted unsafe path {path}");
+        }
+        assert!(validate_relative_artifact_path("target/e2e/actual.png").is_ok());
+    }
+
+    #[test]
+    fn timeout_must_be_positive() {
+        assert_eq!(validate_timeout_seconds(0), Err(ConformanceError::InvalidTimeout));
+        assert_eq!(validate_timeout_seconds(30), Ok(()));
+    }
+
+    #[test]
+    fn sha256_helper_matches_known_empty_digest() {
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+}

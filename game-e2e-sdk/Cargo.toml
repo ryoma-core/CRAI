@@ -1,0 +1,11 @@
+[package]
+name = "crai-game-e2e-sdk"
+version = "0.1.0"
+edition = "2021"
+description = "Reusable CRAI game conformance contracts and evidence validation"
+license = "UNLICENSED"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
