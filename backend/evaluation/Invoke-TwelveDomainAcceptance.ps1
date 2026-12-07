@@ -6,6 +6,7 @@ param(
     [switch]$InstallFrontendDependencies,
     [string]$GameProjectPath,
     [switch]$RunAppContainerProbe,
+    [switch]$RunAppContainerSupervisorLifecycle,
     [switch]$RunRuntimeSoak,
     [string]$RuntimeQueriesFile,
     [string]$RuntimeModelId,
@@ -181,6 +182,19 @@ try {
         }
     }
 
+    $appContainerSupervisorLifecycleStatus = 'NOT_REQUESTED'
+    if ($RunAppContainerSupervisorLifecycle) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'AppContainer supervisor lifecycle acceptance' 'PowerShell executable was not found.'
+            $appContainerSupervisorLifecycleStatus = 'SKIPPED'
+        } else {
+            $lifecycleScript = Join-Path $RepositoryRoot 'asset-agent\scripts\Test-AppContainerSupervisorLifecycle.ps1'
+            if (-not (Test-Path -LiteralPath $lifecycleScript -PathType Leaf)) { throw "AppContainer supervisor lifecycle script missing: $lifecycleScript" }
+            $lifecycleRun = Invoke-CraiCommand 'AppContainer supervisor lifecycle acceptance' $powerShell.Source @('-NoProfile','-ExecutionPolicy','Bypass','-File',$lifecycleScript) $RepositoryRoot
+            $appContainerSupervisorLifecycleStatus = $lifecycleRun.status
+        }
+    }
+
     $runtimeSoakStatus = 'NOT_REQUESTED'
     if ($RunRuntimeSoak) {
         if (-not $powerShell) { Add-SkippedCommand 'Runtime concurrent soak' 'PowerShell executable was not found.'; $runtimeSoakStatus = 'SKIPPED' }
@@ -218,7 +232,7 @@ try {
 
     $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build','Game E2E SDK Rust format','Game E2E SDK conformance tests','Game E2E SDK release build')
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','Runtime concurrent soak')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Runtime concurrent soak')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -230,7 +244,7 @@ try {
     $report = [ordered]@{
         schema_version=1;run_id=$runId;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
         repository_root=$RepositoryRoot;git_head=$head;working_tree_dirty=$dirty;overall_status=$overall;game_e2e=$game
-        appcontainer_probe_status=$appContainerProbeStatus;runtime_soak_status=$runtimeSoakStatus
+        appcontainer_probe_status=$appContainerProbeStatus;appcontainer_supervisor_lifecycle_status=$appContainerSupervisorLifecycleStatus;runtime_soak_status=$runtimeSoakStatus
         domain_status=[ordered]@{
             knowledge_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             query_reasoning=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
@@ -239,7 +253,7 @@ try {
             multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             cognitive_memory=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             asset_mcp=if ($assetPass) {'AGENT_SUITE_PASS_WINDOWS_PAIRING_E2E_PENDING'} else {'NOT_VERIFIED'}
-            asset_production=if ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_AND_NETWORK_ISOLATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
+            asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_AND_FULL_NETWORK_BOUNDARY_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS') {'DIRECT_RUNTIME_CONCURRENT_SOAK_PASS_BACKEND_ADMISSION_AND_FAILOVER_E2E_PENDING'} else {'NOT_MEASURED_REQUIRES_LIVE_RUNTIME_WORKLOAD'}
             game_e2e=$game.status
             unified_ui=if ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
@@ -251,7 +265,7 @@ try {
             'Frontend lint/build do not prove browser workflow behavior.',
             'Asset Agent tests do not prove Blender pairing, OS sandboxing, or GLB re-import behavior.',
             'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior require the optional runtime soak and additional Backend-level tests.',
-            'The AppContainer probe is diagnostic only; a pass does not prove production Asset Agent worker integration or network isolation.',
+            'The AppContainer boundary probe is diagnostic only. The supervisor lifecycle acceptance exercises actual worker creation, Job Object containment, normal/abnormal exit, and crash ACL recovery, but a live Blender job and broader network-boundary certification remain separate gates.',
             'The direct runtime soak does not exercise the Backend SQLite admission path or primary/failover transitions.',
             'The CRAI-owned Game E2E SDK validates the evidence contract; engine-specific adapter execution and real project evidence remain separate gates. A real game project is optional and does not downgrade reusable platform acceptance to PARTIAL.',
             'Game test-name coverage is structural only; project-owned assertions determine actual coverage.'
