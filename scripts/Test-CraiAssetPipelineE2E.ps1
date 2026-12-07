@@ -90,6 +90,7 @@ try {
     if ($projectRows.Count -eq 0) { throw "Asset Project '$AssetProjectId' was not found." }
     $project = $projectRows | Where-Object { $_.target_project_id } | Select-Object -First 1
     if (-not $project) { throw 'Asset Project must be linked to its Bevy Game Project before running the full pipeline.' }
+    if ([string]::IsNullOrWhiteSpace([string]$project.game_project_directory_label)) { throw 'The Asset Agent must register the linked Bevy Game Project directory before running the full pipeline.' }
     # list_projects returns one row per paired Agent. Select a live Agent explicitly;
     # a revoked disposable Agent from the pairing lifecycle probe must never mask it.
     $onlineAgentRow = $projectRows |
@@ -192,6 +193,7 @@ $report = [ordered]@{
     backend_base_url = $base
     asset_project_id = $AssetProjectId
     target_game_project_id = if ($project) { $project.target_project_id } else { $null }
+    game_project_directory_label = if ($project) { $project.game_project_directory_label } else { $null }
     agent_id = if ($agent) { $agent.id } else { $null }
     agent_blender_version = if ($agent) { $agent.blender_version } else { $null }
     job_id = $jobId
@@ -205,7 +207,7 @@ $report = [ordered]@{
     failure = $failure
     limitations = @(
         'This test creates and approves one disposable Asset Pipeline job and leaves its output artifacts in the selected Asset Project for inspection.',
-        'The linked Bevy package must already have a Cargo.lock containing the required Bevy, bevy_gltf, and bevy_animation packages; the Agent does not modify Cargo.toml or Cargo.lock.',
+        'The linked Bevy package must already have a Cargo.lock containing the required Bevy, bevy_gltf, and bevy_animation packages, and the Agent must have registered the linked directory; the Agent does not modify Cargo.toml or Cargo.lock.',
         'A successful job proves the paired Agent completed Blender generation, independent GLB validation, and the linked Bevy runtime reload harness. It does not prove arbitrary project gameplay behavior.'
     )
 }
