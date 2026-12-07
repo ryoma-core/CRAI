@@ -246,6 +246,15 @@ $nestedWorkspace = Join-Path $workspace 'nested'
 New-Item -ItemType Directory -Path $nestedWorkspace -Force | Out-Null
 $nestedInput = Join-Path $nestedWorkspace 'worker-input-probe.txt'
 Set-Content -LiteralPath $nestedInput -Value 'crai-existing-workspace-input' -NoNewline
+$extensionRoot = Join-Path $root 'blender-user-scripts'
+$extensionNested = Join-Path $extensionRoot 'nested'
+New-Item -ItemType Directory -Path $extensionNested -Force | Out-Null
+$extensionInput = Join-Path $extensionNested 'module-probe.txt'
+Set-Content -LiteralPath $extensionInput -Value 'crai-existing-extension-input' -NoNewline
+$extensionRootOriginalSddl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+$extensionInputOriginalSddl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+$originalBlenderUserScripts = $env:BLENDER_USER_SCRIPTS
+$env:BLENDER_USER_SCRIPTS = $extensionRoot
 $nestedOriginalSddl = (Get-Acl -LiteralPath $nestedWorkspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $inputOriginalSddl = (Get-Acl -LiteralPath $nestedInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $originalSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
@@ -276,7 +285,7 @@ try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
-        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
         $root
     )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
@@ -312,6 +321,16 @@ try {
         throw 'Nested workspace directory/file ACLs were not restored exactly.'
     }
     Remove-Item -LiteralPath $nestedOutput -Force
+    $extensionOutput = Join-Path $workspace 'extension-read-probe.txt'
+    if ((Get-Content -LiteralPath $extensionOutput -Raw).Trim() -ne 'crai-existing-extension-input') {
+        throw 'AppContainer worker could not read an existing Blender extension file.'
+    }
+    $extensionRootAcl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    $extensionInputAcl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($extensionRootAcl -ne $extensionRootOriginalSddl -or $extensionInputAcl -ne $extensionInputOriginalSddl) {
+        throw 'Blender extension directory/file ACLs were not restored exactly.'
+    }
+    Remove-Item -LiteralPath $extensionOutput -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
     Assert-WorkerCleanup $normalProfile
@@ -496,5 +515,10 @@ try {
 finally {
     [CraiSupervisorLifecycleTest]::KillJob()
     [CraiSupervisorLifecycleTest]::Close()
+    if ($null -eq $originalBlenderUserScripts) {
+        Remove-Item Env:BLENDER_USER_SCRIPTS -ErrorAction SilentlyContinue
+    } else {
+        $env:BLENDER_USER_SCRIPTS = $originalBlenderUserScripts
+    }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
