@@ -8,19 +8,12 @@
 const MAX_EVENT_BYTES: usize = 64 * 1024;
 const MAX_EVIDENCE_REFS: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PolicyDecision {
-    pub allowed: bool,
-    pub rule_id: &'static str,
-    pub reason: &'static str,
-}
-
 pub fn evaluate_event_ingest(
     source: &str,
     event_type: &str,
     encoded_bytes: usize,
     evidence_count: usize,
-) -> Result<PolicyDecision, String> {
+) -> Result<(), String> {
     const SOURCES: &[&str] = &[
         "blender", "game", "ui", "runtime", "asset", "agent", "knowledge", "policy",
     ];
@@ -49,15 +42,7 @@ pub fn evaluate_event_ingest(
         ));
     }
 
-    Ok(PolicyDecision {
-        allowed: true,
-        rule_id: if requires_evidence {
-            "GP-EVIDENCE-001"
-        } else {
-            "GP-EVENT-ALLOW"
-        },
-        reason: "event satisfies global producer admission policy",
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -66,10 +51,7 @@ mod tests {
 
     #[test]
     fn allows_known_bounded_producer_event() {
-        let decision = evaluate_event_ingest("blender", "scene.export.completed", 1024, 1)
-            .unwrap();
-        assert!(decision.allowed);
-        assert_eq!(decision.rule_id, "GP-EVENT-ALLOW");
+        assert!(evaluate_event_ingest("blender", "scene.export.completed", 1024, 1).is_ok());
     }
 
     #[test]
