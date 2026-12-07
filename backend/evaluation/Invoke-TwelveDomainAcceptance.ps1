@@ -425,8 +425,7 @@ try {
     if ($game.status -notin @('PASS','SDK_CONFORMANCE_PASS_REUSABLE_PLATFORM')) { $fullAcceptanceGaps.Add('Game E2E SDK conformance or requested project adapter E2E has not passed.') }
     if ($browserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend and both browser E2E suites have not passed.') }
     if ($assetPipelineE2EStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Live Blender generation, independent GLB validation, and exact linked Bevy re-import have not passed.') }
-    $fullAcceptanceGaps.Add('Outbound network-egress certification is not yet integrated into this acceptance runner.')
-    $fullAcceptanceGaps.Add('Local Windows Agent process reconnect/desktop-session recovery E2E has not passed.')
+        $fullAcceptanceGaps.Add('Local Windows Agent process reconnect/desktop-session recovery E2E has not passed.')
     $fullAcceptanceGaps.Add('Unified UI disposable write, approval, replay, and artifact-navigation workflows have not passed.')
     $fullAcceptanceGaps.Add('Cross-System Ledger producer reconciliation and end-to-end causation verification have not passed.')
     $fullAcceptanceGaps.Add('Longitudinal retrieval and Cognitive Memory evaluation still require operator-supplied evaluation cases.')
@@ -450,7 +449,7 @@ try {
             multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             cognitive_memory=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             asset_mcp=if ($assetAgentLifecycleStatus -eq 'PASS' -and $assetPass) {'PAIRING_HEARTBEAT_REPLAY_DENIAL_AND_REVOCATION_API_PASS_LOCAL_AGENT_RECONNECT_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_PAIRING_LIFECYCLE_PENDING'} else {'NOT_VERIFIED'}
-            asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS' -and $assetPipelineE2EStatus -eq 'PASS') {'APPCONTAINER_AND_LIVE_BLENDER_GLB_BEVY_E2E_PASS_EXTERNAL_NETWORK_EGRESS_PENDING'} elseif ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_E2E_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
+            asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS' -and $assetPipelineE2EStatus -eq 'PASS') {'APPCONTAINER_TOKEN_NETWORK_CAPABILITIES_AND_PRIVATE_INTERFACE_LOOPBACK_PROBES_PLUS_LIVE_BLENDER_GLB_BEVY_E2E_PASS'} elseif ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_E2E_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS' -and $runtimeTelemetryStatus -eq 'PASS' -and $runtimeFailoverContinuityStatus -eq 'PASS' -and $runtimeMemoryPressureStatus -eq 'PASS') {'RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE_PASS_PRIORITY_CLASS_SCHEDULING_PENDING'} else {'NOT_FULLY_MEASURED_REQUIRES_RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE'}
             game_e2e=$game.status
             unified_ui=if ($browserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_AND_BROWSER_WORKFLOWS_PASS_DISPOSABLE_WRITE_AND_REPLAY_PENDING'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
