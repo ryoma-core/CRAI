@@ -5,6 +5,7 @@ param(
  [ValidateRange(1,30)][int]$SampleIntervalSeconds=2,
  [string]$ExpectedModelId,
  [ValidateRange(0,1048576)][int]$ExpectedContextTokens=0,
+ [ValidateRange(0.5,1.0)][double]$MinimumSampleRatio=0.8,
  [int]$RuntimeProcessId=0,
  [string]$OutputPath='.\artifacts\runtime-telemetry.json'
 )
@@ -42,15 +43,18 @@ while($watch.Elapsed.TotalSeconds -lt $DurationSeconds){
 }
 $watch.Stop()
 $reachable=@($samples|Where-Object reachable).Count
+$expectedSamples=[Math]::Max(1,[Math]::Ceiling($DurationSeconds/$SampleIntervalSeconds))
+$minimumSamples=[Math]::Max(1,[Math]::Ceiling($expectedSamples*$MinimumSampleRatio))
+$sampleCoverage=if($expectedSamples){[Math]::Round($samples.Count/$expectedSamples,4)}else{0}
 $models=@($samples|Where-Object reachable|ForEach-Object {$_.model_name}|Where-Object {$_}|Sort-Object -Unique)
 $contexts=@($samples|Where-Object reachable|ForEach-Object {$_.runtime_context_tokens}|Where-Object {$_}|Sort-Object -Unique)
 $kv=@($samples|Where-Object reachable|ForEach-Object {$_.observed_fields}|ForEach-Object {$_.GetEnumerator()}|Where-Object {$_.Key -match 'kv|cache_type_[kv]'}|ForEach-Object {$_.Key+'='+$_.Value}|Sort-Object -Unique)
 $modelCheck=if(-not $ExpectedModelId){'NOT_REQUESTED'}elseif(@($models|Where-Object {$_ -like ('*'+$ExpectedModelId+'*')}).Count){'MATCH'}else{'MISMATCH'}
 $ctxCheck=if($ExpectedContextTokens -eq 0){'NOT_REQUESTED'}elseif($contexts -contains $ExpectedContextTokens){'MATCH'}else{'MISMATCH'}
-$result=if($reachable -eq 0){'FAIL'}elseif($reachable -lt $samples.Count){'PARTIAL'}elseif($modelCheck -eq 'MISMATCH' -or $ctxCheck -eq 'MISMATCH'){'FAIL'}else{'PASS'}
-$report=[ordered]@{schema_version=1;test='crai_runtime_live_telemetry';result=$result;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o');runtime_props_uri=($base+'/props');expected_model_id=$ExpectedModelId;observed_model_names=$models;model_identity_check=$modelCheck;expected_context_tokens=$ExpectedContextTokens;observed_context_tokens=$contexts;context_check=$ctxCheck;kv_metadata_status=if($kv.Count){'FIELDS_EXPOSED_REQUIRES_SEMANTIC_REVIEW'}else{'NOT_EXPOSED_BY_RUNTIME_PROPS'};observed_kv_related_fields=$kv;runtime_pid=$RuntimeProcessId;gpu_telemetry_provider=if($nvidia){'nvidia-smi'}else{'UNAVAILABLE'};reachable_samples=$reachable;total_samples=$samples.Count;errors=$errors.ToArray();samples=$samples.ToArray();limitations=@('Device VRAM includes unrelated processes; per-process memory depends on nvidia-smi compute accounting.','n_ctx is context capacity, not measured KV allocator usage.','Exposed KV fields require validation against the exact llama.cpp build and model architecture.','Sampling can miss short VRAM peaks.')}
+$result=if($reachable -eq 0){'FAIL_NO_REACHABLE_SAMPLES'}elseif($samples.Count -lt $minimumSamples){'FAIL_INSUFFICIENT_SAMPLE_COVERAGE'}elseif($reachable -lt $samples.Count){'PARTIAL_RUNTIME_UNREACHABLE_SAMPLES'}elseif($modelCheck -eq 'MISMATCH' -or $ctxCheck -eq 'MISMATCH'){'FAIL_RUNTIME_IDENTITY_MISMATCH'}else{'PASS'}
+$report=[ordered]@{schema_version=2;test='crai_runtime_live_telemetry';result=$result;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o');runtime_props_uri=($base+'/props');expected_model_id=$ExpectedModelId;observed_model_names=$models;model_identity_check=$modelCheck;expected_context_tokens=$ExpectedContextTokens;observed_context_tokens=$contexts;context_check=$ctxCheck;expected_samples=$expectedSamples;minimum_samples=$minimumSamples;minimum_sample_ratio=$MinimumSampleRatio;sample_coverage_ratio=$sampleCoverage;sample_coverage_check=if($samples.Count -ge $minimumSamples){'PASS'}else{'FAIL'};kv_metadata_status=if($kv.Count){'FIELDS_EXPOSED_REQUIRES_SEMANTIC_REVIEW'}else{'NOT_EXPOSED_BY_RUNTIME_PROPS'};observed_kv_related_fields=$kv;runtime_pid=$RuntimeProcessId;gpu_telemetry_provider=if($nvidia){'nvidia-smi'}else{'UNAVAILABLE'};reachable_samples=$reachable;total_samples=$samples.Count;errors=$errors.ToArray();samples=$samples.ToArray();limitations=@('Device VRAM includes unrelated processes; per-process memory depends on nvidia-smi compute accounting.','n_ctx is context capacity, not measured KV allocator usage.','Exposed KV fields require validation against the exact llama.cpp build and model architecture.','Sampling can miss short VRAM peaks.','Sample coverage is measured against duration/sample interval; slow endpoints can reduce achieved coverage.')}
 $full=[IO.Path]::GetFullPath($OutputPath);$parent=Split-Path -Parent $full;if($parent){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
 $report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $full -Encoding UTF8
 $report|ConvertTo-Json -Depth 12
-if($result -eq 'FAIL'){throw ('Runtime telemetry acceptance failed. Report: '+$full)}
+if($result -ne 'PASS'){throw ('Runtime telemetry acceptance failed: '+$result+'. Report: '+$full)}
 Write-Host ('Runtime telemetry: '+$result+'; KV: '+$report.kv_metadata_status+'; '+$full)

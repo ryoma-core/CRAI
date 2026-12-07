@@ -97,9 +97,21 @@ $successes=@($requests|Where-Object success)
 $failures=@($requests|Where-Object {-not $_.success})
 $latencies=[long[]]@($successes|ForEach-Object {[long]$_.latency_ms})
 $failoverObserved=@($samples|Where-Object {$_.failover_active -eq $true}).Count -gt 0
-$recoveryObserved=(@($samples|Where-Object {$_.failover_active -eq $false}).Count -gt 0) -and $transitions.Count -ge 2
+$activationTransitions=@($transitions|Where-Object {$_.from -eq $false -and $_.to -eq $true})
+$recoveryTransitions=@($transitions|Where-Object {$_.from -eq $true -and $_.to -eq $false})
+$expectedPrimaryUrl=if($initial.primary_runtime_url){$initial.primary_runtime_url}else{$initial.active_runtime_url}
+$normalizeUrl={param($value) ([string]$value).Trim().TrimEnd('/').ToLowerInvariant()}
+$primaryRecoveryTransition=$null
+foreach($transition in $recoveryTransitions){
+    if((& $normalizeUrl $transition.active_runtime_url) -eq (& $normalizeUrl $expectedPrimaryUrl)){
+        $primaryRecoveryTransition=$transition
+        break
+    }
+}
+$activationObserved=$activationTransitions.Count -gt 0
+$recoveryObserved=$null -ne $primaryRecoveryTransition
 $successRate=if($requests.Count){[Math]::Round(100*$successes.Count/$requests.Count,2)}else{0}
-$result=if($requests.Count -eq 0){'FAIL_NO_REQUESTS'}elseif(-not $failoverObserved -or -not $recoveryObserved){'FAIL_TRANSITION_NOT_OBSERVED'}elseif($successRate -lt 95){'FAIL_REQUEST_CONTINUITY'}else{'PASS'}
+$result=if($requests.Count -eq 0){'FAIL_NO_REQUESTS'}elseif(-not $failoverObserved -or -not $activationObserved -or -not $recoveryObserved){'FAIL_PRIMARY_TRANSITION_NOT_CONFIRMED'}elseif($successRate -lt 95){'FAIL_REQUEST_CONTINUITY'}else{'PASS'}
 $report=[ordered]@{
     schema_version=1
     test='crai_runtime_failover_request_continuity'
@@ -112,7 +124,10 @@ $report=[ordered]@{
     requested_model=$Model
     initial_runtime_state=$initial
     failover_activation_observed=$failoverObserved
+    activation_transition_observed=$activationObserved
     primary_recovery_observed=$recoveryObserved
+    expected_primary_runtime_url=$expectedPrimaryUrl
+    confirmed_primary_recovery_transition=$primaryRecoveryTransition
     transitions=$transitions.ToArray()
     runtime_state_samples=$samples.ToArray()
     request_count=$requests.Count
@@ -124,7 +139,8 @@ $report=[ordered]@{
     limitations=@(
         'This test requires an operator to stop/restore the PRIMARY runtime; it never kills or reconfigures processes.',
         'Requests are sent through CRAI Backend /api/chat, not directly to llama.cpp, so RuntimeManager routing and failover are exercised.',
-        'PASS requires failover activation, primary recovery, and at least 95 percent successful non-empty responses.',
+        'PASS requires an observed false-to-true failover transition, a later true-to-false transition back to the configured primary runtime URL, and at least 95 percent successful non-empty responses.',
+        'An initial non-failover sample is not counted as primary recovery; the recovery transition itself must identify the configured primary URL.',
         'A 95 percent success threshold does not mean zero interruption; inspect failed request samples and latency distribution.'
     )
 }
