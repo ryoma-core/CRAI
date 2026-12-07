@@ -62,6 +62,14 @@ To include a real game workspace:
 .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies -GameProjectPath 'D:\Path\To\Game'
 ~~~
 
+To include the Windows AppContainer boundary probe and a concurrent direct-runtime soak (the runtime must already be running and the query file must contain representative prompts):
+
+~~~powershell
+.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -RunAppContainerProbe -RunRuntimeSoak -RuntimeModelId $env:CRAI_TEXT_MODEL_ID -RuntimeQueriesFile '.\runtime-queries.txt' -RuntimeSoakConcurrency 4 -RuntimeSoakDurationSeconds 300
+~~~
+
+The AppContainer probe is diagnostic only and does not mean production Asset Agent workers are isolated. The direct runtime soak measures concurrent inference but does not exercise Backend SQLite admission or failover transitions. Both results are reported separately from the 12-domain completion state.
+
 The runner checks repository PowerShell syntax, backend formatting/tests/release build, Asset Agent formatting/tests/release build, and frontend lint/production build when dependencies are available. Runtime inference measurements are collected separately with scripts/Measure-CraiRuntimePerformance.ps1 and docs/engineering/RUNTIME_PERFORMANCE_BENCHMARK.md. It can optionally run the project-owned `crai_e2e` integration target. The JSON report records the Git HEAD, working-tree state, command exit codes, elapsed times, output tails, and domain-level evidence boundaries.
 
 `PASS` means every requested command completed successfully. `PARTIAL` means a requested optional surface (frontend dependencies or real game project) was not run. `FAIL` means an executed acceptance command failed. A backend suite pass is not independent certification of all six backend domains. Runtime Performance, Blender pairing, Windows sandboxing, and browser/game E2E remain separate gates.
