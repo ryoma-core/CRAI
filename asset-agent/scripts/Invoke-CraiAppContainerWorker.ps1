@@ -277,7 +277,7 @@ public static class CraiNativeAppContainer
             int count = Marshal.ReadInt32(buffer);
             int firstGroupOffset = Marshal.OffsetOf(typeof(TOKEN_GROUPS), "FirstGroup").ToInt32();
             int stride = Marshal.SizeOf(typeof(SID_AND_ATTRIBUTES));
-            if (count < 0 || count > 1024 || firstGroupOffset + (long)count * stride > returned)
+            if (count < 0 || count > 1024 || (count > 0 && firstGroupOffset + (long)count * stride > returned))
                 throw new InvalidOperationException("AppContainer token capability group count is invalid.");
 
             string[] result = new string[count];
