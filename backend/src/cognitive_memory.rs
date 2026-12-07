@@ -1391,7 +1391,7 @@ fn validate_memory_export_query(
     }) {
         return Err("after_id must be a non-empty, trimmed identifier of at most 128 bytes");
     }
-    Ok((limit.unwrap_or(100).clamp(1, 100), after_id))
+    Ok((limit.unwrap_or(25).clamp(1, 50), after_id))
 }
 
 /// Exports source-of-truth cognitive memory and its lifecycle/audit history.
@@ -1429,7 +1429,7 @@ pub async fn export_memories(
 
     let has_more = rows.len() > limit;
     if has_more {
-        rows.pop();
+        let _ = rows.pop();
     }
     let next_after_id = if has_more {
         rows.last().map(|row| row.get::<String, _>("id"))
@@ -1443,25 +1443,36 @@ pub async fn export_memories(
         let tags_json: String = row.get("tags_json");
         let tags = serde_json::from_str::<Value>(&tags_json).unwrap_or_else(|_| json!([]));
         let lifecycle_rows = sqlx::query(
-            "SELECT id,state,reason,evidence_json,evaluated_by,created_at_unix
+            "SELECT id,state,reason,substr(evidence_json,1,4096) AS evidence_json,
+                    length(evidence_json)>4096 AS evidence_truncated,evaluated_by,created_at_unix
              FROM cognitive_experience_lifecycle_events
              WHERE experience_id=?
-             ORDER BY created_at_unix ASC,rowid ASC",
+             ORDER BY created_at_unix DESC,rowid DESC
+             LIMIT 51",
         )
         .bind(&id)
         .fetch_all(&mut *tx)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let lifecycle_events_truncated = lifecycle_rows.len() > 50;
         let lifecycle_events = lifecycle_rows
             .into_iter()
+            .take(50)
             .map(|event| {
                 let evidence_json: String = event.get("evidence_json");
+                let evidence_truncated: bool = event.get("evidence_truncated");
+                let evidence = if evidence_truncated {
+                    json!({"truncated":true,"raw_prefix":evidence_json})
+                } else {
+                    serde_json::from_str::<Value>(&evidence_json)
+                        .unwrap_or_else(|_| json!({"unparsed":evidence_json}))
+                };
                 json!({
                     "id":event.get::<String,_>("id"),
                     "state":event.get::<String,_>("state"),
                     "reason":event.get::<String,_>("reason"),
-                    "evidence":serde_json::from_str::<Value>(&evidence_json)
-                        .unwrap_or_else(|_| json!({"unparsed":evidence_json})),
+                    "evidence":evidence,
+                    "evidence_truncated":evidence_truncated,
                     "evaluated_by":event.get::<String,_>("evaluated_by"),
                     "created_at_unix":event.get::<i64,_>("created_at_unix")
                 })
@@ -1484,7 +1495,8 @@ pub async fn export_memories(
             "verifier_identity":row.get::<String,_>("verifier_identity"),
             "verified_at_unix":row.get::<Option<i64>,_>("verified_at_unix"),
             "verification_status":row.get::<String,_>("verification_status"),
-            "lifecycle_events":lifecycle_events
+            "lifecycle_events":lifecycle_events,
+            "lifecycle_events_truncated":lifecycle_events_truncated
         }));
     }
 
