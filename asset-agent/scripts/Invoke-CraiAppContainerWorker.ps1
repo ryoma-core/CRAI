@@ -1,0 +1,339 @@
+[CmdletBinding()]
+param(
+    [switch]$RecoverOnly,
+    [string]$WorkerPath,
+    [string]$WorkingDirectory,
+    [string]$WorkspacePath,
+    [string]$ProfileName,
+    [string]$ArgumentsJson = '[]',
+    [ValidateRange(1,3600)][int]$TimeoutSeconds = 900
+)
+
+$ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'The CRAI AppContainer supervisor requires Windows.' }
+
+$journalRoot = Join-Path $env:LOCALAPPDATA 'CRAI\AssetAgent\AclRecovery'
+New-Item -ItemType Directory -Path $journalRoot -Force | Out-Null
+$currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$journalAcl = New-Object System.Security.AccessControl.DirectorySecurity
+$journalAcl.SetAccessRuleProtection($true, $false)
+$journalRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+    $currentSid,
+    [System.Security.AccessControl.FileSystemRights]::FullControl,
+    ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+    [System.Security.AccessControl.PropagationFlags]::None,
+    [System.Security.AccessControl.AccessControlType]::Allow
+)
+[void]$journalAcl.AddAccessRule($journalRule)
+Set-Acl -LiteralPath $journalRoot -AclObject $journalAcl
+
+$nativeSource = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CraiNativeAppContainer
+{
+    private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+    private const uint CREATE_SUSPENDED = 0x00000004;
+    private const int PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009;
+    private const int TOKEN_QUERY = 0x0008;
+    private const int TokenIsAppContainer = 29;
+    private const int TokenIsRestricted = 40;
+    private const uint WAIT_OBJECT_0 = 0;
+    private const uint WAIT_TIMEOUT = 0x102;
+    private const uint INFINITE = 0xffffffff;
+    private const uint STARTF_USESTDHANDLES = 0x00000100;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STARTUPINFO
+    {
+        public int cb;
+        public IntPtr lpReserved, lpDesktop, lpTitle;
+        public uint dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public ushort wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STARTUPINFOEX
+    {
+        public STARTUPINFO StartupInfo;
+        public IntPtr lpAttributeList;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess, hThread;
+        public uint dwProcessId, dwThreadId;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_CAPABILITIES
+    {
+        public IntPtr AppContainerSid;
+        public IntPtr Capabilities;
+        public uint CapabilityCount;
+        public uint Reserved;
+    }
+
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    private static extern int CreateAppContainerProfile(string name, string display, string description,
+        IntPtr capabilities, uint count, out IntPtr sid);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    private static extern int DeleteAppContainerProfile(string name);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern IntPtr FreeSid(IntPtr sid);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern IntPtr LocalFree(IntPtr memory);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute,
+        IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern void DeleteProcThreadAttributeList(IntPtr list);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    private static extern bool CreateProcessW(string application, StringBuilder commandLine,
+        IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags,
+        IntPtr environment, string currentDirectory, ref STARTUPINFOEX startup, out PROCESS_INFORMATION process);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int length, out int returned);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetStdHandle(int handle);
+
+    public static string EnsureProfileAndGetSid(string name)
+    {
+        IntPtr sid = IntPtr.Zero;
+        IntPtr text = IntPtr.Zero;
+        try
+        {
+            int hr = CreateAppContainerProfile(name, name, "CRAI per-job asset worker", IntPtr.Zero, 0, out sid);
+            if (hr != 0)
+            {
+                if (unchecked((uint)hr) != 0x800700B7) Marshal.ThrowExceptionForHR(hr);
+                hr = DeriveAppContainerSidFromAppContainerName(name, out sid);
+                if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            }
+            if (sid == IntPtr.Zero) throw new InvalidOperationException("AppContainer SID was null.");
+            if (!ConvertSidToStringSid(sid, out text)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return Marshal.PtrToStringUni(text);
+        }
+        finally
+        {
+            if (text != IntPtr.Zero) LocalFree(text);
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
+
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr stringSid);
+
+    public static void DeleteProfile(string name)
+    {
+        int hr = DeleteAppContainerProfile(name);
+        if (hr != 0 && unchecked((uint)hr) != 0x80070002) Marshal.ThrowExceptionForHR(hr);
+    }
+
+    private static string Quote(string value)
+    {
+        if (value.Length > 0 && value.IndexOfAny(new char[] {' ', '\t', '\n', '\v', '"'}) < 0) return value;
+        StringBuilder result = new StringBuilder("\"");
+        int slashes = 0;
+        foreach (char c in value)
+        {
+            if (c == '\\') { slashes++; continue; }
+            if (c == '"')
+            {
+                result.Append('\\', slashes * 2 + 1);
+                result.Append('"');
+                slashes = 0;
+                continue;
+            }
+            result.Append('\\', slashes);
+            slashes = 0;
+            result.Append(c);
+        }
+        result.Append('\\', slashes * 2);
+        result.Append('"');
+        return result.ToString();
+    }
+
+    public static int RunWorker(string profileName, string executable, string[] arguments,
+        string workingDirectory, int timeoutSeconds)
+    {
+        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero;
+        PROCESS_INFORMATION process = new PROCESS_INFORMATION();
+        bool resumed = false;
+        try
+        {
+            int hr = DeriveAppContainerSidFromAppContainerName(profileName, out sid);
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            IntPtr size = IntPtr.Zero;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            if (size == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            attributes = Marshal.AllocHGlobal(size);
+            if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            SECURITY_CAPABILITIES caps = new SECURITY_CAPABILITIES {
+                AppContainerSid = sid, Capabilities = IntPtr.Zero, CapabilityCount = 0, Reserved = 0
+            };
+            security = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)));
+            Marshal.StructureToPtr(caps, security, false);
+            if (!UpdateProcThreadAttribute(attributes, 0,
+                new IntPtr(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES), security,
+                new IntPtr(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))), IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            StringBuilder commandLine = new StringBuilder(Quote(executable));
+            foreach (string argument in arguments) commandLine.Append(' ').Append(Quote(argument));
+            STARTUPINFOEX startup = new STARTUPINFOEX();
+            startup.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = GetStdHandle(-10);
+            startup.StartupInfo.hStdOutput = GetStdHandle(-11);
+            startup.StartupInfo.hStdError = GetStdHandle(-12);
+            startup.lpAttributeList = attributes;
+            if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, IntPtr.Zero, workingDirectory,
+                ref startup, out process))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            if (!OpenProcessToken(process.hProcess, TOKEN_QUERY, out token))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            int appContainer, restricted, returned;
+            if (!GetTokenInformation(token, TokenIsAppContainer, out appContainer, sizeof(int), out returned) || appContainer != 1)
+                throw new InvalidOperationException("Created worker token is not an AppContainer token.");
+            if (!GetTokenInformation(token, TokenIsRestricted, out restricted, sizeof(int), out returned) || restricted != 1)
+                throw new InvalidOperationException("Created worker token is not a restricted token.");
+            bool inJob;
+            if (!IsProcessInJob(process.hProcess, IntPtr.Zero, out inJob) || !inJob)
+                throw new InvalidOperationException("Created worker is not contained by the supervisor Job Object.");
+
+            if (ResumeThread(process.hThread) == 0xffffffff)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            resumed = true;
+            uint wait = WaitForSingleObject(process.hProcess, checked((uint)timeoutSeconds * 1000));
+            if (wait == WAIT_TIMEOUT)
+            {
+                TerminateProcess(process.hProcess, 124);
+                WaitForSingleObject(process.hProcess, 5000);
+                return 124;
+            }
+            if (wait != WAIT_OBJECT_0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            uint exitCode;
+            if (!GetExitCodeProcess(process.hProcess, out exitCode))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return unchecked((int)exitCode);
+        }
+        finally
+        {
+            if (process.hProcess != IntPtr.Zero && !resumed) TerminateProcess(process.hProcess, 125);
+            if (token != IntPtr.Zero) CloseHandle(token);
+            if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
+            if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
+            if (attributes != IntPtr.Zero) { DeleteProcThreadAttributeList(attributes); Marshal.FreeHGlobal(attributes); }
+            if (security != IntPtr.Zero) Marshal.FreeHGlobal(security);
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
+}
+'@
+
+if (-not ('CraiNativeAppContainer' -as [type])) {
+    Add-Type -TypeDefinition $nativeSource -Language CSharp
+}
+
+function Restore-Journal([string]$journalFile) {
+    $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
+    if ($record.schema_version -ne 1 -or -not $record.path -or -not $record.original_dacl_sddl) {
+        throw "Invalid ACL recovery journal: $journalFile"
+    }
+    $target = [IO.Path]::GetFullPath([string]$record.path)
+    if (-not (Test-Path -LiteralPath $target -PathType Container)) {
+        throw "ACL recovery target no longer exists: $target"
+    }
+    $acl = Get-Acl -LiteralPath $target
+    $acl.SetSecurityDescriptorSddlForm([string]$record.original_dacl_sddl, [System.Security.AccessControl.AccessControlSections]::Access)
+    Set-Acl -LiteralPath $target -AclObject $acl
+    if ($record.profile_name) { [CraiNativeAppContainer]::DeleteProfile([string]$record.profile_name) }
+    Remove-Item -LiteralPath $journalFile -Force
+}
+
+if ($RecoverOnly) {
+    Get-ChildItem -LiteralPath $journalRoot -Filter '*.json' -File | ForEach-Object { Restore-Journal $_.FullName }
+    exit 0
+}
+
+if (-not $WorkerPath -or -not $WorkingDirectory -or -not $WorkspacePath -or -not $ProfileName) {
+    throw 'WorkerPath, WorkingDirectory, WorkspacePath and ProfileName are required.'
+}
+$worker = [IO.Path]::GetFullPath($WorkerPath)
+$working = [IO.Path]::GetFullPath($WorkingDirectory)
+$workspace = [IO.Path]::GetFullPath($WorkspacePath)
+if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw "Worker executable not found: $worker" }
+if (-not (Test-Path -LiteralPath $working -PathType Container)) { throw "Worker working directory not found: $working" }
+if (-not (Test-Path -LiteralPath $workspace -PathType Container)) { throw "Workspace ACL target not found: $workspace" }
+if (-not $working.StartsWith($workspace.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase) -and $working -ne $workspace) {
+    throw 'Working directory must be the workspace or a descendant of it.'
+}
+$arguments = @($ArgumentsJson | ConvertFrom-Json)
+if ($arguments | Where-Object { $_ -isnot [string] }) { throw 'Worker arguments must be a JSON array of strings.' }
+
+$journalFile = Join-Path $journalRoot ($ProfileName + '.json')
+$profileCreated = $false
+$aclChanged = $false
+try {
+    $sidText = [CraiNativeAppContainer]::EnsureProfileAndGetSid($ProfileName)
+    $profileCreated = $true
+    $packageSid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
+    $originalAcl = Get-Acl -LiteralPath $workspace
+    $originalSddl = $originalAcl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    $journal = [ordered]@{
+        schema_version = 1
+        path = $workspace
+        original_dacl_sddl = $originalSddl
+        profile_name = $ProfileName
+        created_utc = [DateTime]::UtcNow.ToString('o')
+    }
+    $temporaryJournal = $journalFile + '.tmp'
+    $journal | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporaryJournal -Encoding UTF8
+    Move-Item -LiteralPath $temporaryJournal -Destination $journalFile -Force
+
+    $workerAcl = Get-Acl -LiteralPath $workspace
+    $workerRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $packageSid,
+        [System.Security.AccessControl.FileSystemRights]::Modify,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$workerAcl.AddAccessRule($workerRule)
+    Set-Acl -LiteralPath $workspace -AclObject $workerAcl
+    $aclChanged = $true
+
+    $exitCode = [CraiNativeAppContainer]::RunWorker($ProfileName, $worker, [string[]]$arguments, $working, $TimeoutSeconds)
+    exit $exitCode
+}
+finally {
+    if (Test-Path -LiteralPath $journalFile -PathType Leaf) {
+        Restore-Journal $journalFile
+    } elseif ($profileCreated) {
+        [CraiNativeAppContainer]::DeleteProfile($ProfileName)
+    }
+}
