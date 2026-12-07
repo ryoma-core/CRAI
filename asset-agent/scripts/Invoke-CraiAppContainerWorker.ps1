@@ -668,7 +668,7 @@ try {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "AppContainer read path cannot be a reparse point: $resolved"
         }
-        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'ReadAndExecute' }
+        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'Read' }
     }
 
     # Blender extensions are existing files, so a directory-only ACE would not
@@ -677,7 +677,7 @@ try {
     foreach ($readRoot in $recursiveReadPaths) {
         $resolvedRoot = [IO.Path]::GetFullPath([string]$readRoot)
         if (-not $recursiveTargets.Add($resolvedRoot)) { continue }
-        if (-not $accessTargets.Contains($resolvedRoot)) { $accessTargets[$resolvedRoot] = 'ReadAndExecute' }
+        if (-not $accessTargets.Contains($resolvedRoot)) { $accessTargets[$resolvedRoot] = 'ReadDirectory' }
         $pendingRead = [Collections.Generic.Stack[string]]::new()
         $pendingRead.Push($resolvedRoot)
         while ($pendingRead.Count -gt 0) {
@@ -687,7 +687,7 @@ try {
                     throw "Blender extension path contains a reparse point: $($child.FullName)"
                 }
                 if (-not $accessTargets.Contains($child.FullName)) {
-                    $accessTargets[$child.FullName] = if ($child.PSIsContainer) { 'ReadAndExecute' } else { 'Read' }
+                    $accessTargets[$child.FullName] = if ($child.PSIsContainer) { 'ReadDirectory' } else { 'Read' }
                 }
                 if ($child.PSIsContainer) { $pendingRead.Push($child.FullName) }
             }
@@ -758,12 +758,12 @@ try {
             $targetAcl = Get-Acl -LiteralPath $target
             $rights = if ($accessTargets[$target] -eq 'Modify') {
                 [System.Security.AccessControl.FileSystemRights]::Modify
-            } elseif ($accessTargets[$target] -eq 'ReadAndExecute') {
+            } elseif ($accessTargets[$target] -eq 'ReadAndExecute' -or $accessTargets[$target] -eq 'ReadDirectory') {
                 [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
             } else {
                 [System.Security.AccessControl.FileSystemRights]::Read
             }
-            $inheritance = if ($targetItem.PSIsContainer) {
+            $inheritance = if ($targetItem.PSIsContainer -and $accessTargets[$target] -eq 'Modify') {
                 [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
             } else {
                 [System.Security.AccessControl.InheritanceFlags]::None
