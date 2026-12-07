@@ -493,7 +493,7 @@ try {
         network_loopback_denied = $networkLoopbackDenied
         network_child_exit_code = $networkExitCode
         network_isolation = 'LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION'
-        worker_runtime_integration = 'NOT_IMPLEMENTED'
+        worker_runtime_integration = 'STRICT_BLENDER_BACKGROUND_WORKER_PATH_INTEGRATED_LIVE_BLENDER_VERIFICATION_PENDING'
         job_object_policy = 'KILL_ON_JOB_CLOSE_AND_ACTIVE_PROCESS_LIMIT_4'
         result = if ($tokenVerified -and $restrictedTokenVerified -and $allowedReadRestrictedTokenVerified -and $writeRestrictedTokenVerified -and $networkRestrictedTokenVerified -and $jobVerified -and $allowedReadJobVerified -and $writeJobVerified -and $networkJobVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
     }
