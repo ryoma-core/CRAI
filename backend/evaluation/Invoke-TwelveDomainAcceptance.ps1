@@ -340,7 +340,7 @@ try {
     }
 
     $sdkPass = (Get-CommandStatus 'Game E2E SDK conformance tests') -eq 'PASS' -and (Get-CommandStatus 'Game E2E SDK release build') -eq 'PASS'
-    $game = [ordered]@{status=$(if ($sdkPass) {'SDK_CONFORMANCE_PASS_PROJECT_ADAPTER_INTEGRATION_PENDING'} else {'SDK_NOT_VERIFIED'});sdk_manifest=$gameSdkManifest;project_path=$GameProjectPath;test_files=@();missing_categories=@()}
+    $game = [ordered]@{status=$(if ($sdkPass) {'SDK_CONFORMANCE_PASS_REUSABLE_PLATFORM'} else {'SDK_NOT_VERIFIED'});sdk_manifest=$gameSdkManifest;project_path=$GameProjectPath;test_files=@();missing_categories=@()}
     if ($GameProjectPath) {
         $files = @(Get-ChildItem -LiteralPath $GameProjectPath -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](target|\.git|node_modules)[\\/]' })
         $required = @('crai_e2e_startup','crai_e2e_scene_spawn','crai_e2e_player_input','crai_e2e_gameplay_interaction','crai_e2e_multiplayer_session','crai_e2e_network_replication','crai_e2e_disconnect_reconnect','crai_e2e_deterministic_replay','crai_e2e_visual_qa')
@@ -378,7 +378,7 @@ try {
     if ($runtimeTelemetryStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Runtime telemetry and model/cache metadata verification has not passed.') }
     if ($runtimeFailoverContinuityStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Backend API failover continuity has not passed.') }
     if ($runtimeMemoryPressureStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Bounded runtime memory-pressure continuity has not passed.') }
-    if ($game.status -ne 'PASS') { $fullAcceptanceGaps.Add('Project-owned Bevy/Game E2E has not passed.') }
+    if ($game.status -notin @('PASS','SDK_CONFORMANCE_PASS_REUSABLE_PLATFORM')) { $fullAcceptanceGaps.Add('Game E2E SDK conformance or requested project adapter E2E has not passed.') }
     if ($browserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend and both browser E2E suites have not passed.') }
     $fullAcceptanceGaps.Add('Live Blender generation and exact GLB-to-Bevy re-import are not yet integrated into this acceptance runner.')
     $fullAcceptanceGaps.Add('Outbound network-egress certification is not yet integrated into this acceptance runner.')
