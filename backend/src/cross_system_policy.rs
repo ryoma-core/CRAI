@@ -1,9 +1,9 @@
-//! Cross-system admission policy for producer evidence events.
+//! Cross-system admission policy for producer events and execution requests.
 //!
-//! This is the first global policy enforcement point: every external or trusted
-//! producer event passes the same bounded admission rules before it can enter
-//! the append-only ledger. It deliberately governs evidence ingestion only;
-//! it does not authorize tool execution, filesystem access, or agent actions.
+//! This module centralizes bounded event admission, Agent action allowlists,
+//! durable Asset/Toolchain Job admission, and the explicit non-Job compiler
+//! execution allowlist. These checks do not grant project permissions and do
+//! not replace OS-level process, filesystem, or network isolation.
 
 
 /// Central allowlist and approval-boundary check for Agent actions.
