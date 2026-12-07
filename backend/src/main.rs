@@ -9597,6 +9597,8 @@ mod workspace_patch_batch_http_tests {
             snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
             project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
             asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
+            sync_jobs: knowledge_sync_job::SyncJobManager::open(&root.join("Knowledge"))
+                .expect("sync job state should initialize for the HTTP contract test"),
         });
         let app = Router::new()
             .route(
