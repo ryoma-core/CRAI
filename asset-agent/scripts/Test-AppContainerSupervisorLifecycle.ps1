@@ -330,7 +330,7 @@ function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [
 
 try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
-$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt' -f $projectSource
+$normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & type "{0}" > project-source-read-probe.txt & echo forbidden > "{0}" & echo forbidden > "{1}\project-root-write-denied.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt' -f $projectSource,$root
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
         (New-SupervisorArguments $normalProfile @('/d','/c',$normalCommand) $TimeoutSeconds),
@@ -376,6 +376,9 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     }
     if ((Get-Content -LiteralPath $projectSource -Raw).Trim() -ne 'crai-project-source') {
         throw 'AppContainer worker unexpectedly modified the read-only project source file.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $root 'project-root-write-denied.txt')) {
+        throw 'AppContainer worker created a file in the read-only Asset Project root.'
     }
     $projectSourceAcl = (Get-Acl -LiteralPath $projectSource).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($projectSourceAcl -ne $projectSourceOriginalSddl) {
