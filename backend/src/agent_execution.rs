@@ -10818,7 +10818,8 @@ mod tests {
                 runtime_url TEXT PRIMARY KEY,
                 consecutive_failures INTEGER NOT NULL DEFAULT 0,
                 open_until_unix INTEGER,
-                updated_at_unix INTEGER NOT NULL
+                updated_at_unix INTEGER NOT NULL,
+                probe_lease_until_unix INTEGER
             )",
         )
         .execute(&pool)

@@ -1257,7 +1257,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             runtime_url TEXT PRIMARY KEY,
             consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures >= 0),
             open_until_unix INTEGER,
-            updated_at_unix INTEGER NOT NULL
+            updated_at_unix INTEGER NOT NULL,
+            probe_lease_until_unix INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_agent_runtime_probe_health_updated
             ON agent_runtime_probe_health(updated_at_unix DESC);
@@ -1307,6 +1308,20 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    let runtime_probe_columns = sqlx::query("PRAGMA table_info(agent_runtime_probe_health)")
+        .fetch_all(pool)
+        .await?;
+    if !runtime_probe_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "probe_lease_until_unix")
+    {
+        sqlx::query(
+            "ALTER TABLE agent_runtime_probe_health ADD COLUMN probe_lease_until_unix INTEGER",
+        )
+        .execute(pool)
+        .await?;
+    }
 
     let command_columns = sqlx::query("PRAGMA table_info(asset_agent_commands)")
         .fetch_all(pool)

@@ -23,6 +23,7 @@ The Agent execution unit tests include coverage for:
 - circuit opening after three failures and recovery after a successful probe;
 - persistent circuit state surviving a new SQLite pool/backend restart;
 - filtering open candidates and retaining one recovery candidate;
+- a SQLite-backed half-open lease preventing duplicate recovery probes against the same endpoint;
 - shared-runtime exclusion for isolated specialist roles;
 - bounded/default pool capacity.
 
