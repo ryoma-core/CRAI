@@ -687,11 +687,12 @@ try {
         $sourceBlendRelative = [string]$manifestData.parameters.source_blend
     }
     if (-not [string]::IsNullOrWhiteSpace($sourceBlendRelative)) {
+        $normalizedSourceBlendRelative = $sourceBlendRelative.Replace('/', '\')
         if ([IO.Path]::IsPathRooted($sourceBlendRelative) -or
-            @($sourceBlendRelative.Replace('/', '\\').Split('\\') | Where-Object { $_ -eq '..' }).Count -gt 0) {
+            $normalizedSourceBlendRelative -match '(^|[\\/])\.\.([\\/]|$)') {
             throw 'The manifest source_blend must be a project-relative path without parent traversal.'
         }
-        $sourceBlendPath = [IO.Path]::GetFullPath((Join-Path $projectRoot $sourceBlendRelative))
+        $sourceBlendPath = [IO.Path]::GetFullPath((Join-Path $projectRoot $normalizedSourceBlendRelative))
         if (-not (Test-PathWithinRoot $sourceBlendPath $projectRoot) -or
             -not [IO.Path]::GetExtension($sourceBlendPath).Equals('.blend', [StringComparison]::OrdinalIgnoreCase) -or
             -not (Test-Path -LiteralPath $sourceBlendPath -PathType Leaf)) {
