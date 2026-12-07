@@ -14,6 +14,35 @@ if (-not (Test-Path -LiteralPath (Join-Path $root 'Cargo.lock') -PathType Leaf))
 $testFiles=@(Get-ChildItem -LiteralPath $root -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction Stop | Where-Object { $_.FullName -notmatch '[\\/](target|\.git|node_modules)[\\/]' })
 if ($testFiles.Count -eq 0) { throw 'No project-owned tests/crai_e2e.rs integration target was found.' }
 
+Add-Type -AssemblyName System.Drawing
+$imageDiffSource = @'
+using System;
+using System.Drawing;
+public static class CraiImageDiff {
+    public static double MeasureDifferenceRatio(string actualPath, string baselinePath, int channelThreshold) {
+        using (var actual = new Bitmap(actualPath))
+        using (var baseline = new Bitmap(baselinePath)) {
+            if (actual.Width != baseline.Width || actual.Height != baseline.Height)
+                throw new InvalidOperationException("Actual and baseline screenshots have different dimensions.");
+            long different = 0;
+            long total = (long)actual.Width * actual.Height;
+            for (int y = 0; y < actual.Height; y++) {
+                for (int x = 0; x < actual.Width; x++) {
+                    Color a = actual.GetPixel(x, y);
+                    Color b = baseline.GetPixel(x, y);
+                    if (Math.Abs(a.R - b.R) > channelThreshold ||
+                        Math.Abs(a.G - b.G) > channelThreshold ||
+                        Math.Abs(a.B - b.B) > channelThreshold)
+                        different++;
+                }
+            }
+            return total == 0 ? 1.0 : (double)different / total;
+        }
+    }
+}
+'@
+Add-Type -TypeDefinition $imageDiffSource -ReferencedAssemblies System.Drawing
+
 $required=@(
     'crai_e2e_startup',
     'crai_e2e_scene_spawn',
@@ -71,6 +100,7 @@ try {
     $evidenceFull=if([IO.Path]::IsPathRooted($EvidencePath)){[IO.Path]::GetFullPath($EvidencePath)}else{[IO.Path]::GetFullPath((Join-Path $root $EvidencePath))}
     $evidence=$null
     $evidenceErrors=[Collections.Generic.List[string]]::new()
+    $visualComparisons=[Collections.Generic.List[object]]::new()
     if(Test-Path -LiteralPath $evidenceFull -PathType Leaf){
         try{$evidence=Get-Content -LiteralPath $evidenceFull -Raw|ConvertFrom-Json}catch{$evidenceErrors.Add('Evidence JSON is invalid: '+$_.Exception.Message)}
     }else{$evidenceErrors.Add('Required game E2E evidence JSON is missing: '+$evidenceFull)}
@@ -105,6 +135,7 @@ try {
         coverage=$coverage
         evidence_path=$evidenceFull
         evidence_validation_errors=$evidenceErrors.ToArray()
+        visual_qa_comparisons=$visualComparisons.ToArray()
         evidence_summary=if($evidence){@{peer_count=$evidence.multiplayer.peer_count;replication_converged=$evidence.multiplayer.replication_converged;reconnect_success=$evidence.multiplayer.disconnect_reconnect_success;replay_hash_match=($hashA -eq $hashB);screenshot_comparisons=@($evidence.visual_qa.screenshots).Count;physics_assertions_passed=$evidence.physics.assertions_passed}}else{$null}
         output_tail=@($log | Select-Object -Last 160)
         limitations=@(
@@ -260,6 +291,8 @@ finally {
         $screens=@($evidence.visual_qa.screenshots)
         if($screens.Count -eq 0){$evidenceErrors.Add('visual_qa.screenshots must contain at least one screenshot comparison')}
         foreach($shot in $screens){
+            $resolvedActual=$null
+            $resolvedBaseline=$null
             foreach($field in @('actual_path','baseline_path')){
                 $relative=[string]$shot.$field
                 if(-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains('..')){$evidenceErrors.Add("visual QA $field must be a safe project-relative path");continue}
@@ -267,10 +300,17 @@ finally {
                 if(-not $resolved.StartsWith($root.TrimEnd([char]92)+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){$evidenceErrors.Add("visual QA $field escapes the game project root");continue}
                 if(-not (Test-Path -LiteralPath $resolved -PathType Leaf)){$evidenceErrors.Add("visual QA file is missing: $relative")}
                 elseif((Get-Item -LiteralPath $resolved).Length -le 0){$evidenceErrors.Add("visual QA file is empty: $relative")}
+                if($field -eq 'actual_path'){$resolvedActual=$resolved}else{$resolvedBaseline=$resolved}
             }
-            $diff=[double]$shot.pixel_difference_ratio
+            if(-not $resolvedActual -or -not $resolvedBaseline -or -not (Test-Path -LiteralPath $resolvedActual -PathType Leaf) -or -not (Test-Path -LiteralPath $resolvedBaseline -PathType Leaf)){continue}
+            if($null -eq $shot.max_pixel_difference_ratio){$evidenceErrors.Add('visual QA max_pixel_difference_ratio is required');continue}
             $limit=[double]$shot.max_pixel_difference_ratio
-            if($diff -lt 0 -or $diff -gt 1 -or $limit -lt 0 -or $limit -gt 1 -or $diff -gt $limit){$evidenceErrors.Add('visual QA pixel_difference_ratio must be within its declared maximum')}
+            if($limit -lt 0 -or $limit -gt 1){$evidenceErrors.Add('visual QA max_pixel_difference_ratio must be between 0 and 1');continue}
+            try{
+                $diff=[CraiImageDiff]::MeasureDifferenceRatio($resolvedActual,$resolvedBaseline,8)
+                $visualComparisons.Add([pscustomobject]@{actual_path=$shot.actual_path;baseline_path=$shot.baseline_path;measured_pixel_difference_ratio=$diff;maximum_allowed_ratio=$limit;passed=($diff -le $limit)})
+                if($diff -gt $limit){$evidenceErrors.Add("visual QA screenshot difference $diff exceeds maximum $limit")}
+            }catch{$evidenceErrors.Add('visual QA image comparison failed: '+$_.Exception.Message)}
         }
     }
     $status=if($timedOut){'TIMEOUT'}elseif($exitCode -ne 0){'FAIL'}elseif($missing.Count -gt 0){'FAIL_COVERAGE'}elseif($evidenceErrors.Count -gt 0){'FAIL_EVIDENCE'}else{'PASS'}

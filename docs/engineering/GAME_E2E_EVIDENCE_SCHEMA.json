@@ -22,7 +22,6 @@
       {
         "actual_path": "target/crai-e2e/actual.png",
         "baseline_path": "tests/baselines/scene.png",
-        "pixel_difference_ratio": 0.0,
         "max_pixel_difference_ratio": 0.01
       }
     ]

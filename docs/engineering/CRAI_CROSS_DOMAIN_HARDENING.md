@@ -114,8 +114,10 @@ The Windows runner now requires \`target/crai-e2e-evidence.json\` (override with
 requires startup/scene/gameplay assertions, at least two multiplayer peers,
 replication convergence, disconnect/reconnect success, deterministic replay
 with identical 64-character SHA-256 state hashes, nonzero physics assertions,
-and actual/baseline screenshot files with a measured pixel-difference ratio
-within the declared limit. Missing or incomplete evidence fails acceptance.
+and actual/baseline screenshot files. The runner computes pixel-difference
+ratio from the image bytes using System.Drawing (per-channel tolerance 8) and
+compares it to the declared maximum; the evidence JSON cannot self-report a
+passing difference value. Missing or incomplete evidence fails acceptance.
 The schema example is in
 \`docs/engineering/GAME_E2E_EVIDENCE_SCHEMA.json\`. The runner validates evidence;
 it does not fabricate it or create game-engine assertions.
