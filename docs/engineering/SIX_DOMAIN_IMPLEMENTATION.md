@@ -112,6 +112,7 @@ Implemented:
 Endpoints:
 - POST /api/cognitive/memory/consolidate
 - GET /api/cognitive/memory/hierarchy
+- GET /api/cognitive/memory/export (control-token protected, keyset-paged, bounded lifecycle evidence)
 - POST /api/cognitive/experiences/verified
 
 cognitive_experiences remains the source of truth. The hierarchy and relation tables are rebuildable projections. Consolidation uses deterministic policy, exponential retention decay, and lexical Jaccard relations; it is not a learned embedding-based or reinforcement-trained memory-consolidation model.
