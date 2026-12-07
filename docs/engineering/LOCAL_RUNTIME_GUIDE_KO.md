@@ -22,7 +22,7 @@ General과 Asset은 별도 모델이 아니다. 두 Profile은 동일한 Qwen4 �
 
     D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
 
-Qwen4 GGUF는 3개 shard 전체가 필요하다. Router는 shard 집합을 확인하고 전체 파일 크기를 계산한다. CRAI_TEXT_MODEL_PATH를 Generation 모델의 기준 경로로 사용한다. 별도 CRAI_VISION_MODEL_PATH, CRAI_VISION_MODEL_ID 및 Vision 전용 가중치 설정은 사용하지 않는다.
+Qwen4 GGUF는 3개 shard 전체가 필요하다. Router는 shard 집합을 확인하고 전체 파일 크기를 계산한다. CRAI_TEXT_MODEL_PATH를 Generation 모델의 기준 경로로 사용한다. 별도 Vision 모델 경로, 모델 ID 또는 Vision 전용 가중치 설정은 사용하지 않는다.
 
 ### Model Router 시작
 
