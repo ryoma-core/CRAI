@@ -64,3 +64,19 @@ These additions are source changes and regression-test definitions. They are not
 - RuntimeManager now acquires shared request-admission slots from the Agent SQLite database, with expiring leases and periodic renewal, so multiple Backend processes sharing that database do not each independently consume the full configured runtime capacity. Per-role Agent Runtime Pool semaphores remain process-local.
 
 These changes are committed source and test changes. The Windows AppContainer probe, Rust suites, Blender/Bevy composite job, and multi-process runtime contention/expiry behavior still require execution on the Windows workstation. All commits use [skip ci].
+
+## Global producer admission policy foundation (2026-12-07)
+
+The cross-system ledger now invokes a shared policy module before accepting an
+event. Current rules:
+- GP-EVENT-001: producer source must be one of the registered domains.
+- GP-EVENT-002: encoded event and evidence payload must remain within 64 KiB.
+- GP-EVENT-003: evidence reference fanout is limited to 64.
+- GP-EVIDENCE-001: security.*, permission.*, policy.*, and
+  runtime.failover.* events require at least one evidence reference.
+
+This is a narrow first enforcement point for evidence ingestion. It does not
+authorize commands, toolchain jobs, Blender execution, filesystem access,
+network access, or agent actions. Those require separate policy checks at the
+actual execution boundaries. The policy module has deterministic unit tests,
+but they have not been executed on this commit because CI is skipped.

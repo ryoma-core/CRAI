@@ -32,6 +32,16 @@ This matrix is the acceptance contract for the twelve CRAI capability areas. A d
 | 11 | Unified UI | Intelligence, Asset, Evaluation, Project Engineering and Trace workspaces; unified event timeline, read-only evidence playback, causal trace, Cognitive Memory export and Producer Event Reconciliation controls; Chromium DevTools browser-shell smoke harness | Browser E2E for API-backed critical workflows; one correlated timeline across all producers; trace-to-artifact navigation; safe replay and explicit approval for reruns |
 | 12 | Cross-System Intelligence | Append-only hash-chained event ledger, idempotency, causation links, evidence references, bounded read-only producer reconciliation, shared global producer-event admission policy with evidence requirements for security/permission/policy/failover events | Reconciliation coverage across all producers; durable projection checkpoints/rebuild; global policy enforcement beyond event ingestion; cross-domain conflict handling and causal completeness |
 
+## Latest foundation work (2026-12-07)
+
+- Domain 8: the AppContainer token/private-file probe exists, but production Asset Agent worker launch still does not apply AppContainer and network isolation is not proven. Strict mode remains fail-closed.
+- Domain 9: concurrent direct-runtime soak instrumentation exists; an operator-assisted failover activation/recovery observer now records RuntimeManager state transitions. It does not prove in-flight request continuity or runtime-reported KV metadata.
+- Domain 10: the project-owned Game E2E contract requires startup, scene, input, gameplay, multiplayer, replication, reconnect, deterministic replay, and visual-QA categories, and rejects trivial assertions. Real game-project execution remains external.
+- Domain 11: the UI already exposes a unified event timeline, read-only evidence playback, causal trace, and producer reconciliation. A Chromium DevTools shell smoke harness now checks React mounting and browser errors; API-backed workflow coverage remains pending.
+- Domain 12: a shared admission policy now runs before ledger append and rejects unknown producer sources, oversized events, excessive evidence fanout, and high-impact security/permission/policy/failover events without evidence references. This is event-ingestion policy only, not global authorization for tools or agents.
+
+These changes are implementation foundations. No Windows, Blender, Bevy, browser, or runtime acceptance result is implied by their presence. All new commits use [skip ci], so they have not been validated by CI.
+
 ## Current known boundaries
 
 1. Knowledge graph confidence weights are policy weights, not calibrated probabilities. Entity extraction is upstream; fuzzy candidates are not automatically merged.
