@@ -18,8 +18,9 @@ $ErrorActionPreference = 'Stop'
 $RepositoryRoot = [IO.Path]::GetFullPath($RepositoryRoot)
 $backendManifest = Join-Path $RepositoryRoot 'backend\Cargo.toml'
 $assetManifest = Join-Path $RepositoryRoot 'asset-agent\Cargo.toml'
+$gameSdkManifest = Join-Path $RepositoryRoot 'game-e2e-sdk\Cargo.toml'
 $frontendRoot = Join-Path $RepositoryRoot 'frontend'
-foreach ($required in @($backendManifest,$assetManifest,(Join-Path $frontendRoot 'package.json'))) {
+foreach ($required in @($backendManifest,$assetManifest,$gameSdkManifest,(Join-Path $frontendRoot 'package.json'))) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required project file missing: $required" }
 }
 if ($GameProjectPath) {
@@ -146,6 +147,9 @@ try {
     [void](Invoke-CraiCommand 'Asset Agent Rust format' $cargo.Source @('fmt','--manifest-path',$assetManifest,'--all','--','--check') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Asset Agent workspace tests' $cargo.Source @('test','--manifest-path',$assetManifest,'--locked','--workspace','--','--nocapture') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Asset Agent release build' $cargo.Source @('build','--manifest-path',$assetManifest,'--release','--locked') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Game E2E SDK Rust format' $cargo.Source @('fmt','--manifest-path',$gameSdkManifest,'--all','--','--check') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Game E2E SDK conformance tests' $cargo.Source @('test','--manifest-path',$gameSdkManifest,'--','--nocapture') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Game E2E SDK release build' $cargo.Source @('build','--manifest-path',$gameSdkManifest,'--release') $RepositoryRoot)
 
     $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
     if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
@@ -191,7 +195,8 @@ try {
         }
     }
 
-    $game = [ordered]@{status='NOT_REQUESTED';project_path=$GameProjectPath;test_files=@();missing_categories=@()}
+    $sdkPass = (Get-CommandStatus 'Game E2E SDK conformance tests') -eq 'PASS' -and (Get-CommandStatus 'Game E2E SDK release build') -eq 'PASS'
+    $game = [ordered]@{status=$(if ($sdkPass) {'SDK_CONFORMANCE_PASS_PROJECT_ADAPTER_INTEGRATION_PENDING'} else {'SDK_NOT_VERIFIED'});sdk_manifest=$gameSdkManifest;project_path=$GameProjectPath;test_files=@();missing_categories=@()}
     if ($GameProjectPath) {
         $files = @(Get-ChildItem -LiteralPath $GameProjectPath -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](target|\.git|node_modules)[\\/]' })
         $required = @('crai_e2e_startup','crai_e2e_scene_spawn','crai_e2e_player_input','crai_e2e_gameplay_interaction','crai_e2e_multiplayer_session','crai_e2e_network_replication','crai_e2e_disconnect_reconnect','crai_e2e_deterministic_replay','crai_e2e_visual_qa')
@@ -211,7 +216,7 @@ try {
         Write-Host "[GAME E2E] $($game.status)"
     }
 
-    $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build')
+    $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build','Game E2E SDK Rust format','Game E2E SDK conformance tests','Game E2E SDK release build')
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
     $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','Runtime concurrent soak')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
@@ -248,6 +253,7 @@ try {
             'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior require the optional runtime soak and additional Backend-level tests.',
             'The AppContainer probe is diagnostic only; a pass does not prove production Asset Agent worker integration or network isolation.',
             'The direct runtime soak does not exercise the Backend SQLite admission path or primary/failover transitions.',
+            'The CRAI-owned Game E2E SDK validates the evidence contract; engine-specific adapter execution and real project evidence remain separate gates.',
             'Game test-name coverage is structural only; project-owned assertions determine actual coverage.'
         )
     }
