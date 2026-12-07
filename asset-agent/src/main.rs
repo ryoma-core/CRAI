@@ -3860,6 +3860,9 @@ async fn run_job_internal(
         Ok(status) => status,
         Err(error) => {
             if strict_appcontainer {
+                windows_job::terminate(job_guard.as_ref());
+                let _ = child.kill().await;
+                let _ = child.wait().await;
                 recover_appcontainer_acl_journal().map_err(|recovery| {
                     format!("Blender wait failed ({error}) and AppContainer ACL recovery failed: {recovery}")
                 })?;
