@@ -394,7 +394,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
                 aria-label="Expected external event IDs"
                 placeholder={'한 줄에 하나씩 Event ID 입력\n예: export-2026-12-01-00042'}
                 value={reconcileIdsText}
-                onChange={(event) => setReconcileIdsText(event.target.value)}
+                onChange={(event) => { setReconcileIdsText(event.target.value); setReconciliation(null) }}
                 rows={3}
               />
               <button type="button" onClick={() => void reconcileProducerEvents()} disabled={reconcileBusy || !reconcileIdsText.trim()}>
