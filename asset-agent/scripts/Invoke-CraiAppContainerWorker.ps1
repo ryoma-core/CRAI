@@ -326,8 +326,12 @@ public static class CraiNativeAppContainer
         systemRoot = System.IO.Path.GetFullPath(systemRoot);
         string system32 = System.IO.Path.Combine(systemRoot, "System32");
         List<string> pathEntries = new List<string>();
-        if (!String.IsNullOrWhiteSpace(workerDirectory))
-            pathEntries.Add(System.IO.Path.GetFullPath(workerDirectory));
+        if (String.IsNullOrWhiteSpace(workerDirectory))
+            throw new InvalidOperationException("The worker executable directory is required for the bounded PATH.");
+        string fullWorkerDirectory = System.IO.Path.GetFullPath(workerDirectory);
+        if (fullWorkerDirectory.IndexOf(';') >= 0)
+            throw new InvalidOperationException("The worker executable directory cannot contain PATH separators.");
+        pathEntries.Add(fullWorkerDirectory);
         pathEntries.Add(system32);
         values["SystemRoot"] = systemRoot;
         values["WINDIR"] = systemRoot;
