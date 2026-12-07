@@ -255,6 +255,12 @@ $extensionRootOriginalSddl = (Get-Acl -LiteralPath $extensionRoot).GetSecurityDe
 $extensionInputOriginalSddl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $manifestPath = Join-Path $workspace 'manifest.json'
 @{ asset_project_root = $root } | ConvertTo-Json -Compress | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+$tempWriteScript = Join-Path $workspace 'temp-write-probe.cmd'
+Set-Content -LiteralPath $tempWriteScript -Value @(
+    '@echo off',
+    'echo crai-private-temp-write > "%TEMP%\crai-private-temp-write.txt"',
+    'copy /y "%TEMP%\crai-private-temp-write.txt" appcontainer-temp-copy-probe.txt > nul'
+) -Encoding ASCII
 $originalAssetManifest = $env:CRAI_ASSET_MANIFEST
 $env:CRAI_ASSET_MANIFEST = $manifestPath
 $originalBlenderUserScripts = $env:BLENDER_USER_SCRIPTS
@@ -289,7 +295,7 @@ try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
-        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & call temp-write-probe.cmd & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
         $root
     )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
@@ -337,6 +343,11 @@ try {
     if (Test-Path -LiteralPath (Join-Path $extensionNested 'should-not-write.txt')) {
         throw 'AppContainer worker wrote into a read-only Blender extension directory.'
     }
+    $tempCopyProbe = Join-Path $workspace 'appcontainer-temp-copy-probe.txt'
+    if ((Get-Content -LiteralPath $tempCopyProbe -Raw).Trim() -ne 'crai-private-temp-write') {
+        throw 'AppContainer worker could not write to its private TEMP directory.'
+    }
+    Remove-Item -LiteralPath $tempCopyProbe,$tempWriteScript -Force
     Remove-Item -LiteralPath $extensionOutput -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
