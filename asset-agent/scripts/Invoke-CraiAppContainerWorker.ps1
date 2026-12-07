@@ -618,22 +618,28 @@ try {
         }
     }
     $readPaths = @()
+    $recursiveReadPaths = @()
+    $recursiveTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    [void]$recursiveTargets.Add($workspace)
     $configuredReadPaths = [Environment]::GetEnvironmentVariable('CRAI_ASSET_SANDBOX_READ_PATHS')
     if ($configuredReadPaths) {
         $readPaths += $configuredReadPaths.Split([IO.Path]::PathSeparator) | Where-Object { $_ }
     }
     $workerDirectory = [IO.Path]::GetFullPath((Split-Path -Parent $worker))
     if (-not $accessTargets.Contains($worker)) { $accessTargets[$worker] = 'ReadAndExecute' }
-    if (-not $accessTargets.Contains($workerDirectory)) { $accessTargets[$workerDirectory] = 'ReadAndExecute' }
     $readPaths += $workerDirectory
     $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
     $defaultBlenderUserRoot = Join-Path $appData 'Blender Foundation\Blender'
     if ($appData -and (Test-Path -LiteralPath $defaultBlenderUserRoot -PathType Container)) {
         $readPaths += $defaultBlenderUserRoot
+        $recursiveReadPaths += $defaultBlenderUserRoot
     }
     foreach ($variable in @('BLENDER_USER_CONFIG','BLENDER_USER_SCRIPTS','BLENDER_USER_DATAFILES','BLENDER_SYSTEM_SCRIPTS','BLENDER_SYSTEM_DATAFILES')) {
         $configured = [Environment]::GetEnvironmentVariable($variable)
-        if ($configured) { $readPaths += $configured }
+        if ($configured) {
+            $readPaths += $configured
+            $recursiveReadPaths += $configured
+        }
     }
     foreach ($readPath in $readPaths) {
         $resolved = [IO.Path]::GetFullPath([string]$readPath)
@@ -644,20 +650,49 @@ try {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "AppContainer read path cannot be a reparse point: $resolved"
         }
-        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'Read' }
+        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'ReadAndExecute' }
+    }
+
+    # Blender extensions are existing files, so a directory-only ACE would not
+    # authorize their imports. Recursively grant read/execute on validated
+    # extension roots and journal each root for recursive SID cleanup.
+    foreach ($readRoot in $recursiveReadPaths) {
+        $resolvedRoot = [IO.Path]::GetFullPath([string]$readRoot)
+        if (-not $recursiveTargets.Add($resolvedRoot)) { continue }
+        if (-not $accessTargets.Contains($resolvedRoot)) { $accessTargets[$resolvedRoot] = 'ReadAndExecute' }
+        $pendingRead = [Collections.Generic.Stack[string]]::new()
+        $pendingRead.Push($resolvedRoot)
+        while ($pendingRead.Count -gt 0) {
+            $directory = $pendingRead.Pop()
+            foreach ($child in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
+                if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "Blender extension path contains a reparse point: $($child.FullName)"
+                }
+                if (-not $accessTargets.Contains($child.FullName)) {
+                    $accessTargets[$child.FullName] = 'ReadAndExecute'
+                }
+                if ($child.PSIsContainer) { $pendingRead.Push($child.FullName) }
+            }
+        }
     }
 
     $entries = @()
-    $workspacePrefix = $workspace.TrimEnd('\') + '\'
+    $recursivePrefixes = @($recursiveTargets | ForEach-Object { $_.TrimEnd('\') + '\' })
     foreach ($target in $accessTargets.Keys) {
-        $isWorkspaceRoot = $target.Equals($workspace, [StringComparison]::OrdinalIgnoreCase)
-        $isWorkspaceChild = $target.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)
-        if ($isWorkspaceChild -and -not $isWorkspaceRoot) { continue }
+        $isRecursiveRoot = $recursiveTargets.Contains($target)
+        $isRecursiveChild = $false
+        foreach ($prefix in $recursivePrefixes) {
+            if ($target.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                $isRecursiveChild = $true
+                break
+            }
+        }
+        if ($isRecursiveChild -and -not $isRecursiveRoot) { continue }
         $item = Get-Item -LiteralPath $target -Force
         $entries += [ordered]@{
             path = $target
             is_directory = [bool]$item.PSIsContainer
-            recursive = [bool]$isWorkspaceRoot
+            recursive = [bool]$isRecursiveRoot
         }
     }
     $journal = [ordered]@{
