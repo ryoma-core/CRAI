@@ -3277,6 +3277,7 @@ mod content_tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn knowledge_build_lock_recovers_file_owned_by_missing_process() {
         let root = std::env::temp_dir().join(format!("crai-build-lock-stale-{}", Uuid::new_v4()));
@@ -3298,6 +3299,28 @@ mod content_tests {
         assert_ne!(active.token, "abandoned-owner");
         drop(acquired);
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn knowledge_build_lock_recovery_refuses_unsupported_platform_without_stealing() {
+        let root = std::env::temp_dir().join(format!("crai-build-lock-unsupported-{}", Uuid::new_v4()));
+        let state = root.join("State");
+        fs::create_dir_all(&state).unwrap();
+        let lock = state.join("knowledge-build.lock");
+        let record = KnowledgeBuildLockRecord {
+            pid: 2_000_000_000,
+            created_at_unix: now_unix(),
+            token: "abandoned-owner".into(),
+        };
+        fs::write(&lock, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        let error = acquire_knowledge_build_lock(&root).unwrap_err();
+        assert!(error.contains("supported only on Windows"));
+        let still_present: KnowledgeBuildLockRecord =
+            serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+        assert_eq!(still_present.token, "abandoned-owner");
         fs::remove_dir_all(root).unwrap();
     }
 
