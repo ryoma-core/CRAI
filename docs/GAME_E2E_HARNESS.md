@@ -1,5 +1,7 @@
 # CRAI Game E2E Harness Contract
 
+> **Platform-first rule:** this document defines a reusable integration contract. During CRAI platform development, do not create, scaffold, or modify the user's actual game project. Validate the runner and contract using CRAI-owned conformance fixtures. Connect the real Bevy game only after the reusable platform is complete.
+
 CRAI's approval-gated `game_e2e` Toolchain Job runs exactly:
 
 ```powershell
@@ -72,3 +74,16 @@ The Asset Agent now requires all nine categories, including multiplayer lifecycl
 - The existing Cargo.lock is mandatory and Cargo runs with `--locked`.
 - The worker enforces its standard timeout, cancellation polling and process-tree termination.
 - A successful Cargo exit means the selected integration tests passed. It does not prove every gameplay path, visual correctness, or production performance.
+
+
+## Platform-construction boundary
+
+The following work is in scope before the actual game project exists:
+
+- Keep the evidence schema, runner, adapter contract, and category semantics engine-version-aware and reusable.
+- Add CRAI-owned conformance fixtures that prove valid evidence is accepted and malformed, stale, mismatched, incomplete, or fabricated evidence is rejected.
+- Test timeout, cancellation, process-tree cleanup, missing toolchain, missing assets, and partial-environment outcomes with deterministic fixtures.
+- Keep project-specific gameplay rules, multiplayer topology, replay state serialization, physics expectations, and visual baselines out of CRAI core.
+- Report platform conformance separately from real-game integration. A passing conformance fixture never claims that a game has been tested.
+
+The actual game project is a later consumer of this platform. Its absence is not a reason to stop implementing or testing the reusable E2E technology.
