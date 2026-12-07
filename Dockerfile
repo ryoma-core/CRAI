@@ -3,7 +3,7 @@ WORKDIR /app
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+RUN npm run lint && npm run build
 
 FROM nginx:1.27-alpine AS frontend-runtime
 COPY --from=frontend-build /app/dist /usr/share/nginx/html
