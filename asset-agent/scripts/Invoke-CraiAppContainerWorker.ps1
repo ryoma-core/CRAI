@@ -302,10 +302,10 @@ public static class CraiNativeAppContainer
         throw new TimeoutException("Per-worker Job Object still had active processes after termination.");
     }
 
-    private static IntPtr BuildWorkerEnvironment(string localAppData, string tempDirectory)
+    private static IntPtr BuildWorkerEnvironment(string localAppData, string tempDirectory, string workerDirectory)
     {
         string[] allowed = new string[] {
-            "SystemRoot", "WINDIR", "PATH", "COMSPEC", "PATHEXT",
+            "SystemRoot", "WINDIR",
             "PROCESSOR_ARCHITECTURE", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
             "NUMBER_OF_PROCESSORS", "OS",
             "BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_DATAFILES",
@@ -318,6 +318,24 @@ public static class CraiNativeAppContainer
             string value = Environment.GetEnvironmentVariable(name);
             if (!String.IsNullOrEmpty(value)) values[name] = value;
         }
+        string systemRoot = Environment.GetEnvironmentVariable("SystemRoot");
+        if (String.IsNullOrWhiteSpace(systemRoot))
+            systemRoot = Environment.GetEnvironmentVariable("WINDIR");
+        if (String.IsNullOrWhiteSpace(systemRoot))
+            throw new InvalidOperationException("SystemRoot/WINDIR is unavailable for the worker environment.");
+        systemRoot = System.IO.Path.GetFullPath(systemRoot);
+        string system32 = System.IO.Path.Combine(systemRoot, "System32");
+        List<string> pathEntries = new List<string>();
+        if (!String.IsNullOrWhiteSpace(workerDirectory))
+            pathEntries.Add(System.IO.Path.GetFullPath(workerDirectory));
+        pathEntries.Add(system32);
+        pathEntries.Add(systemRoot);
+        values["SystemRoot"] = systemRoot;
+        values["WINDIR"] = systemRoot;
+        values["SystemDrive"] = System.IO.Path.GetPathRoot(systemRoot).TrimEnd('\\');
+        values["PATH"] = String.Join(";", pathEntries.ToArray());
+        values["COMSPEC"] = System.IO.Path.Combine(system32, "cmd.exe");
+        values["PATHEXT"] = ".COM;.EXE;.BAT;.CMD";
         string roamingAppData = System.IO.Path.Combine(localAppData, "Roaming");
         System.IO.Directory.CreateDirectory(roamingAppData);
         string profileDrive = System.IO.Path.GetPathRoot(localAppData);
@@ -401,7 +419,7 @@ public static class CraiNativeAppContainer
             startup.StartupInfo.hStdOutput = stdout;
             startup.StartupInfo.hStdError = stderr;
             startup.lpAttributeList = attributes;
-            environment = BuildWorkerEnvironment(localAppData, tempDirectory);
+            environment = BuildWorkerEnvironment(localAppData, tempDirectory, Path.GetDirectoryName(executable));
             if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, environment, workingDirectory,
                 ref startup, out process))
