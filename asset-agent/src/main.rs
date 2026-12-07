@@ -3638,6 +3638,9 @@ async fn run_job_internal(
     let stderr_path = work.join("blender.stderr.log");
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
+    let strict_appcontainer = env::var("CRAI_ASSET_SANDBOX_MODE")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "required" | "strict"))
+        .unwrap_or(false);
     let blender_directory = blender
         .parent()
         .ok_or("Blender executable has no parent directory")?
@@ -3645,51 +3648,50 @@ async fn run_job_internal(
         .map_err(|error| format!("Resolve Blender installation directory: {error}"))?;
     let mut sandbox_read_paths = vec![root.clone(), blender_directory.clone()];
     let app_data = env::var_os("APPDATA").map(PathBuf::from);
-    let default_blender_user_root = app_data
-        .as_ref()
-        .map(|path| path.join("Blender Foundation").join("Blender"));
-    if let Some(path) = default_blender_user_root.as_ref().filter(|path| path.is_dir()) {
-        sandbox_read_paths.push(path.canonicalize().map_err(|error| {
-            format!("Resolve Blender user extension directory: {error}")
-        })?);
-    }
-    let user_blender_root = default_blender_user_root
-        .as_ref()
-        .and_then(|path| path.canonicalize().ok());
     let mut inherited_blender_paths = Vec::new();
-    for (variable, user_path) in [
-        ("BLENDER_USER_CONFIG", true),
-        ("BLENDER_USER_SCRIPTS", true),
-        ("BLENDER_USER_DATAFILES", true),
-        ("BLENDER_SYSTEM_SCRIPTS", false),
-        ("BLENDER_SYSTEM_DATAFILES", false),
-    ] {
-        if let Some(value) = env::var_os(variable) {
-            let path = PathBuf::from(value)
-                .canonicalize()
-                .map_err(|error| format!("Resolve {variable}: {error}"))?;
-            let allowed_root = if user_path {
-                user_blender_root.as_ref().unwrap_or(&root)
-            } else {
-                &blender_directory
-            };
-            if !path.starts_with(allowed_root) {
-                return Err(format!(
-                    "{variable} must be beneath the approved Blender extension root {}",
-                    allowed_root.display()
-                ));
+    if strict_appcontainer {
+        let default_blender_user_root = app_data
+            .as_ref()
+            .map(|path| path.join("Blender Foundation").join("Blender"));
+        if let Some(path) = default_blender_user_root.as_ref().filter(|path| path.is_dir()) {
+            sandbox_read_paths.push(path.canonicalize().map_err(|error| {
+                format!("Resolve Blender user extension directory: {error}")
+            })?);
+        }
+        let user_blender_root = default_blender_user_root
+            .as_ref()
+            .and_then(|path| path.canonicalize().ok());
+        for (variable, user_path) in [
+            ("BLENDER_USER_CONFIG", true),
+            ("BLENDER_USER_SCRIPTS", true),
+            ("BLENDER_USER_DATAFILES", true),
+            ("BLENDER_SYSTEM_SCRIPTS", false),
+            ("BLENDER_SYSTEM_DATAFILES", false),
+        ] {
+            if let Some(value) = env::var_os(variable) {
+                let path = PathBuf::from(value)
+                    .canonicalize()
+                    .map_err(|error| format!("Resolve {variable}: {error}"))?;
+                let allowed_root = if user_path {
+                    user_blender_root.as_ref().unwrap_or(&root)
+                } else {
+                    &blender_directory
+                };
+                if !path.starts_with(allowed_root) {
+                    return Err(format!(
+                        "{variable} must be beneath the approved Blender extension root {}",
+                        allowed_root.display()
+                    ));
+                }
+                sandbox_read_paths.push(path.clone());
+                inherited_blender_paths.push((variable, path));
             }
-            sandbox_read_paths.push(path.clone());
-            inherited_blender_paths.push((variable, path));
         }
     }
     sandbox_read_paths.sort();
     sandbox_read_paths.dedup();
     let sandbox_read_paths = env::join_paths(sandbox_read_paths)
         .map_err(|error| format!("Build validated Blender sandbox read grants: {error}"))?;
-    let strict_appcontainer = env::var("CRAI_ASSET_SANDBOX_MODE")
-        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "required" | "strict"))
-        .unwrap_or(false);
     let (mut child, job_guard) = if strict_appcontainer {
         #[cfg(windows)]
         {
