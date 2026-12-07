@@ -80,6 +80,28 @@ public static class CraiNativeAppContainer
         public uint CapabilityCount;
         public uint Reserved;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BASIC_LIMIT
+    {
+        public long perProcessUserTime, perJobUserTime;
+        public uint flags;
+        public UIntPtr minWorkingSet, maxWorkingSet;
+        public uint activeProcessLimit;
+        public UIntPtr affinity;
+        public uint priorityClass, schedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong readOps, writeOps, otherOps, readBytes, writeBytes, otherBytes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EXTENDED_LIMIT
+    {
+        public BASIC_LIMIT basic;
+        public IO_COUNTERS io;
+        public UIntPtr processMemory, jobMemory, peakProcessMemory, peakJobMemory;
+    }
 
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
     private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
@@ -107,8 +129,16 @@ public static class CraiNativeAppContainer
     private static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int length, out int returned);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref EXTENDED_LIMIT info, uint size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -209,7 +239,7 @@ public static class CraiNativeAppContainer
     public static int RunWorker(string profileName, string executable, string[] arguments,
         string workingDirectory, int timeoutSeconds)
     {
-        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero;
+        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero, workerJob = IntPtr.Zero;
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
         bool resumed = false;
         try
@@ -273,9 +303,18 @@ public static class CraiNativeAppContainer
                 throw new InvalidOperationException("Created worker token is not an AppContainer token.");
             if (!GetTokenInformation(token, TokenIsRestricted, out restricted, sizeof(int), out returned) || restricted != 1)
                 throw new InvalidOperationException("Created worker token is not a restricted token.");
-            bool inJob;
-            if (!IsProcessInJob(process.hProcess, IntPtr.Zero, out inJob) || !inJob)
-                throw new InvalidOperationException("Created worker is not contained by the supervisor Job Object.");
+            workerJob = CreateJobObjectW(IntPtr.Zero, null);
+            if (workerJob == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            EXTENDED_LIMIT workerLimits = new EXTENDED_LIMIT();
+            workerLimits.basic.flags = 0x00002000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if (!SetInformationJobObject(workerJob, 9, ref workerLimits,
+                (uint)Marshal.SizeOf(typeof(EXTENDED_LIMIT))))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!AssignProcessToJobObject(workerJob, process.hProcess))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            bool inWorkerJob;
+            if (!IsProcessInJob(process.hProcess, workerJob, out inWorkerJob) || !inWorkerJob)
+                throw new InvalidOperationException("Created worker is not contained by its per-worker Job Object.");
 
             if (ResumeThread(process.hThread) == 0xffffffff)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -283,7 +322,7 @@ public static class CraiNativeAppContainer
             uint wait = WaitForSingleObject(process.hProcess, checked((uint)timeoutSeconds * 1000));
             if (wait == WAIT_TIMEOUT)
             {
-                TerminateProcess(process.hProcess, 124);
+                TerminateJobObject(workerJob, 124);
                 WaitForSingleObject(process.hProcess, 5000);
                 return 124;
             }
@@ -297,6 +336,7 @@ public static class CraiNativeAppContainer
         {
             if (process.hProcess != IntPtr.Zero && !resumed) TerminateProcess(process.hProcess, 125);
             if (token != IntPtr.Zero) CloseHandle(token);
+            if (workerJob != IntPtr.Zero) CloseHandle(workerJob);
             if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
             if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
             if (attributes != IntPtr.Zero) { DeleteProcThreadAttributeList(attributes); Marshal.FreeHGlobal(attributes); }
