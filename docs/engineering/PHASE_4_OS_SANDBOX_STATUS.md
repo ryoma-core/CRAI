@@ -20,13 +20,13 @@ The strict background Blender path is now connected to a per-job AppContainer su
 1. The Agent builds a bounded worker specification containing an absolute Blender executable, explicit argument vector, working directory, manifest, and validated read paths.
 2. The Agent starts the trusted Windows PowerShell supervisor with CREATE_SUSPENDED, assigns it to the existing finite Job Object, and only then resumes it.
 3. The supervisor creates a unique AppContainer profile with CreateAppContainerProfile and derives its SID.
-4. Before changing any DACL, the supervisor persists the original DACLs and profile identity to a protected per-job recovery journal under %LOCALAPPDATA%\CRAI\AssetAgent\AclRecovery.
+4. Before changing any DACL, the supervisor persists the target directory list, per-job profile identity, AppContainer SID, and supervisor PID/start time to a protected, flushed recovery journal under %LOCALAPPDATA%\CRAI\AssetAgent\AclRecovery. The journal is written before profile creation; the SID is durably recorded before the first ACE is granted.
 5. It grants the AppContainer SID read access to the Asset Project root, Blender installation, and approved Blender extension paths. Modify access is granted only to the current job workspace.
 6. It creates the real Blender process with CreateProcessW, STARTUPINFOEX, and PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES. No network capabilities are added.
 7. While Blender is still suspended, the supervisor verifies TokenIsAppContainer and TokenIsRestricted, creates a per-worker kill-on-close Job Object, assigns the process, and verifies membership.
 8. Only after those checks does it resume the worker's primary thread.
-9. Normal exit, abnormal exit, and timeout restore the original DACLs and delete the per-job AppContainer profile. Timeout terminates the worker Job Object, including descendants.
-10. If the supervisor or Agent is forcibly terminated, Job Object closure terminates the worker tree. The next Agent startup runs journal recovery before processing commands; recovery restores every recorded DACL and removes the AppContainer profile.
+9. Per-directory named mutexes serialize ACL read/modify/write across concurrent jobs and Windows sessions. Normal exit, abnormal exit, and timeout remove only this job's unique AppContainer SID ACE, preserving concurrent workers' grants, then delete the per-job AppContainer profile. Legacy snapshot journals remain supported. Timeout terminates the worker Job Object, including descendants.
+10. If the supervisor or Agent is forcibly terminated, Job Object closure terminates the worker tree. The next Agent startup runs journal recovery before processing commands; it skips journals whose recorded supervisor PID/start time still identifies a live supervisor, and otherwise removes the recorded SID ACEs and AppContainer profile before deleting the journal.
 
 The supervisor is currently a Win32 CreateProcessW implementation hosted by the trusted Windows PowerShell process using embedded C# P/Invoke. It is not yet a standalone native executable.
 
@@ -36,7 +36,7 @@ CRAI_ASSET_SANDBOX_MODE=required (or strict) currently supports background Blend
 
 The generic Tokio/std launchers continue to reject required mode. This deliberately keeps Cargo/npm/Python toolchain jobs, Bevy checks, Blender version probes, and interactive Blender review fail-closed rather than silently running without AppContainer isolation. Interactive desktop Blender is not currently supported inside this AppContainer worker path.
 
-The supervisor's explicit environment block excludes general Agent credentials and unrelated user environment variables. It passes only the Windows runtime variables, a bounded PATH, the manifest/read-path metadata, and validated Blender extension variables. The worker's TEMP/TMP directories point to its job workspace.
+The supervisor's explicit environment block excludes general Agent credentials and unrelated user environment variables. It passes only the Windows runtime variables, a bounded PATH, the manifest/read-path metadata, and validated Blender extension variables. The worker's LOCALAPPDATA, TEMP, and TMP point to the AppContainer's private profile directory obtained through GetAppContainerFolderPath, not the shared job workspace.
 
 ## Validation scripts
 
@@ -59,8 +59,8 @@ This exercises the actual supervisor with disposable worker processes and verifi
 - non-zero worker exit propagation and profile cleanup;
 - timeout termination and process-tree cleanup;
 - forced supervisor Job Object termination;
-- recovery of the persisted DACL journal;
-- exact restoration of the original workspace DACL and profile cleanup.
+- recovery of the persisted SID/ACL journal, including concurrent ACL preservation;
+- exact restoration of the original workspace DACL and profile cleanup;\n- AppContainer-private LOCALAPPDATA/TEMP path availability.
 
 The acceptance script is wired into the twelve-domain runner with:
 
