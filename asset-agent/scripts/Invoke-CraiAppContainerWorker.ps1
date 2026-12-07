@@ -329,7 +329,6 @@ public static class CraiNativeAppContainer
         if (!String.IsNullOrWhiteSpace(workerDirectory))
             pathEntries.Add(System.IO.Path.GetFullPath(workerDirectory));
         pathEntries.Add(system32);
-        pathEntries.Add(systemRoot);
         values["SystemRoot"] = systemRoot;
         values["WINDIR"] = systemRoot;
         values["SystemDrive"] = System.IO.Path.GetPathRoot(systemRoot).TrimEnd('\\');
