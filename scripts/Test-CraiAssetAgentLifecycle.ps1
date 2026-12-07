@@ -144,7 +144,7 @@ try {
     Add-Step 'pairing_code_replay_denied' ($replay.status -eq 401) "Reusing a consumed code returned HTTP $($replay.status)."
 
     $revocation = Invoke-CraiAssetApi -Method 'POST' -Path "/api/asset-agents/$([Uri]::EscapeDataString($agentId))/revoke" -Headers $controlHeaders
-    if ($revocation.status -ne 200 -or $revocation.body.revoked -ne $true) {
+    if ($revocation.status -ne 200 -or $revocation.body.status -ne 'revoked') {
         Add-Step 'agent_revocation' $false "Revocation returned HTTP $($revocation.status); $($revocation.raw)"
     }
     $revoked = $true
