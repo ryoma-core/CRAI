@@ -171,6 +171,9 @@ public static class CraiNativeAppContainer
     private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern IntPtr CreateFileW(string name, uint desiredAccess, uint shareMode,
+        IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
 
     public static string EnsureProfileAndGetSid(string name)
     {
@@ -207,6 +210,19 @@ public static class CraiNativeAppContainer
         {
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
+    }
+
+    private static IntPtr GetStandardHandle(int handleId, uint access, List<IntPtr> ownedHandles)
+    {
+        IntPtr handle = GetStdHandle(handleId);
+        if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+        {
+            handle = CreateFileW("NUL", access, 0x00000003, IntPtr.Zero, 3, 0x00000080, IntPtr.Zero);
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Unable to create a NUL standard handle for the AppContainer worker.");
+            ownedHandles.Add(handle);
+        }
+        return handle;
     }
 
     private static string SidToString(IntPtr sid)
@@ -315,6 +331,7 @@ public static class CraiNativeAppContainer
         string workingDirectory, int timeoutSeconds)
     {
         IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, tokenAppContainerInfo = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero, workerJob = IntPtr.Zero, appContainerFolder = IntPtr.Zero;
+        List<IntPtr> ownedStandardHandles = new List<IntPtr>();
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
         bool resumed = false;
         try
@@ -346,14 +363,12 @@ public static class CraiNativeAppContainer
                 new IntPtr(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))), IntPtr.Zero, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
-            IntPtr stdin = GetStdHandle(-10);
-            IntPtr stdout = GetStdHandle(-11);
-            IntPtr stderr = GetStdHandle(-12);
+            IntPtr stdin = GetStandardHandle(-10, 0x80000000, ownedStandardHandles);
+            IntPtr stdout = GetStandardHandle(-11, 0x40000000, ownedStandardHandles);
+            IntPtr stderr = GetStandardHandle(-12, 0x40000000, ownedStandardHandles);
             List<IntPtr> handles = new List<IntPtr>();
             foreach (IntPtr handle in new IntPtr[] { stdin, stdout, stderr })
             {
-                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
-                    throw new InvalidOperationException("Supervisor standard handles are not inheritable worker handles.");
                 if (!SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 if (!handles.Contains(handle)) handles.Add(handle);
@@ -437,6 +452,7 @@ public static class CraiNativeAppContainer
             if (token != IntPtr.Zero) CloseHandle(token);
             if (tokenAppContainerInfo != IntPtr.Zero) Marshal.FreeHGlobal(tokenAppContainerInfo);
             if (workerJob != IntPtr.Zero) CloseHandle(workerJob);
+            foreach (IntPtr ownedHandle in ownedStandardHandles) CloseHandle(ownedHandle);
             if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
             if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
             if (attributes != IntPtr.Zero) { DeleteProcThreadAttributeList(attributes); Marshal.FreeHGlobal(attributes); }
