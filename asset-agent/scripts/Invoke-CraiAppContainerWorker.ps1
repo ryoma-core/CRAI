@@ -668,7 +668,7 @@ try {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "AppContainer read path cannot be a reparse point: $resolved"
         }
-        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'Read' }
+        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'ReadAndExecute' }
     }
 
     # Blender extensions are existing files, so a directory-only ACE would not
@@ -677,7 +677,7 @@ try {
     foreach ($readRoot in $recursiveReadPaths) {
         $resolvedRoot = [IO.Path]::GetFullPath([string]$readRoot)
         if (-not $recursiveTargets.Add($resolvedRoot)) { continue }
-        if (-not $accessTargets.Contains($resolvedRoot)) { $accessTargets[$resolvedRoot] = 'Read' }
+        if (-not $accessTargets.Contains($resolvedRoot)) { $accessTargets[$resolvedRoot] = 'ReadAndExecute' }
         $pendingRead = [Collections.Generic.Stack[string]]::new()
         $pendingRead.Push($resolvedRoot)
         while ($pendingRead.Count -gt 0) {
@@ -687,7 +687,7 @@ try {
                     throw "Blender extension path contains a reparse point: $($child.FullName)"
                 }
                 if (-not $accessTargets.Contains($child.FullName)) {
-                    $accessTargets[$child.FullName] = 'Read'
+                    $accessTargets[$child.FullName] = if ($child.PSIsContainer) { 'ReadAndExecute' } else { 'Read' }
                 }
                 if ($child.PSIsContainer) { $pendingRead.Push($child.FullName) }
             }
