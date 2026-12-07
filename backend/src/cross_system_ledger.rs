@@ -51,6 +51,7 @@ struct ValidatedEvent {
     occurred_at_explicit: bool,
     payload_json: String,
     evidence_refs_json: String,
+    payload_sha256: String,
 }
 
 fn now_unix() -> i64 {
@@ -62,6 +63,11 @@ fn now_unix() -> i64 {
 
 fn bounded_identifier(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn event_payload_sha256(payload_json: &str, evidence_refs_json: &str) -> String {
+    let canonical = json!([payload_json, evidence_refs_json]).to_string();
+    hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
 fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEvent, String> {
@@ -148,6 +154,14 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
             MAX_EVENT_BYTES
         ));
     }
+    let payload_sha256 = event_payload_sha256(&payload_json, &evidence_refs_json);
+    let producer_identity = global_policy::ProducerEventIdentity {
+        source: source.clone(),
+        external_event_id: request.external_event_id.trim().to_string(),
+        event_type: event_type.clone(),
+        payload_sha256: payload_sha256.clone(),
+    };
+    producer_identity.validate()?;
     Ok(ValidatedEvent {
         source,
         event_type,
@@ -158,6 +172,7 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         occurred_at_explicit,
         payload_json,
         evidence_refs_json,
+        payload_sha256,
     })
 }
 
@@ -249,13 +264,27 @@ pub async fn append_trusted_event_in_transaction(
     .map_err(|error| format!("Existing event lookup failed: {error}"))?;
 
     if let Some(row) = existing {
-        let same_event = row.get::<String, _>("event_type") == event.event_type
+        let persisted_digest = event_payload_sha256(
+            &row.get::<String, _>("payload_json"),
+            &row.get::<String, _>("evidence_refs_json"),
+        );
+        let identity = global_policy::ProducerEventIdentity {
+            source: event.source.clone(),
+            external_event_id: event.external_event_id.clone(),
+            event_type: event.event_type.clone(),
+            payload_sha256: event.payload_sha256.clone(),
+        };
+        let payload_disposition = global_policy::classify_producer_event(
+            &identity,
+            Some(&persisted_digest),
+        )
+        .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+        let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
+            && row.get::<String, _>("event_type") == event.event_type
             && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
             && row.get::<String, _>("actor") == event.actor
             && (!event.occurred_at_explicit
-                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix)
-            && row.get::<String, _>("payload_json") == event.payload_json
-            && row.get::<String, _>("evidence_refs_json") == event.evidence_refs_json;
+                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix);
         if !same_event {
             return Err("external_event_id was already used for a different event payload".into());
         }
@@ -775,13 +804,27 @@ pub async fn ingest_event(
     if let Some(row) = existing {
         let id: String = row.get("id");
         let hash: String = row.get("event_hash");
-        let same_event = row.get::<String, _>("event_type") == event.event_type
+        let persisted_digest = event_payload_sha256(
+            &row.get::<String, _>("payload_json"),
+            &row.get::<String, _>("evidence_refs_json"),
+        );
+        let identity = global_policy::ProducerEventIdentity {
+            source: event.source.clone(),
+            external_event_id: event.external_event_id.clone(),
+            event_type: event.event_type.clone(),
+            payload_sha256: event.payload_sha256.clone(),
+        };
+        let payload_disposition = global_policy::classify_producer_event(
+            &identity,
+            Some(&persisted_digest),
+        )
+        .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+        let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
+            && row.get::<String, _>("event_type") == event.event_type
             && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
             && row.get::<String, _>("actor") == event.actor
             && (!event.occurred_at_explicit
-                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix)
-            && row.get::<String, _>("payload_json") == event.payload_json
-            && row.get::<String, _>("evidence_refs_json") == event.evidence_refs_json;
+                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix);
         tx.rollback().await.ok();
         if !same_event {
             return Err((
@@ -889,6 +932,14 @@ pub async fn ingest_event(
         )
     })?;
 
+    // Projection Consumer runs only after the append-only ledger transaction commits.
+    // A projection failure is reported as pending and can be repaired by the next
+    // ingestion/rebuild; it never rolls back or hides the durable source event.
+    let projection = match rebuild_project_projection(&state.agent_db, &project_id).await {
+        Ok(report) => json!({"status":"applied","report":report}),
+        Err(error) => json!({"status":"pending","error":error}),
+    };
+
     Ok(Json(json!({
         "success":true,
         "id":id,
@@ -897,6 +948,7 @@ pub async fn ingest_event(
         "causation_id":causation_id,
         "idempotent_replay":false,
         "append_only":true,
+        "projection_consumer":projection,
         "replay_available":false
     })))
 }
@@ -987,12 +1039,16 @@ pub async fn rebuild_project_projection(pool: &SqlitePool, project_id: &str) -> 
         for row in rows {
             let rowid: i64 = row.get("ledger_rowid");
             let id: String = row.get("id");
+            let payload_json: String = row.get("payload_json");
+            let evidence_refs_json: String = row.get("evidence_refs_json");
             let event = ValidatedEvent {
                 source: row.get("source"), event_type: row.get("event_type"),
                 external_event_id: row.get("external_event_id"), correlation_id: row.get("correlation_id"),
                 actor: row.get("actor"), occurred_at_unix: row.get("occurred_at_unix"),
-                occurred_at_explicit: true, payload_json: row.get("payload_json"),
-                evidence_refs_json: row.get("evidence_refs_json"),
+                occurred_at_explicit: true,
+                payload_sha256: event_payload_sha256(&payload_json, &evidence_refs_json),
+                payload_json,
+                evidence_refs_json,
             };
             let stored_previous: Option<String> = row.get("previous_hash");
             let stored_hash: String = row.get("event_hash");
