@@ -47,6 +47,7 @@ public static class CraiNativeAppContainer
     private const uint HANDLE_FLAG_INHERIT = 0x00000001;
     private const int TOKEN_QUERY = 0x0008;
     private const int TokenIsAppContainer = 29;
+    private const int TokenCapabilities = 30;
     private const int TokenAppContainerSid = 31;
     private const int TokenIsRestricted = 40;
     private const uint WAIT_OBJECT_0 = 0;
@@ -82,6 +83,20 @@ public static class CraiNativeAppContainer
         public IntPtr Capabilities;
         public uint CapabilityCount;
         public uint Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SID_AND_ATTRIBUTES
+    {
+        public IntPtr Sid;
+        public uint Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TOKEN_GROUPS
+    {
+        public uint GroupCount;
+        public SID_AND_ATTRIBUTES FirstGroup;
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct BASIC_LIMIT
@@ -237,6 +252,47 @@ public static class CraiNativeAppContainer
         finally
         {
             if (text != IntPtr.Zero) LocalFree(text);
+        }
+    }
+
+    private static string[] GetTokenCapabilitySids(IntPtr token)
+    {
+        int required = 0;
+        bool queried = GetTokenInformation(token, TokenCapabilities, IntPtr.Zero, 0, out required);
+        int queryError = Marshal.GetLastWin32Error();
+        if (!queried && queryError != 122)
+            throw new Win32Exception(queryError, "Unable to query AppContainer token capabilities.");
+        if (required < sizeof(uint))
+            throw new InvalidOperationException("AppContainer token capability information is truncated.");
+
+        IntPtr buffer = Marshal.AllocHGlobal(required);
+        try
+        {
+            int returned;
+            if (!GetTokenInformation(token, TokenCapabilities, buffer, required, out returned))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Unable to read AppContainer token capabilities.");
+            if (returned < sizeof(uint))
+                throw new InvalidOperationException("AppContainer token capability information is truncated.");
+
+            int count = Marshal.ReadInt32(buffer);
+            int firstGroupOffset = Marshal.OffsetOf(typeof(TOKEN_GROUPS), "FirstGroup").ToInt32();
+            int stride = Marshal.SizeOf(typeof(SID_AND_ATTRIBUTES));
+            if (count < 0 || count > 1024 || firstGroupOffset + (long)count * stride > returned)
+                throw new InvalidOperationException("AppContainer token capability group count is invalid.");
+
+            string[] result = new string[count];
+            for (int index = 0; index < count; index++)
+            {
+                IntPtr sid = Marshal.ReadIntPtr(buffer, firstGroupOffset + index * stride);
+                if (sid == IntPtr.Zero)
+                    throw new InvalidOperationException("AppContainer token contains a null capability SID.");
+                result[index] = SidToString(sid);
+            }
+            return result;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
         }
     }
 
@@ -441,6 +497,20 @@ public static class CraiNativeAppContainer
             if (actualAppContainerSid == IntPtr.Zero ||
                 !String.Equals(SidToString(actualAppContainerSid), packageSidText, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Created worker token does not contain the expected per-job AppContainer SID.");
+
+            // Network access is not part of the Asset Worker contract. Verify the
+            // actual token rather than trusting the SECURITY_CAPABILITIES input.
+            string[] capabilities = GetTokenCapabilitySids(token);
+            string[] forbiddenNetworkCapabilities = new string[] {
+                "S-1-15-3-1", // internetClient
+                "S-1-15-3-2", // internetClientServer
+                "S-1-15-3-3"  // privateNetworkClientServer
+            };
+            foreach (string capability in capabilities)
+                foreach (string forbidden in forbiddenNetworkCapabilities)
+                    if (String.Equals(capability, forbidden, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("AppContainer worker unexpectedly has network capability " + capability + ".");
+
             workerJob = CreateJobObjectW(IntPtr.Zero, null);
             if (workerJob == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             EXTENDED_LIMIT workerLimits = new EXTENDED_LIMIT();
