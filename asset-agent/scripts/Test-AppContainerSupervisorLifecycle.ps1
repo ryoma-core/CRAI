@@ -285,7 +285,7 @@ try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
-        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\worker-input-probe.txt > nested\worker-output-probe.txt & type "%BLENDER_USER_SCRIPTS%\nested\module-probe.txt" > extension-read-probe.txt & echo forbidden > "%BLENDER_USER_SCRIPTS%\nested\should-not-write.txt" & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
         $root
     )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
@@ -329,6 +329,9 @@ try {
     $extensionInputAcl = (Get-Acl -LiteralPath $extensionInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($extensionRootAcl -ne $extensionRootOriginalSddl -or $extensionInputAcl -ne $extensionInputOriginalSddl) {
         throw 'Blender extension directory/file ACLs were not restored exactly.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $extensionNested 'should-not-write.txt')) {
+        throw 'AppContainer worker wrote into a read-only Blender extension directory.'
     }
     Remove-Item -LiteralPath $extensionOutput -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
