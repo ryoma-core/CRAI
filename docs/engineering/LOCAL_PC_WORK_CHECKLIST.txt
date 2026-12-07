@@ -44,6 +44,7 @@ Required local checks:
 [ ] Confirm the installed llama.cpp build supports Qwen4 and router options:
     --models-dir, --models-preset, --models-max, --no-models-autoload.
 [ ] Inspect port 8081 and identify its owning PID before starting/replacing a Runtime.
+[ ] Stop the legacy direct CRAI-Runtime service before manual Router startup; do not run the old Launcher Runtime action while the Router owns port 8081.
 [ ] Start scripts/Start-CraiModelRouter.ps1 using the actual llama-server.exe path.
 [ ] Verify GET http://127.0.0.1:8081/health and GET /models.
 [ ] If GET /models exposes input_modalities, confirm image is listed; otherwise rely on the real image inference test.

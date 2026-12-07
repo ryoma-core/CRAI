@@ -96,6 +96,16 @@ Router 시작에 성공하면 다음 작업을 수행한다.
 7. scripts\Set-CraiRuntimeEndpoint.ps1 -RuntimeUrl "http://127.0.0.1:8081"로 Backend 서비스의 Router 주소를 설정
 8. CRAI Backend를 재시작해 서비스 환경 변수를 반영
 
+**기존 Windows Runtime 서비스 주의:** 현재 저장소 밖의 기존 CRAI Launcher가 CRAI-Runtime 서비스를 직접 `llama-server.exe --model ...` 방식으로 시작한다면, 해당 프로세스는 CRAI RuntimeManager가 요구하는 Router 관리 API(`/models`, `/models/load`, `/models/unload`)를 제공하지 않는다. Router를 수동으로 시작하기 전에 기존 CRAI-Runtime 서비스를 중지하고 8081 포트가 비어 있는지 확인한다. Router가 실행 중일 때 기존 Launcher의 `crai start runtime` 또는 `crai start all`을 실행하지 않는다. 저장소의 Router 스크립트와 외부 Launcher의 서비스 수명주기 통합은 별도 마이그레이션 작업이다.
+
+```powershell
+Get-Service CRAI-Runtime
+Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue
+
+# 기존 direct llama-server 서비스가 실행 중이고 작업 중단이 허용될 때만:
+Stop-Service -Name CRAI-Runtime
+```
+
 Router는 `--no-models-autoload`로 시작한다. 즉, 시작만으로 모델이 자동 로드되는 구성이 아니다. CRAI Backend가 요청에 맞는 모델을 명시적으로 로드하는 동작까지 확인해야 한다.
 
 ## 5. 상태 확인
