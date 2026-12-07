@@ -88,6 +88,18 @@ type CausalTraceResponse = {
   truncated: boolean
   policy: string
 }
+type ReconciliationResponse = {
+  project_id: string
+  source: string
+  expected_count: number
+  present_count: number
+  missing_count: number
+  complete: boolean
+  present_events: { external_event_id: string; event_id: string; event_hash: string }[]
+  missing_external_event_ids: string[]
+  policy: string
+}
+
 type TraceResponse = {
   project_id: string
   generated_at_unix: number
@@ -126,6 +138,10 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   const [lockStatus, setLockStatus] = useState<LockOrderStatus | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [reconcileBusy, setReconcileBusy] = useState(false)
+  const [reconcileSource, setReconcileSource] = useState('blender')
+  const [reconcileIdsText, setReconcileIdsText] = useState('')
+  const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null)
   const [filter, setFilter] = useState('all')
   const [correlationFilter, setCorrelationFilter] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -160,6 +176,49 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
       // Observability must never make timeline navigation unavailable.
     }
   }, [projectId])
+
+  const reconcileProducerEvents = async () => {
+    const expectedIds = reconcileIdsText.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+    if (expectedIds.length === 0 || expectedIds.length > 500) {
+      setError('Producer Event ID는 1개 이상 500개 이하로 입력해 주세요.')
+      return
+    }
+    if (new Set(expectedIds).size !== expectedIds.length) {
+      setError('중복 Event ID가 있습니다. 중복을 제거해 주세요.')
+      return
+    }
+    setReconcileBusy(true)
+    setError('')
+    try {
+      const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
+      const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' })
+      if (controlToken) headers.set('x-crai-control-token', controlToken)
+      const response = await fetch('/api/projects/' + encodeURIComponent(projectId) + '/events/reconcile', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ source: reconcileSource, expected_external_event_ids: expectedIds }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'Producer reconciliation HTTP ' + response.status)
+      const result = body as ReconciliationResponse
+      if (result.project_id !== projectId || result.source !== reconcileSource) {
+        throw new Error('Producer reconciliation response does not match the requested project/source.')
+      }
+      setReconciliation(result)
+      setError('')
+      void recordUiEvent('ui.project_trace.producer_reconciliation_completed', {
+        source: result.source,
+        expected_count: result.expected_count,
+        present_count: result.present_count,
+        missing_count: result.missing_count,
+        complete: result.complete,
+      })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Producer event reconciliation failed')
+    } finally {
+      setReconcileBusy(false)
+    }
+  }
 
   const loadCausalTrace = useCallback(async (eventId: string) => {
     if (!projectId || !eventId) return
@@ -322,6 +381,36 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
             <span>External Ledger · {trace.cross_system_integrity ? (trace.cross_system_integrity.verified ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.cross_system_integrity?.checked_events ?? 0})</span>
             <span>Live Locks · {lockStatus?.tracked_lock_count ?? lockStatus?.lock_count ?? 0} · Orders {lockStatus?.observed_order_count ?? 0} · Potential Cycles {lockStatus?.cycle_count ?? 0}</span>
           </div>
+          <section className="project-trace-reconciliation" aria-label="Producer event reconciliation">
+            <div>
+              <strong>PRODUCER EVENT RECONCILIATION</strong>
+              <p>외부 Producer가 기대하는 Event ID를 Ledger와 대조합니다. 이 작업은 읽기 전용이며 이벤트를 생성하거나 수정하지 않습니다.</p>
+            </div>
+            <div className="project-trace-reconciliation-controls">
+              <select aria-label="Event producer source" value={reconcileSource} onChange={(event) => { setReconcileSource(event.target.value); setReconciliation(null) }}>
+                {['blender', 'game', 'ui', 'runtime', 'asset', 'agent', 'knowledge', 'policy'].map((source) => <option key={source} value={source}>{source}</option>)}
+              </select>
+              <textarea
+                aria-label="Expected external event IDs"
+                placeholder={'한 줄에 하나씩 Event ID 입력\n예: export-2026-12-01-00042'}
+                value={reconcileIdsText}
+                onChange={(event) => setReconcileIdsText(event.target.value)}
+                rows={3}
+              />
+              <button type="button" onClick={() => void reconcileProducerEvents()} disabled={reconcileBusy || !reconcileIdsText.trim()}>
+                {reconcileBusy ? '대조 중…' : 'Ledger 대조'}
+              </button>
+            </div>
+            {reconciliation && (
+              <div className="project-trace-reconciliation-result">
+                <strong>{reconciliation.complete ? 'COMPLETE' : 'MISSING EVENTS'} · {reconciliation.present_count}/{reconciliation.expected_count}</strong>
+                <span>누락 {reconciliation.missing_count}개 · {reconciliation.policy}</span>
+                {reconciliation.missing_external_event_ids.length > 0 && (
+                  <pre>{reconciliation.missing_external_event_ids.join('\n')}</pre>
+                )}
+              </div>
+            )}
+          </section>
           <div className="project-trace-filters">
             <input
               aria-label="Correlation ID filter"
