@@ -600,7 +600,7 @@ finally {
     if (Test-Path -LiteralPath $journalFile -PathType Leaf) {
         Restore-Journal $journalFile
     } elseif ($profileCreated) {
-        [CraiNativeAppContainer]::DeleteProfile($ProfileName)
+        throw "AppContainer ACL recovery journal disappeared; refusing to claim workspace ACL restoration: $journalFile"
     }
 }
 exit $exitCode
