@@ -1511,6 +1511,198 @@ mod tests {
         let _ = std::fs::remove_file(&database_path);
     }
 
+
+    // Child-process fixture invoked by the parent tests below. It is ignored
+    // during ordinary test runs and starts only with explicit private env vars.
+    #[tokio::test]
+    #[ignore = "spawned by runtime_admission_uses_real_os_processes"]
+    async fn runtime_admission_process_child() {
+        use super::{acquire_distributed_admission, acquire_distributed_admission_with_priority,
+            RuntimeAdmissionPriority};
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::{env, fs, path::PathBuf};
+        use tokio::sync::OnceCell;
+
+        let Some(mode) = env::var("CRAI_RUNTIME_PROCESS_TEST_MODE").ok() else { return; };
+        let database_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_DB").unwrap());
+        let acquired_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_ACQUIRED").unwrap());
+        let endpoint = env::var("CRAI_RUNTIME_PROCESS_TEST_ENDPOINT").unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(&database_path).create_if_missing(true)
+            .busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new().max_connections(4).connect_with(options).await.unwrap();
+        let schema = OnceCell::new();
+
+        let lease = match mode.as_str() {
+            "background" | "interactive" => {
+                let priority = if mode == "interactive" {
+                    RuntimeAdmissionPriority::Interactive
+                } else { RuntimeAdmissionPriority::Background };
+                acquire_distributed_admission_with_priority(
+                    &pool, &endpoint, 1, Duration::from_secs(20), priority, &schema,
+                ).await.unwrap()
+            }
+            "hold" | "recover" => acquire_distributed_admission(
+                &pool, &endpoint, 1, Duration::from_secs(20), &schema,
+            ).await.unwrap(),
+            other => panic!("unsupported process fixture mode: {other}"),
+        };
+
+        fs::write(&acquired_path, format!("pid={}", std::process::id())).unwrap();
+        if mode != "recover" {
+            let release_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_RELEASE").unwrap());
+            while !release_path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        drop(lease);
+        pool.close().await;
+    }
+
+    async fn wait_for_process_file(path: &std::path::Path) {
+        for _ in 0..500 {
+            if path.exists() { return; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for process fixture file: {}", path.display());
+    }
+
+    async fn wait_for_process_waiters(pool: &sqlx::SqlitePool, endpoint: &str, expected: i64) {
+        for _ in 0..500 {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key=?",
+            ).bind(endpoint).fetch_one(pool).await.unwrap();
+            if count == expected { return; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {expected} process waiters on {endpoint}");
+    }
+
+    fn spawn_runtime_admission_child(
+        mode: &str, database_path: &std::path::Path, endpoint: &str,
+        acquired_path: &std::path::Path, release_path: Option<&std::path::Path>,
+    ) -> std::process::Child {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("--exact")
+            .arg("runtime_manager::tests::runtime_admission_process_child")
+            .arg("--ignored").arg("--nocapture")
+            .env("CRAI_RUNTIME_PROCESS_TEST_MODE", mode)
+            .env("CRAI_RUNTIME_PROCESS_TEST_DB", database_path)
+            .env("CRAI_RUNTIME_PROCESS_TEST_ENDPOINT", endpoint)
+            .env("CRAI_RUNTIME_PROCESS_TEST_ACQUIRED", acquired_path)
+            .stdout(Stdio::null()).stderr(Stdio::inherit());
+        if let Some(release) = release_path {
+            command.env("CRAI_RUNTIME_PROCESS_TEST_RELEASE", release);
+        }
+        command.spawn().unwrap()
+    }
+
+    async fn wait_for_child_exit(child: &mut std::process::Child) {
+        for _ in 0..500 {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "runtime child process failed: {status}");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("runtime child process did not exit after release");
+    }
+
+    #[tokio::test]
+    async fn runtime_admission_priority_is_enforced_across_real_os_processes() {
+        use super::acquire_distributed_admission;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::path::PathBuf;
+        use tokio::sync::OnceCell;
+
+        let database_path: PathBuf = std::env::temp_dir().join(format!(
+            "crai-runtime-process-priority-{}.sqlite", uuid::Uuid::new_v4()
+        ));
+        let options = SqliteConnectOptions::new().filename(&database_path)
+            .create_if_missing(true).busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await.unwrap();
+        let schema = OnceCell::new();
+        let endpoint = format!("process-priority-{}", uuid::Uuid::new_v4());
+        let initial = acquire_distributed_admission(
+            &pool, &endpoint, 1, Duration::from_secs(20), &schema,
+        ).await.unwrap();
+
+        let background_acquired = database_path.with_extension("background.acquired");
+        let background_release = database_path.with_extension("background.release");
+        let interactive_acquired = database_path.with_extension("interactive.acquired");
+        let interactive_release = database_path.with_extension("interactive.release");
+        let mut background = spawn_runtime_admission_child(
+            "background", &database_path, &endpoint, &background_acquired, Some(&background_release),
+        );
+        wait_for_process_waiters(&pool, &endpoint, 1).await;
+        let mut interactive = spawn_runtime_admission_child(
+            "interactive", &database_path, &endpoint, &interactive_acquired, Some(&interactive_release),
+        );
+        wait_for_process_waiters(&pool, &endpoint, 2).await;
+
+        drop(initial);
+        wait_for_process_file(&interactive_acquired).await;
+        assert!(!background_acquired.exists(),
+            "Interactive work in a separate OS process must precede Background");
+        std::fs::write(&interactive_release, "release").unwrap();
+        wait_for_child_exit(&mut interactive).await;
+        wait_for_process_file(&background_acquired).await;
+        std::fs::write(&background_release, "release").unwrap();
+        wait_for_child_exit(&mut background).await;
+
+        pool.close().await;
+        for path in [database_path, background_acquired, background_release,
+            interactive_acquired, interactive_release] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_admission_recovers_after_real_owner_process_termination() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::path::PathBuf;
+
+        let database_path: PathBuf = std::env::temp_dir().join(format!(
+            "crai-runtime-process-crash-{}.sqlite", uuid::Uuid::new_v4()
+        ));
+        let options = SqliteConnectOptions::new().filename(&database_path)
+            .create_if_missing(true).busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await.unwrap();
+        let endpoint = format!("process-crash-{}", uuid::Uuid::new_v4());
+        let owner_acquired = database_path.with_extension("owner.acquired");
+        let recovery_acquired = database_path.with_extension("recovery.acquired");
+        let mut owner = spawn_runtime_admission_child(
+            "hold", &database_path, &endpoint, &owner_acquired, None,
+        );
+        wait_for_process_file(&owner_acquired).await;
+        owner.kill().unwrap();
+        let owner_status = owner.wait().unwrap();
+        assert!(!owner_status.success(), "owner fixture must be forcibly terminated");
+
+        // A killed process cannot execute Drop. Expire the persisted lease
+        // deterministically, then prove a new OS process can acquire the slot.
+        sqlx::query("UPDATE runtime_admission_leases SET expires_at_unix=? WHERE endpoint_key=?")
+            .bind(super::unix_time_seconds().unwrap() - 1)
+            .bind(&endpoint).execute(&pool).await.unwrap();
+
+        let mut recovery = spawn_runtime_admission_child(
+            "recover", &database_path, &endpoint, &recovery_acquired, None,
+        );
+        wait_for_process_file(&recovery_acquired).await;
+        wait_for_child_exit(&mut recovery).await;
+        let stale_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runtime_admission_leases WHERE endpoint_key=? AND expires_at_unix < ?",
+        ).bind(&endpoint).bind(super::unix_time_seconds().unwrap())
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(stale_count, 0, "expired lease from killed OS process must be reclaimed");
+
+        pool.close().await;
+        for path in [database_path, owner_acquired, recovery_acquired] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     #[tokio::test]
     async fn expired_lease_from_restarted_backend_is_reclaimed_across_pools() {
         use super::acquire_distributed_admission;
