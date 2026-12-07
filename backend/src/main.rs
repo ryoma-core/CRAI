@@ -8560,7 +8560,8 @@ async fn run_knowledge_pipeline(
     eprintln!("Knowledge pipeline requested: mode={mode:?}");
     let _guard = state.pipeline_lock.lock().await;
     eprintln!("Knowledge pipeline lock acquired: mode={mode:?}");
-    if matches!(&mode, pipeline::BuildMode::Incremental) { let _ = state.sync_jobs.set_stage("inventory_and_extraction"); }
+    let track_sync_job = matches!(&mode, pipeline::BuildMode::Incremental);
+    if track_sync_job { let _ = state.sync_jobs.set_stage("inventory_and_extraction"); }
 
     let source_root = knowledge_source_dir();
     let knowledge_root = knowledge_root_dir();
