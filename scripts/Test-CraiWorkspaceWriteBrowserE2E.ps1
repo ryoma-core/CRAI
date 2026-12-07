@@ -92,12 +92,15 @@ try {
     return body.content;
   };
   const original = await readFile();
-  const marker = '// CRAI disposable Browser E2E ' + crypto.randomUUID();
+  const runSuffix = crypto.randomUUID();
+  const firstBatchTitle = 'CRAI disposable workspace write E2E ' + runSuffix;
+  const secondBatchTitle = 'CRAI disposable workspace write E2E successor ' + runSuffix;
+  const marker = '// CRAI disposable Browser E2E ' + runSuffix;
   const proposed = original + (original.endsWith('\n') ? '' : '\n') + marker + '\n';
   const title = labelControl('패치 묶음 이름', 'input');
   const pathInput = labelControl('프로젝트 기준 파일 경로', 'input');
   if (!title || !pathInput) throw new Error('Patch Batch title/path controls were not found.');
-  setValue(title, 'CRAI disposable workspace write E2E');
+  setValue(title, firstBatchTitle);
   setValue(pathInput, filePath);
   const loadButton = Array.from(patchDetails.querySelectorAll('button')).find(button => button.textContent.includes('현재 파일 불러오기'));
   if (!loadButton) throw new Error('Load current file button was not found.');
@@ -143,8 +146,6 @@ try {
     // Apply a second approved batch to the same disposable file. The first
     // batch's rollback must refuse to overwrite these newer bytes.
     const firstBatchId = batchId;
-    const firstBatchTitle = 'CRAI disposable workspace write E2E';
-    const secondBatchTitle = 'CRAI disposable workspace write E2E successor';
     setValue(title, secondBatchTitle);
     loadButton.click();
     await waitFor(() => {
