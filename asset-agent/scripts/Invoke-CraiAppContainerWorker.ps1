@@ -625,6 +625,7 @@ try {
     }
     $workerDirectory = [IO.Path]::GetFullPath((Split-Path -Parent $worker))
     if (-not $accessTargets.Contains($worker)) { $accessTargets[$worker] = 'ReadAndExecute' }
+    if (-not $accessTargets.Contains($workerDirectory)) { $accessTargets[$workerDirectory] = 'ReadAndExecute' }
     $readPaths += $workerDirectory
     $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
     $defaultBlenderUserRoot = Join-Path $appData 'Blender Foundation\Blender'
@@ -644,7 +645,7 @@ try {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "AppContainer read path cannot be a reparse point: $resolved"
         }
-        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'ReadAndExecute' }
+        if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'Read' }
     }
 
     $entries = @()
@@ -701,7 +702,7 @@ try {
             $targetAcl = Get-Acl -LiteralPath $target
             $rights = if ($accessTargets[$target] -eq 'Modify') {
                 [System.Security.AccessControl.FileSystemRights]::Modify
-            } elseif ($target -eq $workerDirectory) {
+            } elseif ($accessTargets[$target] -eq 'ReadAndExecute') {
                 [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
             } else {
                 [System.Security.AccessControl.FileSystemRights]::Read
