@@ -1441,10 +1441,7 @@ pub async fn create_check(
 
 /// Internal agent entry point. The shared implementation still consumes the
 /// project's one-time process.execute grant and records the same execution audit.
-pub(crate) async fn create_check_for_agent(
-    state: Arc<AppState>,
-    project_id: String,
-) -> ApiResult {
+pub(crate) async fn create_check_for_agent(state: Arc<AppState>, project_id: String) -> ApiResult {
     create_check_inner(
         state,
         project_id,

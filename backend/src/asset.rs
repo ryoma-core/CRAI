@@ -501,7 +501,8 @@ pub async fn create_project(
     }
     let target_project_id = validate_target_project(&state, p.target_project_id).await?;
     if let Some(project_id) = target_project_id.as_deref() {
-        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
+            .await?;
     }
     let id = Uuid::new_v4().to_string();
     sqlx::query(
@@ -560,7 +561,8 @@ pub async fn update_target_project(
     crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = validate_target_project(&state, request.target_project_id).await?;
     if let Some(project_id) = target_project_id.as_deref() {
-        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
+            .await?;
     }
     let changed = sqlx::query(
         "UPDATE asset_projects
@@ -1145,8 +1147,14 @@ pub async fn create_job(
     };
     let policy_job_class = if matches!(
         job_type.as_str(),
-        "cargo_test" | "cargo_build" | "cargo_run" | "game_e2e"
-            | "npm_build" | "npm_lint" | "npm_test" | "python_test"
+        "cargo_test"
+            | "cargo_build"
+            | "cargo_run"
+            | "game_e2e"
+            | "npm_build"
+            | "npm_lint"
+            | "npm_test"
+            | "python_test"
     ) {
         "toolchain"
     } else {
@@ -2263,7 +2271,11 @@ pub async fn update_job_priority(
         ));
     }
     let timestamp = now();
-    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let changed = sqlx::query(
         "UPDATE asset_jobs SET priority=?,updated_at_unix=?
          WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued')",
@@ -2288,7 +2300,9 @@ pub async fn update_job_priority(
             "asset.job.priority_changed",
             Some(&job_id),
             json!({"asset_project_id":project_id,"priority":request.priority}),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             &mut *tx,
             target_id,
@@ -2305,8 +2319,12 @@ pub async fn update_job_priority(
             timestamp,
         ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
-    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"job_id":job_id,"priority":request.priority,"audit_recorded":target_project_id.is_some()})))
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({"job_id":job_id,"priority":request.priority,"audit_recorded":target_project_id.is_some()}),
+    ))
 }
 
 pub async fn list_conversation(
@@ -2416,7 +2434,11 @@ pub async fn approve_job(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = require_asset_project_write(&state, &project_id).await?;
-    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
         .bind(now()).bind(&job_id).bind(&project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if result.rows_affected() == 0 {
@@ -2432,25 +2454,33 @@ pub async fn approve_job(
             "asset.job.approved",
             Some(&job_id),
             json!({"asset_project_id":project_id,"approval":"explicit_user_action"}),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             &mut *tx,
             target_id,
             crate::cross_system_ledger::EventIngestRequest {
-                source:"asset".into(),
-                event_type:"asset.job.approved".into(),
-                external_event_id:format!("{job_id}:approved"),
-                correlation_id:Some(job_id.clone()),
-                actor:Some("asset-workspace".into()),
-                occurred_at_unix:Some(now()),
-                payload:json!({"asset_project_id":project_id,"job_id":job_id,"status":"queued"}),
-                evidence_refs:vec![format!("asset-job:{job_id}")],
+                source: "asset".into(),
+                event_type: "asset.job.approved".into(),
+                external_event_id: format!("{job_id}:approved"),
+                correlation_id: Some(job_id.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(now()),
+                payload: json!({"asset_project_id":project_id,"job_id":job_id,"status":"queued"}),
+                evidence_refs: vec![format!("asset-job:{job_id}")],
             },
             now(),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
-    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()})))
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()}),
+    ))
 }
 pub async fn next_job(
     State(state): State<Arc<AppState>>,
@@ -3670,7 +3700,11 @@ pub async fn cancel_job(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = require_asset_project_write(&state, &project_id).await?;
-    let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let changed = sqlx::query(
         "UPDATE asset_jobs SET status='cancelled', updated_at_unix=?
          WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued','running')",
@@ -3694,7 +3728,9 @@ pub async fn cancel_job(
             "asset.job.cancelled",
             Some(&job_id),
             json!({"asset_project_id":project_id,"cancelled_by":"asset-workspace"}),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             &mut *tx,
             target_id,
@@ -3711,8 +3747,12 @@ pub async fn cancel_job(
             now(),
         ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
-    tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"job_id":job_id,"status":"cancelled","worker_stop":"requested","audit_recorded":target_project_id.is_some()})))
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({"job_id":job_id,"status":"cancelled","worker_stop":"requested","audit_recorded":target_project_id.is_some()}),
+    ))
 }
 
 pub async fn job_cancel_status(
@@ -3742,10 +3782,14 @@ pub async fn revoke_agent(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let asset_project_id: Option<String> = sqlx::query_scalar("SELECT asset_project_id FROM asset_agents WHERE id=?")
-        .bind(&agent_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let asset_project_id = asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
+    let asset_project_id: Option<String> =
+        sqlx::query_scalar("SELECT asset_project_id FROM asset_agents WHERE id=?")
+            .bind(&agent_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let asset_project_id =
+        asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
     let target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
     let timestamp = now();
     let mut tx = state
@@ -4201,14 +4245,18 @@ mod pairing_code_lifecycle_tests {
 
         let mut first = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut first, "code-hash", 100).await.unwrap(),
+            consume_pairing_code(&mut first, "code-hash", 100)
+                .await
+                .unwrap(),
             Some("project-1".to_string())
         );
         first.commit().await.unwrap();
 
         let mut second = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut second, "code-hash", 100).await.unwrap(),
+            consume_pairing_code(&mut second, "code-hash", 100)
+                .await
+                .unwrap(),
             None
         );
         second.commit().await.unwrap();
@@ -4270,7 +4318,8 @@ mod pairing_code_lifecycle_tests {
             Ok(result)
         }
 
-        let (first, second) = tokio::join!(consume(first_pool.clone()), consume(second_pool.clone()));
+        let (first, second) =
+            tokio::join!(consume(first_pool.clone()), consume(second_pool.clone()));
         let first = first.unwrap();
         let second = second.unwrap();
         assert_eq!(
@@ -4278,10 +4327,7 @@ mod pairing_code_lifecycle_tests {
             1,
             "a one-time pairing code must be consumed by exactly one enrollment"
         );
-        assert_eq!(
-            first.or(second),
-            Some("project-race".to_string())
-        );
+        assert_eq!(first.or(second), Some("project-race".to_string()));
 
         first_pool.close().await;
         second_pool.close().await;
@@ -4300,8 +4346,18 @@ mod pairing_code_lifecycle_tests {
         .unwrap();
 
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        assert_eq!(consume_pairing_code(&mut tx, "expired-hash", 100).await.unwrap(), None);
-        assert_eq!(consume_pairing_code(&mut tx, "unknown-hash", 100).await.unwrap(), None);
+        assert_eq!(
+            consume_pairing_code(&mut tx, "expired-hash", 100)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            consume_pairing_code(&mut tx, "unknown-hash", 100)
+                .await
+                .unwrap(),
+            None
+        );
         tx.commit().await.unwrap();
 
         let consumed_at: Option<i64> = sqlx::query_scalar(
@@ -4313,5 +4369,4 @@ mod pairing_code_lifecycle_tests {
         assert_eq!(consumed_at, None);
         pool.close().await;
     }
-}
 

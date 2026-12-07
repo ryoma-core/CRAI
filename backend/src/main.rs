@@ -7649,13 +7649,17 @@ async fn chat(
             .join("\n\n");
         if let Err(error) = memory_lifecycle::store_context(
             &state.user_db,
-            query_execution_id.as_deref().expect("QueryExecution ID was initialized"),
+            query_execution_id
+                .as_deref()
+                .expect("QueryExecution ID was initialized"),
             payload.get("conversation_id").and_then(Value::as_str),
             &json!({
                 "system_context": working_context,
                 "reasoning_plan": dynamic_reasoning_plan
             }),
-        ).await {
+        )
+        .await
+        {
             eprintln!("Working Memory persistence skipped: {error}");
         }
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
@@ -8024,10 +8028,9 @@ async fn chat(
             payload["model"] = json!(architect_model);
         }
     }
-    let runtime_lease = if chat_runtime_url.trim_end_matches('/')
-        == state.runtime_url.trim_end_matches('/')
-    {
-        Some(state.runtime_manager.lease_for_request(
+    let runtime_lease =
+        if chat_runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
+            Some(state.runtime_manager.lease_for_request(
             runtime_manager::RuntimeProfile::General,
             if payload.get("project_id").and_then(Value::as_str).is_some() {
                 runtime_manager::RuntimeRequestClass::AgentExecution
@@ -8038,9 +8041,9 @@ async fn chat(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "General model runtime is unavailable", "details": error }))
         ))?)
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     if let Some(lease) = runtime_lease.as_ref() {
         lease.ensure_admission_valid().map_err(|error| (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -8531,7 +8534,8 @@ async fn chat(
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
-        if let Err(error) = memory_lifecycle::release_run(&state.user_db, &query_execution_id).await {
+        if let Err(error) = memory_lifecycle::release_run(&state.user_db, &query_execution_id).await
+        {
             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
         }
     }

@@ -5,7 +5,6 @@
 //! execution allowlist. These checks do not grant project permissions and do
 //! not replace OS-level process, filesystem, or network isolation.
 
-
 /// Central allowlist and approval-boundary check for Agent actions.
 /// This is deliberately independent of project permission checks: callers must
 /// still enforce the relevant workspace/process permission at the API boundary.
@@ -20,25 +19,47 @@ pub fn evaluate_job_creation(
     parameter_bytes: usize,
 ) -> Result<(), String> {
     const ASSET_JOBS: &[&str] = &[
-        "static_prop", "humanoid_character", "image_to_3d", "modular_environment",
-        "animation_authoring", "rig_retargeting", "facial_animation",
-        "texture_atlas", "lod_generation", "bevy_reload_check",
-        "asset_pipeline_e2e", "blender_interactive_review",
+        "static_prop",
+        "humanoid_character",
+        "image_to_3d",
+        "modular_environment",
+        "animation_authoring",
+        "rig_retargeting",
+        "facial_animation",
+        "texture_atlas",
+        "lod_generation",
+        "bevy_reload_check",
+        "asset_pipeline_e2e",
+        "blender_interactive_review",
     ];
     const TOOLCHAIN_JOBS: &[&str] = &[
-        "cargo_test", "cargo_build", "cargo_run", "game_e2e",
-        "npm_build", "npm_lint", "npm_test", "python_test",
+        "cargo_test",
+        "cargo_build",
+        "cargo_run",
+        "game_e2e",
+        "npm_build",
+        "npm_lint",
+        "npm_test",
+        "python_test",
     ];
     let allowed = match job_class {
         "asset" => ASSET_JOBS.contains(&job_type),
         "toolchain" => TOOLCHAIN_JOBS.contains(&job_type),
-        _ => return Err(format!("global policy GP-JOB-001 denied unknown job class: {job_class}")),
+        _ => {
+            return Err(format!(
+                "global policy GP-JOB-001 denied unknown job class: {job_class}"
+            ))
+        }
     };
     if !allowed {
-        return Err(format!("global policy GP-JOB-002 denied job type {job_type} for class {job_class}"));
+        return Err(format!(
+            "global policy GP-JOB-002 denied job type {job_type} for class {job_class}"
+        ));
     }
     if !approval_gate_present {
-        return Err(format!("global policy GP-JOB-003 requires explicit approval for {job_class} job {job_type}"));
+        return Err(format!(
+            "global policy GP-JOB-003 requires explicit approval for {job_class} job {job_type}"
+        ));
     }
     if parameter_bytes > 16 * 1024 {
         return Err("global policy GP-JOB-004 denied job parameters larger than 16 KiB".into());
@@ -54,10 +75,14 @@ pub fn evaluate_non_job_execution(
     process_permission_granted: bool,
 ) -> Result<(), String> {
     if surface != "compiler_check" {
-        return Err(format!("global policy GP-EXEC-001 denied non-job execution surface: {surface}"));
+        return Err(format!(
+            "global policy GP-EXEC-001 denied non-job execution surface: {surface}"
+        ));
     }
     if !matches!(operation, "cargo_check" | "cargo_test") {
-        return Err(format!("global policy GP-EXEC-002 denied compiler operation: {operation}"));
+        return Err(format!(
+            "global policy GP-EXEC-002 denied compiler operation: {operation}"
+        ));
     }
     if !process_permission_granted {
         return Err("global policy GP-EXEC-003 requires a scoped process.execute grant".into());
@@ -79,7 +104,9 @@ pub fn evaluate_agent_action(action: &str, approval_gate_present: bool) -> Resul
         "request_verification",
     ];
     if !ACTIONS.contains(&action) {
-        return Err(format!("global policy GP-ACTION-001 denied unknown Agent action: {action}"));
+        return Err(format!(
+            "global policy GP-ACTION-001 denied unknown Agent action: {action}"
+        ));
     }
     let requires_approval = matches!(
         action,
@@ -107,7 +134,11 @@ pub fn evaluate_producer_event_namespace(source: &str, event_type: &str) -> Resu
         "asset" => event_type.starts_with("asset."),
         "agent" => event_type.starts_with("agent."),
         "knowledge" => event_type.starts_with("knowledge.") || event_type.starts_with("query."),
-        "policy" => event_type.starts_with("policy.") || event_type.starts_with("permission.") || event_type.starts_with("security."),
+        "policy" => {
+            event_type.starts_with("policy.")
+                || event_type.starts_with("permission.")
+                || event_type.starts_with("security.")
+        }
         _ => false,
     };
     if !allowed {
@@ -143,10 +174,16 @@ impl ProducerEventIdentity {
             || self.external_event_id.len() > 256
             || self.external_event_id.chars().any(char::is_control)
         {
-            return Err("global policy GP-PRODUCER-002 requires a bounded printable external event ID".into());
+            return Err(
+                "global policy GP-PRODUCER-002 requires a bounded printable external event ID"
+                    .into(),
+            );
         }
         if self.payload_sha256.len() != 64
-            || !self.payload_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !self
+                .payload_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
         {
             return Err("global policy GP-PRODUCER-003 requires a SHA-256 payload digest".into());
         }
@@ -177,11 +214,20 @@ pub fn evaluate_event_ingest(
     evidence_count: usize,
 ) -> Result<(), String> {
     const SOURCES: &[&str] = &[
-        "blender", "game", "ui", "runtime", "asset", "agent", "knowledge", "policy",
+        "blender",
+        "game",
+        "ui",
+        "runtime",
+        "asset",
+        "agent",
+        "knowledge",
+        "policy",
     ];
 
     if !SOURCES.contains(&source) {
-        return Err(format!("global policy GP-EVENT-001 denied unknown producer source: {source}"));
+        return Err(format!(
+            "global policy GP-EVENT-001 denied unknown producer source: {source}"
+        ));
     }
     evaluate_producer_event_namespace(source, event_type)?;
     if encoded_bytes > MAX_EVENT_BYTES {
@@ -214,7 +260,9 @@ mod tests {
     #[test]
     fn producer_event_namespaces_are_isolated() {
         assert!(evaluate_producer_event_namespace("blender", "scene.export.completed").is_ok());
-        assert!(evaluate_producer_event_namespace("knowledge", "query.retrieval.completed").is_ok());
+        assert!(
+            evaluate_producer_event_namespace("knowledge", "query.retrieval.completed").is_ok()
+        );
         assert!(evaluate_producer_event_namespace("policy", "policy.permission.granted").is_ok());
         assert!(evaluate_producer_event_namespace("ui", "ui.project_trace.filter_changed").is_ok());
         assert!(evaluate_producer_event_namespace("runtime", "policy.permission.granted").is_err());
@@ -266,17 +314,22 @@ mod tests {
 
     #[test]
     fn rejects_unknown_producer_source() {
-        let error = evaluate_event_ingest("unknown", "asset.export.completed", 10, 1)
-            .unwrap_err();
+        let error = evaluate_event_ingest("unknown", "asset.export.completed", 10, 1).unwrap_err();
         assert!(error.contains("GP-EVENT-001"));
     }
 
     #[test]
     fn rejects_oversized_event_and_evidence_fanout() {
-        assert!(evaluate_event_ingest("game", "game.frame", MAX_EVENT_BYTES + 1, 0)
-            .unwrap_err().contains("GP-EVENT-002"));
-        assert!(evaluate_event_ingest("game", "game.frame", 10, MAX_EVIDENCE_REFS + 1)
-            .unwrap_err().contains("GP-EVENT-003"));
+        assert!(
+            evaluate_event_ingest("game", "game.frame", MAX_EVENT_BYTES + 1, 0)
+                .unwrap_err()
+                .contains("GP-EVENT-002")
+        );
+        assert!(
+            evaluate_event_ingest("game", "game.frame", 10, MAX_EVIDENCE_REFS + 1)
+                .unwrap_err()
+                .contains("GP-EVENT-003")
+        );
     }
 
     #[test]
@@ -287,7 +340,8 @@ mod tests {
             "policy.decision.recorded",
         ] {
             assert!(evaluate_event_ingest("policy", event_type, 128, 0)
-                .unwrap_err().contains("GP-EVIDENCE-001"));
+                .unwrap_err()
+                .contains("GP-EVIDENCE-001"));
             assert!(evaluate_event_ingest("policy", event_type, 128, 1).is_ok());
         }
     }
@@ -309,11 +363,16 @@ mod tests {
         assert!(evaluate_job_creation("toolchain", "game_e2e", true, 128).is_ok());
         assert!(evaluate_job_creation("toolchain", "cargo_run", true, 128).is_ok());
         assert!(evaluate_job_creation("asset", "powershell", true, 128)
-            .unwrap_err().contains("GP-JOB-002"));
+            .unwrap_err()
+            .contains("GP-JOB-002"));
         assert!(evaluate_job_creation("asset", "static_prop", false, 128)
-            .unwrap_err().contains("GP-JOB-003"));
-        assert!(evaluate_job_creation("toolchain", "cargo_test", true, 16 * 1024 + 1)
-            .unwrap_err().contains("GP-JOB-004"));
+            .unwrap_err()
+            .contains("GP-JOB-003"));
+        assert!(
+            evaluate_job_creation("toolchain", "cargo_test", true, 16 * 1024 + 1)
+                .unwrap_err()
+                .contains("GP-JOB-004")
+        );
     }
 
     #[test]
@@ -321,12 +380,19 @@ mod tests {
         assert!(evaluate_job_creation("asset", "bevy_reload_check", true, 16 * 1024).is_ok());
         assert!(evaluate_job_creation("asset", "asset_pipeline_e2e", true, 16 * 1024).is_ok());
         assert!(evaluate_job_creation("toolchain", "npm_build", true, 16 * 1024).is_ok());
-        assert!(evaluate_job_creation("toolchain", "humanoid_character", true, 128)
-            .unwrap_err().contains("GP-JOB-002"));
+        assert!(
+            evaluate_job_creation("toolchain", "humanoid_character", true, 128)
+                .unwrap_err()
+                .contains("GP-JOB-002")
+        );
         assert!(evaluate_job_creation("asset", "cargo_test", true, 128)
-            .unwrap_err().contains("GP-JOB-002"));
-        assert!(evaluate_job_creation("asset", "static_prop", true, 16 * 1024 + 1)
-            .unwrap_err().contains("GP-JOB-004"));
+            .unwrap_err()
+            .contains("GP-JOB-002"));
+        assert!(
+            evaluate_job_creation("asset", "static_prop", true, 16 * 1024 + 1)
+                .unwrap_err()
+                .contains("GP-JOB-004")
+        );
     }
 
     #[test]
@@ -334,21 +400,30 @@ mod tests {
         assert!(evaluate_non_job_execution("compiler_check", "cargo_check", true).is_ok());
         assert!(evaluate_non_job_execution("compiler_check", "cargo_test", true).is_ok());
         assert!(evaluate_non_job_execution("shell", "powershell", true)
-            .unwrap_err().contains("GP-EXEC-001"));
-        assert!(evaluate_non_job_execution("compiler_check", "cargo_run", true)
-            .unwrap_err().contains("GP-EXEC-002"));
-        assert!(evaluate_non_job_execution("compiler_check", "cargo_check", false)
-            .unwrap_err().contains("GP-EXEC-003"));
+            .unwrap_err()
+            .contains("GP-EXEC-001"));
+        assert!(
+            evaluate_non_job_execution("compiler_check", "cargo_run", true)
+                .unwrap_err()
+                .contains("GP-EXEC-002")
+        );
+        assert!(
+            evaluate_non_job_execution("compiler_check", "cargo_check", false)
+                .unwrap_err()
+                .contains("GP-EXEC-003")
+        );
     }
 
     #[test]
     fn agent_execution_actions_are_allowlisted_and_approval_gated() {
         assert!(evaluate_agent_action("inspect_project_file", false).is_ok());
         assert!(evaluate_agent_action("request_toolchain_job", false)
-            .unwrap_err().contains("GP-ACTION-002"));
+            .unwrap_err()
+            .contains("GP-ACTION-002"));
         assert!(evaluate_agent_action("request_asset_job", true).is_ok());
         assert!(evaluate_agent_action("propose_patch_batch", true).is_ok());
         assert!(evaluate_agent_action("arbitrary_shell", true)
-            .unwrap_err().contains("GP-ACTION-001"));
+            .unwrap_err()
+            .contains("GP-ACTION-001"));
     }
 }

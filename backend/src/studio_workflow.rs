@@ -3364,10 +3364,7 @@ mod tests {
         .await
         .unwrap();
 
-        async fn claim(
-            pool: sqlx::SqlitePool,
-            owner: &'static str,
-        ) -> Result<u64, sqlx::Error> {
+        async fn claim(pool: sqlx::SqlitePool, owner: &'static str) -> Result<u64, sqlx::Error> {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let result = sqlx::query(
                 "UPDATE agent_task_dispatches
@@ -3387,7 +3384,11 @@ mod tests {
         );
         let first = first.unwrap();
         let second = second.unwrap();
-        assert_eq!(first + second, 1, "exactly one independent scheduler may claim the task");
+        assert_eq!(
+            first + second,
+            1,
+            "exactly one independent scheduler may claim the task"
+        );
 
         let owner: String = sqlx::query_scalar(
             "SELECT lease_owner FROM agent_task_dispatches WHERE id='dispatch-1'",
@@ -3401,5 +3402,4 @@ mod tests {
         second_pool.close().await;
         let _ = std::fs::remove_file(path);
     }
-
 }

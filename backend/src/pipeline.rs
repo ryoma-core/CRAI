@@ -3305,7 +3305,8 @@ mod content_tests {
     #[cfg(not(windows))]
     #[test]
     fn knowledge_build_lock_recovery_refuses_unsupported_platform_without_stealing() {
-        let root = std::env::temp_dir().join(format!("crai-build-lock-unsupported-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-build-lock-unsupported-{}", Uuid::new_v4()));
         let state = root.join("State");
         fs::create_dir_all(&state).unwrap();
         let lock = state.join("knowledge-build.lock");

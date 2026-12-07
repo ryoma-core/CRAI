@@ -1458,7 +1458,9 @@ pub async fn export_memories(
     } else {
         None
     };
-    let next_after_created_at = next_cursor.as_ref().map(|(created_at, _)| created_at.clone());
+    let next_after_created_at = next_cursor
+        .as_ref()
+        .map(|(created_at, _)| created_at.clone());
     let next_after_id = next_cursor.map(|(_, id)| id);
 
     let mut experiences = Vec::with_capacity(rows.len());
@@ -1558,14 +1560,16 @@ pub async fn export_memories(
     let deletion_audit = deletion_rows
         .into_iter()
         .take(1000)
-        .map(|row| json!({
-            "id":row.get::<String,_>("id"),
-            "experience_id":row.get::<String,_>("experience_id"),
-            "category":row.get::<String,_>("category"),
-            "lifecycle_event_count":row.get::<i64,_>("lifecycle_event_count"),
-            "actor":row.get::<String,_>("actor"),
-            "deleted_at_unix":row.get::<i64,_>("deleted_at_unix")
-        }))
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "experience_id":row.get::<String,_>("experience_id"),
+                "category":row.get::<String,_>("category"),
+                "lifecycle_event_count":row.get::<i64,_>("lifecycle_event_count"),
+                "actor":row.get::<String,_>("actor"),
+                "deleted_at_unix":row.get::<i64,_>("deleted_at_unix")
+            })
+        })
         .collect::<Vec<_>>();
 
     tx.commit()

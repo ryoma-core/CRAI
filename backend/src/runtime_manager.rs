@@ -5,6 +5,8 @@ mod tiered_memory;
 
 use reqwest::Client;
 use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     collections::HashMap,
     sync::{
@@ -13,10 +15,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use sqlx::SqlitePool;
 use tokio::sync::{watch, OnceCell, OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 use uuid::Uuid;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const PRIMARY_RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 const MODEL_STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
@@ -30,11 +30,19 @@ const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
 const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeAdmissionPriority { Background, Normal, Interactive }
+pub enum RuntimeAdmissionPriority {
+    Background,
+    Normal,
+    Interactive,
+}
 
 impl RuntimeAdmissionPriority {
     fn as_i64(self) -> i64 {
-        match self { Self::Background => 0, Self::Normal => 1, Self::Interactive => 2 }
+        match self {
+            Self::Background => 0,
+            Self::Normal => 1,
+            Self::Interactive => 2,
+        }
     }
 }
 
@@ -57,7 +65,11 @@ impl RuntimeRequestClass {
     }
 }
 
-fn effective_runtime_admission_priority(priority: i64, enqueued_at_unix: i64, now_unix: i64) -> i64 {
+fn effective_runtime_admission_priority(
+    priority: i64,
+    enqueued_at_unix: i64,
+    now_unix: i64,
+) -> i64 {
     let waited = now_unix.saturating_sub(enqueued_at_unix).max(0);
     (priority + waited / RUNTIME_ADMISSION_AGING_INTERVAL_SECS)
         .clamp(0, RUNTIME_ADMISSION_MAX_PRIORITY)
@@ -125,7 +137,11 @@ impl RuntimeLease {
 
     /// Reject dispatch when the cross-process admission slot was lost.
     pub fn ensure_admission_valid(&self) -> Result<(), String> {
-        if self._distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+        if self
+            ._distributed_admission
+            .as_ref()
+            .is_some_and(|lease| *lease.lost.borrow())
+        {
             return Err("Runtime admission lease was lost; refusing request dispatch".into());
         }
         Ok(())
@@ -244,7 +260,15 @@ async fn acquire_distributed_admission(
     timeout: Duration,
     schema: &OnceCell<()>,
 ) -> Result<DistributedAdmissionLease, String> {
-    acquire_distributed_admission_with_priority(pool, endpoint_key, limit, timeout, RuntimeAdmissionPriority::Normal, schema).await
+    acquire_distributed_admission_with_priority(
+        pool,
+        endpoint_key,
+        limit,
+        timeout,
+        RuntimeAdmissionPriority::Normal,
+        schema,
+    )
+    .await
 }
 
 async fn acquire_distributed_admission_with_priority(
@@ -325,7 +349,9 @@ async fn acquire_distributed_admission_with_priority(
     let waiter_id = Uuid::new_v4().to_string();
     let timeout_seconds = i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX);
     let enqueued_at_unix = unix_time_seconds()?;
-    let waiter_expires_at = enqueued_at_unix.saturating_add(timeout_seconds).saturating_add(30);
+    let waiter_expires_at = enqueued_at_unix
+        .saturating_add(timeout_seconds)
+        .saturating_add(30);
     sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)")
         .bind(&waiter_id).bind(endpoint_key).bind(waiter_expires_at)
         .bind(priority.as_i64()).bind(enqueued_at_unix)
@@ -355,7 +381,8 @@ async fn acquire_distributed_admission_with_priority(
              ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC,
                       rowid ASC LIMIT 1",
         )
-        .bind(endpoint_key).bind(now)
+        .bind(endpoint_key)
+        .bind(now)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| format!("Read shared runtime admission queue head: {error}"))?;
@@ -646,7 +673,8 @@ impl RuntimeManager {
         let key = match profile {
             RuntimeProfile::General => "CRAI_TEXT_MODEL_WEIGHTS_MIB",
             RuntimeProfile::Asset
-                if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) =>
+                if self.model_id(RuntimeProfile::Asset)
+                    == self.model_id(RuntimeProfile::General) =>
             {
                 "CRAI_TEXT_MODEL_WEIGHTS_MIB"
             }
@@ -664,7 +692,8 @@ impl RuntimeManager {
         let key = match profile {
             RuntimeProfile::General => "CRAI_TEXT_MOE_CACHE_MIB",
             RuntimeProfile::Asset
-                if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) =>
+                if self.model_id(RuntimeProfile::Asset)
+                    == self.model_id(RuntimeProfile::General) =>
             {
                 "CRAI_TEXT_MOE_CACHE_MIB"
             }
@@ -722,7 +751,8 @@ impl RuntimeManager {
         self: &Arc<Self>,
         requested: RuntimeProfile,
     ) -> Result<RuntimeLease, String> {
-        self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal).await
+        self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal)
+            .await
     }
 
     pub async fn lease_for_request(
@@ -730,7 +760,8 @@ impl RuntimeManager {
         requested: RuntimeProfile,
         request_class: RuntimeRequestClass,
     ) -> Result<RuntimeLease, String> {
-        self.lease_with_priority(requested, request_class.priority()).await
+        self.lease_with_priority(requested, request_class.priority())
+            .await
     }
 
     pub async fn lease_with_priority(
@@ -742,16 +773,30 @@ impl RuntimeManager {
         // to the shared priority scheduler instead of being hidden behind FIFO.
         let queue_deadline = tokio::time::Instant::now() + self.request_queue_timeout;
         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
-            Some(acquire_distributed_admission_with_priority(
-                pool, &self.admission_key, self.max_in_flight,
-                queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
-                priority, &self.admission_schema,
-            ).await?)
-        } else { None };
-        let request_slot = tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
-            .await
-            .map_err(|_| format!("Runtime request queue is full; admission timed out after {} seconds", self.request_queue_timeout.as_secs()))?
-            .map_err(|_| "Runtime request admission is unavailable".to_string())?;
+            Some(
+                acquire_distributed_admission_with_priority(
+                    pool,
+                    &self.admission_key,
+                    self.max_in_flight,
+                    queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                    priority,
+                    &self.admission_schema,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let request_slot =
+            tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
+                .await
+                .map_err(|_| {
+                    format!(
+                        "Runtime request queue is full; admission timed out after {} seconds",
+                        self.request_queue_timeout.as_secs()
+                    )
+                })?
+                .map_err(|_| "Runtime request admission is unavailable".to_string())?;
         let mut request_slot = Some(request_slot);
 
         loop {
@@ -761,7 +806,10 @@ impl RuntimeManager {
 
             if model_id.is_none() {
                 if active == requested {
-                    if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+                    if distributed_admission
+                        .as_ref()
+                        .is_some_and(|lease| *lease.lost.borrow())
+                    {
                         return Err("Runtime admission lease was lost before dispatch".into());
                     }
                     return Ok(RuntimeLease {
@@ -798,7 +846,10 @@ impl RuntimeManager {
                 false
             };
             if active == requested && model_loaded {
-                if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+                if distributed_admission
+                    .as_ref()
+                    .is_some_and(|lease| *lease.lost.borrow())
+                {
                     return Err("Runtime admission lease was lost before dispatch".into());
                 }
                 let recovered = requested == RuntimeProfile::General
@@ -832,8 +883,13 @@ impl RuntimeManager {
                     {
                         let fallback_guard = self.gate.clone().read_owned().await;
                         if self.failover_active.load(Ordering::Acquire) {
-                            if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
-                                return Err("Runtime admission lease was lost before dispatch".into());
+                            if distributed_admission
+                                .as_ref()
+                                .is_some_and(|lease| *lease.lost.borrow())
+                            {
+                                return Err(
+                                    "Runtime admission lease was lost before dispatch".into()
+                                );
                             }
                             return Ok(RuntimeLease {
                                 _guard: fallback_guard,
@@ -899,7 +955,10 @@ impl RuntimeManager {
                         }
                         drop(failover_write_guard);
                         let fallback_guard = self.gate.clone().read_owned().await;
-                        if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow()) {
+                        if distributed_admission
+                            .as_ref()
+                            .is_some_and(|lease| *lease.lost.borrow())
+                        {
                             return Err("Runtime admission lease was lost before dispatch".into());
                         }
                         return Ok(RuntimeLease {
@@ -935,10 +994,7 @@ impl RuntimeManager {
         let previous_model = self.model_id(previous).map(str::to_string);
 
         let same_model_loaded = previous_model.as_deref() == Some(target_model.as_str())
-            && self
-                .model_is_loaded(&target_model)
-                .await
-                .unwrap_or(false);
+            && self.model_is_loaded(&target_model).await.unwrap_or(false);
         if same_model_loaded {
             *self.active_profile.write().await = requested;
             self.failover_active.store(false, Ordering::Release);
@@ -1341,7 +1397,15 @@ mod tests {
             .expect("the first queued waiter should acquire the released slot")
             .expect("second waiter task should not panic")
             .unwrap();
-        assert_eq!(order.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), vec!["second"]);
+        assert_eq!(
+            order
+                .lock()
+                .unwrap()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["second"]
+        );
 
         assert!(
             tokio::time::timeout(Duration::from_millis(100), &mut third)
@@ -1356,7 +1420,15 @@ mod tests {
             .expect("the third waiter should acquire after the second releases")
             .expect("third waiter task should not panic")
             .unwrap();
-        assert_eq!(order.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), vec!["second", "third"]);
+        assert_eq!(
+            order
+                .lock()
+                .unwrap()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["second", "third"]
+        );
         drop(third_lease);
         pool.close().await;
     }
@@ -1393,9 +1465,11 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(!renew_distributed_admission_lease(&pool, "expired-owner", 100, 400)
-            .await
-            .unwrap());
+        assert!(
+            !renew_distributed_admission_lease(&pool, "expired-owner", 100, 400)
+                .await
+                .unwrap()
+        );
 
         sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id='expired-owner'")
             .execute(&pool)
@@ -1410,12 +1484,16 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(!renew_distributed_admission_lease(&pool, "expired-owner", 101, 401)
-            .await
-            .unwrap());
-        assert!(renew_distributed_admission_lease(&pool, "replacement-owner", 101, 401)
-            .await
-            .unwrap());
+        assert!(
+            !renew_distributed_admission_lease(&pool, "expired-owner", 101, 401)
+                .await
+                .unwrap()
+        );
+        assert!(
+            renew_distributed_admission_lease(&pool, "replacement-owner", 101, 401)
+                .await
+                .unwrap()
+        );
         let expiry: i64 = sqlx::query_scalar(
             "SELECT expires_at_unix FROM runtime_admission_leases WHERE lease_id='replacement-owner'",
         )
@@ -1426,24 +1504,59 @@ mod tests {
         pool.close().await;
     }
 
-
     #[test]
     fn runtime_request_classes_map_to_expected_admission_priorities() {
         use super::{RuntimeAdmissionPriority, RuntimeRequestClass};
-        assert_eq!(RuntimeRequestClass::InteractiveChat.priority(), RuntimeAdmissionPriority::Interactive);
-        assert_eq!(RuntimeRequestClass::AssetAnalysis.priority(), RuntimeAdmissionPriority::Interactive);
-        assert_eq!(RuntimeRequestClass::AgentExecution.priority(), RuntimeAdmissionPriority::Normal);
-        assert_eq!(RuntimeRequestClass::KnowledgeProcessing.priority(), RuntimeAdmissionPriority::Normal);
-        assert_eq!(RuntimeRequestClass::BackgroundMaintenance.priority(), RuntimeAdmissionPriority::Background);
+        assert_eq!(
+            RuntimeRequestClass::InteractiveChat.priority(),
+            RuntimeAdmissionPriority::Interactive
+        );
+        assert_eq!(
+            RuntimeRequestClass::AssetAnalysis.priority(),
+            RuntimeAdmissionPriority::Interactive
+        );
+        assert_eq!(
+            RuntimeRequestClass::AgentExecution.priority(),
+            RuntimeAdmissionPriority::Normal
+        );
+        assert_eq!(
+            RuntimeRequestClass::KnowledgeProcessing.priority(),
+            RuntimeAdmissionPriority::Normal
+        );
+        assert_eq!(
+            RuntimeRequestClass::BackgroundMaintenance.priority(),
+            RuntimeAdmissionPriority::Background
+        );
     }
 
     #[test]
     fn runtime_admission_priority_aging_is_bounded_and_promotes_waiters() {
         use super::{effective_runtime_admission_priority, RuntimeAdmissionPriority};
         let now = 10_000;
-        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Background.as_i64(), now, now), 0);
-        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Normal.as_i64(), now, now), 1);
-        assert_eq!(effective_runtime_admission_priority(RuntimeAdmissionPriority::Interactive.as_i64(), now, now), 2);
+        assert_eq!(
+            effective_runtime_admission_priority(
+                RuntimeAdmissionPriority::Background.as_i64(),
+                now,
+                now
+            ),
+            0
+        );
+        assert_eq!(
+            effective_runtime_admission_priority(
+                RuntimeAdmissionPriority::Normal.as_i64(),
+                now,
+                now
+            ),
+            1
+        );
+        assert_eq!(
+            effective_runtime_admission_priority(
+                RuntimeAdmissionPriority::Interactive.as_i64(),
+                now,
+                now
+            ),
+            2
+        );
         assert_eq!(effective_runtime_admission_priority(0, now, now + 30), 1);
         assert_eq!(effective_runtime_admission_priority(0, now, now + 60), 2);
         assert_eq!(effective_runtime_admission_priority(0, now, now + 600), 2);
@@ -1452,9 +1565,13 @@ mod tests {
 
     #[tokio::test]
     async fn shared_runtime_admission_priority_precedes_fifo_and_aging_prevents_starvation() {
-        use sqlx::sqlite::SqlitePoolOptions;
         use super::{effective_runtime_admission_priority, RuntimeAdmissionPriority};
-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        use sqlx::sqlite::SqlitePoolOptions;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE runtime_admission_waiters (waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL, priority INTEGER NOT NULL DEFAULT 1, enqueued_at_unix INTEGER NOT NULL DEFAULT 0)")
             .execute(&pool).await.unwrap();
         let now = super::unix_time_seconds().unwrap();
@@ -1466,14 +1583,25 @@ mod tests {
             sqlx::query_scalar::<_, String>("SELECT waiter_id FROM runtime_admission_waiters WHERE endpoint_key = ? ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC, rowid ASC LIMIT 1")
                 .bind("runtime").bind(at).fetch_one(pool).await.unwrap()
         }
-        assert_eq!(queue_head(&pool, now).await, "new-interactive",
-            "a fresh interactive request must outrank fresh background work");
-        assert_eq!(queue_head(&pool, now + 30).await, "new-interactive",
-            "one aging interval must not let background work jump two priority levels");
-        assert_eq!(queue_head(&pool, now + 60).await, "old-background",
-            "background work must reach the interactive tier and win the FIFO tie");
-        assert_eq!(effective_runtime_admission_priority(0, now, now + 60),
-            effective_runtime_admission_priority(2, now, now + 60));
+        assert_eq!(
+            queue_head(&pool, now).await,
+            "new-interactive",
+            "a fresh interactive request must outrank fresh background work"
+        );
+        assert_eq!(
+            queue_head(&pool, now + 30).await,
+            "new-interactive",
+            "one aging interval must not let background work jump two priority levels"
+        );
+        assert_eq!(
+            queue_head(&pool, now + 60).await,
+            "old-background",
+            "background work must reach the interactive tier and win the FIFO tie"
+        );
+        assert_eq!(
+            effective_runtime_admission_priority(0, now, now + 60),
+            effective_runtime_admission_priority(2, now, now + 60)
+        );
         assert_eq!(RuntimeAdmissionPriority::Normal.as_i64(), 1);
         pool.close().await;
     }
@@ -1489,26 +1617,42 @@ mod tests {
             "crai-runtime-admission-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let options = || SqliteConnectOptions::new()
-            .filename(&database_path)
-            .create_if_missing(true)
-            .busy_timeout(Duration::from_secs(5));
-        let backend_a = SqlitePoolOptions::new().max_connections(4)
-            .connect_with(options()).await.unwrap();
-        let backend_b = SqlitePoolOptions::new().max_connections(4)
-            .connect_with(options()).await.unwrap();
+        let options = || {
+            SqliteConnectOptions::new()
+                .filename(&database_path)
+                .create_if_missing(true)
+                .busy_timeout(Duration::from_secs(5))
+        };
+        let backend_a = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options())
+            .await
+            .unwrap();
+        let backend_b = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options())
+            .await
+            .unwrap();
         let schema_a = OnceCell::new();
         let initial = acquire_distributed_admission_with_priority(
-            &backend_a, "shared-runtime", 1, Duration::from_secs(5),
-            RuntimeAdmissionPriority::Normal, &schema_a,
-        ).await.unwrap();
+            &backend_a,
+            "shared-runtime",
+            1,
+            Duration::from_secs(5),
+            RuntimeAdmissionPriority::Normal,
+            &schema_a,
+        )
+        .await
+        .unwrap();
 
         async fn wait_for_queue(pool: &sqlx::SqlitePool, expected: i64) {
             for _ in 0..300 {
                 let count: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key='shared-runtime'",
                 ).fetch_one(pool).await.unwrap();
-                if count == expected { return; }
+                if count == expected {
+                    return;
+                }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             panic!("shared SQLite queue did not reach {expected} waiters");
@@ -1518,9 +1662,14 @@ mod tests {
         let mut background = tokio::spawn(async move {
             let schema = OnceCell::new();
             acquire_distributed_admission_with_priority(
-                &background_pool, "shared-runtime", 1, Duration::from_secs(5),
-                RuntimeAdmissionPriority::Background, &schema,
-            ).await
+                &background_pool,
+                "shared-runtime",
+                1,
+                Duration::from_secs(5),
+                RuntimeAdmissionPriority::Background,
+                &schema,
+            )
+            .await
         });
         wait_for_queue(&backend_a, 1).await;
 
@@ -1528,63 +1677,95 @@ mod tests {
         let mut interactive = tokio::spawn(async move {
             let schema = OnceCell::new();
             acquire_distributed_admission_with_priority(
-                &interactive_pool, "shared-runtime", 1, Duration::from_secs(5),
-                RuntimeAdmissionPriority::Interactive, &schema,
-            ).await
+                &interactive_pool,
+                "shared-runtime",
+                1,
+                Duration::from_secs(5),
+                RuntimeAdmissionPriority::Interactive,
+                &schema,
+            )
+            .await
         });
         wait_for_queue(&backend_b, 2).await;
 
         drop(initial);
         let interactive_lease = tokio::time::timeout(Duration::from_secs(3), &mut interactive)
-            .await.expect("interactive request should be admitted first")
-            .expect("interactive admission task should not panic").unwrap();
-        assert!(tokio::time::timeout(Duration::from_millis(150), &mut background)
-            .await.is_err(), "background request must not bypass an admitted interactive lease");
+            .await
+            .expect("interactive request should be admitted first")
+            .expect("interactive admission task should not panic")
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut background)
+                .await
+                .is_err(),
+            "background request must not bypass an admitted interactive lease"
+        );
         drop(interactive_lease);
 
         let background_lease = tokio::time::timeout(Duration::from_secs(3), background)
-            .await.expect("background request should proceed after interactive lease release")
-            .expect("background admission task should not panic").unwrap();
+            .await
+            .expect("background request should proceed after interactive lease release")
+            .expect("background admission task should not panic")
+            .unwrap();
         drop(background_lease);
         backend_a.close().await;
         backend_b.close().await;
         let _ = std::fs::remove_file(&database_path);
     }
 
-
     // Child-process fixture invoked by the parent tests below. It is ignored
     // during ordinary test runs and starts only with explicit private env vars.
     #[tokio::test]
     #[ignore = "spawned by runtime_admission_uses_real_os_processes"]
     async fn runtime_admission_process_child() {
-        use super::{acquire_distributed_admission, acquire_distributed_admission_with_priority,
-            RuntimeAdmissionPriority};
+        use super::{
+            acquire_distributed_admission, acquire_distributed_admission_with_priority,
+            RuntimeAdmissionPriority,
+        };
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
         use std::{env, fs, path::PathBuf};
         use tokio::sync::OnceCell;
 
-        let Some(mode) = env::var("CRAI_RUNTIME_PROCESS_TEST_MODE").ok() else { return; };
+        let Some(mode) = env::var("CRAI_RUNTIME_PROCESS_TEST_MODE").ok() else {
+            return;
+        };
         let database_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_DB").unwrap());
         let acquired_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_ACQUIRED").unwrap());
         let endpoint = env::var("CRAI_RUNTIME_PROCESS_TEST_ENDPOINT").unwrap();
         let options = SqliteConnectOptions::new()
-            .filename(&database_path).create_if_missing(true)
+            .filename(&database_path)
+            .create_if_missing(true)
             .busy_timeout(Duration::from_secs(10));
-        let pool = SqlitePoolOptions::new().max_connections(4).connect_with(options).await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await
+            .unwrap();
         let schema = OnceCell::new();
 
         let lease = match mode.as_str() {
             "background" | "interactive" => {
                 let priority = if mode == "interactive" {
                     RuntimeAdmissionPriority::Interactive
-                } else { RuntimeAdmissionPriority::Background };
+                } else {
+                    RuntimeAdmissionPriority::Background
+                };
                 acquire_distributed_admission_with_priority(
-                    &pool, &endpoint, 1, Duration::from_secs(20), priority, &schema,
-                ).await.unwrap()
+                    &pool,
+                    &endpoint,
+                    1,
+                    Duration::from_secs(20),
+                    priority,
+                    &schema,
+                )
+                .await
+                .unwrap()
             }
-            "hold" | "recover" => acquire_distributed_admission(
-                &pool, &endpoint, 1, Duration::from_secs(20), &schema,
-            ).await.unwrap(),
+            "hold" | "recover" => {
+                acquire_distributed_admission(&pool, &endpoint, 1, Duration::from_secs(20), &schema)
+                    .await
+                    .unwrap()
+            }
             other => panic!("unsupported process fixture mode: {other}"),
         };
 
@@ -1592,7 +1773,8 @@ mod tests {
         // "hold" is intentionally killed by its parent to simulate a crashed
         // owner. It must not require a release-file environment variable.
         if !matches!(mode.as_str(), "recover" | "hold") {
-            let release_path = PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_RELEASE").unwrap());
+            let release_path =
+                PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_RELEASE").unwrap());
             while !release_path.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1603,37 +1785,54 @@ mod tests {
 
     async fn wait_for_process_file(path: &std::path::Path) {
         for _ in 0..500 {
-            if path.exists() { return; }
+            if path.exists() {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("timed out waiting for process fixture file: {}", path.display());
+        panic!(
+            "timed out waiting for process fixture file: {}",
+            path.display()
+        );
     }
 
     async fn wait_for_process_waiters(pool: &sqlx::SqlitePool, endpoint: &str, expected: i64) {
         for _ in 0..500 {
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key=?",
-            ).bind(endpoint).fetch_one(pool).await.unwrap();
-            if count == expected { return; }
+            )
+            .bind(endpoint)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if count == expected {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("timed out waiting for {expected} process waiters on {endpoint}");
     }
 
     fn spawn_runtime_admission_child(
-        mode: &str, database_path: &std::path::Path, endpoint: &str,
-        acquired_path: &std::path::Path, release_path: Option<&std::path::Path>,
+        mode: &str,
+        database_path: &std::path::Path,
+        endpoint: &str,
+        acquired_path: &std::path::Path,
+        release_path: Option<&std::path::Path>,
     ) -> std::process::Child {
         use std::process::{Command, Stdio};
         let mut command = Command::new(std::env::current_exe().unwrap());
-        command.arg("--exact")
+        command
+            .arg("--exact")
             .arg("runtime_manager::tests::runtime_admission_process_child")
-            .arg("--ignored").arg("--nocapture")
+            .arg("--ignored")
+            .arg("--nocapture")
             .env("CRAI_RUNTIME_PROCESS_TEST_MODE", mode)
             .env("CRAI_RUNTIME_PROCESS_TEST_DB", database_path)
             .env("CRAI_RUNTIME_PROCESS_TEST_ENDPOINT", endpoint)
             .env("CRAI_RUNTIME_PROCESS_TEST_ACQUIRED", acquired_path)
-            .stdout(Stdio::null()).stderr(Stdio::inherit());
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
         if let Some(release) = release_path {
             command.env("CRAI_RUNTIME_PROCESS_TEST_RELEASE", release);
         }
@@ -1659,34 +1858,52 @@ mod tests {
         use tokio::sync::OnceCell;
 
         let database_path: PathBuf = std::env::temp_dir().join(format!(
-            "crai-runtime-process-priority-{}.sqlite", uuid::Uuid::new_v4()
+            "crai-runtime-process-priority-{}.sqlite",
+            uuid::Uuid::new_v4()
         ));
-        let options = SqliteConnectOptions::new().filename(&database_path)
-            .create_if_missing(true).busy_timeout(Duration::from_secs(10));
-        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await.unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(&database_path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(options)
+            .await
+            .unwrap();
         let schema = OnceCell::new();
         let endpoint = format!("process-priority-{}", uuid::Uuid::new_v4());
-        let initial = acquire_distributed_admission(
-            &pool, &endpoint, 1, Duration::from_secs(20), &schema,
-        ).await.unwrap();
+        let initial =
+            acquire_distributed_admission(&pool, &endpoint, 1, Duration::from_secs(20), &schema)
+                .await
+                .unwrap();
 
         let background_acquired = database_path.with_extension("background.acquired");
         let background_release = database_path.with_extension("background.release");
         let interactive_acquired = database_path.with_extension("interactive.acquired");
         let interactive_release = database_path.with_extension("interactive.release");
         let mut background = spawn_runtime_admission_child(
-            "background", &database_path, &endpoint, &background_acquired, Some(&background_release),
+            "background",
+            &database_path,
+            &endpoint,
+            &background_acquired,
+            Some(&background_release),
         );
         wait_for_process_waiters(&pool, &endpoint, 1).await;
         let mut interactive = spawn_runtime_admission_child(
-            "interactive", &database_path, &endpoint, &interactive_acquired, Some(&interactive_release),
+            "interactive",
+            &database_path,
+            &endpoint,
+            &interactive_acquired,
+            Some(&interactive_release),
         );
         wait_for_process_waiters(&pool, &endpoint, 2).await;
 
         drop(initial);
         wait_for_process_file(&interactive_acquired).await;
-        assert!(!background_acquired.exists(),
-            "Interactive work in a separate OS process must precede Background");
+        assert!(
+            !background_acquired.exists(),
+            "Interactive work in a separate OS process must precede Background"
+        );
         std::fs::write(&interactive_release, "release").unwrap();
         wait_for_child_exit(&mut interactive).await;
         wait_for_process_file(&background_acquired).await;
@@ -1694,8 +1911,13 @@ mod tests {
         wait_for_child_exit(&mut background).await;
 
         pool.close().await;
-        for path in [database_path, background_acquired, background_release,
-            interactive_acquired, interactive_release] {
+        for path in [
+            database_path,
+            background_acquired,
+            background_release,
+            interactive_acquired,
+            interactive_release,
+        ] {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -1706,30 +1928,46 @@ mod tests {
         use std::path::PathBuf;
 
         let database_path: PathBuf = std::env::temp_dir().join(format!(
-            "crai-runtime-process-crash-{}.sqlite", uuid::Uuid::new_v4()
+            "crai-runtime-process-crash-{}.sqlite",
+            uuid::Uuid::new_v4()
         ));
-        let options = SqliteConnectOptions::new().filename(&database_path)
-            .create_if_missing(true).busy_timeout(Duration::from_secs(10));
-        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await.unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(&database_path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(options)
+            .await
+            .unwrap();
         let endpoint = format!("process-crash-{}", uuid::Uuid::new_v4());
         let owner_acquired = database_path.with_extension("owner.acquired");
         let recovery_acquired = database_path.with_extension("recovery.acquired");
-        let mut owner = spawn_runtime_admission_child(
-            "hold", &database_path, &endpoint, &owner_acquired, None,
-        );
+        let mut owner =
+            spawn_runtime_admission_child("hold", &database_path, &endpoint, &owner_acquired, None);
         wait_for_process_file(&owner_acquired).await;
         owner.kill().unwrap();
         let owner_status = owner.wait().unwrap();
-        assert!(!owner_status.success(), "owner fixture must be forcibly terminated");
+        assert!(
+            !owner_status.success(),
+            "owner fixture must be forcibly terminated"
+        );
 
         // A killed process cannot execute Drop. Expire the persisted lease
         // deterministically, then prove a new OS process can acquire the slot.
         sqlx::query("UPDATE runtime_admission_leases SET expires_at_unix=? WHERE endpoint_key=?")
             .bind(super::unix_time_seconds().unwrap() - 1)
-            .bind(&endpoint).execute(&pool).await.unwrap();
+            .bind(&endpoint)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let mut recovery = spawn_runtime_admission_child(
-            "recover", &database_path, &endpoint, &recovery_acquired, None,
+            "recover",
+            &database_path,
+            &endpoint,
+            &recovery_acquired,
+            None,
         );
         wait_for_process_file(&recovery_acquired).await;
         wait_for_child_exit(&mut recovery).await;
@@ -1737,7 +1975,10 @@ mod tests {
             "SELECT COUNT(*) FROM runtime_admission_leases WHERE endpoint_key=? AND expires_at_unix < ?",
         ).bind(&endpoint).bind(super::unix_time_seconds().unwrap())
             .fetch_one(&pool).await.unwrap();
-        assert_eq!(stale_count, 0, "expired lease from killed OS process must be reclaimed");
+        assert_eq!(
+            stale_count, 0,
+            "expired lease from killed OS process must be reclaimed"
+        );
 
         pool.close().await;
         for path in [database_path, owner_acquired, recovery_acquired] {
@@ -1760,8 +2001,11 @@ mod tests {
             .filename(&database_path)
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5));
-        let crashed_backend = SqlitePoolOptions::new().max_connections(1)
-            .connect_with(options.clone()).await.unwrap();
+        let crashed_backend = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
         let now = super::unix_time_seconds().unwrap();
         sqlx::query(
             "CREATE TABLE runtime_admission_leases (endpoint_key TEXT NOT NULL, slot_index INTEGER NOT NULL, lease_id TEXT NOT NULL UNIQUE, expires_at_unix INTEGER NOT NULL, created_at_unix INTEGER NOT NULL, PRIMARY KEY(endpoint_key,slot_index))",
@@ -1771,16 +2015,31 @@ mod tests {
         ).bind(now - 1).bind(now - 301).execute(&crashed_backend).await.unwrap();
         crashed_backend.close().await;
 
-        let restarted_backend = SqlitePoolOptions::new().max_connections(2)
-            .connect_with(options).await.unwrap();
+        let restarted_backend = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
+            .await
+            .unwrap();
         let schema = OnceCell::new();
         let recovered = acquire_distributed_admission(
-            &restarted_backend, "restarted-runtime", 1, Duration::from_secs(2), &schema,
-        ).await.expect("a restarted Backend must reclaim an expired persisted lease");
+            &restarted_backend,
+            "restarted-runtime",
+            1,
+            Duration::from_secs(2),
+            &schema,
+        )
+        .await
+        .expect("a restarted Backend must reclaim an expired persisted lease");
         let old_owner: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM runtime_admission_leases WHERE lease_id='crashed-backend-owner'",
-        ).fetch_one(&restarted_backend).await.unwrap();
-        assert_eq!(old_owner, 0, "expired ownership from the crashed Backend must be removed");
+        )
+        .fetch_one(&restarted_backend)
+        .await
+        .unwrap();
+        assert_eq!(
+            old_owner, 0,
+            "expired ownership from the crashed Backend must be removed"
+        );
         drop(recovered);
         restarted_backend.close().await;
         let _ = std::fs::remove_file(&database_path);
@@ -1790,23 +2049,45 @@ mod tests {
     async fn legacy_fifo_waiter_schema_is_migrated_without_losing_waiters() {
         use sqlx::sqlite::SqlitePoolOptions;
         use tokio::sync::OnceCell;
-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE runtime_admission_waiters (waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL)")
             .execute(&pool).await.unwrap();
         let now = super::unix_time_seconds().unwrap();
         sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix) VALUES ('legacy-waiter','legacy-endpoint',?)")
             .bind(now + 300).execute(&pool).await.unwrap();
         let schema = OnceCell::new();
-        let lease = super::acquire_distributed_admission(&pool, "fresh-endpoint", 1, Duration::from_secs(1), &schema)
-            .await.unwrap();
+        let lease = super::acquire_distributed_admission(
+            &pool,
+            "fresh-endpoint",
+            1,
+            Duration::from_secs(1),
+            &schema,
+        )
+        .await
+        .unwrap();
         drop(lease);
-        let columns = sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info('runtime_admission_waiters')")
-            .fetch_all(&pool).await.unwrap();
+        let columns = sqlx::query_scalar::<_, String>(
+            "SELECT name FROM pragma_table_info('runtime_admission_waiters')",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert!(columns.iter().any(|column| column == "priority"));
         assert!(columns.iter().any(|column| column == "enqueued_at_unix"));
-        let preserved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runtime_admission_waiters WHERE waiter_id='legacy-waiter'")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(preserved, 1, "an existing unexpired FIFO waiter must survive the additive migration");
+        let preserved: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runtime_admission_waiters WHERE waiter_id='legacy-waiter'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            preserved, 1,
+            "an existing unexpired FIFO waiter must survive the additive migration"
+        );
         pool.close().await;
     }
 
@@ -2166,12 +2447,7 @@ mod tests {
     #[tokio::test]
     async fn switching_profiles_reuses_the_loaded_unified_model() {
         let (url, server, _) = start_mock_router(None).await;
-        let manager = RuntimeManager::new(
-            Client::new(),
-            url,
-            "text-model".into(),
-            String::new(),
-        );
+        let manager = RuntimeManager::new(Client::new(), url, "text-model".into(), String::new());
 
         let result = manager.switch_to(RuntimeProfile::Asset).await.unwrap();
         assert_eq!(result["active_profile"], "asset");

@@ -5,8 +5,8 @@ use axum::{
     Json,
 };
 use serde::Deserialize;
-use sha2::Digest;
 use serde_json::{json, Value};
+use sha2::Digest;
 use sqlx::{Row, SqlitePool};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -619,7 +619,6 @@ pub async fn resolve_entity(
     })))
 }
 
-
 #[derive(Debug, Deserialize)]
 pub struct GraphConfidenceLabel {
     pub relation_id: String,
@@ -639,12 +638,17 @@ pub async fn evaluate_confidence_calibration(
     Json(request): Json<GraphConfidenceEvaluationRequest>,
 ) -> ApiResult {
     if request.cases.is_empty() || request.cases.len() > 500 {
-        return Err(err(StatusCode::BAD_REQUEST,
-            "Confidence evaluation requires between 1 and 500 labeled relations"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Confidence evaluation requires between 1 and 500 labeled relations",
+        ));
     }
     let bin_count = request.bins.unwrap_or(10);
     if !(2..=20).contains(&bin_count) {
-        return Err(err(StatusCode::BAD_REQUEST, "Confidence calibration bins must be between 2 and 20"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Confidence calibration bins must be between 2 and 20",
+        ));
     }
 
     let mut seen = BTreeSet::new();
@@ -652,29 +656,38 @@ pub async fn evaluate_confidence_calibration(
     let mut provenance = Vec::with_capacity(request.cases.len());
     for case in request.cases {
         let relation_id = case.relation_id.trim();
-        if relation_id.is_empty() || relation_id.len() > 256
+        if relation_id.is_empty()
+            || relation_id.len() > 256
             || relation_id.chars().any(char::is_control)
             || !seen.insert(relation_id.to_string())
         {
-            return Err(err(StatusCode::BAD_REQUEST,
-                "Relation IDs must be non-empty, bounded, and unique"));
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Relation IDs must be non-empty, bounded, and unique",
+            ));
         }
         let row = sqlx::query(
             "SELECT r.confidence,c.validation_status
              FROM knowledge_graph_relations r
              JOIN knowledge_claims c ON c.id=r.source_claim_id
-             WHERE r.id=?"
+             WHERE r.id=?",
         )
         .bind(relation_id)
         .fetch_optional(&state.agent_db)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND,
-            format!("Knowledge graph relation not found: {relation_id}")))?;
+        .ok_or_else(|| {
+            err(
+                StatusCode::NOT_FOUND,
+                format!("Knowledge graph relation not found: {relation_id}"),
+            )
+        })?;
         let confidence: f64 = row.get("confidence");
         if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-            return Err(err(StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Stored relation confidence is invalid: {relation_id}")));
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Stored relation confidence is invalid: {relation_id}"),
+            ));
         }
         let claim_status: String = row.get("validation_status");
         provenance.push(json!({
@@ -689,7 +702,7 @@ pub async fn evaluate_confidence_calibration(
     let report = calculate_confidence_calibration(&samples, bin_count)
         .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let fingerprint = hex::encode(sha2::Sha256::digest(
-        serde_json::to_vec(&provenance).unwrap_or_default()
+        serde_json::to_vec(&provenance).unwrap_or_default(),
     ));
     Ok(Json(json!({
         "format": "crai-graph-confidence-calibration-v1",
@@ -718,13 +731,16 @@ fn calculate_confidence_calibration(
     if !(2..=20).contains(&bin_count) {
         return Err("Calibration bin count must be between 2 and 20".to_string());
     }
-    if samples.iter().any(|(confidence, _)| {
-        !confidence.is_finite() || !(0.0..=1.0).contains(confidence)
-    }) {
+    if samples
+        .iter()
+        .any(|(confidence, _)| !confidence.is_finite() || !(0.0..=1.0).contains(confidence))
+    {
         return Err("Confidence values must be finite numbers between 0 and 1".to_string());
     }
 
-    let mut bins = (0..bin_count).map(|_| (0usize, 0usize, 0.0f64)).collect::<Vec<_>>();
+    let mut bins = (0..bin_count)
+        .map(|_| (0usize, 0usize, 0.0f64))
+        .collect::<Vec<_>>();
     let mut brier_sum = 0.0;
     let mut log_loss_sum = 0.0;
     for (confidence, observed_correct) in samples {
@@ -732,37 +748,42 @@ fn calculate_confidence_calibration(
         let score = *confidence;
         let probability = score.clamp(1e-6, 1.0 - 1e-6);
         brier_sum += (score - outcome).powi(2);
-        log_loss_sum -= outcome * probability.ln()
-            + (1.0 - outcome) * (1.0 - probability).ln();
+        log_loss_sum -= outcome * probability.ln() + (1.0 - outcome) * (1.0 - probability).ln();
         let index = ((*confidence * bin_count as f64).floor() as usize).min(bin_count - 1);
         bins[index].0 += 1;
-        if *observed_correct { bins[index].1 += 1; }
+        if *observed_correct {
+            bins[index].1 += 1;
+        }
         bins[index].2 += confidence;
     }
 
     let sample_count = samples.len();
     let mut expected_calibration_error = 0.0;
-    let reliability_bins = bins.into_iter().enumerate().map(|(index, (count, correct, confidence_sum))| {
-        if count == 0 {
-            return json!({
+    let reliability_bins = bins
+        .into_iter()
+        .enumerate()
+        .map(|(index, (count, correct, confidence_sum))| {
+            if count == 0 {
+                return json!({
+                    "bin": index, "lower_bound": index as f64 / bin_count as f64,
+                    "upper_bound": (index + 1) as f64 / bin_count as f64,
+                    "count": 0, "mean_confidence": null, "observed_accuracy": null,
+                    "absolute_calibration_error": null
+                });
+            }
+            let mean_confidence = confidence_sum / count as f64;
+            let observed_accuracy = correct as f64 / count as f64;
+            let absolute_error = (mean_confidence - observed_accuracy).abs();
+            expected_calibration_error += count as f64 / sample_count as f64 * absolute_error;
+            json!({
                 "bin": index, "lower_bound": index as f64 / bin_count as f64,
                 "upper_bound": (index + 1) as f64 / bin_count as f64,
-                "count": 0, "mean_confidence": null, "observed_accuracy": null,
-                "absolute_calibration_error": null
-            });
-        }
-        let mean_confidence = confidence_sum / count as f64;
-        let observed_accuracy = correct as f64 / count as f64;
-        let absolute_error = (mean_confidence - observed_accuracy).abs();
-        expected_calibration_error += count as f64 / sample_count as f64 * absolute_error;
-        json!({
-            "bin": index, "lower_bound": index as f64 / bin_count as f64,
-            "upper_bound": (index + 1) as f64 / bin_count as f64,
-            "count": count, "mean_confidence": mean_confidence,
-            "observed_accuracy": observed_accuracy,
-            "absolute_calibration_error": absolute_error
+                "count": count, "mean_confidence": mean_confidence,
+                "observed_accuracy": observed_accuracy,
+                "absolute_calibration_error": absolute_error
+            })
         })
-    }).collect::<Vec<_>>();
+        .collect::<Vec<_>>();
 
     Ok(json!({
         "brier_score": brier_sum / sample_count as f64,
@@ -772,7 +793,6 @@ fn calculate_confidence_calibration(
         "reliability_bins": reliability_bins
     }))
 }
-
 
 #[derive(Debug, Deserialize)]
 pub struct GraphConflictEvaluationRequest {
@@ -800,8 +820,7 @@ fn temporal_intervals_overlap(
     right_from: i64,
     right_to: Option<i64>,
 ) -> bool {
-    left_from <= right_to.unwrap_or(i64::MAX)
-        && right_from <= left_to.unwrap_or(i64::MAX)
+    left_from <= right_to.unwrap_or(i64::MAX) && right_from <= left_to.unwrap_or(i64::MAX)
 }
 
 /// Candidate contradiction detection is restricted to predicates explicitly
@@ -822,8 +841,10 @@ fn find_temporal_relation_conflicts(
                 || left.predicate != right.predicate
                 || left.object_id == right.object_id
                 || !temporal_intervals_overlap(
-                    left.valid_from_unix, left.valid_to_unix,
-                    right.valid_from_unix, right.valid_to_unix,
+                    left.valid_from_unix,
+                    left.valid_to_unix,
+                    right.valid_from_unix,
+                    right.valid_to_unix,
                 )
             {
                 continue;
@@ -866,10 +887,20 @@ fn find_temporal_relation_conflicts(
         }
     }
     conflicts.sort_by(|left, right| {
-        left["subject_entity_id"].as_str().cmp(&right["subject_entity_id"].as_str())
+        left["subject_entity_id"]
+            .as_str()
+            .cmp(&right["subject_entity_id"].as_str())
             .then_with(|| left["predicate"].as_str().cmp(&right["predicate"].as_str()))
-            .then_with(|| left["left"]["relation_id"].as_str().cmp(&right["left"]["relation_id"].as_str()))
-            .then_with(|| left["right"]["relation_id"].as_str().cmp(&right["right"]["relation_id"].as_str()))
+            .then_with(|| {
+                left["left"]["relation_id"]
+                    .as_str()
+                    .cmp(&right["left"]["relation_id"].as_str())
+            })
+            .then_with(|| {
+                left["right"]["relation_id"]
+                    .as_str()
+                    .cmp(&right["right"]["relation_id"].as_str())
+            })
     });
     conflicts
 }
@@ -885,15 +916,19 @@ pub async fn evaluate_graph_conflicts(
     if request.exclusive_predicates.is_empty()
         || request.exclusive_predicates.len() > MAX_PREDICATES
     {
-        return Err(err(StatusCode::BAD_REQUEST,
-            "Supply between 1 and 32 explicitly exclusive predicates"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Supply between 1 and 32 explicitly exclusive predicates",
+        ));
     }
     let mut predicates = BTreeSet::new();
     for predicate in request.exclusive_predicates {
         let predicate = predicate.trim().to_string();
         if !bounded_graph_text(&predicate, 128) || !predicates.insert(predicate) {
-            return Err(err(StatusCode::BAD_REQUEST,
-                "Exclusive predicates must be non-empty, bounded, and unique"));
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Exclusive predicates must be non-empty, bounded, and unique",
+            ));
         }
     }
 
@@ -919,7 +954,7 @@ pub async fn evaluate_graph_conflicts(
                AND (? IS NULL OR (r.valid_from_unix<=? AND
                     (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)))
              ORDER BY r.subject_entity_id,r.valid_from_unix,r.id
-             LIMIT ?"
+             LIMIT ?",
         )
         .bind(predicate)
         .bind(request.as_of_unix)
@@ -946,7 +981,9 @@ pub async fn evaluate_graph_conflicts(
                 valid_to_unix: row.get("valid_to_unix"),
             });
         }
-        if truncated { break; }
+        if truncated {
+            break;
+        }
     }
 
     let conflicts = find_temporal_relation_conflicts(&assertions, &predicates);
@@ -1917,13 +1954,13 @@ mod tests {
         assert_eq!(alias_id, "entity-2000");
     }
 
-
     #[test]
     fn confidence_calibration_reports_brier_log_loss_and_reliability_bins() {
         let report = super::calculate_confidence_calibration(
             &[(0.1, false), (0.9, true), (0.8, true), (0.2, false)],
             2,
-        ).unwrap();
+        )
+        .unwrap();
         assert!((report["brier_score"].as_f64().unwrap() - 0.025).abs() < 1e-12);
         assert_eq!(report["reliability_bins"][0]["count"], 2);
         assert_eq!(report["reliability_bins"][1]["count"], 2);
@@ -1938,17 +1975,20 @@ mod tests {
         assert!(super::calculate_confidence_calibration(&[], 10).is_err());
     }
 
-
     #[test]
     fn graph_conflicts_require_exclusive_predicate_and_overlapping_valid_time() {
         let assertion = |id: &str, object: &str, from: i64, to: Option<i64>, predicate: &str| {
             super::GraphConflictAssertion {
-                relation_id: id.into(), subject_id: "subject".into(),
-                subject_name: "Subject".into(), predicate: predicate.into(),
-                object_id: object.into(), object_name: object.into(),
+                relation_id: id.into(),
+                subject_id: "subject".into(),
+                subject_name: "Subject".into(),
+                predicate: predicate.into(),
+                object_id: object.into(),
+                object_name: object.into(),
                 source_claim_id: format!("claim-{id}"),
                 claim_validation_status: "verified".into(),
-                valid_from_unix: from, valid_to_unix: to,
+                valid_from_unix: from,
+                valid_to_unix: to,
             }
         };
         let rows = vec![
@@ -1971,8 +2011,18 @@ mod tests {
     #[test]
     fn open_ended_relation_intervals_overlap_and_closed_boundaries_are_inclusive() {
         assert!(super::temporal_intervals_overlap(10, None, 100, Some(110)));
-        assert!(super::temporal_intervals_overlap(10, Some(20), 20, Some(30)));
-        assert!(!super::temporal_intervals_overlap(10, Some(19), 20, Some(30)));
+        assert!(super::temporal_intervals_overlap(
+            10,
+            Some(20),
+            20,
+            Some(30)
+        ));
+        assert!(!super::temporal_intervals_overlap(
+            10,
+            Some(19),
+            20,
+            Some(30)
+        ));
     }
 
     #[test]
