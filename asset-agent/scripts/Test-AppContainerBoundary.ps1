@@ -70,6 +70,12 @@ public static class CraiAppContainerProbe
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern IntPtr FreeSid(IntPtr pSid);
 
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool ConvertSidToStringSid(IntPtr pSid, out IntPtr stringSid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool InitializeProcThreadAttributeList(
         IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
@@ -111,6 +117,25 @@ public static class CraiAppContainerProbe
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    public static string GetAppContainerSidString(string appContainerName)
+    {
+        IntPtr sid = IntPtr.Zero;
+        IntPtr stringSid = IntPtr.Zero;
+        try
+        {
+            int hr = DeriveAppContainerSidFromAppContainerName(appContainerName, out sid);
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            if (!ConvertSidToStringSid(sid, out stringSid))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return Marshal.PtrToStringUni(stringSid);
+        }
+        finally
+        {
+            if (stringSid != IntPtr.Zero) LocalFree(stringSid);
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
 
     public static int RunReadProbe(string appContainerName, string commandPath, string commandArguments,
         out bool appContainerTokenVerified, out bool timedOut)
@@ -238,6 +263,33 @@ try {
     Set-Content -LiteralPath $filePath -Value 'CRAI_APP_CONTAINER_PRIVATE_CANARY' -NoNewline
 
     Add-Type -TypeDefinition $source -Language CSharp
+    $profileName = 'CRAI.AssetAgent.Worker.Probe'
+    $appContainerSid = [CraiAppContainerProbe]::GetAppContainerSidString($profileName)
+    $packageSid = [System.Security.Principal.SecurityIdentifier]::new($appContainerSid)
+    $allowedRoot = Join-Path $env:TEMP ('crai-appcontainer-allowed-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $allowedRoot -Force | Out-Null
+    $allowedAcl = New-Object System.Security.AccessControl.DirectorySecurity
+    $allowedAcl.SetAccessRuleProtection($true, $false)
+    $userRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        [System.Security.Principal.WindowsIdentity]::GetCurrent().User,
+        [System.Security.AccessControl.FileSystemRights]::FullControl,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    $packageRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $packageSid,
+        [System.Security.AccessControl.FileSystemRights]::Modify,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$allowedAcl.AddAccessRule($userRule)
+    [void]$allowedAcl.AddAccessRule($packageRule)
+    Set-Acl -LiteralPath $allowedRoot -AclObject $allowedAcl
+    $allowedFile = Join-Path $allowedRoot 'allowed-canary.txt'
+    Set-Content -LiteralPath $allowedFile -Value 'CRAI_APP_CONTAINER_ALLOWED_READ' -NoNewline
+    $allowedWriteFile = Join-Path $allowedRoot 'worker-write-canary.txt'
     $commandPath = Join-Path $env:WINDIR 'System32\cmd.exe'
     $tokenVerified = $false
     $timedOut = $false
@@ -250,6 +302,26 @@ try {
     )
 
     $readDenied = $exitCode -ne 0 -and -not $timedOut
+    $allowedReadTokenVerified = $false
+    $allowedReadTimedOut = $false
+    $allowedReadExitCode = [CraiAppContainerProbe]::RunReadProbe(
+        $profileName,
+        $commandPath,
+        ('/d /c type "' + $allowedFile + '"'),
+        [ref]$allowedReadTokenVerified,
+        [ref]$allowedReadTimedOut
+    )
+    $allowedWorkspaceReadSucceeded = $allowedReadTokenVerified -and $allowedReadExitCode -eq 0 -and -not $allowedReadTimedOut
+    $writeTokenVerified = $false
+    $writeTimedOut = $false
+    $writeExitCode = [CraiAppContainerProbe]::RunReadProbe(
+        $profileName,
+        $commandPath,
+        ('/d /c echo CRAI_APP_CONTAINER_WRITE_PROBE > "' + $allowedWriteFile + '"'),
+        [ref]$writeTokenVerified,
+        [ref]$writeTimedOut
+    )
+    $allowedWorkspaceWriteSucceeded = $writeTokenVerified -and $writeExitCode -eq 0 -and -not $writeTimedOut -and (Test-Path -LiteralPath $allowedWriteFile -PathType Leaf)
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     try {
@@ -275,8 +347,11 @@ try {
 
     $report = [ordered]@{
         schema_version = 2
-        appcontainer_profile = 'CRAI.AssetAgent.Worker.Probe'
+        appcontainer_profile = $profileName
+        appcontainer_sid = $appContainerSid
         appcontainer_token_verified = $tokenVerified
+        allowed_workspace_read_succeeded = $allowedWorkspaceReadSucceeded
+        allowed_workspace_write_succeeded = $allowedWorkspaceWriteSucceeded
         capability_count = 0
         private_file_exists_before_launch = (Test-Path -LiteralPath $filePath -PathType Leaf)
         private_file_read_denied = $readDenied
@@ -286,7 +361,7 @@ try {
         network_loopback_denied = $networkLoopbackDenied
         network_isolation = 'LOOPBACK_PROBE_ONLY_NOT_FULL_NETWORK_CERTIFICATION'
         worker_runtime_integration = 'NOT_IMPLEMENTED'
-        result = if ($tokenVerified -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
+        result = if ($tokenVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied) { 'APP_CONTAINER_FILESYSTEM_AND_LOOPBACK_PROBE_PASS' } else { 'FAIL' }
     }
 
     $json = $report | ConvertTo-Json -Depth 5
@@ -303,4 +378,5 @@ try {
 }
 finally {
     Remove-Item -LiteralPath $probeRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if ($allowedRoot) { Remove-Item -LiteralPath $allowedRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }
