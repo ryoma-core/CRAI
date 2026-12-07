@@ -3649,16 +3649,20 @@ async fn run_job_internal(
 }
 async fn run() -> Result<(), String> {
     let mut config = load_config()?;
-    let client = Client::builder()
+    let control_client = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Build Asset Agent control client: {e}"))?;
+    let job_client = Client::builder()
         .timeout(Duration::from_secs(300))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Build Asset Agent job-transfer client: {e}"))?;
     println!(
         "CRAI Local Asset Agent {} | device {}",
         AGENT_VERSION, config.device_id
     );
     loop {
-        match api(&client, &config, "/api/asset-agent/heartbeat")
+        match api(&control_client, &config, "/api/asset-agent/heartbeat")
             .send()
             .await
         {
@@ -3667,7 +3671,7 @@ async fn run() -> Result<(), String> {
             Ok(r) => eprintln!("Heartbeat rejected: HTTP {}", r.status()),
             Err(e) => eprintln!("Heartbeat failed: {e}"),
         }
-        match api(&client, &config, "/api/asset-agent/commands/next")
+        match api(&control_client, &config, "/api/asset-agent/commands/next")
             .send()
             .await
         {
@@ -3676,10 +3680,10 @@ async fn run() -> Result<(), String> {
                     if let Some(command) = envelope.command {
                         let command_id = command.id.clone();
                         let command_claim_epoch = command.claim_epoch;
-                        if let Err(e) = handle_command(&client, &mut config, command).await {
+                        if let Err(e) = handle_command(&control_client, &mut config, command).await {
                             eprintln!("Directory command failed: {e}");
                             let _ = post_json(
-                                &client,
+                                &control_client,
                                 &config,
                                 &format!("/api/asset-agent/commands/{command_id}/complete"),
                                 json!({"claim_epoch":command_claim_epoch,"success":false,"error":e}),
@@ -3693,7 +3697,7 @@ async fn run() -> Result<(), String> {
             Ok(r) => eprintln!("Command poll rejected: HTTP {}", r.status()),
             Err(e) => eprintln!("Command poll failed: {e}"),
         }
-        match api(&client, &config, "/api/asset-agent/jobs/next")
+        match api(&control_client, &config, "/api/asset-agent/jobs/next")
             .send()
             .await
         {
@@ -3727,11 +3731,11 @@ async fn run() -> Result<(), String> {
                                 }
                             }
                         });
-                        let job_result = run_job(&client, &config, job).await;
+                        let job_result = run_job(&job_client, &config, job).await;
                         heartbeat.abort();
                         if let Err(e) = job_result {
                             eprintln!("Asset job error: {e}");
-                            let _=post_json(&client,&config,&format!("/api/asset-agent/jobs/{job_id}/result"),json!({
+                            let _=post_json(&job_client,&config,&format!("/api/asset-agent/jobs/{job_id}/result"),json!({
                             "success":false,"output_files":[],"blender_version":blender_version(),
                             "exit_code":null,"log_tail":"","error":e
                         })).await;
