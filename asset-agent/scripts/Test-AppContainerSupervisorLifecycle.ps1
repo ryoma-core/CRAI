@@ -413,8 +413,7 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     $workerPath = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-path-probe.txt') -Raw).Trim()
     $workerPathEntries = @($workerPath.Split(';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $allowedWorkerPath = @(
-        [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32')).TrimEnd('\'),
-        [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\')
+        [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32')).TrimEnd('\')
     )
     foreach ($pathEntry in $workerPathEntries) {
         $normalizedPathEntry = [IO.Path]::GetFullPath($pathEntry).TrimEnd('\')
