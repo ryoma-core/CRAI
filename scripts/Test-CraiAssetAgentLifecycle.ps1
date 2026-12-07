@@ -162,10 +162,12 @@ try {
                 $revoked = $true
                 $steps.Add([pscustomobject]@{ name='cleanup_revoke'; status='PASS'; detail='Temporary Agent revoked during failure cleanup.' })
             } else {
-                $failure = (($failure + ' | ').TrimStart(' | ') + "Cleanup revocation failed with HTTP $($cleanup.status).")
+                $cleanupFailure = "Cleanup revocation failed with HTTP $($cleanup.status)."
+                $failure = if ($failure) { "$failure | $cleanupFailure" } else { $cleanupFailure }
             }
         } catch {
-            $failure = (($failure + ' | ').TrimStart(' | ') + "Cleanup revocation failed: $($_.Exception.Message)")
+            $cleanupFailure = "Cleanup revocation failed: $($_.Exception.Message)"
+            $failure = if ($failure) { "$failure | $cleanupFailure" } else { $cleanupFailure }
         }
     }
     $client.Dispose()
