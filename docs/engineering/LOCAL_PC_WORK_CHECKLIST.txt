@@ -386,7 +386,8 @@ Runtime Optimization:
 
 Game E2E:
 [ ] Link the real game workspace and run the project-owned crai_e2e target.
-[ ] Run scripts\Test-CraiGameE2E.ps1 -GameProjectPath 'D:\Path\To\Game' and preserve game-e2e-acceptance.json.
+[ ] Ensure the game harness copies CRAI_GAME_E2E_RUN_ID and CRAI_GAME_E2E_GIT_HEAD from its process environment into target\crai-e2e-evidence.json.
+[ ] Run scripts\Test-CraiGameE2E.ps1 -GameProjectPath 'D:\Path\To\Game' and preserve game-e2e-acceptance.json; stale evidence from earlier runs is rejected.
 [ ] Make the game harness read CRAI_GAME_E2E_RUN_ID and CRAI_GAME_E2E_GIT_HEAD from its process environment and copy them exactly into target\\crai-e2e-evidence.json using docs\\engineering\\GAME_E2E_EVIDENCE_SCHEMA.json; the runner rejects stale evidence and measures screenshot pixel differences from actual image files.
 [ ] Verify two independent peers, replication convergence, disconnect/reconnect,
     deterministic input replay/state hash, screenshot pixel/perceptual checks,
