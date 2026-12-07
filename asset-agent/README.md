@@ -71,7 +71,7 @@ Supported initial jobs:
 - The local agent is currently a console process with a native folder picker, not yet a Windows tray service.
 - The local credential file is encrypted with Windows DPAPI for the current Windows user and ACL-restricted to that account. Legacy plaintext files are migrated on the next successful `status` or `run` load. Back up/re-pair credentials when moving the file to another Windows account or workstation; DPAPI user-scope ciphertext is not portable.
 - Worker process-tree termination and finite OS resource quotas use Windows Job Objects with a CPU hard cap, job-memory ceiling, and active-process limit (default 16, configurable with `CRAI_ASSET_MAX_PROCESSES` from 1 to 1024). The Agent is Windows-only.
-- Windows Job Objects provide process-tree and resource controls; they are not a filesystem/network security sandbox. AppContainer or restricted-token isolation remains future work.
+- Windows Job Objects provide process-tree and resource controls; they are not a filesystem/network security sandbox. Strict AppContainer isolation is currently integrated only for background Blender asset jobs; generic toolchain, Bevy, and interactive-review launch paths remain fail-closed in required mode.
 
 ## Artifact storage
 
@@ -198,6 +198,27 @@ The Bevy reload harness conditionally compiles the facial runtime module only wh
 
 ## Windows worker security boundary
 
-Windows Job Objects provide process-tree containment, cancellation, active-process limits, and configured CPU/memory ceilings. They do not provide filesystem or network isolation. The optional `CRAI_ASSET_SANDBOX_MODE=required` therefore fails closed and refuses to launch workers until a Windows-native restricted-token/AppContainer boundary is implemented and verified.
+Windows Job Objects remain the resource and process-tree boundary. For background Blender asset jobs, `CRAI_ASSET_SANDBOX_MODE=required` now routes execution through the per-job AppContainer supervisor:
 
-Do not treat a Job Object as a complete security sandbox. Run only explicitly approved, trusted project jobs under a dedicated Windows account. Never register folders containing credentials or unrelated sensitive files.
+- The Agent launches the trusted PowerShell supervisor suspended and assigns it to a finite, kill-on-close Job Object before it executes.
+- The supervisor creates a unique AppContainer profile/SID for each job and launches Blender with `CreateProcessW`, `STARTUPINFOEX`, and `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`.
+- The worker token is checked for both `TokenIsAppContainer` and `TokenIsRestricted` while the process is still suspended.
+- A second kill-on-close Job Object is assigned to the suspended worker before resume. Worker descendants inherit the job boundary; timeout terminates the worker job, while supervisor/Agent termination closes the parent job hierarchy.
+- No network capabilities are granted. This is a deny-by-default AppContainer capability set, not yet a complete network-egress certification.
+- The AppContainer SID receives read access to the Asset Project root, Blender installation, and validated Blender extension directories. Modify access is limited to the current job workspace.
+- Original DACLs are persisted to a per-job recovery journal before profile creation or ACL mutation. Normal/abnormal completion restores them; the next Agent startup recovers journals left by supervisor/Agent termination and removes the per-job profile.
+
+The supervisor is a Win32 `CreateProcessW` launcher hosted by the trusted Windows PowerShell process, not a standalone native executable. The actual Blender worker is created directly with the AppContainer security attributes.
+
+**Current scope:** required/strict mode supports background Blender asset-generation jobs. Generic Cargo/npm/Python toolchain jobs, Bevy checks, version probes, and interactive Blender review still use other launch paths and therefore fail closed rather than falling back to an unsandboxed worker. Do not enable required mode for those job types.
+
+Windows validation scripts:
+
+```powershell
+.\asset-agent\scripts\Test-AppContainerBoundary.ps1 -OutputPath .\artifacts\appcontainer-probe.json
+.\asset-agent\scripts\Test-AppContainerSupervisorLifecycle.ps1
+```
+
+The lifecycle acceptance covers normal exit, abnormal exit, timeout/process-tree cleanup, supervisor Job Object termination, ACL recovery, and AppContainer profile cleanup. Run it on the target Windows workstation before treating this boundary as accepted. A probe pass alone is not proof of live Blender compatibility or complete network isolation.
+
+Do not treat a Job Object alone as a security sandbox. Run only explicitly approved project jobs under a dedicated Windows account. Never register folders containing credentials or unrelated sensitive files.
