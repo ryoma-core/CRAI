@@ -16,6 +16,9 @@ use uuid::Uuid;
 
 use crate::{agent_control, AppState};
 
+#[path = "cross_system_policy.rs"]
+mod global_policy;
+
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 const MAX_EVENT_BYTES: usize = 64 * 1024;
@@ -133,6 +136,12 @@ fn validate_event(request: EventIngestRequest, now: i64) -> Result<ValidatedEven
         .map_err(|error| format!("payload serialization failed: {error}"))?;
     let evidence_refs_json = serde_json::to_string(&request.evidence_refs)
         .map_err(|error| format!("evidence_refs serialization failed: {error}"))?;
+    global_policy::evaluate_event_ingest(
+        &source,
+        &event_type,
+        payload_json.len().saturating_add(evidence_refs_json.len()),
+        request.evidence_refs.len(),
+    )?;
     if payload_json.len().saturating_add(evidence_refs_json.len()) > MAX_EVENT_BYTES {
         return Err(format!(
             "event payload exceeds the {} byte limit",
