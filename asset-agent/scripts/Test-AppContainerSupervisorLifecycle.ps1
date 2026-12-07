@@ -90,6 +90,9 @@ public static class CraiSupervisorLifecycleTest
     private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security,
+        uint creation, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
@@ -129,10 +132,18 @@ public static class CraiSupervisorLifecycleTest
             throw new Win32Exception(Marshal.GetLastWin32Error());
 
         IntPtr stdin = GetStdHandle(-10), stdout = GetStdHandle(-11), stderr = GetStdHandle(-12);
+        bool ownsStdin = false;
+        if (stdin == IntPtr.Zero || stdin == new IntPtr(-1))
+        {
+            stdin = CreateFileW("NUL", 0x80000000, 3, IntPtr.Zero, 3, 0x80, IntPtr.Zero);
+            if (stdin == IntPtr.Zero || stdin == new IntPtr(-1))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            ownsStdin = true;
+        }
         foreach (IntPtr handle in new IntPtr[] { stdin, stdout, stderr })
         {
             if (handle == IntPtr.Zero || handle == new IntPtr(-1))
-                throw new InvalidOperationException("Test runner standard handles are unavailable.");
+                throw new InvalidOperationException("Test runner output handles are unavailable.");
             if (!SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
         }
@@ -143,9 +154,10 @@ public static class CraiSupervisorLifecycleTest
         StringBuilder commandLine = new StringBuilder(Quote(executable));
         foreach (string argument in arguments) commandLine.Append(' ').Append(Quote(argument));
         PROCESS_INFORMATION child;
-        if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
-            CREATE_SUSPENDED | CREATE_NO_WINDOW, IntPtr.Zero, workingDirectory, ref startup, out child))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+        bool created = CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW, IntPtr.Zero, workingDirectory, ref startup, out child);
+        if (ownsStdin) CloseHandle(stdin);
+        if (!created) throw new Win32Exception(Marshal.GetLastWin32Error());
         process = child.process;
         if (!AssignProcessToJobObject(job, process))
         {
@@ -233,6 +245,26 @@ $powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.
 $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
 $report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
 
+function ConvertTo-WindowsArgument([string]$Value) {
+    $builder = [Text.StringBuilder]::new()
+    [void]$builder.Append('"')
+    $slashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq '\') { $slashes++; continue }
+        if ($character -eq '"') {
+            if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
+            [void]$builder.Append('\"')
+            $slashes = 0
+            continue
+        }
+        if ($slashes -gt 0) { [void]$builder.Append(('\' * $slashes)); $slashes = 0 }
+        [void]$builder.Append($character)
+    }
+    if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
 function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [int]$timeout) {
     $json = ConvertTo-Json -InputObject @($workerArguments) -Compress
     return @(
@@ -294,9 +326,9 @@ try {
 
     $recovered = $false
     for ($attempt = 0; $attempt -lt 10; $attempt++) {
-        $recovery = Start-Process -FilePath $powerShell -ArgumentList @(
-            '-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$SupervisorScript,'-RecoverOnly'
-        ) -Wait -PassThru -NoNewWindow
+        $recoveryArguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$SupervisorScript,'-RecoverOnly')
+        $recoveryLine = (@($recoveryArguments | ForEach-Object { ConvertTo-WindowsArgument $_ }) -join ' ')
+        $recovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
         if ($recovery.ExitCode -eq 0) { $recovered = $true; break }
         Start-Sleep -Seconds 1
     }
