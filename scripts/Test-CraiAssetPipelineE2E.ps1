@@ -160,9 +160,12 @@ try {
 } catch {
     $failure = $_.Exception.Message
 } finally {
-    if ($jobId -and $jobApproved -and -not $terminal) {
+    if ($jobId -and -not $terminal) {
         try {
-            [void](Invoke-CraiAssetApi -Method 'POST' -Path "/api/asset-projects/$([Uri]::EscapeDataString($AssetProjectId))/jobs/$([Uri]::EscapeDataString($jobId))/cancel")
+            $cancelResult = Invoke-CraiAssetApi -Method 'POST' -Path "/api/asset-projects/$([Uri]::EscapeDataString($AssetProjectId))/jobs/$([Uri]::EscapeDataString($jobId))/cancel"
+            if ($cancelResult.status -notin @(200, 202)) {
+                throw "Cancel endpoint returned HTTP $($cancelResult.status): $($cancelResult.raw)"
+            }
         } catch {
             $cancelFailure = "Unable to cancel unfinished acceptance job: $($_.Exception.Message)"
             $failure = if ($failure) { "$failure | $cancelFailure" } else { $cancelFailure }
