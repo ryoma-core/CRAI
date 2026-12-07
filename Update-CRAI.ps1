@@ -85,6 +85,264 @@ function ConvertTo-ProcessArgument {
     return $builder.ToString()
 }
 
+function ConvertTo-SafeGitLabText {
+    param([AllowNull()][string]$Text, [string]$Token)
+    if ($null -eq $Text) { return '' }
+    if (-not [string]::IsNullOrEmpty($Token)) {
+        $Text = $Text.Replace($Token, '[REDACTED]')
+    }
+    return $Text
+}
+
+function Invoke-GitLabRequest {
+    param(
+        [string]$Uri,
+        [string]$Method,
+        [string]$Token,
+        [string]$Body,
+        [ValidateSet('PrivateToken', 'Bearer')]
+        [string]$AuthMode = 'PrivateToken'
+    )
+
+    $result = [ordered]@{
+        StatusCode = 0
+        Content = ''
+        Headers = $null
+        ResponseType = ''
+        Error = ''
+    }
+
+    try {
+        $headers = @{ Accept = 'application/json' }
+        if ($AuthMode -eq 'Bearer') {
+            $headers.Authorization = 'Bearer ' + $Token
+        }
+        else {
+            $headers['PRIVATE-TOKEN'] = $Token
+        }
+
+        $parameters = @{
+            Uri = $Uri
+            Method = $Method
+            Headers = $headers
+            UseBasicParsing = $true
+            TimeoutSec = 120
+            ErrorAction = 'Stop'
+        }
+        if (-not [string]::IsNullOrEmpty($Body)) {
+            $parameters.ContentType = 'application/json; charset=utf-8'
+            $parameters.Body = $Body
+        }
+
+        $response = Invoke-WebRequest @parameters
+        $result.StatusCode = [int]$response.StatusCode
+        $result.Content = [string]$response.Content
+        $result.Headers = $response.Headers
+        $result.ResponseType = $response.GetType().FullName
+    }
+    catch {
+        $result.Error = ConvertTo-SafeGitLabText -Text $_.Exception.Message -Token $Token
+        $webResponse = $_.Exception.Response
+
+        if ($null -ne $webResponse) {
+            $result.ResponseType = $webResponse.GetType().FullName
+            try {
+                if ($null -ne $webResponse.StatusCode) {
+                    $result.StatusCode = [int]$webResponse.StatusCode
+                }
+            }
+            catch { }
+            try { $result.Headers = $webResponse.Headers }
+            catch { }
+
+            # Windows PowerShell 5.1 exposes HttpWebResponse; PowerShell 7 may
+            # expose HttpResponseMessage or a BasicHtmlWebResponseObject whose
+            # Content property is already a string. Handle each shape explicitly.
+            try {
+                if ($webResponse -is [System.Net.HttpWebResponse]) {
+                    $stream = $webResponse.GetResponseStream()
+                    if ($null -ne $stream) {
+                        $reader = New-Object System.IO.StreamReader($stream)
+                        try { $result.Content = $reader.ReadToEnd() }
+                        finally {
+                            $reader.Dispose()
+                            $stream.Dispose()
+                        }
+                    }
+                }
+                else {
+                    $contentProperty = $webResponse.PSObject.Properties['Content']
+                    if ($null -ne $contentProperty -and $null -ne $contentProperty.Value) {
+                        $responseContent = $contentProperty.Value
+                        if ($responseContent -is [string]) {
+                            $result.Content = $responseContent
+                        }
+                        elseif ($null -ne $responseContent.PSObject.Methods['ReadAsStringAsync']) {
+                            $result.Content = $responseContent.ReadAsStringAsync().GetAwaiter().GetResult()
+                        }
+                    }
+
+                    if ([string]::IsNullOrEmpty([string]$result.Content)) {
+                        $streamProperty = $webResponse.PSObject.Properties['RawContentStream']
+                        if ($null -ne $streamProperty -and $null -ne $streamProperty.Value) {
+                            $stream = $streamProperty.Value
+                            if ($stream.CanSeek) { $stream.Position = 0 }
+                            $reader = New-Object System.IO.StreamReader($stream)
+                            try { $result.Content = $reader.ReadToEnd() }
+                            finally { $reader.Dispose() }
+                        }
+                    }
+                }
+            }
+            catch {
+                $result.Error += '; response body read failed: ' + (ConvertTo-SafeGitLabText -Text $_.Exception.Message -Token $Token)
+            }
+        }
+
+        # Some PowerShell HTTP handlers put the server response body on ErrorDetails
+        # instead of Exception.Response. Keep it as a final fallback.
+        if ([string]::IsNullOrWhiteSpace([string]$result.Content) -and
+            $null -ne $_.ErrorDetails -and
+            -not [string]::IsNullOrWhiteSpace($_.ErrorDetails.Message)) {
+            $result.Content = [string]$_.ErrorDetails.Message
+        }
+    }
+
+    $result.Content = ConvertTo-SafeGitLabText -Text ([string]$result.Content) -Token $Token
+    return [pscustomobject]$result
+}
+
+function Add-GitLabResponseHeadersToDiagnostics {
+    param($Headers, [string]$Token)
+
+    if ($null -eq $Headers) { return }
+    foreach ($headerName in @('WWW-Authenticate', 'X-Request-Id', 'X-GitLab-Meta')) {
+        try {
+            $headerValue = [string]$Headers[$headerName]
+            if (-not [string]::IsNullOrWhiteSpace($headerValue)) {
+                $safeValue = ConvertTo-SafeGitLabText -Text $headerValue -Token $Token
+                Add-Diagnostic ("[UPLOAD-HEADER] {0}: {1}" -f $headerName, $safeValue)
+            }
+        }
+        catch { }
+    }
+}
+
+function Publish-RunLogs {
+    param([string[]]$Paths, [string]$Status)
+
+    $token = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_TOKEN')
+    if ([string]::IsNullOrWhiteSpace($token)) {
+        $message = '[로그 업로드 건너뜀] CRAI_GITLAB_TOKEN이 설정되지 않았습니다. 로컬 로그는 보존했습니다.'
+        Write-Warning $message
+        Add-Diagnostic $message
+        return $false
+    }
+
+    $project = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_PROJECT')
+    $branch = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_BRANCH')
+    $apiBase = [Environment]::GetEnvironmentVariable('CRAI_GITLAB_API_URL')
+    if ([string]::IsNullOrWhiteSpace($project)) { $project = 'jim186918/CRAI' }
+    if ([string]::IsNullOrWhiteSpace($branch)) { $branch = 'master' }
+    if ([string]::IsNullOrWhiteSpace($apiBase)) { $apiBase = 'https://gitlab.com/api/v4' }
+
+    if ($branch -ne 'master') {
+        $message = "[로그 업로드 거부] 대상 Branch가 master가 아닙니다: '$branch'. 로컬 로그는 보존했습니다."
+        Write-Warning $message
+        Add-Diagnostic $message
+        return $false
+    }
+
+    # The Windows workstation workflow maintains one rolling Windows test log at repository root.
+    # Combine this run's transcript and diagnostics, then replace that file
+    # in-place with one Repository Files API PUT and one commit.
+    $sections = @()
+    foreach ($path in $Paths) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "로그 파일을 찾을 수 없습니다: $path"
+        }
+
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        $content = [System.Text.Encoding]::UTF8.GetString($bytes)
+        $section = @(
+            "========== $([System.IO.Path]::GetFileName($path)) =========="
+            $content.TrimEnd()
+        ) -join [Environment]::NewLine
+        $sections += $section
+    }
+
+    $fullContent = @(
+        "CRAI Windows Updater"
+        "Run status: $Status"
+        "Updated: $(Get-Date -Format o)"
+        ''
+        ($sections -join ([Environment]::NewLine + [Environment]::NewLine))
+    ) -join [Environment]::NewLine
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $encodedProject = [Uri]::EscapeDataString($project)
+    $filePath = 'WINDOWS-TEST-LATEST.log'
+    $encodedFilePath = [Uri]::EscapeDataString($filePath)
+    $uri = $apiBase.TrimEnd('/') + '/projects/' + $encodedProject + '/repository/files/' + $encodedFilePath
+    $payload = @{
+        branch = $branch
+        content = $fullContent
+        commit_message = "chore(update): overwrite WINDOWS-TEST-LATEST.log ($Status) [skip ci]"
+        encoding = 'text'
+    }
+    $json = $payload | ConvertTo-Json -Depth 5 -Compress
+    $bodyBytes = [System.Text.Encoding]::UTF8.GetByteCount($json)
+    Add-Diagnostic ("[UPLOAD-REQUEST] Method=PUT; Project={0}; Branch={1}; File={2}; JsonBytes={3}; ContentChars={4}; ContentType=application/json; charset=utf-8" -f $project, $branch, $filePath, $bodyBytes, $fullContent.Length)
+    $response = $null
+
+    # PUT replaces an existing rolling log; POST creates it on the first run. Each successful update is one file and one commit.
+    foreach ($mode in @('PrivateToken', 'Bearer')) {
+        $candidate = Invoke-GitLabRequest -Uri $uri -Method 'PUT' -Token $token -Body $json -AuthMode $mode
+        Add-Diagnostic ("[UPLOAD-AUTH-ATTEMPT] {0} 인증 방식, {1} 전체 덮어쓰기: HTTP {2}" -f $mode, $filePath, $candidate.StatusCode)
+        if ($candidate.StatusCode -eq 404) {
+            $candidate = Invoke-GitLabRequest -Uri $uri -Method 'POST' -Token $token -Body $json -AuthMode $mode
+            Add-Diagnostic ("[UPLOAD-CREATE] {0} 신규 파일 생성: HTTP {1}" -f $filePath, $candidate.StatusCode)
+        }
+        $response = $candidate
+        if ($candidate.StatusCode -in @(200, 201)) { break }
+        if ($candidate.StatusCode -notin @(401, 403)) { break }
+    }
+
+    if ($response.StatusCode -in @(200, 201)) {
+        $commit = 'created'
+        try {
+            $parsed = $response.Content | ConvertFrom-Json
+            if ($parsed.commit_id) { $commit = $parsed.commit_id.Substring(0, 8) }
+        }
+        catch { }
+        $message = "[로그 업로드 성공] '$filePath' 파일 전체 내용을 덮어썼습니다. Commit: $commit"
+        Write-Host $message -ForegroundColor Green
+        Add-Diagnostic $message
+        return $true
+    }
+
+    $bodyText = [string]$response.Content
+    if ($bodyText.Length -gt 3000) { $bodyText = $bodyText.Substring(0, 3000) }
+    $message = "[로그 업로드 실패] '$filePath' 전체 덮어쓰기가 HTTP $($response.StatusCode)를 반환했습니다. 로컬 로그는 보존했습니다."
+    Write-Warning $message
+    Add-Diagnostic $message
+    if (-not [string]::IsNullOrWhiteSpace($bodyText)) {
+        Add-Diagnostic ("[GitLab 응답 본문] " + $bodyText)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($response.Error)) {
+        Add-Diagnostic ("[네트워크 오류] " + $response.Error)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($response.ResponseType)) {
+        Add-Diagnostic ("[UPLOAD-RESPONSE-TYPE] " + $response.ResponseType)
+    }
+    Add-GitLabResponseHeadersToDiagnostics -Headers $response.Headers -Token $token
+
+    if ($response.StatusCode -eq 403) {
+        Add-Diagnostic '[확인 항목] 기존 WINDOWS-TEST-LATEST.log 파일에 대한 Repository Update 권한 또는 master Branch 정책을 확인하세요.'
+    }
+    return $false
+}
+
 function Invoke-Check {
     param(
         [string]$Name,
@@ -295,6 +553,8 @@ try {
 
     $updatedScriptHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
     if ($updatedScriptHash -ne $InitialScriptHash) {
+        Write-Host '[Updater 덮어쓰기 확인] GitLab master의 새 Update-CRAI.ps1을 적용했습니다.' -ForegroundColor Green
+        Add-Diagnostic '[Updater 덮어쓰기 확인] Update-CRAI.ps1 SHA-256이 변경되어 새 스크립트로 재실행합니다.'
         Write-Host '[안내] Updater 스크립트가 갱신되어 새 버전으로 다시 실행합니다.'
         if ($TranscriptStarted) {
             Stop-Transcript | Out-Null
@@ -442,10 +702,9 @@ finally {
         }
         Add-Diagnostic ("Run status: {0}" -f $RunStatus)
         Add-Diagnostic ("Finished: {0}" -f (Get-Date -Format o))
-        Write-Host ("[로컬 로그 보존] {0}" -f $LogPath)
-        Write-Host ("[상세 진단 로그 보존] {0}" -f $DiagnosticsLogPath)
+        [void](Publish-RunLogs -Paths @($LogPath, $DiagnosticsLogPath) -Status $RunStatus)
     }
     catch {
-        Write-Warning ("[로컬 로그 기록 오류] 업데이트 결과에는 영향을 주지 않았습니다. 로그 디렉터리: {0}. 원인: {1}" -f $LogDirectory, $_.Exception.Message)
+        Write-Warning ("[로그 업로드 오류] Repository 업데이트 결과에는 영향을 주지 않았습니다. 로컬 로그 보존 위치: {0}. 원인: {1}" -f $LogDirectory, $_.Exception.Message)
     }
 }

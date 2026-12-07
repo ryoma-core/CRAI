@@ -245,6 +245,7 @@ mod platform {
         cpu_rate: Option<u32>,
         active_process_limit: u32,
         assigned: bool,
+        kill_on_drop: bool,
     }
 
     // The owned handle may move between Tokio worker threads. Do not make the
@@ -289,6 +290,7 @@ mod platform {
                 cpu_rate: None,
                 active_process_limit: 0,
                 assigned: false,
+                kill_on_drop: true,
             };
             let configured = (|| {
                 let memory_limit = memory_limit_bytes()?;
@@ -392,7 +394,7 @@ mod platform {
 
         /// Keep the interactive Blender process and its resource limits alive
         /// after the Agent releases its local job handle.
-        pub fn preserve_process(&self) -> io::Result<()> {
+        pub fn preserve_process(&mut self) -> io::Result<()> {
             // Interactive review must outlive this handle, but it must not lose
             // the process-tree bound when KILL_ON_JOB_CLOSE is removed.
             let mut flags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
@@ -457,6 +459,9 @@ mod platform {
             if updated == 0 {
                 return Err(io::Error::last_os_error());
             }
+            // All quotas are now preserved and KILL_ON_JOB_CLOSE has been
+            // removed. Dropping this guard must no longer terminate Blender.
+            self.kill_on_drop = false;
             Ok(())
         }
     }
@@ -465,6 +470,11 @@ mod platform {
         fn drop(&mut self) {
             if !self.handle.is_null() {
                 unsafe {
+                    // Explicitly terminate owned workers before releasing the
+                    // handle. KILL_ON_JOB_CLOSE remains a kernel-level fallback.
+                    if self.assigned && self.kill_on_drop {
+                        let _ = TerminateJobObject(self.handle, 1);
+                    }
                     let _ = CloseHandle(self.handle);
                 }
             }
@@ -521,6 +531,10 @@ mod platform {
             let mut child = command.spawn().expect("spawn suspended Windows worker");
             let guard = JobGuard::attach(child.id())
                 .expect("assign worker to a configured Job Object before resume");
+            assert!(
+                child.try_wait().expect("check resumed worker").is_none(),
+                "worker exited before JobGuard was dropped"
+            );
 
             // KILL_ON_JOB_CLOSE is the cancellation fallback when the Agent
             // drops the worker guard. The child must not survive that boundary.
@@ -555,7 +569,7 @@ mod platform {
             command.args(["-n", "20", "127.0.0.1"]);
             prepare_std(&mut command).expect("prepare suspended Windows worker");
             let mut child = command.spawn().expect("spawn suspended Windows worker");
-            let guard =
+            let mut guard =
                 JobGuard::attach(child.id()).expect("assign worker to a configured Job Object");
             assert!(
                 guard.memory_limit.is_some(),
@@ -817,7 +831,7 @@ impl JobGuard {
 
 pub fn preserve_process(guard: Option<JobGuard>) -> Result<(), String> {
     match guard {
-        Some(guard) => guard.preserve_process().map_err(|error| error.to_string()),
+        Some(mut guard) => guard.preserve_process().map_err(|error| error.to_string()),
         None => Ok(()),
     }
 }

@@ -358,7 +358,8 @@ async fn acquire_distributed_admission_with_priority(
         .execute(pool)
         .await
         .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
-    loop {
+    let acquisition = async {
+        loop {
         let now = unix_time_seconds()?;
         let lease_id = Uuid::new_v4().to_string();
         let mut transaction = pool
@@ -518,16 +519,27 @@ async fn acquire_distributed_admission_with_priority(
         }
 
         if tokio::time::Instant::now() >= deadline {
-            let _ = sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
-                .bind(&waiter_id)
-                .execute(pool)
-                .await;
             return Err(format!(
                 "Shared runtime admission queue is full; no cross-process slot became available within {} seconds",
                 timeout.as_secs()
             ));
         }
         tokio::time::sleep(Duration::from_millis(RUNTIME_ADMISSION_POLL_INTERVAL_MS)).await;
+        }
+    }.await;
+
+    match acquisition {
+        Ok(lease) => Ok(lease),
+        Err(error) => {
+            sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
+                .bind(&waiter_id)
+                .execute(pool)
+                .await
+                .map_err(|cleanup_error| {
+                    format!("{error}; failed to remove runtime admission waiter: {cleanup_error}")
+                })?;
+            Err(error)
+        }
     }
 }
 
@@ -1266,6 +1278,17 @@ mod tests {
             capacity_mismatch,
             Err(error) if error.contains("capacity mismatch")
         ));
+        let stale_waiters: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runtime_admission_waiters WHERE endpoint_key = ?",
+        )
+        .bind("http://runtime.test|")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stale_waiters, 0,
+            "a rejected capacity-mismatch request must not remain at the queue head"
+        );
 
         let second_pool = pool.clone();
         let mut second = tokio::spawn(async move {
@@ -1634,7 +1657,7 @@ mod tests {
             .await
             .unwrap();
         let schema_a = OnceCell::new();
-        let initial = acquire_distributed_admission_with_priority(
+        let mut initial = acquire_distributed_admission_with_priority(
             &backend_a,
             "shared-runtime",
             1,
@@ -1688,7 +1711,7 @@ mod tests {
         });
         wait_for_queue(&backend_b, 2).await;
 
-        drop(initial);
+        initial.release().await.unwrap();
         let interactive_lease = tokio::time::timeout(Duration::from_secs(3), &mut interactive)
             .await
             .expect("interactive request should be admitted first")
@@ -1743,7 +1766,7 @@ mod tests {
             .unwrap();
         let schema = OnceCell::new();
 
-        let lease = match mode.as_str() {
+        let mut lease = match mode.as_str() {
             "background" | "interactive" => {
                 let priority = if mode == "interactive" {
                     RuntimeAdmissionPriority::Interactive
@@ -1770,16 +1793,20 @@ mod tests {
         };
 
         fs::write(&acquired_path, format!("pid={}", std::process::id())).unwrap();
-        // "hold" is intentionally killed by its parent to simulate a crashed
-        // owner. It must not require a release-file environment variable.
-        if !matches!(mode.as_str(), "recover" | "hold") {
+        // "hold" intentionally remains alive until its parent kills the process.
+        // Other modes release the lease synchronously before closing SQLite so
+        // the next process never depends on best-effort Drop cleanup.
+        if mode == "hold" {
+            std::future::pending::<()>().await;
+        }
+        if mode != "recover" {
             let release_path =
                 PathBuf::from(env::var("CRAI_RUNTIME_PROCESS_TEST_RELEASE").unwrap());
             while !release_path.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        drop(lease);
+        lease.release().await.expect("release child-process admission lease");
         pool.close().await;
     }
 
@@ -1872,7 +1899,7 @@ mod tests {
             .unwrap();
         let schema = OnceCell::new();
         let endpoint = format!("process-priority-{}", uuid::Uuid::new_v4());
-        let initial =
+        let mut initial =
             acquire_distributed_admission(&pool, &endpoint, 1, Duration::from_secs(20), &schema)
                 .await
                 .unwrap();
@@ -1898,7 +1925,7 @@ mod tests {
         );
         wait_for_process_waiters(&pool, &endpoint, 2).await;
 
-        drop(initial);
+        initial.release().await.unwrap();
         wait_for_process_file(&interactive_acquired).await;
         assert!(
             !background_acquired.exists(),
