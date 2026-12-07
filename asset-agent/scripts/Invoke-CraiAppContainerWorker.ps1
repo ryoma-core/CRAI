@@ -102,6 +102,12 @@ public static class CraiNativeAppContainer
         public IO_COUNTERS io;
         public UIntPtr processMemory, jobMemory, peakProcessMemory, peakJobMemory;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BASIC_ACCOUNTING_INFORMATION
+    {
+        public long totalUserTime, totalKernelTime, thisPeriodTotalUserTime, thisPeriodTotalKernelTime;
+        public uint totalPageFaultCount, totalProcesses, activeProcesses, totalTerminatedProcesses;
+    }
 
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
     private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
@@ -133,6 +139,9 @@ public static class CraiNativeAppContainer
     private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref EXTENDED_LIMIT info, uint size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool QueryInformationJobObject(IntPtr job, int infoClass,
+        out BASIC_ACCOUNTING_INFORMATION info, uint size, out uint returnLength);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -209,6 +218,33 @@ public static class CraiNativeAppContainer
         result.Append('\\', slashes * 2);
         result.Append('"');
         return result.ToString();
+    }
+
+    private static void DrainWorkerJob(IntPtr job)
+    {
+        bool terminatedForOrphan = false;
+        for (int attempt = 0; attempt < 200; attempt++)
+        {
+            BASIC_ACCOUNTING_INFORMATION accounting;
+            uint returned;
+            if (!QueryInformationJobObject(job, 1, out accounting,
+                (uint)Marshal.SizeOf(typeof(BASIC_ACCOUNTING_INFORMATION)), out returned))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (accounting.activeProcesses == 0)
+            {
+                if (terminatedForOrphan)
+                    throw new InvalidOperationException("Worker exited but left descendants running; the per-worker Job Object terminated them.");
+                return;
+            }
+            if (attempt == 99)
+            {
+                terminatedForOrphan = true;
+                if (!TerminateJobObject(job, 125))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            System.Threading.Thread.Sleep(50);
+        }
+        throw new TimeoutException("Per-worker Job Object still had active processes after termination.");
     }
 
     private static IntPtr BuildWorkerEnvironment(string workingDirectory)
@@ -323,14 +359,17 @@ public static class CraiNativeAppContainer
             uint wait = WaitForSingleObject(process.hProcess, checked((uint)timeoutSeconds * 1000));
             if (wait == WAIT_TIMEOUT)
             {
-                TerminateJobObject(workerJob, 124);
+                if (!TerminateJobObject(workerJob, 124))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
                 WaitForSingleObject(process.hProcess, 5000);
+                DrainWorkerJob(workerJob);
                 return 124;
             }
             if (wait != WAIT_OBJECT_0) throw new Win32Exception(Marshal.GetLastWin32Error());
             uint exitCode;
             if (!GetExitCodeProcess(process.hProcess, out exitCode))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
+            DrainWorkerJob(workerJob);
             return unchecked((int)exitCode);
         }
         finally
