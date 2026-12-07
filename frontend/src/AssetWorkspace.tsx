@@ -103,7 +103,7 @@ export default function AssetWorkspace() {
     try {
       const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
       if (!controlToken) throw new Error('Artifact 다운로드에는 CRAI 관리자 인증 토큰이 필요합니다.')
-      const response = await fetch(`${API}${artifact.url}`, {
+      const response = await fetch(artifact.url, {
         headers: { Accept: '*/*', 'x-crai-control-token': controlToken },
       })
       if (!response.ok) {
