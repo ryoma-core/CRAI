@@ -3751,6 +3751,7 @@ async fn run_job_internal(
             command
                 .envs(inherited_blender_paths.iter().map(|(key, value)| (*key, value)))
                 .current_dir(&work)
+                .stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
                 .stderr(Stdio::from(stderr_file))
                 .kill_on_drop(true);
