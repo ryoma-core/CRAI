@@ -25,6 +25,16 @@ The soak runner verifies the exact model ID, drives a bounded number of concurre
 
 This is a direct llama.cpp-compatible endpoint load test. It does not exercise CRAI Backend's SQLite admission path or simulate primary/failover transitions. Use the RuntimeManager failover tests and a separate Backend-level workload for those acceptance gates. A passing soak report is workload evidence for the exact endpoint/model/machine combination, not proof of production AppContainer isolation.
 
+## Runtime failover transition test
+
+This test observes RuntimeManager's failover activation and primary recovery. It never kills or reconfigures a process. Start the monitor, manually stop or isolate the primary runtime when prompted, then restore it after fallback activation:
+
+~~~powershell
+.\\scripts\\Test-CraiRuntimeFailover.ps1 -BackendBaseUrl 'http://127.0.0.1:1869' -TransitionTimeoutSeconds 180 -OutputPath '.\\artifacts\\runtime-failover.json'
+~~~
+
+The test requires a configured fallback URL/model and begins from the primary state by default. It records timestamped runtime/model transitions. It is an operator-assisted state-transition check, not proof of request continuity; combine it with a concurrent request soak and inspect errors, latency, and active model identity during the transition.
+
 ## Report
 
 The JSON report contains:
