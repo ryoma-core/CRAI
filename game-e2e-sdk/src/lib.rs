@@ -631,4 +631,25 @@ mod tests {
         let _ = fs::remove_file(pid_file);
     }
 
+
+    #[test]
+    fn host_runner_rejects_zero_timeout_before_process_creation() {
+        let mut command = std::process::Command::new("this-executable-must-not-be-launched");
+        let result = run_host_process(&mut command, std::time::Duration::ZERO, || false);
+        assert!(matches!(result, Err(HostRunnerError::InvalidTimeout)));
+    }
+
+    #[test]
+    fn rejects_malformed_or_incomplete_evidence_json() {
+        let valid = serde_json::to_value(valid_evidence()).unwrap();
+
+        let mut wrong_type = valid.clone();
+        wrong_type["gameplay_assertions_passed"] = serde_json::json!("three");
+        assert!(serde_json::from_value::<GameE2eEvidence>(wrong_type).is_err());
+
+        let mut missing_identity = valid;
+        missing_identity.as_object_mut().unwrap().remove("identity");
+        assert!(serde_json::from_value::<GameE2eEvidence>(missing_identity).is_err());
+    }
+
 }
