@@ -137,7 +137,16 @@ try {
         if ($evidence.schema_version -ne 1) { $evidenceErrors.Add('schema_version must be 1') }
         if ([string]::IsNullOrWhiteSpace([string]$evidence.run_id)) { $evidenceErrors.Add('run_id is required for evidence provenance') }
         $evidenceHead = [string]$evidence.git_head
-        if ($evidenceHead -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64}) { $evidenceErrors.Add('scene.spawned_entities must be at least 1') }
+        if ($evidenceHead -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$') {
+            $evidenceErrors.Add('git_head must be a 40- or 64-character hexadecimal commit ID')
+        } elseif ($head -and $evidenceHead -ne $head) {
+            $evidenceErrors.Add('Evidence git_head does not match the current Game Project HEAD')
+        }
+        if ([string]$evidence.run_id -ne $runId) {
+            $evidenceErrors.Add('Evidence run_id does not match CRAI_GAME_E2E_RUN_ID for this execution')
+        }
+        if ($evidence.startup.ready -ne $true) { $evidenceErrors.Add('startup.ready must be true') }
+        if ([int]$evidence.scene.spawned_entities -lt 1) { $evidenceErrors.Add('scene.spawned_entities must be at least 1') }
         if ([int]$evidence.gameplay.assertions_passed -lt 1 -or [int]$evidence.gameplay.assertions_failed -ne 0) {
             $evidenceErrors.Add('gameplay assertions must have passed>0 and failed=0')
         }
