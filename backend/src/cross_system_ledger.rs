@@ -1620,3 +1620,65 @@ mod tests {
         );
     }
 }
+
+
+/// Returns the persisted projection and verifies its checkpoint digest and ledger anchor.
+pub async fn get_projection(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    ensure_projection_schema(&state.agent_db).await.map_err(|error| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error})))
+    })?;
+    let row = sqlx::query(
+        "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash,updated_at_unix
+         FROM cross_system_projection_checkpoints WHERE project_id=?"
+    ).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|error| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()})))
+    })?;
+    let Some(row) = row else {
+        return Ok(Json(json!({
+            "project_id":project_id,
+            "status":"not_built",
+            "valid":false,
+            "rebuild_available":true
+        })));
+    };
+    let version: i64 = row.get("schema_version");
+    let last_rowid: i64 = row.get("last_rowid");
+    let head_hash: Option<String> = row.get("head_hash");
+    let source_json: String = row.get("source_counts_json");
+    let event_json: String = row.get("event_type_counts_json");
+    let stored_hash: String = row.get("checkpoint_hash");
+    let expected_hash = projection_checkpoint_hash(
+        &project_id, last_rowid, head_hash.as_deref(), &source_json, &event_json
+    );
+    let anchor_matches = if last_rowid == 0 {
+        head_hash.is_none()
+    } else {
+        let anchor: Option<String> = sqlx::query_scalar(
+            "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?"
+        ).bind(&project_id).bind(last_rowid).fetch_optional(&state.agent_db).await.map_err(|error| {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()})))
+        })?;
+        anchor == head_hash
+    };
+    let source_counts = serde_json::from_str::<BTreeMap<String, usize>>(&source_json);
+    let event_type_counts = serde_json::from_str::<BTreeMap<String, usize>>(&event_json);
+    let valid = version == 1 && stored_hash == expected_hash && anchor_matches
+        && source_counts.is_ok() && event_type_counts.is_ok();
+    Ok(Json(json!({
+        "project_id":project_id,
+        "status":if valid {"ready"} else {"checkpoint_invalid"},
+        "valid":valid,
+        "schema_version":version,
+        "last_rowid":last_rowid,
+        "head_hash":head_hash,
+        "source_counts":source_counts.ok(),
+        "event_type_counts":event_type_counts.ok(),
+        "checkpoint_hash":stored_hash,
+        "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
+        "rebuild_available":true
+    })))
+}
