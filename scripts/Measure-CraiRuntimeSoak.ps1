@@ -13,7 +13,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSVersion.Major -lt 5) { throw 'PowerShell 5.1 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [Version]'5.1') { throw 'PowerShell 5.1 or later is required.' }
 $QueriesFile = [IO.Path]::GetFullPath($QueriesFile)
 if (-not (Test-Path -LiteralPath $QueriesFile -PathType Leaf)) { throw "Queries file not found: $QueriesFile" }
 $queries = @(Get-Content -LiteralPath $QueriesFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' -and -not $_.StartsWith('#') })
@@ -201,7 +201,8 @@ $report = [ordered]@{
             max=if($latencies.Count){($latencies|Measure-Object -Maximum).Maximum}else{$null}
         }
         completion_tokens=$completionTokens
-        completion_tokens_per_second=if($sumLatencySeconds -gt 0){[Math]::Round($completionTokens/$sumLatencySeconds,2)}else{$null}
+        completion_tokens_per_second=if($wall.Elapsed.TotalSeconds -gt 0){[Math]::Round($completionTokens/$wall.Elapsed.TotalSeconds,2)}else{$null}
+        aggregate_request_service_rate_tokens_per_second=if($sumLatencySeconds -gt 0){[Math]::Round($completionTokens/$sumLatencySeconds,2)}else{$null}
     }
     gpu_before=$gpuBefore;gpu_peak=$gpuPeak;gpu_samples=$allSamples;gpu_after=$gpuAfter
     requests=$resultArray
