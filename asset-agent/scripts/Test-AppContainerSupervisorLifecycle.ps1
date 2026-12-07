@@ -270,7 +270,7 @@ try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
-        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt & echo crai-private-temp-write > "%TEMP%\worker-temp-write-probe.txt"') $TimeoutSeconds),
         $root
     )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
@@ -295,7 +295,12 @@ try {
     if (-not (Test-Path -LiteralPath $workerTemp -PathType Container)) {
         throw 'AppContainer private TEMP directory is not available to the Worker.'
     }
-    Remove-Item -LiteralPath $localAppDataProbe,$tempProbe -Force
+    $workerTempProbe = Join-Path $workerTemp 'worker-temp-write-probe.txt'
+    if (-not (Test-Path -LiteralPath $workerTempProbe -PathType Leaf) -or
+        (Get-Content -LiteralPath $workerTempProbe -Raw).Trim() -ne 'crai-private-temp-write') {
+        throw 'AppContainer Worker could not write to its private TEMP directory.'
+    }
+    Remove-Item -LiteralPath $localAppDataProbe,$tempProbe,$workerTempProbe -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
     Assert-WorkerCleanup $normalProfile
