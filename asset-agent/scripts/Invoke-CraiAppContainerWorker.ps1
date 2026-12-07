@@ -661,8 +661,9 @@ try {
     if (($projectRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw 'Asset Project root cannot be a reparse point.'
     }
-    if (-not (Test-PathWithinRoot $workspace $projectRoot)) {
-        throw 'The per-job workspace must remain beneath the Asset Project root.'
+    if ($workspace.Equals($projectRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-PathWithinRoot $workspace $projectRoot)) {
+        throw 'The per-job workspace must be a dedicated child directory beneath the Asset Project root.'
     }
     if (-not $accessTargets.Contains($projectRoot)) { $accessTargets[$projectRoot] = 'Read' }
     # Existing files do not automatically receive a newly added inherited ACE.
