@@ -110,7 +110,7 @@ public static class CraiAppContainerProbe
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern IntPtr FreeSid(IntPtr pSid);
 
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [DllImport("advapi32.dll", EntryPoint = "ConvertSidToStringSidW", SetLastError = true, ExactSpelling = true)]
     private static extern bool ConvertSidToStringSid(IntPtr pSid, out IntPtr stringSid);
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -128,7 +128,7 @@ public static class CraiAppContainerProbe
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
 
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern bool CreateProcessW(
         string lpApplicationName, StringBuilder lpCommandLine,
         IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles,
@@ -143,7 +143,7 @@ public static class CraiAppContainerProbe
         IntPtr TokenHandle, int TokenInformationClass, out int TokenInformation,
         int TokenInformationLength, out int ReturnLength);
 
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
 
     [DllImport("kernel32.dll", SetLastError = true)]

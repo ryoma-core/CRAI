@@ -66,13 +66,13 @@ public static class CraiSupervisorLifecycleTest
         public UIntPtr processMemory, jobMemory, peakProcessMemory, peakJobMemory;
     }
 
-    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref EXTENDED_LIMIT info, uint size);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern bool CreateProcessW(string application, StringBuilder commandLine,
         IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags,
         IntPtr environment, string currentDirectory, ref STARTUPINFO startup, out PROCESS_INFORMATION info);
@@ -90,19 +90,19 @@ public static class CraiSupervisorLifecycleTest
     private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetStdHandle(int handle);
-    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security,
         uint creation, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
-    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int CreateAppContainerProfile(string name, string displayName,
         string description, IntPtr capabilities, uint capabilityCount, out IntPtr sid);
-    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int DeleteAppContainerProfile(string name);
-    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
-    [DllImport("advapi32.dll", SetLastError=true)]
+    [DllImport("advapi32.dll", EntryPoint="ConvertSidToStringSidW", SetLastError=true, ExactSpelling=true)]
     private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr text);
     [DllImport("advapi32.dll")]
     private static extern IntPtr FreeSid(IntPtr sid);
