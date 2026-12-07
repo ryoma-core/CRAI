@@ -225,7 +225,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const exportMemory = async () => {
     setBusy(true); setError(''); setNotice('')
     try {
-      const experiences: Record<string, unknown>[] = []
+      const experiences: MemoryExportExperience[] = []
       let profile: Profile | null = null
       let deletionAudit: Record<string, unknown>[] = []
       let deletionAuditTruncated = false
