@@ -118,6 +118,22 @@ public static class CraiAppContainerProbe
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
+    public static void EnsureAppContainerProfile(string appContainerName)
+    {
+        IntPtr sid = IntPtr.Zero;
+        try
+        {
+            int hr = CreateAppContainerProfile(appContainerName, appContainerName,
+                "CRAI worker isolation verification profile", IntPtr.Zero, 0, out sid);
+            if (hr != 0 && unchecked((uint)hr) != 0x800700B7)
+                Marshal.ThrowExceptionForHR(hr);
+        }
+        finally
+        {
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
+
     public static string GetAppContainerSidString(string appContainerName)
     {
         IntPtr sid = IntPtr.Zero;
@@ -264,6 +280,7 @@ try {
 
     Add-Type -TypeDefinition $source -Language CSharp
     $profileName = 'CRAI.AssetAgent.Worker.Probe'
+    [CraiAppContainerProbe]::EnsureAppContainerProfile($profileName)
     $appContainerSid = [CraiAppContainerProbe]::GetAppContainerSidString($profileName)
     $packageSid = [System.Security.Principal.SecurityIdentifier]::new($appContainerSid)
     $allowedRoot = Join-Path $env:TEMP ('crai-appcontainer-allowed-' + [Guid]::NewGuid().ToString('N'))
