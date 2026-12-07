@@ -207,6 +207,13 @@ mod platform {
         Ok(())
     }
 
+    // Reserved for the trusted AppContainer supervisor. The supervisor is
+    // suspended and attached to a kill-on-close Job before it can launch work.
+    pub fn prepare_supervisor_async(command: &mut Command) -> Result<(), String> {
+        command.as_std_mut().creation_flags(0x00000004);
+        Ok(())
+    }
+
     pub fn prepare_std(command: &mut StdCommand) -> Result<(), String> {
         reject_unsupported_strict_mode()?;
         command.creation_flags(0x00000004);
@@ -726,7 +733,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{attach, prepare_async, prepare_std, quota_requested, terminate, JobGuard};
+pub use platform::{attach, prepare_async, prepare_std, prepare_supervisor_async, quota_requested, terminate, JobGuard};
 
 #[cfg(not(windows))]
 pub struct JobGuard;
@@ -739,6 +746,11 @@ pub fn quota_requested() -> bool {
 #[cfg(not(windows))]
 pub fn prepare_async(_command: &mut tokio::process::Command) -> Result<(), String> {
     Err("Asset Agent process quotas are available only on Windows".into())
+}
+
+#[cfg(not(windows))]
+pub fn prepare_supervisor_async(_command: &mut tokio::process::Command) -> Result<(), String> {
+    Err("The native AppContainer supervisor is available only on Windows".into())
 }
 
 #[cfg(not(windows))]
