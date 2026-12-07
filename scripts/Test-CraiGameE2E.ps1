@@ -57,7 +57,54 @@ try {
     $log=@($combined -split '\r?\n')
     $passed=@{}
     foreach ($line in $log) {
-        if ($line -match '^test\s+(crai_e2e_[A-Za-z0-9_]+)\s+\.\.\.\s+ok\s*$') {
+        if ($line -match '^test\s+(?:.*::)?(crai_e2e_[A-Za-z0-9_]+)\s+\.\.\.\s+ok\s*) {
+            $passed[$Matches[1]]=$true
+        }
+    }
+    $coverage=@()
+    foreach ($category in $required) {
+        $matching=@($passed.Keys | Where-Object { $_ -eq $category -or $_.StartsWith($category+'_') })
+        $coverage += [pscustomobject]@{category=$category;passed=($matching.Count -gt 0);tests=$matching}
+    }
+    $missing=@($coverage | Where-Object { -not $_.passed } | ForEach-Object { $_.category })
+    $status=if($timedOut){'TIMEOUT'}elseif($exitCode -ne 0){'FAIL'}elseif($missing.Count -gt 0){'FAIL_COVERAGE'}else{'PASS'}
+    $report=[ordered]@{
+        schema_version=1
+        test='project_owned_game_e2e'
+        result=$status
+        project_path=$root
+        git_head=$head
+        started_at_utc=$started.ToString('o')
+        finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
+        elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2)
+        command='cargo test --locked --workspace --test crai_e2e -- --nocapture'
+        exit_code=$exitCode
+        timed_out=$timedOut
+        harness_files=@($testFiles | ForEach-Object { $_.FullName.Substring($root.TrimEnd([char]92).Length + 1) })
+        required_category_count=$required.Count
+        passed_category_count=@($coverage | Where-Object passed).Count
+        missing_categories=$missing
+        coverage=$coverage
+        output_tail=@($log | Select-Object -Last 160)
+        limitations=@(
+            'A passing cargo test run proves only the assertions implemented by the project-owned harness.',
+            'Inspect replay state hashes, screenshot diffs, peer topology, replication evidence, and physics assertions before accepting their quality.',
+            'This runner does not generate or modify the game test harness.'
+        )
+    }
+    $full=[IO.Path]::GetFullPath($OutputPath)
+    $parent=Split-Path -Parent $full
+    if($parent){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
+    $report|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $full -Encoding UTF8
+    Write-Output ($report|ConvertTo-Json -Depth 12)
+    if($status -ne 'PASS'){throw "Game E2E acceptance did not pass: $status. Missing categories: $($missing -join ', '). Report: $full"}
+    Write-Host "PASS: all $($required.Count) Game E2E categories executed. Report: $full"
+}
+finally {
+    $watch.Stop()
+    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+) {
             $passed[$Matches[1]]=$true
         }
     }
