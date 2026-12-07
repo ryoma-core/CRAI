@@ -371,7 +371,8 @@ try {
     if ($configuredReadPaths) {
         $readPaths += $configuredReadPaths.Split([IO.Path]::PathSeparator) | Where-Object { $_ }
     }
-    $readPaths += (Split-Path -Parent $worker)
+    $workerDirectory = [IO.Path]::GetFullPath((Split-Path -Parent $worker))
+    $readPaths += $workerDirectory
     $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
     $defaultBlenderUserRoot = Join-Path $appData 'Blender Foundation\Blender'
     if ($appData -and (Test-Path -LiteralPath $defaultBlenderUserRoot -PathType Container)) {
@@ -415,8 +416,10 @@ try {
         $targetAcl = Get-Acl -LiteralPath $target
         $rights = if ($accessTargets[$target] -eq 'Modify') {
             [System.Security.AccessControl.FileSystemRights]::Modify
-        } else {
+        } elseif ($target -eq $workerDirectory) {
             [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+        } else {
+            [System.Security.AccessControl.FileSystemRights]::Read
         }
         $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
             $packageSid,
