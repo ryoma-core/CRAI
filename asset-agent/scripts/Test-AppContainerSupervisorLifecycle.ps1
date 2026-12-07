@@ -350,9 +350,13 @@ $cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
 $cmdDirectory = Split-Path -Parent $cmd
 $cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-$report = [ordered]@{ corrupt_journal_fail_closed = $false; normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
+$report = [ordered]@{ concurrent_startup_recovery = $false; corrupt_journal_fail_closed = $false; normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
 $journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
 $corruptJournalFile = $null
+$raceProfile = $null
+$raceSid = $null
+$raceJournalFile = $null
+$raceProcesses = @()
 function Assert-WorkerCleanup([string]$profileName) {
     if ([CraiSupervisorLifecycleTest]::ProfileExists($profileName)) {
         throw "AppContainer profile was not deleted: $profileName"
@@ -748,6 +752,56 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     }
     $report.stale_worker_journal_recovered = $true
 
+    # Two Agent startups racing the same stale journal must serialize on the
+    # journal mutex. Exactly one removes the worker SID ACE/profile/journal;
+    # the second observes the already-recovered state and exits successfully.
+    $raceProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $raceSid = [CraiSupervisorLifecycleTest]::EnsureProfileAndGetSid($raceProfile)
+    $raceSidObject = [System.Security.Principal.SecurityIdentifier]::new($raceSid)
+    $raceAcl = Get-Acl -LiteralPath $workspace
+    $raceRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $raceSidObject,
+        [System.Security.AccessControl.FileSystemRights]::Modify,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$raceAcl.AddAccessRule($raceRule)
+    Set-Acl -LiteralPath $workspace -AclObject $raceAcl
+    $raceJournalFile = Join-Path $activeJournalRoot ($raceProfile + '.json')
+    $raceRecord = [ordered]@{
+        schema_version = 2
+        entries = @(@{ path = $workspace })
+        profile_name = $raceProfile
+        appcontainer_sid = $raceSid
+        supervisor_pid = 2147483647
+        supervisor_start_time_utc = [DateTime]::UtcNow.AddDays(-1).ToString('o')
+        created_utc = [DateTime]::UtcNow.ToString('o')
+    }
+    $raceRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $raceJournalFile -Encoding UTF8
+    $raceProcesses += Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -PassThru -NoNewWindow
+    $raceProcesses += Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -PassThru -NoNewWindow
+    foreach ($raceProcess in $raceProcesses) {
+        if (-not $raceProcess.WaitForExit(60000)) {
+            try { $raceProcess.Kill() } catch { }
+            throw 'Concurrent startup recovery did not finish within 60 seconds.'
+        }
+        if ($raceProcess.ExitCode -ne 0) {
+            throw "Concurrent startup recovery failed with exit code $($raceProcess.ExitCode)."
+        }
+    }
+    if (Test-Path -LiteralPath $raceJournalFile -PathType Leaf) {
+        throw 'Concurrent startup recovery left the stale journal behind.'
+    }
+    if ([CraiSupervisorLifecycleTest]::ProfileExists($raceProfile)) {
+        throw 'Concurrent startup recovery left the AppContainer profile behind.'
+    }
+    $raceAfterAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($raceAfterAcl -ne $originalSddl) {
+        throw 'Concurrent startup recovery did not restore the exact original workspace DACL.'
+    }
+    $report.concurrent_startup_recovery = $true
+
     # A malformed recovery record must stop startup recovery and remain on disk.
     # Deleting or silently skipping it could leave unknown worker ACEs behind.
     $corruptProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
@@ -765,7 +819,7 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
 
     $report.result = 'PASS'
     $report.workspace = $workspace
-    $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private APPDATA/USERPROFILE/HOME isolation and APPDATA/TEMP writes; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation including legacy schema-1 SID migration; live-journal preservation; stale-journal recovery; corrupt-journal fail-closed preservation; exact ACL restoration including recursive removal of worker-created SID ACEs; profile and journal cleanup'
+    $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private APPDATA/USERPROFILE/HOME isolation and APPDATA/TEMP writes; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation including legacy schema-1 SID migration; live-journal preservation; stale-journal recovery; corrupt-journal fail-closed preservation; concurrent startup recovery serialization; exact ACL restoration including recursive removal of worker-created SID ACEs; profile and journal cleanup'
     $report | ConvertTo-Json -Depth 8
 }
 finally {
@@ -781,6 +835,22 @@ finally {
     } else {
         $env:CRAI_ASSET_MANIFEST = $originalAssetManifest
     }
+
+    foreach ($raceProcess in $raceProcesses) {
+        try {
+            $raceProcess.Refresh()
+            if (-not $raceProcess.HasExited) { $raceProcess.Kill(); [void]$raceProcess.WaitForExit(5000) }
+        } catch { }
+    }
+    if ($raceJournalFile -and (Test-Path -LiteralPath $raceJournalFile -PathType Leaf)) { Remove-Item -LiteralPath $raceJournalFile -Force -ErrorAction SilentlyContinue }
+    if ($raceSid) {
+        try {
+            $raceAclCleanup = Get-Acl -LiteralPath $workspace
+            $raceAclCleanup.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]::new($raceSid))
+            Set-Acl -LiteralPath $workspace -AclObject $raceAclCleanup
+        } catch { }
+    }
+    if ($raceProfile) { try { [CraiSupervisorLifecycleTest]::DeleteProfile($raceProfile) } catch { } }
     if ($corruptJournalFile -and (Test-Path -LiteralPath $corruptJournalFile -PathType Leaf)) { Remove-Item -LiteralPath $corruptJournalFile -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
