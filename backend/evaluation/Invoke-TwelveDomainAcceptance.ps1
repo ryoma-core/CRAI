@@ -12,6 +12,10 @@ param(
     [switch]$RunAssetPipelineE2E,
     [switch]$ConfirmAssetPipelineExecution,
     [switch]$RunBrowserE2E,
+    [switch]$RunWorkspaceWriteBrowserE2E,
+    [switch]$ConfirmDisposableWorkspace,
+    [string]$WorkspaceProjectId,
+    [string]$WorkspaceTestFilePath,
     [switch]$RunAssetStudioE2E,
     [string]$AssetProjectId,
     [string]$BackendBaseUrl = 'http://127.0.0.1:1869',
@@ -42,6 +46,9 @@ if ($Full) {
     if (-not $RunAssetPipelineE2E -or -not $ConfirmAssetPipelineExecution) {
         throw '-Full requires -RunAssetPipelineE2E -ConfirmAssetPipelineExecution to run a real Blender-to-Bevy job in a disposable Asset Project.'
     }
+    if (-not $RunWorkspaceWriteBrowserE2E -or -not $ConfirmDisposableWorkspace) {
+        throw '-Full requires -RunWorkspaceWriteBrowserE2E -ConfirmDisposableWorkspace for the disposable workspace write probe.'
+    }
     $RunAppContainerProbe = $true
     $RunAppContainerSupervisorLifecycle = $true
     $RunAssetAgentLifecycle = $true
@@ -71,6 +78,10 @@ if (($RunAssetAgentLifecycle -or $RunAssetPipelineE2E) -and -not $ControlToken) 
 }
 if ($RunAssetPipelineE2E -and -not $ConfirmAssetPipelineExecution) {
     throw '-RunAssetPipelineE2E is state-changing; supply -ConfirmAssetPipelineExecution only for a disposable Asset Project.'
+}
+if ($RunWorkspaceWriteBrowserE2E) {
+    if (-not $ConfirmDisposableWorkspace) { throw '-RunWorkspaceWriteBrowserE2E requires -ConfirmDisposableWorkspace.' }
+    if (-not $WorkspaceProjectId -or -not $WorkspaceTestFilePath) { throw '-RunWorkspaceWriteBrowserE2E requires -WorkspaceProjectId and -WorkspaceTestFilePath.' }
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
@@ -225,6 +236,7 @@ try {
     $assetAgentLifecycleStatus = 'NOT_REQUESTED'
     $assetPipelineE2EStatus = 'NOT_REQUESTED'
     $browserE2EStatus = 'NOT_REQUESTED'
+    $workspaceWriteBrowserE2EStatus = 'NOT_REQUESTED'
     $assetStudioE2EStatus = 'NOT_REQUESTED'
 
     $appContainerProbeStatus = 'NOT_REQUESTED'
@@ -299,6 +311,27 @@ try {
             $browserArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$browserScript,'-DevToolsPort',[string]$BrowserDevToolsPort,'-OutputPath',$browserOutput)
             $browserRun = Invoke-CraiCommand 'CRAI browser E2E' $powerShell.Source $browserArgs $RepositoryRoot
             $browserE2EStatus = $browserRun.status
+        }
+    }
+
+    if ($RunWorkspaceWriteBrowserE2E) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Workspace write browser E2E' 'PowerShell executable was not found.'
+            $workspaceWriteBrowserE2EStatus = 'SKIPPED'
+        } else {
+            $workspaceWriteScript = Join-Path $RepositoryRoot 'scripts\Test-CraiWorkspaceWriteBrowserE2E.ps1'
+            if (-not (Test-Path -LiteralPath $workspaceWriteScript -PathType Leaf)) { throw "Workspace write browser E2E script missing: $workspaceWriteScript" }
+            $workspaceWriteOutput = Join-Path $temp 'workspace-write-browser-e2e.json'
+            $workspaceWriteArgs = @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$workspaceWriteScript,
+                '-DevToolsPort',[string]$BrowserDevToolsPort,
+                '-ProjectId',$WorkspaceProjectId,
+                '-WorkspaceTestFilePath',$WorkspaceTestFilePath,
+                '-ConfirmDisposableWorkspace',
+                '-OutputPath',$workspaceWriteOutput
+            )
+            $workspaceWriteRun = Invoke-CraiCommand 'Workspace write browser E2E' $powerShell.Source $workspaceWriteArgs $RepositoryRoot
+            $workspaceWriteBrowserE2EStatus = $workspaceWriteRun.status
         }
     }
 
@@ -406,7 +439,7 @@ try {
 
     $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build','Game E2E SDK Rust format','Game E2E SDK conformance tests','Game E2E SDK release build')
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -423,10 +456,10 @@ try {
     if ($runtimeFailoverContinuityStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Backend API failover continuity has not passed.') }
     if ($runtimeMemoryPressureStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Bounded runtime memory-pressure continuity has not passed.') }
     if ($game.status -notin @('PASS','SDK_CONFORMANCE_PASS_REUSABLE_PLATFORM')) { $fullAcceptanceGaps.Add('Game E2E SDK conformance or requested project adapter E2E has not passed.') }
-    if ($browserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend and both browser E2E suites have not passed.') }
+    if ($browserE2EStatus -ne 'PASS' -or $workspaceWriteBrowserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend, browser, Asset Studio, and disposable workspace-write E2E suites have not passed.') }
     if ($assetPipelineE2EStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Live Blender generation, independent GLB validation, and exact linked Bevy re-import have not passed.') }
         $fullAcceptanceGaps.Add('Local Windows Agent process reconnect/desktop-session recovery E2E has not passed.')
-    $fullAcceptanceGaps.Add('Unified UI disposable write, approval, replay, and artifact-navigation workflows have not passed.')
+    $fullAcceptanceGaps.Add('Unified UI approval, replay, and artifact-navigation workflows have not passed.')
     $fullAcceptanceGaps.Add('Cross-System Ledger producer reconciliation and end-to-end causation verification have not passed.')
     $fullAcceptanceGaps.Add('Longitudinal retrieval and Cognitive Memory evaluation still require operator-supplied evaluation cases.')
     $fullAcceptanceComplete = ($fullAcceptanceGaps.Count -eq 0)
@@ -438,7 +471,8 @@ try {
         full_acceptance_complete=$fullAcceptanceComplete;full_acceptance_gaps=@($fullAcceptanceGaps);game_e2e=$game
         appcontainer_probe_status=$appContainerProbeStatus;appcontainer_supervisor_lifecycle_status=$appContainerSupervisorLifecycleStatus
         asset_agent_lifecycle_status=$assetAgentLifecycleStatus;asset_pipeline_e2e_status=$assetPipelineE2EStatus
-        browser_e2e_status=$browserE2EStatus;asset_studio_e2e_status=$assetStudioE2EStatus
+        browser_e2e_status=$browserE2EStatus;workspace_write_browser_e2e_status=$workspaceWriteBrowserE2EStatus
+        asset_studio_e2e_status=$assetStudioE2EStatus
         runtime_soak_status=$runtimeSoakStatus;runtime_telemetry_status=$runtimeTelemetryStatus
         runtime_failover_continuity_status=$runtimeFailoverContinuityStatus;runtime_memory_pressure_status=$runtimeMemoryPressureStatus
         domain_status=[ordered]@{
@@ -452,7 +486,7 @@ try {
             asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS' -and $assetPipelineE2EStatus -eq 'PASS') {'APPCONTAINER_TOKEN_NETWORK_CAPABILITIES_AND_PRIVATE_INTERFACE_LOOPBACK_PROBES_PLUS_LIVE_BLENDER_GLB_BEVY_E2E_PASS'} elseif ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_E2E_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS' -and $runtimeTelemetryStatus -eq 'PASS' -and $runtimeFailoverContinuityStatus -eq 'PASS' -and $runtimeMemoryPressureStatus -eq 'PASS') {'RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE_PASS_PRIORITY_CLASS_SCHEDULING_PENDING'} else {'NOT_FULLY_MEASURED_REQUIRES_RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE'}
             game_e2e=$game.status
-            unified_ui=if ($browserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_AND_BROWSER_WORKFLOWS_PASS_DISPOSABLE_WRITE_AND_REPLAY_PENDING'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
+            unified_ui=if ($browserE2EStatus -eq 'PASS' -and $workspaceWriteBrowserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_BROWSER_AND_DISPOSABLE_WORKSPACE_WRITE_PASS_APPROVAL_REPLAY_PENDING'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
             cross_system_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
         }
         commands=@($results)
