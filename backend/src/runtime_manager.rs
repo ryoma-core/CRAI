@@ -120,7 +120,7 @@ pub struct RuntimeManager {
     max_in_flight: usize,
     request_queue_timeout: Duration,
     admission_store: Option<SqlitePool>,
-    admission_schema: OnceCell<Result<(), String>>,
+    admission_schema: OnceCell<()>,
     active_profile: RwLock<RuntimeProfile>,
     failover_active: AtomicBool,
     last_primary_probe: Mutex<Instant>,
@@ -162,27 +162,26 @@ async fn acquire_distributed_admission(
     endpoint_key: &str,
     limit: usize,
     timeout: Duration,
-    schema: &OnceCell<Result<(), String>>,
+    schema: &OnceCell<()>,
 ) -> Result<DistributedAdmissionLease, String> {
-    let initialized = schema
-        .get_or_init(|| async {
+    schema
+        .get_or_try_init(|| async {
             sqlx::query(
-                "CREATE TABLE IF NOT EXISTS runtime_admission_leases (\
-                    endpoint_key TEXT NOT NULL,\
-                    slot_index INTEGER NOT NULL,\
-                    lease_id TEXT NOT NULL UNIQUE,\
-                    expires_at_unix INTEGER NOT NULL,\
-                    created_at_unix INTEGER NOT NULL,\
-                    PRIMARY KEY(endpoint_key, slot_index)\
+                "CREATE TABLE IF NOT EXISTS runtime_admission_leases (\\
+                    endpoint_key TEXT NOT NULL,\\
+                    slot_index INTEGER NOT NULL,\\
+                    lease_id TEXT NOT NULL UNIQUE,\\
+                    expires_at_unix INTEGER NOT NULL,\\
+                    created_at_unix INTEGER NOT NULL,\\
+                    PRIMARY KEY(endpoint_key, slot_index)\\
                 )",
             )
             .execute(pool)
             .await
             .map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
-            Ok(())
+            Ok::<(), String>(())
         })
-        .await;
-    initialized.as_ref().map_err(Clone::clone)?;
+        .await?;
 
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
@@ -545,6 +544,7 @@ impl RuntimeManager {
                     _request_slot: request_slot
                         .take()
                         .expect("runtime request slot must be present"),
+                    _distributed_admission: distributed_admission,
                     model_id: Some(model_id),
                     base_url: self.base_url.clone(),
                     failover_transition: if recovered { Some("recovered") } else { None },
@@ -637,6 +637,7 @@ impl RuntimeManager {
                             _request_slot: request_slot
                                 .take()
                                 .expect("runtime request slot must be present"),
+                            _distributed_admission: distributed_admission,
                             model_id: Some(failover_model.to_string()),
                             base_url: failover_url.to_string(),
                             failover_transition: if activated { Some("activated") } else { None },
