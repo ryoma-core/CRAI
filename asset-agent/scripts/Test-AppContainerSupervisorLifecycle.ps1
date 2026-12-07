@@ -246,6 +246,16 @@ $originalSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm(
 $powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
 $report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; original_acl_restored = $false }
+$journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
+function Assert-WorkerCleanup([string]$profileName) {
+    if ([CraiSupervisorLifecycleTest]::ProfileExists($profileName)) {
+        throw "AppContainer profile was not deleted: $profileName"
+    }
+    $journal = Join-Path $journalRoot ($profileName + '.json')
+    if (Test-Path -LiteralPath $journal -PathType Leaf) {
+        throw "ACL recovery journal was not removed: $journal"
+    }
+}
 
 function New-SupervisorArguments([string]$profile, [string[]]$workerArguments, [int]$timeout) {
     $json = ConvertTo-Json -InputObject @($workerArguments) -Compress
@@ -264,7 +274,7 @@ try {
     [CraiSupervisorLifecycleTest]::Close()
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
-    if ([CraiSupervisorLifecycleTest]::ProfileExists($normalProfile)) { throw 'Normal worker exit left its AppContainer profile behind.' }
+    Assert-WorkerCleanup $normalProfile
     $report.normal_exit = $true
 
     $abnormalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
@@ -274,7 +284,7 @@ try {
     [CraiSupervisorLifecycleTest]::Close()
     $abnormalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($abnormalAcl -ne $originalSddl) { throw 'Abnormal worker exit did not restore the exact workspace DACL.' }
-    if ([CraiSupervisorLifecycleTest]::ProfileExists($abnormalProfile)) { throw 'Abnormal worker exit left its AppContainer profile behind.' }
+    Assert-WorkerCleanup $abnormalProfile
     $report.abnormal_exit = $true
 
     $timeoutProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
@@ -284,7 +294,7 @@ try {
     [CraiSupervisorLifecycleTest]::Close()
     $timeoutAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($timeoutAcl -ne $originalSddl) { throw 'Worker timeout did not restore the exact workspace DACL.' }
-    if ([CraiSupervisorLifecycleTest]::ProfileExists($timeoutProfile)) { throw 'Timed-out worker left its AppContainer profile behind.' }
+    Assert-WorkerCleanup $timeoutProfile
     $report.worker_timeout = $true
 
     $crashProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
@@ -325,12 +335,12 @@ try {
     if (-not $recovered) { throw 'Supervisor crash recovery did not complete successfully.' }
     $restoredSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($restoredSddl -ne $originalSddl) { throw 'Supervisor crash recovery did not restore the exact original workspace DACL.' }
-    if ([CraiSupervisorLifecycleTest]::ProfileExists($crashProfile)) { throw 'Crash recovery left the AppContainer profile behind.' }
+    Assert-WorkerCleanup $crashProfile
     $report.supervisor_crash_recovery = $true
     $report.original_acl_restored = $true
     $report.result = 'PASS'
     $report.workspace = $workspace
-    $report.checks = 'normal exit; abnormal exit; supervisor Job Object termination; durable ACL journal recovery'
+    $report.checks = 'normal exit; abnormal exit; timeout process-tree termination; supervisor Job Object termination; exact ACL recovery; profile and journal cleanup'
     $report | ConvertTo-Json -Depth 8
 }
 finally {
