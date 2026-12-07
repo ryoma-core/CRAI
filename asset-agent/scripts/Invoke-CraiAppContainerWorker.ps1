@@ -428,8 +428,54 @@ if (-not ('CraiNativeAppContainer' -as [type])) {
 function Restore-Journal([string]$journalFile) {
     $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
     if ($record.schema_version -notin @(1, 2) -or -not $record.entries -or
-        $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}
+        $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') {
+        throw "Invalid ACL recovery journal: $journalFile"
+    }
 
+    $packageSid = $null
+    if ($record.schema_version -eq 2 -and $record.appcontainer_sid) {
+        $packageSid = [System.Security.Principal.SecurityIdentifier]::new([string]$record.appcontainer_sid)
+    }
+
+    foreach ($entry in @($record.entries)) {
+        if (-not $entry.path) {
+            throw "Invalid ACL recovery entry in journal: $journalFile"
+        }
+        if ($record.schema_version -eq 1 -and -not $entry.original_dacl_sddl) {
+            throw "Invalid legacy ACL recovery entry in journal: $journalFile"
+        }
+
+        $target = [IO.Path]::GetFullPath([string]$entry.path)
+        if (Test-Path -LiteralPath $target) {
+            $item = Get-Item -LiteralPath $target -Force
+            if (-not $item.PSIsContainer -or
+                ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "ACL recovery target is no longer a safe directory: $target"
+            }
+
+            $acl = Get-Acl -LiteralPath $target
+            if ($record.schema_version -eq 1) {
+                # Preserve compatibility with journals written by the previous
+                # snapshot-based recovery implementation.
+                $acl.SetSecurityDescriptorSddlForm(
+                    [string]$entry.original_dacl_sddl,
+                    [System.Security.AccessControl.AccessControlSections]::Access
+                )
+            } elseif ($null -ne $packageSid) {
+                # Remove only this job's unique AppContainer SID. Replacing the
+                # whole DACL can erase another concurrent worker's ACE or replay
+                # a stale ACE from its snapshot.
+                $acl.PurgeAccessRules($packageSid)
+            }
+            Set-Acl -LiteralPath $target -AclObject $acl
+        }
+    }
+
+    # A crash may occur after the profile has already been deleted but before
+    # the journal is removed. DeleteProfile treats that state as recovered.
+    [CraiNativeAppContainer]::DeleteProfile([string]$record.profile_name)
+    Remove-Item -LiteralPath $journalFile -Force
+}
 if ($RecoverOnly) {
     Get-ChildItem -LiteralPath $journalRoot -Filter '*.json' -File | ForEach-Object { Restore-Journal $_.FullName }
     exit 0
