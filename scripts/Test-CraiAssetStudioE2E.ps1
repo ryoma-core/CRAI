@@ -88,7 +88,7 @@ try {
  const jobItems=jobs.body.items||[];
  const artifact=jobItems.flatMap(job=>(job.artifacts||[]).map(item=>({job,artifact:item}))).find(item=>item.artifact&&item.artifact.url);
  let artifactCheck={name:'authenticated_artifact_download',ok:false,skipped:true,reason:'No artifact is currently available for this project.'};
- if(artifact){
+ if(artifact&&artifact.artifact.size_bytes<=64*1024*1024){
    const response=await fetch(artifact.artifact.url,{headers:{'x-crai-control-token':token},cache:'no-store'});
    const bytes=await response.arrayBuffer();
    let digest='';
@@ -97,6 +97,8 @@ try {
      digest=Array.from(new Uint8Array(hash)).map(value=>value.toString(16).padStart(2,'0')).join('');
    }
    artifactCheck={name:'authenticated_artifact_download',ok:response.ok&&bytes.byteLength===artifact.artifact.size_bytes&&digest===artifact.artifact.sha256,skipped:false,status:response.status,expected_size:artifact.artifact.size_bytes,actual_size:bytes.byteLength,sha256_matches:digest===artifact.artifact.sha256};
+ } else if(artifact) {
+   artifactCheck={name:'authenticated_artifact_download',ok:false,skipped:true,reason:'Artifact exceeds the browser-side 64 MiB hashing limit; use the PowerShell/API integrity check for large artifacts.'};
  }
  checks.push(artifactCheck);
  let approval={requested:confirmApproval,ok:false,skipped:!confirmApproval};
@@ -153,7 +155,7 @@ try {
         limitations=@(
             'Approval execution is opt-in and requires -ConfirmApproval plus an explicit ApprovalJobId.',
             'To avoid dispatching a test job to a live worker, the approval workflow refuses projects with an online or offline paired Agent; the Agent must be absent or revoked.',
-            'Artifact download is verified against the stored size and SHA-256 when an artifact exists; otherwise the report is PARTIAL.',
+            'Artifact download is verified against the stored size and SHA-256 when an artifact exists and is at most 64 MiB; larger artifacts are skipped to avoid unbounded browser memory use.',
             'This browser run does not prove Blender, Cargo, or Bevy worker execution.'
         )
     }
