@@ -8670,7 +8670,7 @@ async fn run_knowledge_pipeline(
         )
     })?;
 
-    if matches!(&mode, pipeline::BuildMode::Incremental) {
+    if track_sync_job {
         let _ = state.sync_jobs.set_stage("embedding");
         if state.sync_jobs.pause_requested() {
             state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
@@ -8837,7 +8837,7 @@ async fn run_knowledge_pipeline(
         json!({"skipped":true,"reason":"secondary ANN build requires CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE=1 and CRAI_KNOWLEDGE_ANN_ENABLED=1"})
     };
 
-    if matches!(&mode, pipeline::BuildMode::Incremental) {
+    if track_sync_job {
         let _ = state.sync_jobs.set_stage("retriever_preparation");
         if state.sync_jobs.pause_requested() {
             state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
@@ -8913,7 +8913,13 @@ async fn run_knowledge_pipeline(
     }
 
     // Acquire the write lock before activating the new generation.
-    if matches!(&mode, pipeline::BuildMode::Incremental) { let _ = state.sync_jobs.set_stage("generation_activation"); }
+    if track_sync_job {
+        let _ = state.sync_jobs.set_stage("generation_activation");
+        if state.sync_jobs.pause_requested() {
+            state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
+            return Ok(Json(json!({"success":false,"paused":true,"resumable":true,"stage":"generation_activation","generation_id":stats.generation_id,"message":"Sync paused before Active Generation pointer replacement."})));
+        }
+    }
     let mut active = state.retriever.write().await;
 
     // Activate only after the new Retriever has loaded successfully.
