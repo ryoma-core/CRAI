@@ -9,7 +9,7 @@ param(
     [ValidateRange(1024,32768)][int]$MinimumAvailableMemoryMiB=4096,
     [ValidateRange(1,512)][int]$MaxTokens=48,
     [ValidateRange(50,100)][double]$MinimumSuccessRatePercent=95,
-    [string]$ControlToken,
+    [string]$ControlToken = $env:CRAI_CONTROL_TOKEN,
     [string]$OutputPath='.\artifacts\runtime-memory-pressure.json'
 )
 
