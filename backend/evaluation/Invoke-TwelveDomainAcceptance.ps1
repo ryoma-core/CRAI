@@ -222,7 +222,7 @@ try {
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
-    $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped -or -not $GameProjectPath) {'PARTIAL'} else {'PASS'}
+    $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped) {'PARTIAL'} else {'PASS'}
     $backendPass = (Get-CommandStatus 'Backend workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Backend release build') -eq 'PASS'
     $assetPass = (Get-CommandStatus 'Asset Agent workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Asset Agent release build') -eq 'PASS'
     $frontendPass = (Get-CommandStatus 'Frontend lint') -eq 'PASS' -and (Get-CommandStatus 'Frontend production build') -eq 'PASS'
@@ -253,7 +253,7 @@ try {
             'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior require the optional runtime soak and additional Backend-level tests.',
             'The AppContainer probe is diagnostic only; a pass does not prove production Asset Agent worker integration or network isolation.',
             'The direct runtime soak does not exercise the Backend SQLite admission path or primary/failover transitions.',
-            'The CRAI-owned Game E2E SDK validates the evidence contract; engine-specific adapter execution and real project evidence remain separate gates.',
+            'The CRAI-owned Game E2E SDK validates the evidence contract; engine-specific adapter execution and real project evidence remain separate gates. A real game project is optional and does not downgrade reusable platform acceptance to PARTIAL.',
             'Game test-name coverage is structural only; project-owned assertions determine actual coverage.'
         )
     }
