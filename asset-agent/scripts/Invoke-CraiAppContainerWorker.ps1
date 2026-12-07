@@ -398,14 +398,24 @@ if (-not ('CraiNativeAppContainer' -as [type])) {
 function Restore-Journal([string]$journalFile) {
     $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
     if ($record.schema_version -ne 1 -or -not $record.entries -or
-        $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}
+        $record.profile_name -notmatch '^CRAI\.AssetAgent\.Worker\.[a-f0-9]{32}$') {
+        throw "Invalid ACL recovery journal: $journalFile"
+    }
+    foreach ($entry in @($record.entries)) {
+        if (-not $entry.path -or -not $entry.original_dacl_sddl) {
+            throw "Invalid ACL recovery entry in journal: $journalFile"
+        }
+        $target = [IO.Path]::GetFullPath([string]$entry.path)
         if (Test-Path -LiteralPath $target -PathType Container) {
             $acl = Get-Acl -LiteralPath $target
-            $acl.SetSecurityDescriptorSddlForm([string]$entry.original_dacl_sddl, [System.Security.AccessControl.AccessControlSections]::Access)
+            $acl.SetSecurityDescriptorSddlForm(
+                [string]$entry.original_dacl_sddl,
+                [System.Security.AccessControl.AccessControlSections]::Access
+            )
             Set-Acl -LiteralPath $target -AclObject $acl
         }
     }
-    if ($record.profile_name) { [CraiNativeAppContainer]::DeleteProfile([string]$record.profile_name) }
+    [CraiNativeAppContainer]::DeleteProfile([string]$record.profile_name)
     Remove-Item -LiteralPath $journalFile -Force
 }
 
