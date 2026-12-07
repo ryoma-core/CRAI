@@ -48,6 +48,9 @@ finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenPointer); $secur
     -RuntimeQueriesFile $RuntimeQueriesFile `
     -RuntimeProcessId (Get-Process llama-server -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Id) `
     -InstallFrontendDependencies
+$acceptanceExitCode = $LASTEXITCODE
+Remove-Item Env:CRAI_CONTROL_TOKEN -ErrorAction SilentlyContinue
+Write-Host "Acceptance process exit code: $acceptanceExitCode"
 ```
 
 `-Full` enables AppContainer probes/lifecycle, Asset Agent pairing/heartbeat/revocation API lifecycle, browser E2E, Asset Studio E2E, runtime soak/telemetry/failover continuity, and the normal build/test suites. The explicit `-RunAssetPipelineE2E -ConfirmAssetPipelineExecution` flags create and approve one disposable `asset_pipeline_e2e` job, then wait for Blender generation, independent GLB validation, and the linked Bevy reload check. It deliberately requires the separate `-RunRuntimeMemoryPressure` opt-in. A report can still return `PARTIAL`: that is intentional while live Blender-to-Bevy generation, outbound network-egress certification, local Agent process reconnect, priority-class scheduling, and the remaining domain-specific evidence are outstanding. A core suite PASS is never promoted to a twelve-domain completion PASS.
