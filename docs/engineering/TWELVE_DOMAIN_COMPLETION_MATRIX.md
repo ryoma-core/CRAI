@@ -1,0 +1,77 @@
+# CRAI 12-Domain Completion Matrix
+
+**Target platform:** Windows 10/11 x64, Rust MSVC, local llama.cpp, NVIDIA CUDA, Blender, and Bevy.  
+**Branch policy:** changes are committed directly to \`master\`.  
+**Evidence policy:** implementation, unit tests, Windows verification, and connected-system E2E are separate states.
+
+This matrix is the acceptance contract for the twelve CRAI capability areas. A domain is not complete merely because its source files or UI panels exist.
+
+## Status vocabulary
+
+- **Implemented:** source code exists and is wired into the application.
+- **Unit-tested:** relevant deterministic tests execute successfully.
+- **Windows-verified:** the current commit has a successful report from the supported Windows workstation.
+- **E2E-verified:** the connected external runtime or real project completes the workflow.
+- **Complete:** all domain-specific exit evidence below exists and known limitations are documented.
+- **Blocked:** the required external project, runtime, device, or operator evidence is unavailable. A blocked item must not be reported as passed.
+
+## Twelve-domain acceptance gates
+
+| # | Domain | Existing foundation | Remaining completion evidence |
+|---:|---|---|---|
+| 1 | Knowledge Intelligence | Typed graph entities/relations, aliases, temporal validity, claim-backed paths, confidence policy | Operator-provided entity/relation fixtures; contradiction and temporal-boundary tests; confidence calibration report; large-graph traversal benchmark |
+| 2 | Query & Reasoning | Intent planner, adaptive BM25/ANN, Graph/Temporal/Symbol routes, answer evidence gate | Per-mode retrieval and answer evaluation on operator-provided cases; evidence completeness and abstention checks; stable generation fingerprints |
+| 3 | Project Engineering | Parser-derived symbol/dependency graph, Rust CFG, dataflow, taint, impact and backward slicing | Per-language precision/recall; unresolved/ambiguous reference reporting; Windows compiler cross-check; explicit unsupported-language boundaries |
+| 4 | DAG Scheduler | Persistent worker, leases, fencing, retry backoff, cycle detection, recovery | Multi-process claim contention; lease-expiry and worker-kill fault injection; fairness/starvation; restart and idempotency evidence |
+| 5 | Multi-Agent | Architect/Developer/Reviewer/Tester roles, runtime pools, evidence arbitration | Distinct endpoint and model identity proof; concurrent failure/recovery tests; adversarial arbitration fixtures; human-adjudicated disagreement report |
+| 6 | Cognitive Memory | Working/episodic/semantic/procedural/archive tiers, provenance-gated promotion, consolidation | Longitudinal retention tests; contradiction-safe merge; embedding similarity evaluation; export/deletion and rebuild verification |
+| 7 | Asset MCP | Paired Windows Agent, authenticated pairing, approval-gated jobs, interactive Blender workflow | Pair/reconnect and desktop-session recovery; cancellation and upgrade E2E; authorization and audit verification |
+| 8 | Asset Production | Job quotas, Windows Job Objects, artifact hashes, revisions, QA, promotion | Filesystem/network isolation using a supported Windows boundary; hostile-child tests; Blender revision recovery; GLB re-import into the linked Bevy project; atomic rollback |
+| 9 | Runtime Optimization | VRAM budget, KV-cache estimate, model routing, primary/failover leases | Live per-process VRAM accounting; runtime-reported KV metadata validation; queue-aware routing; memory-pressure and failover soak report with p50/p95/p99 |
+| 10 | Game E2E | Project-owned Cargo harness contract, GLB/Bevy loading checks, animation runtime helpers | Real gameplay assertions; two-peer multiplayer; replication and reconnect; deterministic input replay/state hash; screenshot-based visual QA; physics checks |
+| 11 | Unified UI | Intelligence, Asset, Evaluation, Project Engineering and Trace workspaces | Browser E2E for critical workflows; one correlated timeline; trace-to-artifact navigation; safe replay and explicit approval for reruns |
+| 12 | Cross-System Intelligence | Append-only hash-chained event ledger, idempotency, causation links, evidence references | Producer reconciliation; durable projection checkpoints/rebuild; global policy enforcement; cross-domain conflict handling and causal completeness |
+
+## Current known boundaries
+
+1. Knowledge graph confidence weights are policy weights, not calibrated probabilities. Entity extraction is upstream; fuzzy candidates are not automatically merged.
+2. Project Engineering analysis is parser-derived. It is not compiler-grade C++/Rust semantic analysis and does not provide complete heap/alias, macro, template, or trait-dispatch resolution.
+3. Runtime pool semaphores and circuit breakers are process-local and reset on backend restart. Separate role prompts do not prove independent inference.
+4. Windows Job Objects constrain process trees and resource use. They do not restrict filesystem or network access. Strict sandbox mode must remain fail-closed until an actual isolation mechanism is implemented and tested.
+5. The Game E2E harness checks project-owned tests. Test names or non-empty screenshots alone are not meaningful gameplay or visual assertions.
+6. Runtime performance is not a source-code property. It requires measurements on the target machine and configured models.
+7. Event Ledger records evidence and causality. It does not execute recorded actions or automatically enforce every global policy.
+
+## Windows acceptance runner
+
+Run from the repository root:
+
+~~~powershell
+.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1
+~~~
+
+To install the locked frontend dependencies before lint/build:
+
+~~~powershell
+.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies
+~~~
+
+To include a real game workspace:
+
+~~~powershell
+.\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies -GameProjectPath 'D:\Path\To\Game'
+~~~
+
+The runner checks backend formatting/tests/release build, Asset Agent formatting/tests/release build, and frontend lint/production build when dependencies are available. It can optionally run the project-owned \`crai_e2e\` integration target. The JSON report records the Git HEAD, working-tree state, command exit codes, elapsed times, output tails, and domain-level evidence boundaries.
+
+\`PASS\` means every requested command completed successfully. \`PARTIAL\` means a requested optional surface (frontend dependencies or real game project) was not run. \`FAIL\` means an executed acceptance command failed. A backend suite pass is not independent certification of all six backend domains. Runtime Performance, Blender pairing, Windows sandboxing, and browser/game E2E remain separate gates.
+
+## Completion policy
+
+- Never convert \`NOT_RUN\`, \`SKIPPED\`, \`NOT_MEASURED\`, or \`PENDING_WINDOWS_VALIDATION\` into \`PASS\`.
+- Never claim independent Multi-Agent reasoning from role names or prompts alone.
+- Never describe Job Objects as a filesystem/network sandbox.
+- Never claim Asset Production complete before a linked-project GLB re-import succeeds.
+- Never claim Game E2E complete from structural test discovery alone.
+- Never claim Runtime Optimization complete without a target-machine workload report.
+- Do not introduce a mandatory Golden Dataset. Evaluation inputs remain operator-provided and human feedback remains separately attributed.

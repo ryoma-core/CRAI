@@ -1,0 +1,197 @@
+[CmdletBinding()]
+param(
+    [string]$RepositoryRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
+    [ValidateRange(30,7200)][int]$CommandTimeoutSeconds = 1800,
+    [string]$OutputPath = ".\artifacts\twelve-domain-acceptance.json",
+    [switch]$InstallFrontendDependencies,
+    [string]$GameProjectPath
+)
+$ErrorActionPreference = 'Stop'
+$RepositoryRoot = [IO.Path]::GetFullPath($RepositoryRoot)
+$backendManifest = Join-Path $RepositoryRoot 'backend\Cargo.toml'
+$assetManifest = Join-Path $RepositoryRoot 'asset-agent\Cargo.toml'
+$frontendRoot = Join-Path $RepositoryRoot 'frontend'
+foreach ($required in @($backendManifest,$assetManifest,(Join-Path $frontendRoot 'package.json'))) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required project file missing: $required" }
+}
+if ($GameProjectPath) {
+    $GameProjectPath = [IO.Path]::GetFullPath($GameProjectPath)
+    if (-not (Test-Path -LiteralPath (Join-Path $GameProjectPath 'Cargo.toml') -PathType Leaf)) { throw "Game workspace Cargo.toml missing: $GameProjectPath" }
+}
+$cargo = Get-Command cargo.exe -ErrorAction Stop
+$results = [Collections.Generic.List[object]]::new()
+$started = (Get-Date).ToUniversalTime()
+$runId = [Guid]::NewGuid().ToString('N')
+$temp = Join-Path ([IO.Path]::GetTempPath()) "crai-12-domain-$runId"
+New-Item -ItemType Directory -Path $temp -Force | Out-Null
+
+function ConvertTo-WindowsArgument([string]$Value) {
+    $builder = [Text.StringBuilder]::new()
+    [void]$builder.Append('"')
+    $slashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq '\') { $slashes++; continue }
+        if ($character -eq '"') {
+            if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
+            [void]$builder.Append('\"')
+            $slashes = 0
+            continue
+        }
+        if ($slashes -gt 0) { [void]$builder.Append(('\' * $slashes)); $slashes = 0 }
+        [void]$builder.Append($character)
+    }
+    if ($slashes -gt 0) { [void]$builder.Append(('\' * (2 * $slashes))) }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Invoke-CraiCommand {
+    param([string]$Name,[string]$Executable,[string[]]$Arguments,[string]$WorkingDirectory)
+    $index = $results.Count
+    $outFile = Join-Path $temp "$index-out.txt"
+    $errFile = Join-Path $temp "$index-err.txt"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $exitCode = -1
+    $timedOut = $false
+    $errorText = $null
+    $processId = $null
+    try {
+        $argumentLine = (@($Arguments | ForEach-Object { ConvertTo-WindowsArgument $_ }) -join ' ')
+        $process = Start-Process -FilePath $Executable -ArgumentList $argumentLine -WorkingDirectory $WorkingDirectory -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $processId = $process.Id
+        if (-not $process.WaitForExit($CommandTimeoutSeconds * 1000)) {
+            $timedOut = $true
+            & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+            $process.WaitForExit()
+        } else { $exitCode = $process.ExitCode }
+    } catch { $errorText = $_.Exception.Message }
+    $watch.Stop()
+    $stdout = if (Test-Path $outFile) { Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue } else { '' }
+    $stderr = if (Test-Path $errFile) { Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue } else { '' }
+    $status = if ($timedOut) { 'TIMEOUT' } elseif ($errorText) { 'ERROR' } elseif ($exitCode -eq 0) { 'PASS' } else { 'FAIL' }
+    $item = [pscustomobject]@{
+        name=$Name; status=$status; executable=$Executable; arguments=@($Arguments)
+        working_directory=$WorkingDirectory; process_id=$processId; exit_code=$exitCode
+        timed_out=$timedOut; elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,3)
+        stdout_tail=(($stdout -split '\r?\n' | Select-Object -Last 60) -join [Environment]::NewLine)
+        stderr_tail=(($stderr -split '\r?\n' | Select-Object -Last 60) -join [Environment]::NewLine)
+        error=$errorText
+    }
+    $results.Add($item)
+    Write-Host ("[{0}] {1} ({2:N1}s)" -f $status,$Name,$watch.Elapsed.TotalSeconds)
+    return $item
+}
+function Add-SkippedCommand([string]$Name,[string]$Reason) {
+    $results.Add([pscustomobject]@{name=$Name;status='SKIPPED';executable=$null;arguments=@();working_directory=$null;process_id=$null;exit_code=$null;timed_out=$false;elapsed_seconds=0;stdout_tail='';stderr_tail='';error=$Reason})
+    Write-Host "[SKIPPED] $Name : $Reason"
+}
+function Get-CommandStatus([string]$Name) {
+    $item = @($results | Where-Object { $_.name -eq $Name } | Select-Object -Last 1)
+    if ($item.Count -eq 0) { return 'NOT_RUN' }
+    return [string]$item[0].status
+}
+
+try {
+    $head = (& git -C $RepositoryRoot rev-parse HEAD 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { $head = $null }
+    $dirty = $false
+    & git -C $RepositoryRoot diff --quiet 2>$null
+    if ($LASTEXITCODE -ne 0) { $dirty = $true }
+    & git -C $RepositoryRoot diff --cached --quiet 2>$null
+    if ($LASTEXITCODE -ne 0) { $dirty = $true }
+    Write-Host "CRAI twelve-domain acceptance: $runId"
+    Write-Host "Git HEAD: $head"
+
+    [void](Invoke-CraiCommand 'Backend Rust format' $cargo.Source @('fmt','--manifest-path',$backendManifest,'--all','--','--check') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Backend workspace tests' $cargo.Source @('test','--manifest-path',$backendManifest,'--locked','--workspace','--','--nocapture') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Backend release build' $cargo.Source @('build','--manifest-path',$backendManifest,'--release','--locked') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Asset Agent Rust format' $cargo.Source @('fmt','--manifest-path',$assetManifest,'--all','--','--check') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Asset Agent workspace tests' $cargo.Source @('test','--manifest-path',$assetManifest,'--locked','--workspace','--','--nocapture') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Asset Agent release build' $cargo.Source @('build','--manifest-path',$assetManifest,'--release','--locked') $RepositoryRoot)
+
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
+    $nodeModules = Join-Path $frontendRoot 'node_modules'
+    if (-not $npm) {
+        Add-SkippedCommand 'Frontend lint' 'npm was not found on PATH.'
+        Add-SkippedCommand 'Frontend production build' 'npm was not found on PATH.'
+    } else {
+        if ($InstallFrontendDependencies) { [void](Invoke-CraiCommand 'Frontend dependency install' $npm.Source @('ci') $frontendRoot) }
+        if (-not (Test-Path -LiteralPath $nodeModules -PathType Container)) {
+            Add-SkippedCommand 'Frontend lint' 'node_modules is absent; rerun with -InstallFrontendDependencies.'
+            Add-SkippedCommand 'Frontend production build' 'node_modules is absent; rerun with -InstallFrontendDependencies.'
+        } else {
+            [void](Invoke-CraiCommand 'Frontend lint' $npm.Source @('run','lint') $frontendRoot)
+            [void](Invoke-CraiCommand 'Frontend production build' $npm.Source @('run','build') $frontendRoot)
+        }
+    }
+
+    $game = [ordered]@{status='NOT_REQUESTED';project_path=$GameProjectPath;test_files=@();missing_categories=@()}
+    if ($GameProjectPath) {
+        $files = @(Get-ChildItem -LiteralPath $GameProjectPath -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](target|\.git|node_modules)[\\/]' })
+        $required = @('crai_e2e_startup','crai_e2e_scene_spawn','crai_e2e_player_input','crai_e2e_gameplay_interaction','crai_e2e_multiplayer_session','crai_e2e_network_replication','crai_e2e_disconnect_reconnect','crai_e2e_deterministic_replay','crai_e2e_visual_qa')
+        $source = ($files | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join [Environment]::NewLine
+        $missing = @()
+        foreach ($testName in $required) {
+            $pattern = '(?ms)#\s*\[(?:tokio::)?test\](?:\s*#\[[^\]]+\])*\s*(?:pub\s+)?(?:async\s+)?fn\s+' + [Regex]::Escape($testName) + '\b'
+            if (-not [Regex]::IsMatch($source,$pattern)) { $missing += $testName }
+        }
+        $game.status = if ($files.Count -eq 0) {'MISSING_TEST_TARGET'} elseif ($missing.Count -gt 0) {'MISSING_COVERAGE'} else {'STRUCTURE_PASS_PENDING_EXECUTION'}
+        $game.test_files = @($files | ForEach-Object { $_.FullName })
+        $game.missing_categories = $missing
+        if ($game.status -eq 'STRUCTURE_PASS_PENDING_EXECUTION') {
+            $gameRun = Invoke-CraiCommand 'Project-owned Game E2E' $cargo.Source @('test','--locked','--workspace','--test','crai_e2e','--','--nocapture') $GameProjectPath
+            $game.status = $gameRun.status
+        }
+        Write-Host "[GAME E2E] $($game.status)"
+    }
+
+    $requiredNames = @('Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build')
+    $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
+    $optionalFailures = @($results | Where-Object { $_.name -like 'Frontend *' -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
+    $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
+    $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
+    $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped -or -not $GameProjectPath) {'PARTIAL'} else {'PASS'}
+    $backendPass = (Get-CommandStatus 'Backend workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Backend release build') -eq 'PASS'
+    $assetPass = (Get-CommandStatus 'Asset Agent workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Asset Agent release build') -eq 'PASS'
+    $frontendPass = (Get-CommandStatus 'Frontend lint') -eq 'PASS' -and (Get-CommandStatus 'Frontend production build') -eq 'PASS'
+
+    $report = [ordered]@{
+        schema_version=1;run_id=$runId;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
+        repository_root=$RepositoryRoot;git_head=$head;working_tree_dirty=$dirty;overall_status=$overall;game_e2e=$game
+        domain_status=[ordered]@{
+            knowledge_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            query_reasoning=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            project_engineering=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            dag_scheduler=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            cognitive_memory=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            asset_mcp=if ($assetPass) {'AGENT_SUITE_PASS_WINDOWS_PAIRING_E2E_PENDING'} else {'NOT_VERIFIED'}
+            asset_production=if ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
+            runtime_optimization='NOT_MEASURED_REQUIRES_LIVE_RUNTIME_WORKLOAD'
+            game_e2e=$game.status
+            unified_ui=if ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
+            cross_system_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
+        }
+        commands=@($results)
+        limitations=@(
+            'Backend and Asset Agent suites are not independent certification of every domain.',
+            'Frontend lint/build do not prove browser workflow behavior.',
+            'Asset Agent tests do not prove Blender pairing, OS sandboxing, or GLB re-import behavior.',
+            'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior are not measured.',
+            'Game test-name coverage is structural only; project-owned assertions determine actual coverage.'
+        )
+    }
+    $destination = if ([IO.Path]::IsPathRooted($OutputPath)) {[IO.Path]::GetFullPath($OutputPath)} else {[IO.Path]::GetFullPath((Join-Path $RepositoryRoot $OutputPath))}
+    $destinationDirectory = Split-Path -Parent $destination
+    if (-not (Test-Path -LiteralPath $destinationDirectory)) { New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null }
+    $report | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $destination -Encoding UTF8
+    Write-Host "Overall: $overall"
+    Write-Host "Report: $destination"
+    if ($overall -eq 'FAIL') { exit 2 }
+    if ($overall -eq 'PARTIAL') { exit 3 }
+}
+finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
