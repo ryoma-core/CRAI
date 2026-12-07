@@ -270,7 +270,7 @@ try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
-        (New-SupervisorArguments $normalProfile @('/d','/c','echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
         $root
     )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
@@ -284,11 +284,24 @@ try {
         throw 'AppContainer workspace write probe content did not match.'
     }
     Remove-Item -LiteralPath $writeProbe -Force
+    $localAppDataProbe = Join-Path $workspace 'appcontainer-localappdata-probe.txt'
+    $tempProbe = Join-Path $workspace 'appcontainer-temp-probe.txt'
+    $workerLocalAppData = (Get-Content -LiteralPath $localAppDataProbe -Raw).Trim()
+    $workerTemp = (Get-Content -LiteralPath $tempProbe -Raw).Trim()
+    if (-not $workerLocalAppData -or
+        -not $workerTemp.StartsWith($workerLocalAppData.TrimEnd('\\') + '\\',[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'AppContainer LOCALAPPDATA/TEMP were not redirected into the private profile folder.'
+    }
+    if (-not (Test-Path -LiteralPath $workerTemp -PathType Container)) {
+        throw 'AppContainer private TEMP directory is not available to the Worker.'
+    }
+    Remove-Item -LiteralPath $localAppDataProbe,$tempProbe -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
     Assert-WorkerCleanup $normalProfile
     $report.normal_exit = $true
     $report.workspace_write = $true
+    $report.private_profile_temp = $true
 
     $abnormalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $abnormalProfile @('/d','/c','exit 17') $TimeoutSeconds),$root)
