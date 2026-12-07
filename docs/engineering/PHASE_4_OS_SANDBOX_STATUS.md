@@ -35,6 +35,47 @@ must continue to fail closed. A separate launcher executable or direct
 `CreateProcessW` implementation may be evaluated, but it must be tested on
 Windows before becoming the default.
 
+## Native worker launcher design decision (2026-12-07)
+
+The production integration must preserve the existing Asset Agent child-process
+contract. Replacing every Tokio/std Child call site with raw process handles
+would break async pipe reads, timeout handling, cancellation, interactive
+Blender lifetime, and `wait_with_output`.
+
+The selected implementation direction is a same-installation native worker
+supervisor executable, launched by the Asset Agent through the existing
+suspended + Job Object boundary:
+
+1. The Asset Agent serializes a bounded worker specification (absolute
+   executable path, argv, sanitized environment, working directory, explicit
+   read/write grants, stdout/stderr destinations) to the supervisor.
+2. The supervisor is itself created suspended and assigned to the existing
+   finite Job Object before it executes.
+3. The supervisor creates or derives the per-job AppContainer profile SID.
+4. It builds `STARTUPINFOEX` with
+   `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`, zero implicit network
+   capabilities, and a restricted inherited-handle list.
+5. It launches the real worker using `CreateProcessW` with
+   `CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT`.
+6. Before resume, it verifies `TokenIsAppContainer`, confirms the child is
+   still in the expected Job Object, applies only the job's filesystem ACL
+   grants, and validates the configured network policy.
+7. Only after every check succeeds does it resume the primary thread. Any
+   failure terminates the suspended process and returns a structured failure
+   to the Agent. The supervisor remains alive to forward output and wait for
+   worker completion; closing the parent Job Object must terminate the full
+   process tree.
+
+The inherited Job Object membership assumption must be tested on supported
+Windows builds. If the child is not demonstrably in the expected Job Object,
+the supervisor must explicitly assign it before resume or fail closed. The
+supervisor must not use `CREATE_BREAKAWAY_FROM_JOB`.
+
+This is an architecture decision, not an implementation claim. The supervisor,
+per-job ACL lifecycle, and production wiring are still NOT_IMPLEMENTED. Until
+those code paths and hostile-child tests exist, `CRAI_ASSET_SANDBOX_MODE=required`
+continues to reject worker creation.
+
 ## AppContainer boundary probe
 
 A Windows-only smoke probe is available:
