@@ -89,6 +89,19 @@ type CausalTraceResponse = {
   truncated: boolean
   policy: string
 }
+type ProjectionResponse = {
+  project_id: string
+  status: string
+  valid: boolean
+  mode?: string
+  processed_events?: number
+  last_rowid?: number
+  head_hash?: string | null
+  checkpoint_hash?: string
+  recovery_reason?: string | null
+  ledger_mutated?: boolean
+}
+
 type ReconciliationResponse = {
   project_id: string
   source: string
@@ -143,6 +156,8 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   const [reconcileSource, setReconcileSource] = useState('blender')
   const [reconcileIdsText, setReconcileIdsText] = useState('')
   const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null)
+  const [projection, setProjection] = useState<ProjectionResponse | null>(null)
+  const [projectionBusy, setProjectionBusy] = useState(false)
   const [filter, setFilter] = useState('all')
   const [correlationFilter, setCorrelationFilter] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -177,6 +192,39 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
       // Observability must never make timeline navigation unavailable.
     }
   }, [projectId])
+
+  const refreshProjection = useCallback(async () => {
+    if (!projectId) return
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    const headers = new Headers({ Accept: 'application/json' })
+    if (token) headers.set('x-crai-control-token', token)
+    const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/events/projection`, { headers, cache: 'no-store' })
+    const body = await response.json().catch(() => null)
+    if (!response.ok) throw new Error(body?.error || 'Projection checkpoint HTTP ' + response.status)
+    if (body?.project_id !== projectId) throw new Error('Projection response does not match the selected project')
+    setProjection(body as ProjectionResponse)
+  }, [projectId])
+
+  const rebuildProjection = async () => {
+    if (!projectId) return
+    setProjectionBusy(true)
+    setError('')
+    try {
+      const token = window.sessionStorage.getItem('crai-control-token') || ''
+      const headers = new Headers({ Accept: 'application/json' })
+      if (token) headers.set('x-crai-control-token', token)
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/events/projection/rebuild`, { method: 'POST', headers })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.error || 'Projection rebuild HTTP ' + response.status)
+      if (body?.project_id !== projectId || body?.ledger_mutated !== false) throw new Error('Projection rebuild response failed project/immutability validation')
+      setProjection(body as ProjectionResponse)
+      void recordUiEvent('ui.project_trace.projection_rebuilt', { mode: body.mode, processed_events: body.processed_events, last_rowid: body.last_rowid })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Projection rebuild failed')
+    } finally {
+      setProjectionBusy(false)
+    }
+  }
 
   const reconcileProducerEvents = async () => {
     const expectedIds = reconcileIdsText.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
@@ -313,6 +361,13 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   }, [projectId])
 
   useEffect(() => {
+    void refreshProjection().catch((cause) => {
+      setProjection(null)
+      setError(cause instanceof Error ? cause.message : 'Projection checkpoint load failed')
+    })
+  }, [refreshProjection])
+
+  useEffect(() => {
     // Invalidate in-flight work immediately when switching projects.
     traceRequestSequence.current += 1
     causalRequestSequence.current += 1
@@ -382,6 +437,22 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
             <span>External Ledger · {trace.cross_system_integrity ? (trace.cross_system_integrity.verified ? 'VALID' : 'INVALID') : 'UNKNOWN'} ({trace.cross_system_integrity?.checked_events ?? 0})</span>
             <span>Live Locks · {lockStatus?.tracked_lock_count ?? lockStatus?.lock_count ?? 0} · Orders {lockStatus?.observed_order_count ?? 0} · Potential Cycles {lockStatus?.cycle_count ?? 0}</span>
           </div>
+          <section className="project-trace-reconciliation" aria-label="Cross-system projection checkpoint">
+            <div>
+              <strong>CROSS-SYSTEM PROJECTION CHECKPOINT</strong>
+              <p>Ledger 이벤트에서 파생 집계를 증분 재구축합니다. 원본 Ledger 이벤트는 수정하거나 재실행하지 않습니다.</p>
+            </div>
+            <div className="project-trace-reconciliation-controls">
+              <span>{projection?.status === 'ready' && projection.valid ? `VALID · rowid ${projection.last_rowid ?? 0}` : projection?.status ?? 'UNKNOWN'}{projection?.mode ? ` · ${projection.mode}` : ''}{projection?.processed_events !== undefined ? ` · +${projection.processed_events} events` : ''}</span>
+              <button type="button" onClick={() => void refreshProjection().catch((cause) => setError(cause instanceof Error ? cause.message : 'Projection load failed'))} disabled={projectionBusy}>상태 조회</button>
+              <button type="button" onClick={() => void rebuildProjection()} disabled={projectionBusy || !window.sessionStorage.getItem('crai-control-token')}>{projectionBusy ? '재구축 중…' : '증분 재구축'}</button>
+            </div>
+            {projection?.checkpoint_hash && <div className="project-trace-reconciliation-result">
+              <span>Checkpoint SHA-256 · {projection.checkpoint_hash}</span>
+              <span>Ledger head · {projection.head_hash || 'EMPTY'}</span>
+              {projection.recovery_reason && <span>Recovery · {projection.recovery_reason}</span>}
+            </div>}
+          </section>
           <section className="project-trace-reconciliation" aria-label="Producer event reconciliation">
             <div>
               <strong>PRODUCER EVENT RECONCILIATION</strong>
