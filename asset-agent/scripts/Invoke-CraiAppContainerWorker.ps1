@@ -751,6 +751,10 @@ try {
 
     foreach ($target in $accessTargets.Keys) {
         Invoke-WithAclLock $target {
+            $targetItem = Get-Item -LiteralPath $target -Force
+            if (($targetItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "AppContainer ACL target became a reparse point: $target"
+            }
             $targetAcl = Get-Acl -LiteralPath $target
             $rights = if ($accessTargets[$target] -eq 'Modify') {
                 [System.Security.AccessControl.FileSystemRights]::Modify
@@ -759,10 +763,15 @@ try {
             } else {
                 [System.Security.AccessControl.FileSystemRights]::Read
             }
+            $inheritance = if ($targetItem.PSIsContainer) {
+                [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+            } else {
+                [System.Security.AccessControl.InheritanceFlags]::None
+            }
             $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
                 $packageSid,
                 $rights,
-                ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+                $inheritance,
                 [System.Security.AccessControl.PropagationFlags]::None,
                 [System.Security.AccessControl.AccessControlType]::Allow
             )
