@@ -36,16 +36,26 @@ The repository already contains substantial foundations across all six workstrea
 
 ## Windows acceptance runner
 
+The current twelve-domain Windows acceptance runner supersedes the original six-domain backend-only baseline.
+
 Run from the repository root:
 
-    .\backend\evaluation\Invoke-SixDomainAcceptance.ps1
+    .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1
 
-This runs backend Rust formatting, the locked workspace test suite (including fault-recovery tests), and the release build. It writes a JSON report under artifacts/.
+This validates repository PowerShell syntax, backend formatting/tests/release build, Asset Agent formatting/tests/release build, and frontend lint/production build when frontend dependencies are already installed.
 
-For a real game workspace, run:
+To install the locked frontend dependencies as part of the run:
 
-    .\backend\evaluation\Invoke-SixDomainAcceptance.ps1 -GameProjectPath 'D:\Path\To\Game' -RunGameE2E
+    .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies
 
-The runner checks all nine test categories before invoking the fixed Cargo target. Structural coverage is not runtime success. Use -SkipReleaseBuild only for a deliberate test-only iteration. Each Cargo command has a bounded timeout; a timed-out process tree is terminated and reported as TIMEOUT.
+For a real game workspace, include its path:
 
-This runner is a repeatable baseline, not a substitute for targeted workload, Blender/Bevy, model-runtime, or production-project E2E tests. The report intentionally marks Runtime Performance as NOT_MEASURED.
+    .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies -GameProjectPath 'D:\Path\To\Game'
+
+The runner records the current Git HEAD, working-tree state, command exit codes, elapsed times, bounded output tails, and per-domain evidence boundaries. It reports PARTIAL when optional frontend dependencies or a real game workspace were not run. A successful backend or Asset Agent suite is not independent certification of every domain.
+
+Runtime measurements are collected separately:
+
+    .\scripts\Measure-CraiRuntimePerformance.ps1 -ModelId '<exact-model-id>' -QueriesFile '.\runtime-queries.txt'
+
+The runtime benchmark currently measures sequential inference only. Concurrent load, VRAM pressure, failover soak, Blender/Bevy re-import, Windows filesystem/network sandboxing, browser E2E, and real gameplay E2E remain separate acceptance gates. The original Invoke-SixDomainAcceptance.ps1 remains available as a narrower backend-only baseline.
