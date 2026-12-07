@@ -418,7 +418,7 @@ public static class CraiNativeAppContainer
             startup.StartupInfo.hStdOutput = stdout;
             startup.StartupInfo.hStdError = stderr;
             startup.lpAttributeList = attributes;
-            environment = BuildWorkerEnvironment(localAppData, tempDirectory, Path.GetDirectoryName(executable));
+            environment = BuildWorkerEnvironment(localAppData, tempDirectory, System.IO.Path.GetDirectoryName(executable));
             if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, environment, workingDirectory,
                 ref startup, out process))
