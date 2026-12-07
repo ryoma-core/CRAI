@@ -11,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Net.Http
 if (-not $ConfirmAssetPipelineExecution) {
     throw 'This test creates and approves a real Blender-to-Bevy Asset Job in the selected Asset Project. Supply -ConfirmAssetPipelineExecution only for a disposable test Asset Project.'
 }
