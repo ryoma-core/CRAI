@@ -5,6 +5,38 @@
 //! the append-only ledger. It deliberately governs evidence ingestion only;
 //! it does not authorize tool execution, filesystem access, or agent actions.
 
+
+/// Central allowlist and approval-boundary check for Agent actions.
+/// This is deliberately independent of project permission checks: callers must
+/// still enforce the relevant workspace/process permission at the API boundary.
+pub fn evaluate_agent_action(action: &str, approval_gate_present: bool) -> Result<(), String> {
+    const ACTIONS: &[&str] = &[
+        "inspect_project_file",
+        "search_project",
+        "search_project_symbols",
+        "analyze_symbol_impact",
+        "inspect_project_architecture",
+        "run_compiler_check",
+        "request_toolchain_job",
+        "request_asset_job",
+        "propose_patch_batch",
+        "request_verification",
+    ];
+    if !ACTIONS.contains(&action) {
+        return Err(format!("global policy GP-ACTION-001 denied unknown Agent action: {action}"));
+    }
+    let requires_approval = matches!(
+        action,
+        "request_toolchain_job" | "request_asset_job" | "propose_patch_batch"
+    );
+    if requires_approval && !approval_gate_present {
+        return Err(format!(
+            "global policy GP-ACTION-002 requires an approval-gated workflow for {action}"
+        ));
+    }
+    Ok(())
+}
+
 const MAX_EVENT_BYTES: usize = 64 * 1024;
 const MAX_EVIDENCE_REFS: usize = 64;
 
@@ -90,5 +122,16 @@ mod tests {
     fn runtime_failover_audit_events_remain_compatible_with_trusted_internal_producers() {
         assert!(evaluate_event_ingest("runtime", "runtime.failover.activated", 512, 0).is_ok());
         assert!(evaluate_event_ingest("runtime", "runtime.failover.recovered", 512, 0).is_ok());
+    }
+
+    #[test]
+    fn agent_execution_actions_are_allowlisted_and_approval_gated() {
+        assert!(evaluate_agent_action("inspect_project_file", false).is_ok());
+        assert!(evaluate_agent_action("request_toolchain_job", false)
+            .unwrap_err().contains("GP-ACTION-002"));
+        assert!(evaluate_agent_action("request_asset_job", true).is_ok());
+        assert!(evaluate_agent_action("propose_patch_batch", true).is_ok());
+        assert!(evaluate_agent_action("arbitrary_shell", true)
+            .unwrap_err().contains("GP-ACTION-001"));
     }
 }

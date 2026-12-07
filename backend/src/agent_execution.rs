@@ -3000,6 +3000,22 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
             }
         }
     }
+    let (action_name, approval_gate_present) = match action {
+        AgentAction::InspectProjectFile { .. } => ("inspect_project_file", false),
+        AgentAction::SearchProject { .. } => ("search_project", false),
+        AgentAction::SearchProjectSymbols { .. } => ("search_project_symbols", false),
+        AgentAction::AnalyzeSymbolImpact { .. } => ("analyze_symbol_impact", false),
+        AgentAction::InspectProjectArchitecture {} => ("inspect_project_architecture", false),
+        AgentAction::RunCompilerCheck {} => ("run_compiler_check", false),
+        AgentAction::RequestToolchainJob { .. } => ("request_toolchain_job", true),
+        AgentAction::RequestAssetJob { .. } => ("request_asset_job", true),
+        AgentAction::ProposePatchBatch { .. } => ("propose_patch_batch", true),
+        AgentAction::RequestVerification { .. } => ("request_verification", false),
+    };
+    crate::cross_system_ledger::global_policy::evaluate_agent_action(
+        action_name,
+        approval_gate_present,
+    )?;
     Ok(())
 }
 

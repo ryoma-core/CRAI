@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{agent_control, AppState};
 
 #[path = "cross_system_policy.rs"]
-mod global_policy;
+pub(crate) mod global_policy;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
