@@ -97,3 +97,7 @@ The acceptance script is wired into the twelve-domain runner with:
 ## Historical design note
 
 The earlier design gate proposed a separate native supervisor executable because Tokio's public Command API cannot attach STARTUPINFOEX/SECURITY_CAPABILITIES to process creation. The current implementation uses a trusted PowerShell-hosted Win32 supervisor instead. This removes the AppContainer creation limitation for background Blender jobs without pretending that the generic Tokio child-process contract has been migrated.
+
+## Remaining Windows verification
+
+The disposable end-to-end entry point is `scripts/Test-CraiAssetPipelineE2E.ps1`. It requires an online paired Agent, an Asset Project linked to a Bevy package with an existing `Cargo.lock`, a control token, and explicit `-ConfirmAssetPipelineExecution`. It creates and approves one `asset_pipeline_e2e` job, then verifies Blender output, independent GLB validation, and the Bevy reload report. Use only a disposable linked Asset Project; generated artifacts remain available for inspection.
