@@ -678,6 +678,44 @@ try {
         throw 'The per-job workspace must be a dedicated child directory beneath the Asset Project root.'
     }
     if (-not $accessTargets.Contains($projectRoot)) { $accessTargets[$projectRoot] = 'Read' }
+
+    # Grant explicit read access to the declared source .blend and traversal
+    # rights to its parent chain. This also handles protected child DACLs where
+    # the project-root inherited read ACE cannot reach the source file.
+    $sourceBlendRelative = $null
+    if ($null -ne $manifestData.parameters) {
+        $sourceBlendRelative = [string]$manifestData.parameters.source_blend
+    }
+    if (-not [string]::IsNullOrWhiteSpace($sourceBlendRelative)) {
+        if ([IO.Path]::IsPathRooted($sourceBlendRelative) -or
+            @($sourceBlendRelative.Replace('/', '\\').Split('\\') | Where-Object { $_ -eq '..' }).Count -gt 0) {
+            throw 'The manifest source_blend must be a project-relative path without parent traversal.'
+        }
+        $sourceBlendPath = [IO.Path]::GetFullPath((Join-Path $projectRoot $sourceBlendRelative))
+        if (-not (Test-PathWithinRoot $sourceBlendPath $projectRoot) -or
+            -not [IO.Path]::GetExtension($sourceBlendPath).Equals('.blend', [StringComparison]::OrdinalIgnoreCase) -or
+            -not (Test-Path -LiteralPath $sourceBlendPath -PathType Leaf)) {
+            throw "The manifest source_blend is not a valid project-local .blend file: $sourceBlendRelative"
+        }
+        $sourceBlendItem = Get-Item -LiteralPath $sourceBlendPath -Force
+        if (($sourceBlendItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'The manifest source_blend cannot be a reparse point.'
+        }
+        if (-not $accessTargets.Contains($sourceBlendPath)) { $accessTargets[$sourceBlendPath] = 'Read' }
+        $sourceParent = [IO.Path]::GetFullPath((Split-Path -Parent $sourceBlendPath))
+        while ($sourceParent -and (Test-PathWithinRoot $sourceParent $projectRoot)) {
+            $parentItem = Get-Item -LiteralPath $sourceParent -Force
+            if (-not $parentItem.PSIsContainer -or
+                ($parentItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "The source_blend parent path is not a safe directory: $sourceParent"
+            }
+            if (-not $accessTargets.Contains($sourceParent)) { $accessTargets[$sourceParent] = 'ReadDirectory' }
+            if ($sourceParent.Equals($projectRoot, [StringComparison]::OrdinalIgnoreCase)) { break }
+            $nextParent = [IO.Path]::GetFullPath((Split-Path -Parent $sourceParent))
+            if ($nextParent.Equals($sourceParent, [StringComparison]::OrdinalIgnoreCase)) { break }
+            $sourceParent = $nextParent
+        }
+    }
     # Existing files do not automatically receive a newly added inherited ACE.
     # Explicitly grant this worker's SID to the current workspace tree, while
     # rejecting reparse points so traversal cannot escape the job directory.
