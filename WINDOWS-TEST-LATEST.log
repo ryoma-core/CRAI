@@ -1,11 +1,11 @@
 CRAI Windows Updater
-Run status: STARTED
-Updated: 2026-12-07T19:44:20.7033252+09:00
+Run status: FAILED
+Updated: 2026-12-07T20:18:40.1883913+09:00
 
-========== Update-CRAI-20261207-194037-039.log ==========
+========== Update-CRAI-20261207-201837-180.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261207194037
+시작 시간: 20261207201837
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,57 +21,28 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-194037-039.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-201837-180.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-remote: Enumerating objects: 2392, done.
-remote: Counting objects: 100% (154/154), done.
-remote: Compressing objects: 100% (17/17), done.
-remote: Total 2392 (delta 148), reused 137 (delta 137), pack-reused 2238 (from 1)
-Receiving objects: 100% (2392/2392), 1.11 MiB | 823.00 KiB/s, done.
-Resolving deltas: 100% (1762/1762), completed with 18 local objects.
+remote: Enumerating objects: 126, done.
+remote: Counting objects: 100% (126/126), done.
+remote: Compressing objects: 100% (104/104), done.
+remote: Total 104 (delta 85), reused 0 (delta 0), pack-reused 0 (from 0)
+Receiving objects: 100% (104/104), 23.32 KiB | 3.89 MiB/s, done.
+Resolving deltas: 100% (85/85), completed with 21 local objects.
 From https://gitlab.com/jim186918/CRAI
  * branch              master     -> FETCH_HEAD
-   3313942b..f6a72565  master     -> origin/master
-경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
-[업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
-
- create mode 100644 scripts/Test-CraiAssetStudioE2E.ps1
- create mode 100644 scripts/Test-CraiBrowserE2E.ps1
- create mode 100644 scripts/Test-CraiGameE2E.ps1
- create mode 100644 scripts/Test-CraiIndependentAgentRuntimes.ps1
- create mode 100644 scripts/Test-CraiPowerShellSyntax.ps1
- create mode 100644 scripts/Test-CraiRuntimeFailover.ps1
- create mode 100644 scripts/Test-CraiRuntimeFailoverContinuity.ps1
- create mode 100644 scripts/Test-CraiRuntimeMemoryPressure.ps1
- create mode 100644 scripts/Test-CraiWorkspaceWriteBrowserE2E.ps1
- create mode 100644 scripts/runtime-queries.sample.txt
- mode change 100644 => 100755 test.sh
-[업데이트 완료] Repository: D:\SaveProject\AI\CRAI
-[현재 버전] HEAD: f6a72565
-
-========== CRAI 검증 메뉴 ==========
-   1) 전체 검증 테스트
-   2) Backend Rust 형식 검사
-   3) Backend 의존성 갱신 및 cargo check
-   4) Backend 단위 테스트
-   5) Backend Release 빌드
-   6) Asset Agent Python 테스트
-   7) Asset Agent Rust 형식 검사
-   8) Asset Agent Rust 테스트
-   9) Asset Agent Rust 검사
-  10) Frontend npm ci 설치
-  11) Frontend Lint 검사
-  12) Frontend 배포용 빌드
-  0) 업데이트만 실행 (검증 생략)
-
-PS>종료 오류(): "파이프라인이 중지되었습니다."
->> 종료 오류(): "파이프라인이 중지되었습니다."
+   f6a72565..e80f45d4  master     -> origin/master
+[오류] 커밋되지 않은 소스 변경 사항이 있어 업데이트를 중단했습니다. 변경 사항을 보존하거나 Commit한 뒤 다시 실행하세요:
+ D scripts/Install-CraiGemma3Vision.ps1
+?? scripts/powershell/
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-201837-180.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-201837-180.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261207194420
+종료 시간: 20261207201840
 **********************
 
-========== Update-CRAI-20261207-194037-039.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-07T19:40:37.1031805+09:00
-Run status: STARTED
-Finished: 2026-12-07T19:44:20.6813099+09:00
+========== Update-CRAI-20261207-201837-180.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-07T20:18:37.1831029+09:00
+Run status: FAILED
+Finished: 2026-12-07T20:18:40.1748728+09:00
