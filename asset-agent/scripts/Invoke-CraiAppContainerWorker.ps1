@@ -265,20 +265,21 @@ public static class CraiNativeAppContainer
             IntPtr stdin = GetStdHandle(-10);
             IntPtr stdout = GetStdHandle(-11);
             IntPtr stderr = GetStdHandle(-12);
-            IntPtr[] handles = new IntPtr[] { stdin, stdout, stderr };
-            foreach (IntPtr handle in handles)
+            List<IntPtr> handles = new List<IntPtr>();
+            foreach (IntPtr handle in new IntPtr[] { stdin, stdout, stderr })
             {
                 if (handle == IntPtr.Zero || handle == new IntPtr(-1))
                     throw new InvalidOperationException("Supervisor standard handles are not inheritable worker handles.");
                 if (!SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!handles.Contains(handle)) handles.Add(handle);
             }
-            inheritedHandles = Marshal.AllocHGlobal(IntPtr.Size * handles.Length);
-            for (int index = 0; index < handles.Length; index++)
+            inheritedHandles = Marshal.AllocHGlobal(IntPtr.Size * handles.Count);
+            for (int index = 0; index < handles.Count; index++)
                 Marshal.WriteIntPtr(inheritedHandles, index * IntPtr.Size, handles[index]);
             if (!UpdateProcThreadAttribute(attributes, 0,
                 new IntPtr(PROC_THREAD_ATTRIBUTE_HANDLE_LIST), inheritedHandles,
-                new IntPtr(IntPtr.Size * handles.Length), IntPtr.Zero, IntPtr.Zero))
+                new IntPtr(IntPtr.Size * handles.Count), IntPtr.Zero, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
             StringBuilder commandLine = new StringBuilder(Quote(executable));
