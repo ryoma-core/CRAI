@@ -3321,4 +3321,86 @@ mod tests {
         );
         db.close().await;
     }
+
+    #[tokio::test]
+    async fn scheduler_claim_has_one_winner_across_independent_sqlite_pools() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::{str::FromStr, time::Duration};
+
+        let path = std::env::temp_dir().join(format!(
+            "crai-dag-claim-contention-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .filename(&path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        let first_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let second_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL
+             )",
+        )
+        .execute(&first_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches(id,status,lease_owner)
+             VALUES('dispatch-1','pending','')",
+        )
+        .execute(&first_pool)
+        .await
+        .unwrap();
+
+        async fn claim(
+            pool: sqlx::SqlitePool,
+            owner: &'static str,
+        ) -> Result<u64, sqlx::Error> {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let result = sqlx::query(
+                "UPDATE agent_task_dispatches
+                 SET status='claimed',lease_owner=?
+                 WHERE id='dispatch-1' AND status='pending'",
+            )
+            .bind(owner)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(result.rows_affected())
+        }
+
+        let (first, second) = tokio::join!(
+            claim(first_pool.clone(), "worker-a"),
+            claim(second_pool.clone(), "worker-b")
+        );
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert_eq!(first + second, 1, "exactly one independent scheduler may claim the task");
+
+        let owner: String = sqlx::query_scalar(
+            "SELECT lease_owner FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&first_pool)
+        .await
+        .unwrap();
+        assert!(owner == "worker-a" || owner == "worker-b");
+
+        first_pool.close().await;
+        second_pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
 }
