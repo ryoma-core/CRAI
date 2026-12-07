@@ -698,6 +698,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(cognitive_memory::memory_hierarchy),
         )
         .route(
+            "/api/cognitive/memory/export",
+            get(cognitive_memory::export_memories),
+        )
+        .route(
             "/api/cognitive/memory/consolidate",
             post(cognitive_memory::consolidate_memories),
         )
