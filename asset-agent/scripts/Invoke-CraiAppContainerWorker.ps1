@@ -527,6 +527,21 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
             throw "Invalid ACL recovery journal: $journalFile"
         }
     
+        if ($FromStartup -and $record.schema_version -eq 1) {
+            # Schema-1 journals predate supervisor PID/start-time tracking. Avoid
+            # recovering one while its legacy PowerShell supervisor is still alive.
+            try {
+                $legacyOwner = Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction Stop |
+                    Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf([string]$record.profile_name, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+                    Select-Object -First 1
+                if ($null -ne $legacyOwner) { return $false }
+            } catch {
+                # If legacy supervisor liveness cannot be checked, leave the
+                # journal untouched and retry on a later startup.
+                return $false
+            }
+        }
+
         if ($FromStartup -and $record.schema_version -eq 2 -and $record.supervisor_pid) {
             $owner = Get-Process -Id ([int]$record.supervisor_pid) -ErrorAction SilentlyContinue
             if ($null -ne $owner) {
