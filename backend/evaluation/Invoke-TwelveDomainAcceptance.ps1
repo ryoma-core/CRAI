@@ -4,7 +4,15 @@ param(
     [ValidateRange(30,7200)][int]$CommandTimeoutSeconds = 1800,
     [string]$OutputPath = ".\artifacts\twelve-domain-acceptance.json",
     [switch]$InstallFrontendDependencies,
-    [string]$GameProjectPath
+    [string]$GameProjectPath,
+    [switch]$RunAppContainerProbe,
+    [switch]$RunRuntimeSoak,
+    [string]$RuntimeQueriesFile,
+    [string]$RuntimeModelId,
+    [string]$RuntimeBaseUrl = 'http://127.0.0.1:8081',
+    [ValidateRange(1,16)][int]$RuntimeSoakConcurrency = 4,
+    [ValidateRange(10,3600)][int]$RuntimeSoakDurationSeconds = 300,
+    [int]$RuntimeProcessId = 0
 )
 $ErrorActionPreference = 'Stop'
 $RepositoryRoot = [IO.Path]::GetFullPath($RepositoryRoot)
@@ -17,6 +25,12 @@ foreach ($required in @($backendManifest,$assetManifest,(Join-Path $frontendRoot
 if ($GameProjectPath) {
     $GameProjectPath = [IO.Path]::GetFullPath($GameProjectPath)
     if (-not (Test-Path -LiteralPath (Join-Path $GameProjectPath 'Cargo.toml') -PathType Leaf)) { throw "Game workspace Cargo.toml missing: $GameProjectPath" }
+}
+if ($RunRuntimeSoak) {
+    if (-not $RuntimeModelId) { throw '-RunRuntimeSoak requires -RuntimeModelId.' }
+    if (-not $RuntimeQueriesFile) { throw '-RunRuntimeSoak requires -RuntimeQueriesFile.' }
+    $RuntimeQueriesFile = [IO.Path]::GetFullPath($RuntimeQueriesFile)
+    if (-not (Test-Path -LiteralPath $RuntimeQueriesFile -PathType Leaf)) { throw "Runtime queries file missing: $RuntimeQueriesFile" }
 }
 $cargo = Get-Command cargo.exe -ErrorAction Stop
 $results = [Collections.Generic.List[object]]::new()
@@ -150,6 +164,33 @@ try {
         }
     }
 
+
+    $appContainerProbeStatus = 'NOT_REQUESTED'
+    if ($RunAppContainerProbe) {
+        if (-not $powerShell) { Add-SkippedCommand 'AppContainer boundary probe' 'PowerShell executable was not found.'; $appContainerProbeStatus = 'SKIPPED' }
+        else {
+            $probeScript = Join-Path $RepositoryRoot 'asset-agent\scripts\Test-AppContainerBoundary.ps1'
+            if (-not (Test-Path -LiteralPath $probeScript -PathType Leaf)) { throw "AppContainer probe script missing: $probeScript" }
+            $probeOutput = Join-Path $temp 'appcontainer-probe.json'
+            $probeRun = Invoke-CraiCommand 'AppContainer boundary probe' $powerShell.Source @('-NoProfile','-ExecutionPolicy','Bypass','-File',$probeScript,'-OutputPath',$probeOutput) $RepositoryRoot
+            $appContainerProbeStatus = $probeRun.status
+        }
+    }
+
+    $runtimeSoakStatus = 'NOT_REQUESTED'
+    if ($RunRuntimeSoak) {
+        if (-not $powerShell) { Add-SkippedCommand 'Runtime concurrent soak' 'PowerShell executable was not found.'; $runtimeSoakStatus = 'SKIPPED' }
+        else {
+            $soakScript = Join-Path $RepositoryRoot 'scripts\Measure-CraiRuntimeSoak.ps1'
+            if (-not (Test-Path -LiteralPath $soakScript -PathType Leaf)) { throw "Runtime soak script missing: $soakScript" }
+            $soakOutput = Join-Path $temp 'runtime-soak.json'
+            $soakArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$soakScript,'-RuntimeBaseUrl',$RuntimeBaseUrl,'-ModelId',$RuntimeModelId,'-QueriesFile',$RuntimeQueriesFile,'-Concurrency',[string]$RuntimeSoakConcurrency,'-DurationSeconds',[string]$RuntimeSoakDurationSeconds,'-OutputPath',$soakOutput)
+            if ($RuntimeProcessId -gt 0) { $soakArgs += @('-RuntimeProcessId',[string]$RuntimeProcessId) }
+            $soakRun = Invoke-CraiCommand 'Runtime concurrent soak' $powerShell.Source $soakArgs $RepositoryRoot
+            $runtimeSoakStatus = $soakRun.status
+        }
+    }
+
     $game = [ordered]@{status='NOT_REQUESTED';project_path=$GameProjectPath;test_files=@();missing_categories=@()}
     if ($GameProjectPath) {
         $files = @(Get-ChildItem -LiteralPath $GameProjectPath -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](target|\.git|node_modules)[\\/]' })
@@ -172,7 +213,7 @@ try {
 
     $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build')
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { $_.name -like 'Frontend *' -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','Runtime concurrent soak')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -184,6 +225,7 @@ try {
     $report = [ordered]@{
         schema_version=1;run_id=$runId;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
         repository_root=$RepositoryRoot;git_head=$head;working_tree_dirty=$dirty;overall_status=$overall;game_e2e=$game
+        appcontainer_probe_status=$appContainerProbeStatus;runtime_soak_status=$runtimeSoakStatus
         domain_status=[ordered]@{
             knowledge_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             query_reasoning=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
@@ -192,8 +234,8 @@ try {
             multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             cognitive_memory=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             asset_mcp=if ($assetPass) {'AGENT_SUITE_PASS_WINDOWS_PAIRING_E2E_PENDING'} else {'NOT_VERIFIED'}
-            asset_production=if ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
-            runtime_optimization='NOT_MEASURED_REQUIRES_LIVE_RUNTIME_WORKLOAD'
+            asset_production=if ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_AND_NETWORK_ISOLATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
+            runtime_optimization=if ($runtimeSoakStatus -eq 'PASS') {'DIRECT_RUNTIME_CONCURRENT_SOAK_PASS_BACKEND_ADMISSION_AND_FAILOVER_E2E_PENDING'} else {'NOT_MEASURED_REQUIRES_LIVE_RUNTIME_WORKLOAD'}
             game_e2e=$game.status
             unified_ui=if ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
             cross_system_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
@@ -203,7 +245,9 @@ try {
             'Backend and Asset Agent suites are not independent certification of every domain.',
             'Frontend lint/build do not prove browser workflow behavior.',
             'Asset Agent tests do not prove Blender pairing, OS sandboxing, or GLB re-import behavior.',
-            'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior are not measured.',
+            'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior require the optional runtime soak and additional Backend-level tests.',
+            'The AppContainer probe is diagnostic only; a pass does not prove production Asset Agent worker integration or network isolation.',
+            'The direct runtime soak does not exercise the Backend SQLite admission path or primary/failover transitions.',
             'Game test-name coverage is structural only; project-owned assertions determine actual coverage.'
         )
     }
