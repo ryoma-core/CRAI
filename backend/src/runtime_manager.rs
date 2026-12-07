@@ -111,6 +111,7 @@ fn parse_model_status(status: &Value, model_id: &str) -> Result<String, String> 
 pub struct RuntimeManager {
     client: Client,
     base_url: String,
+    admission_key: String,
     text_model_id: String,
     vision_model_id: String,
     failover_url: Option<String>,
@@ -357,9 +358,16 @@ impl RuntimeManager {
         vision_model_id: String,
         admission_store: Option<SqlitePool>,
     ) -> Self {
+        let base_url = base_url.trim_end_matches('/').to_string();
+        let admission_key = std::env::var("CRAI_RUNTIME_ADMISSION_KEY")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| base_url.clone());
         Self {
             client,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url,
+            admission_key,
             text_model_id: text_model_id.trim().to_string(),
             vision_model_id: vision_model_id.trim().to_string(),
             failover_url: std::env::var("CRAI_RUNTIME_FAILOVER_URL")
@@ -534,15 +542,10 @@ impl RuntimeManager {
         .map_err(|_| "Runtime request admission is unavailable".to_string())?;
         let mut request_slot = Some(request_slot);
         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
-            let endpoint_key = format!(
-                "{}|{}",
-                self.base_url,
-                self.failover_url.as_deref().unwrap_or("")
-            );
             Some(
                 acquire_distributed_admission(
                     pool,
-                    &endpoint_key,
+                    &self.admission_key,
                     self.max_in_flight,
                     self.request_queue_timeout,
                     &self.admission_schema,
