@@ -1223,7 +1223,7 @@ mod tests {
             .expect("the first queued waiter should acquire the released slot")
             .expect("second waiter task should not panic")
             .unwrap();
-        assert_eq!(order.lock().unwrap().as_slice(), ["second"]);
+        assert_eq!(order.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), vec!["second"]);
 
         assert!(
             tokio::time::timeout(Duration::from_millis(100), &mut third)
@@ -1238,7 +1238,7 @@ mod tests {
             .expect("the third waiter should acquire after the second releases")
             .expect("third waiter task should not panic")
             .unwrap();
-        assert_eq!(order.lock().unwrap().as_slice(), ["second", "third"]);
+        assert_eq!(order.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), vec!["second", "third"]);
         drop(third_lease);
         pool.close().await;
     }
