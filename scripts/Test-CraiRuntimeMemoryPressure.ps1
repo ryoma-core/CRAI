@@ -3,7 +3,6 @@ param(
     [Parameter(Mandatory=$true)][ValidateNotNullOrEmpty()][string]$QueriesFile,
     [string]$BackendBaseUrl='http://127.0.0.1:1869',
     [string]$Model,
-    [ValidateRange(1,4)][int]$Concurrency=1,
     [ValidateRange(30,900)][int]$DurationSeconds=120,
     [ValidateRange(16,2048)][int]$MemoryPressureMiB=256,
     [ValidateRange(8,64)][int]$AllocationChunkMiB=8,
@@ -75,8 +74,7 @@ $runtimeStatusReachable=$true
 $gpuSamples=New-Object System.Collections.Generic.List[object]
 $nextQuery=0
 try {
-    $chunkBytes=$AllocationChunkMiB*1MB
-    while ($allocatedMiB -lt $MemoryPressureMiB) {
+        while ($allocatedMiB -lt $MemoryPressureMiB) {
         $remaining=$MemoryPressureMiB-$allocatedMiB
         $thisChunk=[Math]::Min($AllocationChunkMiB,$remaining)
         $buffer=New-Object byte[] ($thisChunk*1MB)
@@ -87,14 +85,16 @@ try {
         [void]$memorySamples.Add($snapshot)
         if ($snapshot.available_physical_mib -lt $MinimumAvailableMemoryMiB) {
             $reserveMaintained=$false
-            throw "Memory reserve breached while allocating pressure: available=$($snapshot.available_physical_mib) MiB."
+            break
         }
     }
     $pressureReached=($allocatedMiB -eq $MemoryPressureMiB)
     $stopAt=[DateTime]::UtcNow.AddSeconds($DurationSeconds)
-    Write-Host "Bounded host memory pressure active: $allocatedMiB MiB. Sending CRAI chat requests for $DurationSeconds seconds."
+    if ($pressureReached) {
+        Write-Host "Bounded host memory pressure active: $allocatedMiB MiB. Sending CRAI chat requests for $DurationSeconds seconds."
+    }
 
-    while ([DateTime]::UtcNow -lt $stopAt) {
+    while ($pressureReached -and [DateTime]::UtcNow -lt $stopAt) {
         $question=$queries[$nextQuery % $queries.Count]
         $nextQuery++
         $payload=@{
@@ -144,7 +144,7 @@ try {
         [void]$memorySamples.Add($memory)
         if ($memory.available_physical_mib -lt $MinimumAvailableMemoryMiB) {
             $reserveMaintained=$false
-            throw "Minimum available memory reserve was breached: $($memory.available_physical_mib) MiB."
+            break
         }
         $gpu=Get-GpuSnapshot
         if ($null -ne $gpu) { [void]$gpuSamples.Add([pscustomobject]@{sampled_at_utc=$memory.sampled_at_utc;devices=$gpu}) }
@@ -163,8 +163,6 @@ try {
         elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2)
         backend_base_url=$base
         configured_duration_seconds=$DurationSeconds
-        configured_concurrency=$Concurrency
-        actual_concurrency=1
         requested_memory_pressure_mib=$MemoryPressureMiB
         allocated_memory_pressure_mib=$allocatedMiB
         allocation_chunk_mib=$AllocationChunkMiB
