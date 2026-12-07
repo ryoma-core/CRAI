@@ -350,7 +350,7 @@ $cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
 $cmdDirectory = Split-Path -Parent $cmd
 $cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-$report = [ordered]@{ normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
+$report = [ordered]@{ corrupt_journal_fail_closed = $false; normal_exit = $false; abnormal_exit = $false; worker_timeout = $false; supervisor_crash_recovery = $false; concurrent_acl_isolation = $false; active_worker_journal_preserved = $false; stale_worker_journal_recovered = $false; workspace_write = $false; private_profile_temp = $false; nested_workspace_access = $false; extension_read_only = $false; project_source_read_only = $false; runtime_acl_unchanged = $false; worker_token_identity_verified = $false; original_acl_restored = $false }
 $journalRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CRAI\AssetAgent\AclRecovery'
 function Assert-WorkerCleanup([string]$profileName) {
     if ([CraiSupervisorLifecycleTest]::ProfileExists($profileName)) {
@@ -747,9 +747,24 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     }
     $report.stale_worker_journal_recovered = $true
 
+    # A malformed recovery record must stop startup recovery and remain on disk.
+    # Deleting or silently skipping it could leave unknown worker ACEs behind.
+    $corruptProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $corruptJournalFile = Join-Path $activeJournalRoot ($corruptProfile + '.json')
+    Set-Content -LiteralPath $corruptJournalFile -Value '{"schema_version":2,"entries":[' -NoNewline -Encoding UTF8
+    $corruptRecovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
+    if ($corruptRecovery.ExitCode -eq 0) {
+        throw 'Startup recovery accepted a corrupt ACL journal instead of failing closed.'
+    }
+    if (-not (Test-Path -LiteralPath $corruptJournalFile -PathType Leaf)) {
+        throw 'Startup recovery deleted a corrupt ACL journal; manual recovery evidence was lost.'
+    }
+    Remove-Item -LiteralPath $corruptJournalFile -Force
+    $report.corrupt_journal_fail_closed = $true
+
     $report.result = 'PASS'
     $report.workspace = $workspace
-    $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private APPDATA/USERPROFILE/HOME isolation and APPDATA/TEMP writes; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation including legacy schema-1 SID migration; live-journal preservation; stale-journal recovery; exact ACL restoration including recursive removal of worker-created SID ACEs; profile and journal cleanup'
+    $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private APPDATA/USERPROFILE/HOME isolation and APPDATA/TEMP writes; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation including legacy schema-1 SID migration; live-journal preservation; stale-journal recovery; corrupt-journal fail-closed preservation; exact ACL restoration including recursive removal of worker-created SID ACEs; profile and journal cleanup'
     $report | ConvertTo-Json -Depth 8
 }
 finally {
