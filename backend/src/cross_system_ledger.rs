@@ -278,7 +278,12 @@ pub async fn append_trusted_event_in_transaction(
             &identity,
             Some(&persisted_digest),
         )
-        .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error": format!("Producer adapter identity rejected: {error}")})),
+            )
+        })?;
         let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
             && row.get::<String, _>("event_type") == event.event_type
             && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
