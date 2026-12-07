@@ -384,7 +384,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
           <section className="project-trace-reconciliation" aria-label="Producer event reconciliation">
             <div>
               <strong>PRODUCER EVENT RECONCILIATION</strong>
-              <p>외부 Producer가 기대하는 Event ID를 Ledger와 대조합니다. 이 작업은 읽기 전용이며 이벤트를 생성하거나 수정하지 않습니다.</p>
+              <p>외부 Producer가 기대하는 Event ID를 Ledger와 대조합니다. 조회 API는 기존 이벤트를 변경하지 않으며, UI 실행 이력은 별도 감사 이벤트로 기록될 수 있습니다.</p>
             </div>
             <div className="project-trace-reconciliation-controls">
               <select aria-label="Event producer source" value={reconcileSource} onChange={(event) => { setReconcileSource(event.target.value); setReconciliation(null) }}>
