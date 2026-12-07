@@ -152,6 +152,13 @@ when a linked Game Project exists. Promotion retries now have distinct
 idempotency/audit event IDs. The backend fails closed when the control token
 is missing or invalid.
 
+Read-only Asset Project listings, Job/conversation reads, and artifact GET
+URLs still use the existing local API trust boundary so the browser can load
+images and downloads without custom header plumbing. They are not covered by
+the new write authorization gate. Keep `CRAI_BIND_ADDR` on loopback; if the
+Backend must listen on a non-loopback interface, put it behind an authenticated
+private reverse proxy before exposing it to other machines.
+
 These source changes have not yet been exercised against the user's Windows
 Backend/UI runtime. The Asset Studio UI must receive the same session token
 that is configured in the Backend environment.
