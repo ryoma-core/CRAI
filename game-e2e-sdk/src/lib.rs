@@ -568,7 +568,6 @@ mod tests {
     #[test]
     fn host_runner_kills_descendants_when_timed_out_parent_is_reaped() {
         use std::{ffi::c_void, fs, io};
-        use std::os::windows::ffi::OsStrExt;
 
         type Handle = *mut c_void;
         const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -585,7 +584,12 @@ mod tests {
         fn wait_until_exited(process_id: u32) -> io::Result<bool> {
             let process = unsafe { OpenProcess(SYNCHRONIZE, 0, process_id) };
             if process.is_null() {
-                return Err(io::Error::last_os_error());
+                let error = io::Error::last_os_error();
+                // ERROR_INVALID_PARAMETER means the recorded PID has already exited.
+                if error.raw_os_error() == Some(87) {
+                    return Ok(true);
+                }
+                return Err(error);
             }
             let result = unsafe { WaitForSingleObject(process, 5_000) };
             unsafe { CloseHandle(process) };
@@ -625,7 +629,6 @@ mod tests {
             "Job Object must terminate descendants after parent timeout"
         );
         let _ = fs::remove_file(pid_file);
-        let _ = OsStrExt::encode_wide; // Keep the Windows-only imports explicit for this test target.
     }
 
 }
