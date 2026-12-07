@@ -202,6 +202,18 @@ public static class CraiSupervisorLifecycleTest
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
     }
+    public static bool ProfileExists(string name)
+    {
+        IntPtr sid = IntPtr.Zero;
+        try
+        {
+            return DeriveAppContainerSidFromAppContainerName(name, out sid) == 0 && sid != IntPtr.Zero;
+        }
+        finally
+        {
+            if (sid != IntPtr.Zero) FreeSid(sid);
+        }
+    }
     public static void Close()
     {
         if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; }
@@ -236,6 +248,7 @@ try {
     [CraiSupervisorLifecycleTest]::Close()
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
+    if ([CraiSupervisorLifecycleTest]::ProfileExists($normalProfile)) { throw 'Normal worker exit left its AppContainer profile behind.' }
     $report.normal_exit = $true
 
     $abnormalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
@@ -245,6 +258,7 @@ try {
     [CraiSupervisorLifecycleTest]::Close()
     $abnormalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($abnormalAcl -ne $originalSddl) { throw 'Abnormal worker exit did not restore the exact workspace DACL.' }
+    if ([CraiSupervisorLifecycleTest]::ProfileExists($abnormalProfile)) { throw 'Abnormal worker exit left its AppContainer profile behind.' }
     $report.abnormal_exit = $true
 
     $crashProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
@@ -277,6 +291,7 @@ try {
     if (-not $recovered) { throw 'Supervisor crash recovery did not complete successfully.' }
     $restoredSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($restoredSddl -ne $originalSddl) { throw 'Supervisor crash recovery did not restore the exact original workspace DACL.' }
+    if ([CraiSupervisorLifecycleTest]::ProfileExists($crashProfile)) { throw 'Crash recovery left the AppContainer profile behind.' }
     $report.supervisor_crash_recovery = $true
     $report.original_acl_restored = $true
     $report.result = 'PASS'
