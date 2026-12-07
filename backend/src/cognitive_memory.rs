@@ -1400,7 +1400,9 @@ fn validate_memory_export_query(
         {
             Ok((limit.unwrap_or(25).clamp(1, 50), Some(created_at), Some(id)))
         }
-        _ => Err("after_created_at and after_id must be supplied together as bounded, trimmed cursor values"),
+        _ => Err(
+            "after_created_at and after_id must be supplied together as bounded, trimmed cursor values",
+        ),
     }
 }
 
