@@ -611,6 +611,108 @@ pub async fn trace_event(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct EventReconciliationRequest {
+    pub source: String,
+    pub expected_external_event_ids: Vec<String>,
+}
+
+fn validate_reconciliation_request(
+    request: EventReconciliationRequest,
+) -> Result<(String, Vec<String>), String> {
+    let source = request.source.trim().to_ascii_lowercase();
+    if !matches!(
+        source.as_str(),
+        "blender" | "game" | "ui" | "runtime" | "asset" | "agent" | "knowledge" | "policy"
+    ) {
+        return Err("source is not a supported event producer".into());
+    }
+    if request.expected_external_event_ids.is_empty()
+        || request.expected_external_event_ids.len() > 500
+    {
+        return Err("expected_external_event_ids must contain 1..=500 identifiers".into());
+    }
+    let mut unique = BTreeSet::new();
+    let mut expected = Vec::with_capacity(request.expected_external_event_ids.len());
+    for external_id in request.expected_external_event_ids {
+        let external_id = external_id.trim().to_string();
+        if !bounded_identifier(&external_id, 128) {
+            return Err("external event identifiers must contain 1..=128 printable bytes".into());
+        }
+        if !unique.insert(external_id.clone()) {
+            return Err("expected_external_event_ids must not contain duplicates".into());
+        }
+        expected.push(external_id);
+    }
+    Ok((source, expected))
+}
+
+/// Compares a producer's expected event IDs with the append-only project ledger.
+/// This is read-only and never creates, repairs, or deletes ledger events.
+pub async fn reconcile_events(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<EventReconciliationRequest>,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let (source, expected_ids) = validate_reconciliation_request(request).map_err(|message| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":message})),
+        )
+    })?;
+    let placeholders = vec!["?"; expected_ids.len()].join(",");
+    let statement = format!(
+        "SELECT external_event_id,id,event_hash
+         FROM cross_system_events
+         WHERE project_id=? AND source=? AND external_event_id IN ({placeholders})
+         ORDER BY external_event_id"
+    );
+    let mut query = sqlx::query(&statement).bind(&project_id).bind(&source);
+    for external_id in &expected_ids {
+        query = query.bind(external_id);
+    }
+    let rows = query.fetch_all(&state.agent_db).await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+    let present = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "external_event_id":row.get::<String,_>("external_event_id"),
+                "event_id":row.get::<String,_>("id"),
+                "event_hash":row.get::<String,_>("event_hash")
+            })
+        })
+        .collect::<Vec<_>>();
+    let present_ids = present
+        .iter()
+        .filter_map(|event| event.get("external_event_id").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    let missing = expected_ids
+        .iter()
+        .filter(|external_id| !present_ids.contains(external_id.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let present_count = present.len();
+    Ok(Json(json!({
+        "project_id":project_id,
+        "source":source,
+        "expected_count":expected_ids.len(),
+        "present_count":present_count,
+        "missing_count":missing.len(),
+        "complete":missing.is_empty(),
+        "present_events":present,
+        "missing_external_event_ids":missing,
+        "policy":"read_only_producer_reconciliation"
+    })))
+}
+
 /// Authenticated append-only event ingestion for Blender, Game, UI, Runtime and
 /// other CRAI subsystems. Events are evidence records, never executable actions.
 pub async fn ingest_event(
@@ -788,6 +890,39 @@ pub async fn ingest_event(
         "append_only":true,
         "replay_available":false
     })))
+}
+
+#[cfg(test)]
+mod reconciliation_tests {
+    use super::*;
+
+    #[test]
+    fn reconciliation_requires_bounded_unique_producer_ids() {
+        let (source, ids) = validate_reconciliation_request(EventReconciliationRequest {
+            source: " Blender ".into(),
+            expected_external_event_ids: vec!["export-1".into(), "export-2".into()],
+        })
+        .unwrap();
+        assert_eq!(source, "blender");
+        assert_eq!(ids, vec!["export-1".to_string(), "export-2".to_string()]);
+
+        assert!(validate_reconciliation_request(EventReconciliationRequest {
+            source: "unknown".into(),
+            expected_external_event_ids: vec!["event-1".into()],
+        }).is_err());
+        assert!(validate_reconciliation_request(EventReconciliationRequest {
+            source: "game".into(),
+            expected_external_event_ids: vec!["event-1".into(), "event-1".into()],
+        }).is_err());
+        assert!(validate_reconciliation_request(EventReconciliationRequest {
+            source: "game".into(),
+            expected_external_event_ids: vec![" ".into()],
+        }).is_err());
+        assert!(validate_reconciliation_request(EventReconciliationRequest {
+            source: "game".into(),
+            expected_external_event_ids: (0..501).map(|index| format!("event-{index}")).collect(),
+        }).is_err());
+    }
 }
 
 #[cfg(test)]

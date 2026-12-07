@@ -508,6 +508,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(cross_system_ledger::ingest_event).layer(DefaultBodyLimit::max(96 * 1024)),
         )
         .route(
+            "/api/projects/{project_id}/events/reconcile",
+            post(cross_system_ledger::reconcile_events).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
             "/api/projects/{project_id}/events/verify",
             get(cross_system_ledger::verify_ledger),
         )
