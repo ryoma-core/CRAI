@@ -47,6 +47,7 @@ public static class CraiNativeAppContainer
     private const uint HANDLE_FLAG_INHERIT = 0x00000001;
     private const int TOKEN_QUERY = 0x0008;
     private const int TokenIsAppContainer = 29;
+    private const int TokenAppContainerSid = 31;
     private const int TokenIsRestricted = 40;
     private const uint WAIT_OBJECT_0 = 0;
     private const uint WAIT_TIMEOUT = 0x102;
@@ -141,6 +142,8 @@ public static class CraiNativeAppContainer
     private static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int length, out int returned);
+    [DllImport("advapi32.dll", SetLastError=true, ExactSpelling=true)]
+    private static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr value, int length, out int returned);
     [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -311,7 +314,7 @@ public static class CraiNativeAppContainer
     public static int RunWorker(string profileName, string executable, string[] arguments,
         string workingDirectory, int timeoutSeconds)
     {
-        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero, workerJob = IntPtr.Zero, appContainerFolder = IntPtr.Zero;
+        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, tokenAppContainerInfo = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero, workerJob = IntPtr.Zero, appContainerFolder = IntPtr.Zero;
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
         bool resumed = false;
         try
@@ -385,6 +388,14 @@ public static class CraiNativeAppContainer
                 throw new InvalidOperationException("Created worker token is not an AppContainer token.");
             if (!GetTokenInformation(token, TokenIsRestricted, out restricted, sizeof(int), out returned) || restricted != 1)
                 throw new InvalidOperationException("Created worker token is not a restricted token.");
+            tokenAppContainerInfo = Marshal.AllocHGlobal(IntPtr.Size);
+            if (!GetTokenInformation(token, TokenAppContainerSid, tokenAppContainerInfo, IntPtr.Size, out returned) ||
+                returned < IntPtr.Size)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Unable to query the worker AppContainer SID.");
+            IntPtr actualAppContainerSid = Marshal.ReadIntPtr(tokenAppContainerInfo);
+            if (actualAppContainerSid == IntPtr.Zero ||
+                !String.Equals(SidToString(actualAppContainerSid), packageSidText, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Created worker token does not contain the expected per-job AppContainer SID.");
             workerJob = CreateJobObjectW(IntPtr.Zero, null);
             if (workerJob == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             EXTENDED_LIMIT workerLimits = new EXTENDED_LIMIT();
@@ -421,6 +432,7 @@ public static class CraiNativeAppContainer
         {
             if (process.hProcess != IntPtr.Zero && !resumed) TerminateProcess(process.hProcess, 125);
             if (token != IntPtr.Zero) CloseHandle(token);
+            if (tokenAppContainerInfo != IntPtr.Zero) Marshal.FreeHGlobal(tokenAppContainerInfo);
             if (workerJob != IntPtr.Zero) CloseHandle(workerJob);
             if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
             if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
