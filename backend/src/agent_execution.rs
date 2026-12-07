@@ -10848,19 +10848,33 @@ mod tests {
         .unwrap();
         assert_eq!(selected, vec!["http://runtime-b".to_string()]);
 
-        super::record_runtime_probe_health(&restarted_pool, "http://runtime-a", true)
-            .await
-            .unwrap();
-        let selected = super::runtime_probe_candidates(
+        // With only the open endpoint in scope, one process claims its
+        // recovery lease and a competing process receives no probe candidate.
+        let recovery = super::runtime_probe_candidates(
             &restarted_pool,
-            vec!["http://runtime-a".into(), "http://runtime-b".into()],
+            vec!["http://runtime-a".into()],
         )
         .await
         .unwrap();
-        assert_eq!(
-            selected,
-            vec!["http://runtime-a".to_string(), "http://runtime-b".to_string()]
-        );
+        assert_eq!(recovery, vec!["http://runtime-a".to_string()]);
+        let competing_recovery = super::runtime_probe_candidates(
+            &restarted_pool,
+            vec!["http://runtime-a".into()],
+        )
+        .await
+        .unwrap();
+        assert!(competing_recovery.is_empty());
+
+        super::record_runtime_probe_health(&restarted_pool, "http://runtime-a", true)
+            .await
+            .unwrap();
+        let recovered = super::runtime_probe_candidates(
+            &restarted_pool,
+            vec!["http://runtime-a".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(recovered, vec!["http://runtime-a".to_string()]);
 
         restarted_pool.close().await;
         let _ = std::fs::remove_file(database_path);
