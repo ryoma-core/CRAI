@@ -618,6 +618,159 @@ pub async fn resolve_entity(
     })))
 }
 
+
+#[derive(Debug, Deserialize)]
+pub struct GraphConfidenceLabel {
+    pub relation_id: String,
+    pub observed_correct: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GraphConfidenceEvaluationRequest {
+    pub cases: Vec<GraphConfidenceLabel>,
+    pub bins: Option<usize>,
+}
+
+/// Evaluates stored graph confidence weights against operator-supplied
+/// correctness labels. This is diagnostic only: it never mutates graph weights.
+pub async fn evaluate_confidence_calibration(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<GraphConfidenceEvaluationRequest>,
+) -> ApiResult {
+    if request.cases.is_empty() || request.cases.len() > 500 {
+        return Err(err(StatusCode::BAD_REQUEST,
+            "Confidence evaluation requires between 1 and 500 labeled relations"));
+    }
+    let bin_count = request.bins.unwrap_or(10);
+    if !(2..=20).contains(&bin_count) {
+        return Err(err(StatusCode::BAD_REQUEST, "Confidence calibration bins must be between 2 and 20"));
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut samples = Vec::with_capacity(request.cases.len());
+    let mut provenance = Vec::with_capacity(request.cases.len());
+    for case in request.cases {
+        let relation_id = case.relation_id.trim();
+        if relation_id.is_empty() || relation_id.len() > 256
+            || relation_id.chars().any(char::is_control)
+            || !seen.insert(relation_id.to_string())
+        {
+            return Err(err(StatusCode::BAD_REQUEST,
+                "Relation IDs must be non-empty, bounded, and unique"));
+        }
+        let row = sqlx::query(
+            "SELECT r.confidence,c.validation_status
+             FROM knowledge_graph_relations r
+             JOIN knowledge_claims c ON c.id=r.source_claim_id
+             WHERE r.id=?"
+        )
+        .bind(relation_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND,
+            format!("Knowledge graph relation not found: {relation_id}")))?;
+        let confidence: f64 = row.get("confidence");
+        if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Stored relation confidence is invalid: {relation_id}")));
+        }
+        let claim_status: String = row.get("validation_status");
+        provenance.push(json!({
+            "relation_id": relation_id,
+            "claim_validation_status": claim_status,
+            "confidence": confidence,
+            "observed_correct": case.observed_correct
+        }));
+        samples.push((confidence, case.observed_correct));
+    }
+
+    let report = calculate_confidence_calibration(&samples, bin_count)
+        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let fingerprint = hex::encode(sha2::Sha256::digest(
+        serde_json::to_vec(&provenance).unwrap_or_default()
+    ));
+    Ok(Json(json!({
+        "format": "crai-graph-confidence-calibration-v1",
+        "evaluation_fingerprint": fingerprint,
+        "score_semantics": "policy_weight_not_calibrated_probability",
+        "calibration_status": if samples.len() < 30 { "insufficient_sample" } else { "diagnostic_estimate" },
+        "sample_count": samples.len(),
+        "report": report,
+        "cases": provenance,
+        "limitations": [
+            "Labels are operator-supplied and are not an automatically verified ground truth",
+            "Metrics describe the supplied sample and do not establish population calibration",
+            "This endpoint does not modify relation confidence or claim validation status",
+            "Confidence weights remain policy weights until an independently reviewed calibration procedure is approved"
+        ]
+    })))
+}
+
+fn calculate_confidence_calibration(
+    samples: &[(f64, bool)],
+    bin_count: usize,
+) -> Result<Value, String> {
+    if samples.is_empty() || samples.len() > 500 {
+        return Err("Calibration sample count must be between 1 and 500".to_string());
+    }
+    if !(2..=20).contains(&bin_count) {
+        return Err("Calibration bin count must be between 2 and 20".to_string());
+    }
+    if samples.iter().any(|(confidence, _)| {
+        !confidence.is_finite() || !(0.0..=1.0).contains(confidence)
+    }) {
+        return Err("Confidence values must be finite numbers between 0 and 1".to_string());
+    }
+
+    let mut bins = (0..bin_count).map(|_| (0usize, 0usize, 0.0f64)).collect::<Vec<_>>();
+    let mut brier_sum = 0.0;
+    let mut log_loss_sum = 0.0;
+    for (confidence, observed_correct) in samples {
+        let outcome = if *observed_correct { 1.0 } else { 0.0 };
+        let probability = confidence.clamp(1e-6, 1.0 - 1e-6);
+        brier_sum += (confidence - outcome).powi(2);
+        log_loss_sum -= outcome * probability.ln()
+            + (1.0 - outcome) * (1.0 - probability).ln();
+        let index = ((*confidence * bin_count as f64).floor() as usize).min(bin_count - 1);
+        bins[index].0 += 1;
+        if *observed_correct { bins[index].1 += 1; }
+        bins[index].2 += confidence;
+    }
+
+    let sample_count = samples.len();
+    let mut expected_calibration_error = 0.0;
+    let reliability_bins = bins.into_iter().enumerate().map(|(index, (count, correct, confidence_sum))| {
+        if count == 0 {
+            return json!({
+                "bin": index, "lower_bound": index as f64 / bin_count as f64,
+                "upper_bound": (index + 1) as f64 / bin_count as f64,
+                "count": 0, "mean_confidence": null, "observed_accuracy": null,
+                "absolute_calibration_error": null
+            });
+        }
+        let mean_confidence = confidence_sum / count as f64;
+        let observed_accuracy = correct as f64 / count as f64;
+        let absolute_error = (mean_confidence - observed_accuracy).abs();
+        expected_calibration_error += count as f64 / sample_count as f64 * absolute_error;
+        json!({
+            "bin": index, "lower_bound": index as f64 / bin_count as f64,
+            "upper_bound": (index + 1) as f64 / bin_count as f64,
+            "count": count, "mean_confidence": mean_confidence,
+            "observed_accuracy": observed_accuracy,
+            "absolute_calibration_error": absolute_error
+        })
+    }).collect::<Vec<_>>();
+
+    Ok(json!({
+        "brier_score": brier_sum / sample_count as f64,
+        "log_loss": log_loss_sum / sample_count as f64,
+        "expected_calibration_error": expected_calibration_error,
+        "bin_count": bin_count,
+        "reliability_bins": reliability_bins
+    }))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct GraphSearchQuery {
     pub q: String,
@@ -1570,6 +1723,27 @@ mod tests {
 
         assert_eq!(canonical_id, "entity-2000");
         assert_eq!(alias_id, "entity-2000");
+    }
+
+
+    #[test]
+    fn confidence_calibration_reports_brier_log_loss_and_reliability_bins() {
+        let report = super::calculate_confidence_calibration(
+            &[(0.1, false), (0.9, true), (0.8, true), (0.2, false)],
+            2,
+        ).unwrap();
+        assert_eq!(report["brier_score"], 0.025);
+        assert_eq!(report["reliability_bins"][0]["count"], 2);
+        assert_eq!(report["reliability_bins"][1]["count"], 2);
+        assert_eq!(report["expected_calibration_error"], 0.15);
+    }
+
+    #[test]
+    fn confidence_calibration_rejects_invalid_scores_and_bin_counts() {
+        assert!(super::calculate_confidence_calibration(&[(1.1, true)], 10).is_err());
+        assert!(super::calculate_confidence_calibration(&[(f64::NAN, true)], 10).is_err());
+        assert!(super::calculate_confidence_calibration(&[(0.5, true)], 1).is_err());
+        assert!(super::calculate_confidence_calibration(&[], 10).is_err());
     }
 
     #[test]

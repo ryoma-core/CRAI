@@ -695,6 +695,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(knowledge_graph::search_graph),
         )
         .route(
+            "/api/knowledge/graph/confidence/evaluate",
+            post(knowledge_graph::evaluate_confidence_calibration),
+        )
+        .route(
             "/api/knowledge/graph/traverse",
             get(knowledge_graph::traverse_graph),
         )
