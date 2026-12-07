@@ -306,9 +306,17 @@ try {
     $report.worker_timeout = $true
 
     $crashProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
-    $crashSid = [CraiSupervisorLifecycleTest]::AppContainerSid($crashProfile)
     $longArguments = @('/d','/c','timeout.exe /t 60 /nobreak > nul')
     [CraiSupervisorLifecycleTest]::Start($powerShell,(New-SupervisorArguments $crashProfile $longArguments 120),$root)
+    $profileReady = $false
+    $profileDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $profileDeadline) {
+        if ([CraiSupervisorLifecycleTest]::ProfileExists($crashProfile)) { $profileReady = $true; break }
+        if (-not [CraiSupervisorLifecycleTest]::IsRunning()) { throw 'Supervisor exited before creating its AppContainer profile.' }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $profileReady) { throw 'Timed out waiting for the per-job AppContainer profile.' }
+    $crashSid = [CraiSupervisorLifecycleTest]::AppContainerSid($crashProfile)
     $aclReady = $false
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while ([DateTime]::UtcNow -lt $deadline) {
