@@ -231,7 +231,6 @@ where
     }
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let started = Instant::now();
-    let deadline = started + timeout;
     let mut child = command.spawn().map_err(HostRunnerError::Spawn)?;
 
     loop {
@@ -245,7 +244,7 @@ where
 
         let termination = if cancelled() {
             Some(HostTermination::Cancelled)
-        } else if Instant::now() >= deadline {
+        } else if started.elapsed() >= timeout {
             Some(HostTermination::TimedOut)
         } else {
             None
