@@ -360,171 +360,171 @@ async fn acquire_distributed_admission_with_priority(
         .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
     let acquisition = async {
         loop {
-        let now = unix_time_seconds()?;
-        let lease_id = Uuid::new_v4().to_string();
-        let mut transaction = pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|error| format!("Begin shared runtime admission transaction: {error}"))?;
-        sqlx::query("DELETE FROM runtime_admission_leases WHERE expires_at_unix <= ?")
+            let now = unix_time_seconds()?;
+            let lease_id = Uuid::new_v4().to_string();
+            let mut transaction = pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| format!("Begin shared runtime admission transaction: {error}"))?;
+            sqlx::query("DELETE FROM runtime_admission_leases WHERE expires_at_unix <= ?")
+                .bind(now)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| format!("Expire stale runtime admission leases: {error}"))?;
+            sqlx::query("DELETE FROM runtime_admission_waiters WHERE expires_at_unix <= ?")
+                .bind(now)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| format!("Expire stale runtime admission waiters: {error}"))?;
+            let queue_head = sqlx::query_scalar::<_, String>(
+                "SELECT waiter_id FROM runtime_admission_waiters
+                 WHERE endpoint_key = ?
+                 ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC,
+                          rowid ASC LIMIT 1",
+            )
+            .bind(endpoint_key)
             .bind(now)
-            .execute(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await
-            .map_err(|error| format!("Expire stale runtime admission leases: {error}"))?;
-        sqlx::query("DELETE FROM runtime_admission_waiters WHERE expires_at_unix <= ?")
-            .bind(now)
-            .execute(&mut *transaction)
+            .map_err(|error| format!("Read shared runtime admission queue head: {error}"))?;
+            let is_queue_head = queue_head.as_deref() == Some(waiter_id.as_str());
+
+            let persisted_limit = sqlx::query_scalar::<_, i64>(
+                "SELECT max_in_flight FROM runtime_admission_limits WHERE endpoint_key = ?",
+            )
+            .bind(endpoint_key)
+            .fetch_optional(&mut *transaction)
             .await
-            .map_err(|error| format!("Expire stale runtime admission waiters: {error}"))?;
-        let queue_head = sqlx::query_scalar::<_, String>(
-            "SELECT waiter_id FROM runtime_admission_waiters
-             WHERE endpoint_key = ?
-             ORDER BY MIN(2, priority + CAST(MAX(0, ? - enqueued_at_unix) / 30 AS INTEGER)) DESC,
-                      rowid ASC LIMIT 1",
-        )
-        .bind(endpoint_key)
-        .bind(now)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|error| format!("Read shared runtime admission queue head: {error}"))?;
-        let is_queue_head = queue_head.as_deref() == Some(waiter_id.as_str());
-
-        let persisted_limit = sqlx::query_scalar::<_, i64>(
-            "SELECT max_in_flight FROM runtime_admission_limits WHERE endpoint_key = ?",
-        )
-        .bind(endpoint_key)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|error| format!("Read shared runtime admission capacity: {error}"))?;
-        match persisted_limit {
-            None => {
-                sqlx::query(
-                    "INSERT INTO runtime_admission_limits (endpoint_key,max_in_flight,updated_at_unix) VALUES(?,?,?)",
-                )
-                .bind(endpoint_key)
-                .bind(limit as i64)
-                .bind(now)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| format!("Persist shared runtime admission capacity: {error}"))?;
-            }
-            Some(existing) if existing != limit as i64 => {
-                let active_leases = sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM runtime_admission_leases WHERE endpoint_key = ? AND expires_at_unix > ?",
-                )
-                .bind(endpoint_key)
-                .bind(now)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(|error| format!("Count active shared runtime admission leases: {error}"))?;
-                if active_leases > 0 {
-                    return Err(format!(
-                        "Runtime admission capacity mismatch for the configured cluster: database={}, process={}; stop all Backend instances before changing CRAI_RUNTIME_MAX_IN_FLIGHT",
-                        existing, limit
-                    ));
-                }
-                sqlx::query(
-                    "UPDATE runtime_admission_limits SET max_in_flight = ?, updated_at_unix = ? WHERE endpoint_key = ?",
-                )
-                .bind(limit as i64)
-                .bind(now)
-                .bind(endpoint_key)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| format!("Update shared runtime admission capacity: {error}"))?;
-            }
-            Some(_) => {}
-        }
-
-        let mut acquired = false;
-        if is_queue_head {
-            for slot_index in 0..limit {
-                let result = sqlx::query(
-                    "INSERT OR IGNORE INTO runtime_admission_leases \
-                     (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix) \
-                     VALUES(?,?,?,?,?)",
-                )
-                .bind(endpoint_key)
-                .bind(slot_index as i64)
-                .bind(&lease_id)
-                .bind(now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS))
-                .bind(now)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| format!("Claim shared runtime admission slot: {error}"))?;
-                if result.rows_affected() == 1 {
-                    acquired = true;
-                    break;
-                }
-            }
-            if acquired {
-                sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
-                    .bind(&waiter_id)
+            .map_err(|error| format!("Read shared runtime admission capacity: {error}"))?;
+            match persisted_limit {
+                None => {
+                    sqlx::query(
+                        "INSERT INTO runtime_admission_limits (endpoint_key,max_in_flight,updated_at_unix) VALUES(?,?,?)",
+                    )
+                    .bind(endpoint_key)
+                    .bind(limit as i64)
+                    .bind(now)
                     .execute(&mut *transaction)
                     .await
-                    .map_err(|error| format!("Remove admitted runtime waiter: {error}"))?;
+                    .map_err(|error| format!("Persist shared runtime admission capacity: {error}"))?;
+                }
+                Some(existing) if existing != limit as i64 => {
+                    let active_leases = sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM runtime_admission_leases WHERE endpoint_key = ? AND expires_at_unix > ?",
+                    )
+                    .bind(endpoint_key)
+                    .bind(now)
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(|error| format!("Count active shared runtime admission leases: {error}"))?;
+                    if active_leases > 0 {
+                        return Err(format!(
+                            "Runtime admission capacity mismatch for the configured cluster: database={}, process={}; stop all Backend instances before changing CRAI_RUNTIME_MAX_IN_FLIGHT",
+                            existing, limit
+                        ));
+                    }
+                    sqlx::query(
+                        "UPDATE runtime_admission_limits SET max_in_flight = ?, updated_at_unix = ? WHERE endpoint_key = ?",
+                    )
+                    .bind(limit as i64)
+                    .bind(now)
+                    .bind(endpoint_key)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|error| format!("Update shared runtime admission capacity: {error}"))?;
+                }
+                Some(_) => {}
             }
-        }
-        transaction
-            .commit()
-            .await
-            .map_err(|error| format!("Commit shared runtime admission slot: {error}"))?;
 
-        if acquired {
-            let (stop, mut stop_rx) = watch::channel(false);
-            let (lost, lost_rx) = watch::channel(false);
-            let renew_pool = pool.clone();
-            let renew_lease_id = lease_id.clone();
-            let lost_signal = lost.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(RUNTIME_ADMISSION_RENEW_INTERVAL_SECS)) => {
-                            let expires_at = match unix_time_seconds() {
-                                Ok(now) => now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS),
-                                Err(_) => {
-                                    let _ = lost_signal.send(true);
-                                    break;
-                                }
-                            };
-                            // Renewal is fenced by the current expiry. An owner that
-                            // wakes after expiry must not resurrect a slot that another
-                            // Backend may already have reclaimed.
-                            let now = expires_at - RUNTIME_ADMISSION_LEASE_TTL_SECS;
-                            match renew_distributed_admission_lease(
-                                &renew_pool,
-                                &renew_lease_id,
-                                now,
-                                expires_at,
-                            ).await {
-                                Ok(true) => {}
-                                Ok(false) | Err(_) => {
-                                    let _ = lost_signal.send(true);
-                                    break;
-                                },
-                            }
-                        }
-                        changed = stop_rx.changed() => {
-                            if changed.is_err() || *stop_rx.borrow() { break; }
-                        }
+            let mut acquired = false;
+            if is_queue_head {
+                for slot_index in 0..limit {
+                    let result = sqlx::query(
+                        "INSERT OR IGNORE INTO runtime_admission_leases \
+                         (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix) \
+                         VALUES(?,?,?,?,?)",
+                    )
+                    .bind(endpoint_key)
+                    .bind(slot_index as i64)
+                    .bind(&lease_id)
+                    .bind(now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS))
+                    .bind(now)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|error| format!("Claim shared runtime admission slot: {error}"))?;
+                    if result.rows_affected() == 1 {
+                        acquired = true;
+                        break;
                     }
                 }
-            });
-            return Ok(DistributedAdmissionLease {
-                pool: pool.clone(),
-                lease_id,
-                stop,
-                lost: lost_rx,
-            });
-        }
+                if acquired {
+                    sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
+                        .bind(&waiter_id)
+                        .execute(&mut *transaction)
+                        .await
+                        .map_err(|error| format!("Remove admitted runtime waiter: {error}"))?;
+                }
+            }
+            transaction
+                .commit()
+                .await
+                .map_err(|error| format!("Commit shared runtime admission slot: {error}"))?;
 
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!(
-                "Shared runtime admission queue is full; no cross-process slot became available within {} seconds",
-                timeout.as_secs()
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(RUNTIME_ADMISSION_POLL_INTERVAL_MS)).await;
+            if acquired {
+                let (stop, mut stop_rx) = watch::channel(false);
+                let (lost, lost_rx) = watch::channel(false);
+                let renew_pool = pool.clone();
+                let renew_lease_id = lease_id.clone();
+                let lost_signal = lost.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(RUNTIME_ADMISSION_RENEW_INTERVAL_SECS)) => {
+                                let expires_at = match unix_time_seconds() {
+                                    Ok(now) => now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS),
+                                    Err(_) => {
+                                        let _ = lost_signal.send(true);
+                                        break;
+                                    }
+                                };
+                                // Renewal is fenced by the current expiry. An owner that
+                                // wakes after expiry must not resurrect a slot that another
+                                // Backend may already have reclaimed.
+                                let now = expires_at - RUNTIME_ADMISSION_LEASE_TTL_SECS;
+                                match renew_distributed_admission_lease(
+                                    &renew_pool,
+                                    &renew_lease_id,
+                                    now,
+                                    expires_at,
+                                ).await {
+                                    Ok(true) => {}
+                                    Ok(false) | Err(_) => {
+                                        let _ = lost_signal.send(true);
+                                        break;
+                                    },
+                                }
+                            }
+                            changed = stop_rx.changed() => {
+                                if changed.is_err() || *stop_rx.borrow() { break; }
+                            }
+                        }
+                    }
+                });
+                return Ok(DistributedAdmissionLease {
+                    pool: pool.clone(),
+                    lease_id,
+                    stop,
+                    lost: lost_rx,
+                });
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "Shared runtime admission queue is full; no cross-process slot became available within {} seconds",
+                    timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(RUNTIME_ADMISSION_POLL_INTERVAL_MS)).await;
         }
     }.await;
 
@@ -1806,7 +1806,10 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        lease.release().await.expect("release child-process admission lease");
+        lease
+            .release()
+            .await
+            .expect("release child-process admission lease");
         pool.close().await;
     }
 
