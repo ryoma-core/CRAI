@@ -566,7 +566,12 @@ mod tests {
         )
         .expect("cancelled host should be terminated and reaped");
         assert_eq!(report.termination, HostTermination::Cancelled);
+        // Unix reports signal termination through ExitStatus::signal(), so
+        // ExitStatus::code() is None. Windows exposes a numeric termination code.
+        #[cfg(windows)]
         assert!(report.exit_code.is_some());
+        #[cfg(unix)]
+        assert_eq!(report.exit_code, None);
     }
 
     #[cfg(windows)]
