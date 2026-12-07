@@ -844,7 +844,7 @@ try {
             $targetAcl = Get-Acl -LiteralPath $target
             $rights = if ($accessTargets[$target] -eq 'Modify') {
                 [System.Security.AccessControl.FileSystemRights]::Modify
-            } elseif ($accessTargets[$target] -eq 'ReadAndExecute') {
+            } elseif ($accessTargets[$target] -eq 'ReadAndExecute' -or $accessTargets[$target] -eq 'ReadDirectory') {
                 [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
             } else {
                 [System.Security.AccessControl.FileSystemRights]::Read
