@@ -38,7 +38,7 @@ This matrix is the acceptance contract for the twelve CRAI capability areas. A d
 - Domain 9: concurrent direct-runtime soak instrumentation exists; an operator-assisted failover activation/recovery observer now records RuntimeManager state transitions. It does not prove in-flight request continuity or runtime-reported KV metadata.
 - Domain 10: the project-owned Game E2E contract requires startup, scene, input, gameplay, multiplayer, replication, reconnect, deterministic replay, and visual-QA categories, and rejects trivial assertions. Real game-project execution remains external.
 - Domain 11: the UI already exposes a unified event timeline, read-only evidence playback, causal trace, and producer reconciliation. A Chromium DevTools shell smoke harness now checks React mounting and browser errors; API-backed workflow coverage remains pending.
-- Domain 12: a shared admission policy now runs before ledger append and rejects unknown producer sources, oversized events, excessive evidence fanout, and high-impact security/permission/policy/failover events without evidence references. This is event-ingestion policy only, not global authorization for tools or agents.
+- Domain 12: a shared admission policy now runs before ledger append and rejects unknown producer sources, oversized events, excessive evidence fanout, and high-impact security/permission/policy events without evidence references. This is event-ingestion policy only, not global authorization for tools or agents.
 
 These changes are implementation foundations. No Windows, Blender, Bevy, browser, or runtime acceptance result is implied by their presence. All new commits use [skip ci], so they have not been validated by CI.
 
