@@ -1042,6 +1042,13 @@ pub async fn create_job(
     } else {
         json!({})
     };
+    crate::cross_system_ledger::global_policy::evaluate_job_creation(
+        "asset",
+        &job_type,
+        true,
+        params.to_string().len(),
+    )
+    .map_err(|message| err(StatusCode::UNPROCESSABLE_ENTITY, message))?;
     if job_type == "blender_interactive_review" {
         let source_job_id = params
             .get("source_job_id")

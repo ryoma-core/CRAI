@@ -3337,6 +3337,18 @@ async fn dispatch_action(
                         )
                         .to_string()
                 })?;
+            crate::cross_system_ledger::global_policy::evaluate_job_creation(
+                "toolchain",
+                &job_type,
+                true,
+                brief.len(),
+            )?;
+            crate::cross_system_ledger::global_policy::evaluate_job_creation(
+                "asset",
+                &job_type,
+                true,
+                parameters.to_string().len(),
+            )?;
             let now = now_unix();
             let job_id = Uuid::new_v4().to_string();
             let mut tx = state

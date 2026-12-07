@@ -9,6 +9,43 @@
 /// Central allowlist and approval-boundary check for Agent actions.
 /// This is deliberately independent of project permission checks: callers must
 /// still enforce the relevant workspace/process permission at the API boundary.
+
+/// Global admission policy for durable external-work requests. This policy
+/// verifies the class-specific allowlist and requires an explicit approval
+/// state before any Asset/Toolchain job can be persisted for later execution.
+pub fn evaluate_job_creation(
+    job_class: &str,
+    job_type: &str,
+    approval_gate_present: bool,
+    parameter_bytes: usize,
+) -> Result<(), String> {
+    const ASSET_JOBS: &[&str] = &[
+        "static_prop", "humanoid_character", "image_to_3d", "modular_environment",
+        "animation_authoring", "rig_retargeting", "facial_animation",
+        "texture_atlas", "lod_generation", "bevy_reload_check",
+        "asset_pipeline_e2e", "blender_interactive_review",
+    ];
+    const TOOLCHAIN_JOBS: &[&str] = &[
+        "cargo_test", "cargo_build", "cargo_run", "game_e2e",
+        "npm_build", "npm_lint", "npm_test", "python_test",
+    ];
+    let allowed = match job_class {
+        "asset" => ASSET_JOBS.contains(&job_type),
+        "toolchain" => TOOLCHAIN_JOBS.contains(&job_type),
+        _ => return Err(format!("global policy GP-JOB-001 denied unknown job class: {job_class}")),
+    };
+    if !allowed {
+        return Err(format!("global policy GP-JOB-002 denied job type {job_type} for class {job_class}"));
+    }
+    if !approval_gate_present {
+        return Err(format!("global policy GP-JOB-003 requires explicit approval for {job_class} job {job_type}"));
+    }
+    if parameter_bytes > 16 * 1024 {
+        return Err("global policy GP-JOB-004 denied job parameters larger than 16 KiB".into());
+    }
+    Ok(())
+}
+
 pub fn evaluate_agent_action(action: &str, approval_gate_present: bool) -> Result<(), String> {
     const ACTIONS: &[&str] = &[
         "inspect_project_file",
@@ -122,6 +159,18 @@ mod tests {
     fn runtime_failover_audit_events_remain_compatible_with_trusted_internal_producers() {
         assert!(evaluate_event_ingest("runtime", "runtime.failover.activated", 512, 0).is_ok());
         assert!(evaluate_event_ingest("runtime", "runtime.failover.recovered", 512, 0).is_ok());
+    }
+
+    #[test]
+    fn asset_and_toolchain_job_creation_requires_allowlist_and_approval() {
+        assert!(evaluate_job_creation("asset", "static_prop", true, 128).is_ok());
+        assert!(evaluate_job_creation("toolchain", "game_e2e", true, 128).is_ok());
+        assert!(evaluate_job_creation("asset", "powershell", true, 128)
+            .unwrap_err().contains("GP-JOB-002"));
+        assert!(evaluate_job_creation("asset", "static_prop", false, 128)
+            .unwrap_err().contains("GP-JOB-003"));
+        assert!(evaluate_job_creation("toolchain", "cargo_test", true, 16 * 1024 + 1)
+            .unwrap_err().contains("GP-JOB-004"));
     }
 
     #[test]
