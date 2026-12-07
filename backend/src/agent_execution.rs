@@ -4769,8 +4769,8 @@ async fn record_runtime_probe_health(
     let now = unix_now_seconds();
     sqlx::query(
         "INSERT INTO agent_runtime_probe_health(
-            runtime_url,consecutive_failures,open_until_unix,updated_at_unix
-         ) VALUES(?,CASE WHEN ? THEN 0 ELSE 1 END,NULL,?)
+            runtime_url,consecutive_failures,open_until_unix,updated_at_unix,probe_lease_until_unix
+         ) VALUES(?,CASE WHEN ? THEN 0 ELSE 1 END,NULL,?,NULL)
          ON CONFLICT(runtime_url) DO UPDATE SET
             consecutive_failures=CASE
                 WHEN ? THEN 0
@@ -4781,6 +4781,7 @@ async fn record_runtime_probe_health(
                 WHEN agent_runtime_probe_health.consecutive_failures+1>=3 THEN excluded.updated_at_unix+30
                 ELSE agent_runtime_probe_health.open_until_unix
             END,
+            probe_lease_until_unix=NULL,
             updated_at_unix=excluded.updated_at_unix",
     )
     .bind(runtime_url.trim_end_matches('/'))
@@ -4858,7 +4859,40 @@ async fn runtime_probe_candidates(
             },
         );
     }
-    Ok(filter_runtime_probe_candidates(candidates, &health, now))
+    let all_open = !candidates.is_empty()
+        && candidates.iter().all(|candidate| {
+            health
+                .get(candidate)
+                .and_then(|state| state.open_until)
+                .is_some_and(|until| until > now)
+        });
+    if !all_open {
+        return Ok(filter_runtime_probe_candidates(candidates, &health, now));
+    }
+
+    // A durable short lease allows only one backend process to perform the
+    // all-circuits-open recovery probe. A crashed probe releases itself by TTL.
+    for candidate in candidates {
+        let lease_until = now_unix.saturating_add(10);
+        let claimed = sqlx::query(
+            "UPDATE agent_runtime_probe_health
+             SET probe_lease_until_unix=?
+             WHERE runtime_url=?
+               AND open_until_unix>?
+               AND (probe_lease_until_unix IS NULL OR probe_lease_until_unix<=?)",
+        )
+        .bind(lease_until)
+        .bind(candidate.trim_end_matches('/'))
+        .bind(now_unix)
+        .bind(now_unix)
+        .execute(pool)
+        .await
+        .map_err(|error| format!("Claim Agent runtime recovery probe: {error}"))?;
+        if claimed.rows_affected() == 1 {
+            return Ok(vec![candidate]);
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn parse_agent_runtime_pool_capacity(value: Option<&str>) -> usize {
