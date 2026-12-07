@@ -5,6 +5,7 @@ use axum::{
     Json,
 };
 use serde::Deserialize;
+use sha2::Digest;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 use std::{
@@ -728,8 +729,9 @@ fn calculate_confidence_calibration(
     let mut log_loss_sum = 0.0;
     for (confidence, observed_correct) in samples {
         let outcome = if *observed_correct { 1.0 } else { 0.0 };
-        let probability = confidence.clamp(1e-6, 1.0 - 1e-6);
-        brier_sum += (confidence - outcome).powi(2);
+        let score = *confidence;
+        let probability = score.clamp(1e-6, 1.0 - 1e-6);
+        brier_sum += (score - outcome).powi(2);
         log_loss_sum -= outcome * probability.ln()
             + (1.0 - outcome) * (1.0 - probability).ln();
         let index = ((*confidence * bin_count as f64).floor() as usize).min(bin_count - 1);
@@ -1732,10 +1734,10 @@ mod tests {
             &[(0.1, false), (0.9, true), (0.8, true), (0.2, false)],
             2,
         ).unwrap();
-        assert_eq!(report["brier_score"], 0.025);
+        assert!((report["brier_score"].as_f64().unwrap() - 0.025).abs() < 1e-12);
         assert_eq!(report["reliability_bins"][0]["count"], 2);
         assert_eq!(report["reliability_bins"][1]["count"], 2);
-        assert_eq!(report["expected_calibration_error"], 0.15);
+        assert!((report["expected_calibration_error"].as_f64().unwrap() - 0.15).abs() < 1e-12);
     }
 
     #[test]

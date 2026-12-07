@@ -63,6 +63,16 @@ Keep **Entity** and **Claim** separate:
 
 A Claim must not be treated as verified merely because an LLM generated it or reported high confidence.
 
+The graph exposes a read-only operator-label calibration diagnostic at
+`POST /api/knowledge/graph/confidence/evaluate`. Supply 1-500 unique
+`relation_id` / `observed_correct` labels and optionally 2-20 reliability
+bins. The endpoint reads the stored relation confidence, returns Brier score,
+log loss, expected calibration error, per-bin confidence/accuracy, and a
+fingerprint of the evaluated sample. Fewer than 30 labels are explicitly
+marked as an insufficient sample. This diagnostic does not promote claims,
+change confidence weights, or treat operator labels as independently verified
+ground truth. It is not a mandatory Golden Dataset.
+
 Suggested conceptual shape (not a committed storage schema):
 
 ```text
