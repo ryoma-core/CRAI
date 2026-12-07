@@ -463,6 +463,13 @@ function Invoke-WithAclLock([string]$Path, [scriptblock]$Action) {
     }
 }
 
+function Test-PathWithinRoot([string]$Path, [string]$Root) {
+    $candidate = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+    if ($candidate.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $candidate.StartsWith($rootPath + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
     Invoke-WithAclLock $journalFile {
         if (-not (Test-Path -LiteralPath $journalFile -PathType Leaf)) { return }
@@ -618,6 +625,9 @@ try {
     if (($projectRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw 'Asset Project root cannot be a reparse point.'
     }
+    if (-not (Test-PathWithinRoot $workspace $projectRoot)) {
+        throw 'The per-job workspace must remain beneath the Asset Project root.'
+    }
     if (-not $accessTargets.Contains($projectRoot)) { $accessTargets[$projectRoot] = 'Read' }
     # Existing files do not automatically receive a newly added inherited ACE.
     # Explicitly grant this worker's SID to the current workspace tree, while
@@ -659,6 +669,26 @@ try {
             $recursiveReadPaths += $configured
         }
     }
+    $readPaths += $projectRoot
+    $allowedReadRoots = @($projectRoot, $workerDirectory)
+    if ($appData -and (Test-Path -LiteralPath $defaultBlenderUserRoot -PathType Container)) {
+        $defaultBlenderUserRoot = [IO.Path]::GetFullPath($defaultBlenderUserRoot)
+        $allowedReadRoots += $defaultBlenderUserRoot
+    }
+    foreach ($variable in @('BLENDER_USER_CONFIG','BLENDER_USER_SCRIPTS','BLENDER_USER_DATAFILES','BLENDER_SYSTEM_SCRIPTS','BLENDER_SYSTEM_DATAFILES')) {
+        $configured = [Environment]::GetEnvironmentVariable($variable)
+        if (-not $configured) { continue }
+        $configuredPath = [IO.Path]::GetFullPath($configured)
+        $allowedRoots = if ($variable.StartsWith('BLENDER_USER_', [StringComparison]::Ordinal)) {
+            @($projectRoot) + @($allowedReadRoots | Where-Object { $_ -ne $workerDirectory -and $_ -ne $projectRoot })
+        } else {
+            @($workerDirectory)
+        }
+        if (-not (@($allowedRoots | Where-Object { Test-PathWithinRoot $configuredPath $_ }).Count -gt 0)) {
+            throw "$variable is outside the approved Blender extension roots: $configuredPath"
+        }
+        $allowedReadRoots += $configuredPath
+    }
     foreach ($readPath in $readPaths) {
         $resolved = [IO.Path]::GetFullPath([string]$readPath)
         if (-not (Test-Path -LiteralPath $resolved -PathType Container)) {
@@ -667,6 +697,9 @@ try {
         $item = Get-Item -LiteralPath $resolved -Force
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "AppContainer read path cannot be a reparse point: $resolved"
+        }
+        if (-not (@($allowedReadRoots | Where-Object { Test-PathWithinRoot $resolved $_ }).Count -gt 0)) {
+            throw "AppContainer read path is outside the approved project/Blender roots: $resolved"
         }
         if (-not $accessTargets.Contains($resolved)) { $accessTargets[$resolved] = 'Read' }
     }
