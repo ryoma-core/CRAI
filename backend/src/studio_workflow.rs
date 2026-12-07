@@ -3325,14 +3325,13 @@ mod tests {
     #[tokio::test]
     async fn scheduler_claim_has_one_winner_across_independent_sqlite_pools() {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-        use std::{str::FromStr, time::Duration};
+        use std::time::Duration;
 
         let path = std::env::temp_dir().join(format!(
             "crai-dag-claim-contention-{}.sqlite",
             uuid::Uuid::new_v4()
         ));
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .unwrap()
+        let options = SqliteConnectOptions::new()
             .filename(&path)
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5));
