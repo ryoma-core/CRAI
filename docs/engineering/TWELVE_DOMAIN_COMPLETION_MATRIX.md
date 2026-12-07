@@ -32,6 +32,8 @@ Example:
 ```powershell
 $AssetProjectId = 'YOUR_EXISTING_ASSET_PROJECT_ID'
 $RuntimeModelId = 'YOUR_RUNTIME_MODEL_ID'
+$WorkspaceProjectId = 'YOUR_DISPOSABLE_WORKSPACE_PROJECT_ID'
+$WorkspaceTestFilePath = '.crai-e2e/final-acceptance.txt'
 $RuntimeQueriesFile = 'D:\RYOMA-AI\Config\acceptance-queries.txt'
 $secureToken = Read-Host 'CRAI control token' -AsSecureString
 $tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
@@ -43,6 +45,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\backend\evaluation\Inv
     -RunRuntimeMemoryPressure `
     -RunAssetPipelineE2E `
     -ConfirmAssetPipelineExecution `
+    -RunWorkspaceWriteBrowserE2E `
+    -ConfirmDisposableWorkspace `
+    -WorkspaceProjectId $WorkspaceProjectId `
+    -WorkspaceTestFilePath $WorkspaceTestFilePath `
     -AssetProjectId $AssetProjectId `
     -RuntimeModelId $RuntimeModelId `
     -RuntimeQueriesFile $RuntimeQueriesFile `
@@ -53,7 +59,7 @@ Remove-Item Env:CRAI_CONTROL_TOKEN -ErrorAction SilentlyContinue
 Write-Host "Acceptance process exit code: $acceptanceExitCode"
 ```
 
-`-Full` enables AppContainer probes/lifecycle, Asset Agent pairing/heartbeat/revocation API lifecycle, browser E2E, Asset Studio E2E, runtime soak/telemetry/failover continuity, and the normal build/test suites. The explicit `-RunAssetPipelineE2E -ConfirmAssetPipelineExecution` flags create and approve one disposable `asset_pipeline_e2e` job, then wait for Blender generation, independent GLB validation, and the linked Bevy reload check. It deliberately requires the separate `-RunRuntimeMemoryPressure` opt-in. A report can still return `PARTIAL`: that is intentional while live Blender-to-Bevy generation, outbound network-egress certification, local Agent process reconnect, priority-class scheduling, and the remaining domain-specific evidence are outstanding. A core suite PASS is never promoted to a twelve-domain completion PASS.
+`-Full` enables AppContainer probes/lifecycle, Asset Agent pairing/heartbeat/revocation API lifecycle, read-only browser E2E, disposable workspace-write E2E, Asset Studio E2E, runtime soak/telemetry/failover continuity, and the normal build/test suites. The explicit `-RunAssetPipelineE2E -ConfirmAssetPipelineExecution` flags create and approve one disposable `asset_pipeline_e2e` job, then wait for Blender generation, independent GLB validation, and the linked Bevy reload check. It deliberately requires the separate `-RunRuntimeMemoryPressure` opt-in. A report can still return `PARTIAL`: that is intentional while live Blender-to-Bevy generation, outbound network-egress certification, local Agent process reconnect, priority-class scheduling, and the remaining domain-specific evidence are outstanding. A core suite PASS is never promoted to a twelve-domain completion PASS.
 
 ## Twelve-domain acceptance gates
 
