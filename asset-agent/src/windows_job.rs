@@ -191,7 +191,7 @@ mod platform {
         match value.unwrap_or("resource").trim().to_ascii_lowercase().as_str() {
             "resource" | "quotas" => Ok(()),
             "required" | "strict" => Err(
-                "CRAI_ASSET_SANDBOX_MODE=required cannot run on Windows yet: filesystem/network isolation is not implemented; refusing to launch an unsandboxed worker".into()
+                "CRAI_ASSET_SANDBOX_MODE=required forbids the generic worker launcher; use the native AppContainer supervisor".into()
             ),
             _ => Err("CRAI_ASSET_SANDBOX_MODE must be resource or required".into()),
         }
@@ -207,9 +207,22 @@ mod platform {
         Ok(())
     }
 
+    fn validate_supervisor_mode() -> Result<(), String> {
+        match std::env::var("CRAI_ASSET_SANDBOX_MODE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "required" | "strict" => Ok(()),
+            _ => Err("The AppContainer supervisor is reserved for required/strict sandbox mode".into()),
+        }
+    }
+
     // Reserved for the trusted AppContainer supervisor. The supervisor is
     // suspended and attached to a kill-on-close Job before it can launch work.
     pub fn prepare_supervisor_async(command: &mut Command) -> Result<(), String> {
+        validate_supervisor_mode()?;
         command.as_std_mut().creation_flags(0x00000004);
         Ok(())
     }
@@ -479,6 +492,19 @@ mod platform {
             assert!(validate_windows_sandbox_mode(Some("required")).is_err());
             assert!(validate_windows_sandbox_mode(Some("strict")).is_err());
             assert!(validate_windows_sandbox_mode(Some("unknown")).is_err());
+        }
+
+        #[test]
+        fn supervisor_launcher_is_only_available_in_required_mode() {
+            let previous = std::env::var_os("CRAI_ASSET_SANDBOX_MODE");
+            unsafe { std::env::set_var("CRAI_ASSET_SANDBOX_MODE", "required") };
+            assert!(validate_supervisor_mode().is_ok());
+            unsafe { std::env::set_var("CRAI_ASSET_SANDBOX_MODE", "resource") };
+            assert!(validate_supervisor_mode().is_err());
+            match previous {
+                Some(value) => unsafe { std::env::set_var("CRAI_ASSET_SANDBOX_MODE", value) },
+                None => unsafe { std::env::remove_var("CRAI_ASSET_SANDBOX_MODE") },
+            }
         }
 
         #[test]
