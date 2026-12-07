@@ -7985,6 +7985,10 @@ async fn chat(
         None
     };
     if let Some(lease) = runtime_lease.as_ref() {
+        lease.ensure_admission_valid().map_err(|error| (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Runtime admission lease is no longer valid", "details": error }))
+        ))?;
         chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
         if let Some(transition) = lease.failover_transition() {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {

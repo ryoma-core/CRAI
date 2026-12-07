@@ -5184,6 +5184,7 @@ async fn run_tool_followup_inner(
                 .runtime_manager
                 .lease(crate::runtime_manager::RuntimeProfile::General)
                 .await?;
+            lease.ensure_admission_valid()?;
             // RuntimeManager may activate failover or detect primary recovery.
             // Dispatch and prompt-budget probes must use the leased endpoint,
             // not the stale primary URL selected before acquiring the lease.
