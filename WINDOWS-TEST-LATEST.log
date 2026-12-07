@@ -1,17 +1,17 @@
 CRAI Windows Updater
-Run status: STARTED
-Updated: 2026-12-07T22:35:00.9286837+09:00
+Run status: SUCCEEDED
+Updated: 2026-12-08T08:17:02.7112192+09:00
 
-========== Update-CRAI-20261207-223431-630.log ==========
+========== Update-CRAI-20261208-081700-460.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261207223431
+시작 시간: 20261208081700
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
 Machine: DESKTOP-NH5J3AF (Microsoft Windows NT 10.0.26300.0)
-호스트 응용 프로그램: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
-프로세스 ID: 23752
+호스트 응용 프로그램: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File D:\SaveProject\AI\CRAI\Update-CRAI.ps1 -UpdateOnly
+프로세스 ID: 21500
 PSVersion: 5.1.26100.10068
 PSEdition: Desktop
 PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10068
@@ -21,33 +21,28 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261207-223431-630.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-081700-460.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-remote: Enumerating objects: 21, done.
-remote: Counting objects: 100% (21/21), done.
-remote: Compressing objects: 100% (12/12), done.
-remote: Total 12 (delta 8), reused 0 (delta 0), pack-reused 0 (from 0)
-Unpacking objects: 100% (12/12), 2.71 KiB | 5.00 KiB/s, done.
-From https://gitlab.com/jim186918/CRAI
- * branch              master     -> FETCH_HEAD
-   77984ba7..8cba6ce4  master     -> origin/master
+
 경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
 [업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
- Update-CRAI.ps1                |  263 +--
- WINDOWS-TEST-LATEST.log        | 3458 +---------------------------------------
- asset-agent/src/windows_job.rs |   40 +-
- backend/src/runtime_manager.rs |    2 +-
- 4 files changed, 52 insertions(+), 3711 deletions(-)
+
 [업데이트 완료] Repository: D:\SaveProject\AI\CRAI
-[현재 버전] HEAD: 8cba6ce4
-[안내] Updater 스크립트가 갱신되어 새 버전으로 다시 실행합니다.
+[현재 버전] HEAD: e8d08541
+
+[완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.
+
+========== 검증 결과 요약 ==========
+성공: 0; 실패: 0
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-081700-460.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-081700-460.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261207223435
+종료 시간: 20261208081702
 **********************
 
-========== Update-CRAI-20261207-223431-630.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-07T22:34:31.6330380+09:00
-Run status: STARTED
-Finished: 2026-12-07T22:35:00.9059583+09:00
+========== Update-CRAI-20261208-081700-460.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-08T08:17:00.5117940+09:00
+Run status: SUCCEEDED
+Finished: 2026-12-08T08:17:02.6849476+09:00
