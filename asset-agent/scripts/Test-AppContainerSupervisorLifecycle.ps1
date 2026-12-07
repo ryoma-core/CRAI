@@ -331,7 +331,7 @@ $nestedOriginalSddl = (Get-Acl -LiteralPath $nestedWorkspace).GetSecurityDescrip
 $inputOriginalSddl = (Get-Acl -LiteralPath $nestedInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $originalSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
+$cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
 $cmdDirectory = Split-Path -Parent $cmd
 $cmdOriginalSddl = (Get-Acl -LiteralPath $cmd).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $cmdDirectoryOriginalSddl = (Get-Acl -LiteralPath $cmdDirectory).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
@@ -413,7 +413,7 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     $workerPath = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-path-probe.txt') -Raw).Trim()
     $workerPathEntries = @($workerPath.Split(';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $allowedWorkerPath = @(
-        [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32')).TrimEnd('\')
+        [IO.Path]::GetFullPath([Environment]::SystemDirectory).TrimEnd('\')
     )
     foreach ($pathEntry in $workerPathEntries) {
         $normalizedPathEntry = [IO.Path]::GetFullPath($pathEntry).TrimEnd('\')
@@ -422,7 +422,7 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
         }
     }
     $workerComSpec = (Get-Content -LiteralPath (Join-Path $workspace 'appcontainer-comspec-probe.txt') -Raw).Trim()
-    $expectedComSpec = [IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\\cmd.exe'))
+    $expectedComSpec = [IO.Path]::GetFullPath((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'))
     if (-not $workerComSpec.Equals($expectedComSpec, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Worker COMSPEC was not redirected to the Windows system cmd.exe.'
     }
