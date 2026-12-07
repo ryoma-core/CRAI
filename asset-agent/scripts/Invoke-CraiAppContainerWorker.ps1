@@ -319,7 +319,7 @@ public static class CraiNativeAppContainer
             if (!String.IsNullOrEmpty(value)) values[name] = value;
         }
         string roamingAppData = System.IO.Path.Combine(localAppData, "Roaming");
-        Directory.CreateDirectory(roamingAppData);
+        System.IO.Directory.CreateDirectory(roamingAppData);
         string profileDrive = System.IO.Path.GetPathRoot(localAppData);
         values["APPDATA"] = roamingAppData;
         values["USERPROFILE"] = localAppData;
