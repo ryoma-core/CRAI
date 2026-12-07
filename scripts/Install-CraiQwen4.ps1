@@ -245,4 +245,5 @@ Write-Host "Next steps:" -ForegroundColor Green
 Write-Host "  1. Open a new PowerShell session (or use the updated process environment)."
 Write-Host "  2. Run scripts\Start-CraiModelRouter.ps1 and verify /health and /models."
 Write-Host "  3. Run a real text inference through CRAI and record RAM, VRAM, and tokens/sec."
-Write-Host "  4. Keep Qwen3.6 until the Qwen4 inference test passes."
+Write-Host "  4. Run scripts\Test-CraiVisionRuntime.ps1 -ImagePath '<real image path>' to verify Qwen4 image inference."
+Write-Host "  5. Keep Qwen3.6 until Qwen4 text and image inference tests pass."

@@ -70,10 +70,10 @@ try{$b=Invoke-RestMethod -Method Get -Uri "$($BaseUrl.TrimEnd('/'))/api/embeddin
 Write-Host '';Write-Host '--- llama-server process role hints ---' -ForegroundColor Cyan
 $procs=@(Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" -ErrorAction SilentlyContinue)
 if(-not $procs.Count){Add-Result 'WARN' 'Model processes' 'No visible llama-server.exe processes.'}
-foreach($proc in $procs){$cmd=[string]$proc.CommandLine;$role=if($cmd -match 'gemma|mmproj'){'Gemma/Vision candidate'}elseif($cmd -match 'embedding|pooling'){'Embedding candidate'}elseif($cmd -match 'qwen'){'Qwen/Text-generation candidate'}else{'Unknown'};Add-Result 'WARN' 'Model process' ("PID={0}; role_hint={1}; command={2}" -f $proc.ProcessId,$role,$cmd)}
-$text=Get-Configured 'CRAI_TEXT_MODEL_PATH';if(-not $text){$text=Get-Configured 'CRAI_MODEL'}
-$vision=Get-Configured 'CRAI_VISION_MODEL_PATH';$primaryModel=Get-Configured 'CRAI_EMBEDDING_MODEL';$secondaryModel=Get-Configured 'CRAI_EMBEDDING_SECONDARY_MODEL'
-Write-Host ("Text model: {0}{4}Vision model: {1}{4}Primary embedding: {2}{4}Secondary embedding: {3}" -f $text,$vision,$primaryModel,$secondaryModel,[Environment]::NewLine)
+foreach($proc in $procs){$cmd=[string]$proc.CommandLine;$role=if($cmd -match 'embedding|pooling'){'Embedding Runtime candidate'}elseif($cmd -match 'qwen'){'Unified Generation Runtime candidate'}else{'Unknown'};Add-Result 'WARN' 'Model process' ("PID={0}; role_hint={1}; command={2}" -f $proc.ProcessId,$role,$cmd)}
+$generationModel=Get-Configured 'CRAI_TEXT_MODEL_PATH';if(-not $generationModel){$generationModel=Get-Configured 'CRAI_MODEL'}
+$primaryModel=Get-Configured 'CRAI_EMBEDDING_MODEL';$secondaryModel=Get-Configured 'CRAI_EMBEDDING_SECONDARY_MODEL'
+Write-Host ("Unified generation model: {0}{3}Asset Vision profile: same generation model{3}Primary embedding: {1}{3}Secondary embedding: {2}" -f $generationModel,$primaryModel,$secondaryModel,[Environment]::NewLine)
 Write-Host '';Write-Host '=== SUMMARY ===' -ForegroundColor Cyan
 $script:Results|Group-Object Status|ForEach-Object{Write-Host ("{0}: {1}" -f $_.Name,$_.Count)}
 if(@($script:Results|Where-Object Status -eq 'FAIL').Count){Write-Host 'RESULT: NOT ISOLATED / gaps detected.' -ForegroundColor Red}else{Write-Host 'RESULT: No FAIL findings; WARN items still require review.' -ForegroundColor Yellow}

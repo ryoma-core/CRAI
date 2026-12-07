@@ -25,12 +25,15 @@ $RouterUrl = $RouterUrl.TrimEnd("/")
 $BackendUrl = $BackendUrl.TrimEnd("/")
 $textModelId = Get-UserSetting "CRAI_TEXT_MODEL_ID"
 $visionModelId = Get-UserSetting "CRAI_VISION_MODEL_ID"
+if ([string]::IsNullOrWhiteSpace($visionModelId)) {
+    $visionModelId = $textModelId
+}
 
 if ([string]::IsNullOrWhiteSpace($textModelId)) {
     throw "CRAI_TEXT_MODEL_ID is not set. Run Start-CraiModelRouter.ps1 first."
 }
-if ([string]::IsNullOrWhiteSpace($visionModelId)) {
-    throw "CRAI_VISION_MODEL_ID is not set. Run Start-CraiModelRouter.ps1 first."
+if ($visionModelId -ne $textModelId) {
+    throw "Unified runtime requires CRAI_TEXT_MODEL_ID and CRAI_VISION_MODEL_ID to identify the same Qwen4 model."
 }
 
 Write-Host "Checking llama.cpp router..."
@@ -41,30 +44,26 @@ if ($health.status -ne "ok") {
 
 $modelsResponse = Invoke-RestMethod -Method Get -Uri "$RouterUrl/models" -TimeoutSec 20
 $models = @($modelsResponse.data)
-$textEntry = @($models | Where-Object { $_.id -eq $textModelId })
-$visionEntry = @($models | Where-Object { $_.id -eq $visionModelId })
-
-if ($textEntry.Count -ne 1) {
-    throw "Configured Text model ID was not found exactly once in GET /models: $textModelId"
-}
-if ($visionEntry.Count -ne 1) {
-    throw "Configured Vision model ID was not found exactly once in GET /models: $visionModelId"
+$modelEntry = @($models | Where-Object { $_.id -eq $textModelId })
+if ($modelEntry.Count -ne 1) {
+    throw "Configured Qwen4 model ID was not found exactly once in GET /models: $textModelId"
 }
 
-$modalities = @($visionEntry[0].architecture.input_modalities)
+$modalities = @($modelEntry[0].architecture.input_modalities)
 if ($modalities -notcontains "image") {
-    throw "The configured Vision model does not advertise image input. Check the matching mmproj file and router discovery."
+    throw "The configured Qwen4 model does not advertise image input. Verify the installed llama.cpp build and model support."
 }
 
 Write-Host "Router: $RouterUrl"
-Write-Host "Text model: $textModelId"
-Write-Host "Text status: $($textEntry[0].status.value)"
-Write-Host "Vision model: $visionModelId"
-Write-Host "Vision status: $($visionEntry[0].status.value)"
-Write-Host "Vision modalities: $($modalities -join ', ')"
+Write-Host "Unified Qwen4 model: $textModelId"
+Write-Host "Model status: $($modelEntry[0].status.value)"
+Write-Host "Input modalities: $($modalities -join ', ')"
 
 $profile = Invoke-RestMethod -Method Get -Uri "$BackendUrl/api/runtime/profile" -TimeoutSec 15
 $previousProfile = [string]$profile.active_profile
+if ($profile.text_model_id -ne $textModelId -or $profile.vision_model_id -ne $textModelId) {
+    throw "Backend RuntimeManager is not using the same Qwen4 model for General and Asset profiles. Restart Backend after updating its environment/code."
+}
 if ($previousProfile -notin @("general", "asset")) {
     throw "Backend returned an unknown active profile: '$previousProfile'."
 }
@@ -112,7 +111,10 @@ try {
             throw "Vision API returned an incomplete response: $($analysis | ConvertTo-Json -Depth 8 -Compress)"
         }
 
-        Write-Host "Vision inference completed."
+        if ($analysis.model_id -ne $textModelId) {
+            throw "Asset Vision API used an unexpected model ID: $($analysis.model_id)"
+        }
+        Write-Host "Qwen4 image inference completed."
         Write-Host "Model: $($analysis.model_id)"
         Write-Host "Analysis:"
         if ($analysis.analysis -is [string]) {
