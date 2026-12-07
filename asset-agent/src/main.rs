@@ -92,7 +92,10 @@ fn powershell_executable() -> Result<PathBuf, String> {
         .join("v1.0")
         .join("powershell.exe");
     if !executable.is_file() {
-        return Err(format!("Windows PowerShell was not found: {}", executable.display()));
+        return Err(format!(
+            "Windows PowerShell was not found: {}",
+            executable.display()
+        ));
     }
     Ok(executable)
 }
@@ -136,7 +139,11 @@ fn recover_appcontainer_acl_journal() -> Result<(), String> {
     let entries = match fs::read_dir(&journal_directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("Inspect AppContainer ACL recovery directory: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "Inspect AppContainer ACL recovery directory: {error}"
+            ))
+        }
     };
     let has_pending_journal = entries.filter_map(Result::ok).any(|entry| {
         entry
@@ -184,7 +191,9 @@ async fn spawn_sandboxed_supervisor_async(
     context: &str,
 ) -> Result<(tokio::process::Child, Option<windows_job::JobGuard>), String> {
     if !windows_job::quota_requested() {
-        return Err(format!("{context}: Windows Job Object containment is unavailable"));
+        return Err(format!(
+            "{context}: Windows Job Object containment is unavailable"
+        ));
     }
     windows_job::prepare_supervisor_async(&mut command)
         .map_err(|error| format!("{context}: supervisor configuration failed: {error}"))?;
@@ -201,7 +210,9 @@ async fn spawn_sandboxed_supervisor_async(
         Err(error) => {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            Err(format!("{context}: could not contain AppContainer supervisor: {error}"))
+            Err(format!(
+                "{context}: could not contain AppContainer supervisor: {error}"
+            ))
         }
     }
 }
@@ -406,8 +417,8 @@ fn load_config() -> Result<Config, String> {
     } else {
         stored
     };
-    let config: Config = serde_json::from_slice(&plaintext)
-        .map_err(|e| format!("Parse agent config: {e}"))?;
+    let config: Config =
+        serde_json::from_slice(&plaintext).map_err(|e| format!("Parse agent config: {e}"))?;
 
     // Migrate legacy plaintext credentials once, after successfully parsing them.
     // The new file is encrypted for the current Windows user and ACL-restricted.
@@ -477,7 +488,11 @@ fn publish_config_file(temporary: &Path, destination: &Path) -> Result<(), Strin
     }
 
     let existing: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
-    let new_name: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+    let new_name: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
     let moved = unsafe {
         MoveFileExW(
             existing.as_ptr(),
@@ -2008,9 +2023,11 @@ fn has_nontrivial_game_e2e_assertion(body: &str) -> bool {
             })
     }
 
-    for (macro_name, required_arguments) in
-        [("assert!", 1usize), ("assert_eq!", 2usize), ("assert_ne!", 2usize)]
-    {
+    for (macro_name, required_arguments) in [
+        ("assert!", 1usize),
+        ("assert_eq!", 2usize),
+        ("assert_ne!", 2usize),
+    ] {
         let mut cursor = 0usize;
         while let Some(relative) = body[cursor..].find(macro_name) {
             let start = cursor + relative + macro_name.len();
@@ -2039,10 +2056,7 @@ fn has_nontrivial_game_e2e_assertion(body: &str) -> bool {
                 }
                 if required_arguments == 2 {
                     let right_is_runtime = has_runtime_identifier(arguments[1]);
-                    if left_is_runtime
-                        && right_is_runtime
-                        && arguments[0] != arguments[1]
-                    {
+                    if left_is_runtime && right_is_runtime && arguments[0] != arguments[1] {
                         return true;
                     }
                 }
@@ -3658,7 +3672,12 @@ async fn run_job_internal(
     let stdout_file = File::create(&stdout_path).map_err(|e| e.to_string())?;
     let stderr_file = File::create(&stderr_path).map_err(|e| e.to_string())?;
     let strict_appcontainer = env::var("CRAI_ASSET_SANDBOX_MODE")
-        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "required" | "strict"))
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "required" | "strict"
+            )
+        })
         .unwrap_or(false);
     let blender_directory = blender
         .parent()
@@ -3669,8 +3688,9 @@ async fn run_job_internal(
     let app_data = dirs::config_dir()
         .filter(|path| path.is_dir())
         .map(|path| {
-            path.canonicalize()
-                .map_err(|error| format!("Resolve current-user Blender configuration root: {error}"))
+            path.canonicalize().map_err(|error| {
+                format!("Resolve current-user Blender configuration root: {error}")
+            })
         })
         .transpose()?;
     let mut inherited_blender_paths = Vec::new();
@@ -3678,10 +3698,15 @@ async fn run_job_internal(
         let default_blender_user_root = app_data
             .as_ref()
             .map(|path| path.join("Blender Foundation").join("Blender"));
-        if let Some(path) = default_blender_user_root.as_ref().filter(|path| path.is_dir()) {
-            sandbox_read_paths.push(path.canonicalize().map_err(|error| {
-                format!("Resolve Blender user extension directory: {error}")
-            })?);
+        if let Some(path) = default_blender_user_root
+            .as_ref()
+            .filter(|path| path.is_dir())
+        {
+            sandbox_read_paths.push(
+                path.canonicalize().map_err(|error| {
+                    format!("Resolve Blender user extension directory: {error}")
+                })?,
+            );
         }
         let user_blender_root = default_blender_user_root
             .as_ref()
@@ -3776,7 +3801,11 @@ async fn run_job_internal(
                 command.env_remove("APPDATA");
             }
             command
-                .envs(inherited_blender_paths.iter().map(|(key, value)| (*key, value)))
+                .envs(
+                    inherited_blender_paths
+                        .iter()
+                        .map(|(key, value)| (*key, value)),
+                )
                 .current_dir(&work)
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
@@ -4160,25 +4189,22 @@ mod windows_dpapi_tests {
     }
 }
 
-    #[test]
-    fn protected_config_migration_atomically_replaces_an_existing_file() {
-        use std::fs;
-        let root = std::env::temp_dir().join(format!(
-            "crai-dpapi-replace-{}",
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        let temporary = root.join("asset-agent.tmp");
-        let destination = root.join("asset-agent.json");
-        fs::write(&temporary, b"new-protected-config").unwrap();
-        fs::write(&destination, b"legacy-plaintext-config").unwrap();
+#[test]
+fn protected_config_migration_atomically_replaces_an_existing_file() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("crai-dpapi-replace-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let temporary = root.join("asset-agent.tmp");
+    let destination = root.join("asset-agent.json");
+    fs::write(&temporary, b"new-protected-config").unwrap();
+    fs::write(&destination, b"legacy-plaintext-config").unwrap();
 
-        publish_config_file(&temporary, &destination).unwrap();
+    publish_config_file(&temporary, &destination).unwrap();
 
-        assert_eq!(fs::read(&destination).unwrap(), b"new-protected-config");
-        assert!(!temporary.exists());
-        fs::remove_dir_all(root).unwrap();
-    }
+    assert_eq!(fs::read(&destination).unwrap(), b"new-protected-config");
+    assert!(!temporary.exists());
+    fs::remove_dir_all(root).unwrap();
+}
 
 #[cfg(test)]
 mod agent_authentication_tests {
@@ -4294,7 +4320,10 @@ mod toolchain_policy_tests {
             fn crai_e2e_player_input_compares_value_to_itself() { let input = read_input(); assert_eq!(input, input); }
         "#;
         let found = super::required_game_e2e_test_functions(fake);
-        assert!(found.is_empty(), "constant and tautological assertions are not meaningful E2E evidence");
+        assert!(
+            found.is_empty(),
+            "constant and tautological assertions are not meaningful E2E evidence"
+        );
     }
 
     #[test]
@@ -4749,4 +4778,3 @@ mod credential_protection_platform_tests {
         assert!(unprotect_config_payload(b"ciphertext").is_err());
     }
 }
-

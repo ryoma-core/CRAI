@@ -4369,3 +4369,4 @@ mod pairing_code_lifecycle_tests {
         assert_eq!(consumed_at, None);
         pool.close().await;
     }
+}

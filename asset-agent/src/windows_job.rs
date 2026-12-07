@@ -510,8 +510,8 @@ mod platform {
 
         #[test]
         fn closing_job_guard_terminates_the_contained_worker_process() {
-            let system_root = std::env::var_os("SystemRoot")
-                .expect("SystemRoot must be set on Windows");
+            let system_root =
+                std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
             let ping = std::path::PathBuf::from(system_root)
                 .join("System32")
                 .join("ping.exe");
@@ -546,8 +546,8 @@ mod platform {
 
         #[test]
         fn suspended_child_receives_configured_windows_job_object_limits() {
-            let system_root = std::env::var_os("SystemRoot")
-                .expect("SystemRoot must be set on Windows");
+            let system_root =
+                std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
             let ping = std::path::PathBuf::from(system_root)
                 .join("System32")
                 .join("ping.exe");
