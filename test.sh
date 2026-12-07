@@ -463,9 +463,19 @@ fi
 # These are separate Rust packages, not members of the Backend manifest.
 if [ "$CRAI_TEST_GROUP" = "all" ] && [ "$CRAI_TEST_MODE" = "full" ]; then
     run_step "Asset Agent Rust Formatting" cargo fmt --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" --all -- --check
-    run_step "Asset Agent Cargo Test (all targets)" cargo test --locked --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+    if [ -f "$ROOT_DIR/asset-agent/Cargo.lock" ]; then
+        run_step "Asset Agent Cargo Test (all targets, locked)" cargo test --locked --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+    else
+        log "[WARN] asset-agent/Cargo.lock is not committed; Cargo will resolve dependencies for this run."
+        run_step "Asset Agent Cargo Test (all targets, unlocked manifest)" cargo test --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+    fi
     run_step "Game E2E SDK Rust Formatting" cargo fmt --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" --all -- --check
-    run_step "Game E2E SDK Cargo Test (all targets)" cargo test --locked --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+    if [ -f "$ROOT_DIR/game-e2e-sdk/Cargo.lock" ]; then
+        run_step "Game E2E SDK Cargo Test (all targets, locked)" cargo test --locked --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+    else
+        log "[WARN] game-e2e-sdk/Cargo.lock is not committed; Cargo will resolve dependencies for this run."
+        run_step "Game E2E SDK Cargo Test (all targets, unlocked manifest)" cargo test --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" --all-targets -- --test-threads="$CARGO_TEST_THREADS"
+    fi
 else
     record_skip "Asset Agent Rust suite" "full all-domain mode not selected"
     record_skip "Game E2E SDK Rust suite" "full all-domain mode not selected"
@@ -508,6 +518,24 @@ else
 fi
 
 log ""
+shell_syntax_check() {
+    local failed=0
+    local file
+    while IFS= read -r -d '' file; do
+        if ! bash -n "$file" 2>&1 | tee -a "$PIPELINE_LOG"; then
+            log "[ERROR] Bash syntax validation failed: $file"
+            failed=1
+        fi
+    done < <(find "$ROOT_DIR" -type f -name '*.sh' \
+        -not -path "$ROOT_DIR/.git/*" \
+        -not -path "*/target/*" \
+        -not -path "*/node_modules/*" \
+        -not -path "*/.venv/*" -print0)
+    return "$failed"
+}
+
+run_step "Bash Script Syntax Validation" shell_syntax_check
+
 if command -v pwsh >/dev/null 2>&1; then
     run_step "PowerShell Script Syntax Validation" pwsh -NoLogo -NoProfile -File "$ROOT_DIR/scripts/Test-CraiPowerShellSyntax.ps1" -RepositoryRoot "$ROOT_DIR"
 else
