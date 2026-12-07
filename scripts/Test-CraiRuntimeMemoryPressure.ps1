@@ -183,7 +183,7 @@ try {
         errors=$errors.ToArray()
         limitations=@(
             'This test allocates bounded memory in the PowerShell controller process; it creates host-wide memory pressure but does not inject allocations into llama-server or prove the model process memory ceiling.',
-            'The requested Concurrency parameter is retained for report compatibility; this implementation deliberately sends one request at a time to limit test-induced load.',
+            'The test deliberately sends one request at a time to limit test-induced load while the host-memory allocation is held.',
             'PASS means the Backend remained responsive and non-empty chat responses met the configured success threshold while the requested host memory allocation was held.',
             'This script does not stop, restart, kill, or reconfigure any CRAI runtime process.',
             'GPU telemetry is sampled at request boundaries and can miss short-lived peaks.'
