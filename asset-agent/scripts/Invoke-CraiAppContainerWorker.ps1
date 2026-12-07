@@ -29,6 +29,7 @@ Set-Acl -LiteralPath $journalRoot -AclObject $journalAcl
 
 $nativeSource = @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -38,6 +39,7 @@ public static class CraiNativeAppContainer
     private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
     private const uint CREATE_SUSPENDED = 0x00000004;
     private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
     private const int PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009;
     private const int PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002;
     private const uint HANDLE_FLAG_INHERIT = 0x00000001;
@@ -179,10 +181,35 @@ public static class CraiNativeAppContainer
         return result.ToString();
     }
 
+    private static IntPtr BuildWorkerEnvironment(string workingDirectory)
+    {
+        string[] allowed = new string[] {
+            "SystemRoot", "WINDIR", "PATH", "COMSPEC", "PATHEXT",
+            "PROCESSOR_ARCHITECTURE", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
+            "NUMBER_OF_PROCESSORS", "OS", "PUBLIC", "HOMEDRIVE", "HOMEPATH",
+            "BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_DATAFILES",
+            "BLENDER_SYSTEM_SCRIPTS", "BLENDER_SYSTEM_DATAFILES",
+            "CRAI_ASSET_MANIFEST", "CRAI_ASSET_SANDBOX_READ_PATHS"
+        };
+        SortedDictionary<string, string> values = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in allowed)
+        {
+            string value = Environment.GetEnvironmentVariable(name);
+            if (!String.IsNullOrEmpty(value)) values[name] = value;
+        }
+        values["TEMP"] = workingDirectory;
+        values["TMP"] = workingDirectory;
+        StringBuilder block = new StringBuilder();
+        foreach (KeyValuePair<string, string> entry in values)
+            block.Append(entry.Key).Append('=').Append(entry.Value).Append('\0');
+        block.Append('\0');
+        return Marshal.StringToHGlobalUni(block.ToString());
+    }
+
     public static int RunWorker(string profileName, string executable, string[] arguments,
         string workingDirectory, int timeoutSeconds)
     {
-        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero;
+        IntPtr sid = IntPtr.Zero, attributes = IntPtr.Zero, security = IntPtr.Zero, token = IntPtr.Zero, inheritedHandles = IntPtr.Zero, environment = IntPtr.Zero;
         PROCESS_INFORMATION process = new PROCESS_INFORMATION();
         bool resumed = false;
         try
@@ -233,8 +260,9 @@ public static class CraiNativeAppContainer
             startup.StartupInfo.hStdOutput = stdout;
             startup.StartupInfo.hStdError = stderr;
             startup.lpAttributeList = attributes;
+            environment = BuildWorkerEnvironment(workingDirectory);
             if (!CreateProcessW(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, IntPtr.Zero, workingDirectory,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, environment, workingDirectory,
                 ref startup, out process))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
@@ -274,6 +302,7 @@ public static class CraiNativeAppContainer
             if (attributes != IntPtr.Zero) { DeleteProcThreadAttributeList(attributes); Marshal.FreeHGlobal(attributes); }
             if (security != IntPtr.Zero) Marshal.FreeHGlobal(security);
             if (inheritedHandles != IntPtr.Zero) Marshal.FreeHGlobal(inheritedHandles);
+            if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
             if (sid != IntPtr.Zero) FreeSid(sid);
         }
     }
@@ -343,6 +372,10 @@ try {
         $readPaths += $configuredReadPaths.Split([IO.Path]::PathSeparator) | Where-Object { $_ }
     }
     $readPaths += (Split-Path -Parent $worker)
+    foreach ($variable in @('BLENDER_USER_CONFIG','BLENDER_USER_SCRIPTS','BLENDER_USER_DATAFILES','BLENDER_SYSTEM_SCRIPTS','BLENDER_SYSTEM_DATAFILES')) {
+        $configured = [Environment]::GetEnvironmentVariable($variable)
+        if ($configured) { $readPaths += $configured }
+    }
     foreach ($readPath in $readPaths) {
         $resolved = [IO.Path]::GetFullPath([string]$readPath)
         if (-not (Test-Path -LiteralPath $resolved -PathType Container)) {
