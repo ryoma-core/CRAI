@@ -566,7 +566,7 @@ try {
         network_private_interface_token_verified = $privateNetworkTokenVerified
         network_private_interface_restricted_token_verified = $privateNetworkRestrictedTokenVerified
         network_private_interface_job_object_assigned = $privateNetworkJobVerified
-        network_isolation = 'LOOPBACK_AND_NON_LOOPBACK_PRIVATE_INTERFACE_PROBES_TOKEN_NETWORK_CAPABILITIES_ABSENT'
+        network_isolation = 'LOOPBACK_AND_NON_LOOPBACK_PRIVATE_INTERFACE_PROBES_NO_CAPABILITIES_REQUESTED'
         worker_runtime_integration = 'STRICT_BLENDER_BACKGROUND_WORKER_PATH_INTEGRATED_LIVE_BLENDER_VERIFICATION_PENDING'
         job_object_policy = 'KILL_ON_JOB_CLOSE_AND_ACTIVE_PROCESS_LIMIT_4'
         result = if ($tokenVerified -and $restrictedTokenVerified -and $allowedReadRestrictedTokenVerified -and $writeRestrictedTokenVerified -and $networkRestrictedTokenVerified -and $jobVerified -and $allowedReadJobVerified -and $writeJobVerified -and $networkJobVerified -and $allowedWorkspaceReadSucceeded -and $allowedWorkspaceWriteSucceeded -and $readDenied -and $networkLoopbackDenied -and $privateNetworkDenied -and $privateNetworkRestrictedTokenVerified -and $privateNetworkJobVerified) { 'APP_CONTAINER_FILESYSTEM_LOOPBACK_AND_PRIVATE_INTERFACE_NETWORK_PROBE_PASS' } else { 'FAIL' }
