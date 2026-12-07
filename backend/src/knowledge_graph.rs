@@ -773,6 +773,196 @@ fn calculate_confidence_calibration(
     }))
 }
 
+
+#[derive(Debug, Deserialize)]
+pub struct GraphConflictEvaluationRequest {
+    pub exclusive_predicates: Vec<String>,
+    pub as_of_unix: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct GraphConflictAssertion {
+    relation_id: String,
+    subject_id: String,
+    subject_name: String,
+    predicate: String,
+    object_id: String,
+    object_name: String,
+    source_claim_id: String,
+    claim_validation_status: String,
+    valid_from_unix: i64,
+    valid_to_unix: Option<i64>,
+}
+
+fn temporal_intervals_overlap(
+    left_from: i64,
+    left_to: Option<i64>,
+    right_from: i64,
+    right_to: Option<i64>,
+) -> bool {
+    left_from <= right_to.unwrap_or(i64::MAX)
+        && right_from <= left_to.unwrap_or(i64::MAX)
+}
+
+/// Candidate contradiction detection is restricted to predicates explicitly
+/// declared mutually exclusive by the operator. Different objects alone are
+/// not sufficient evidence of a contradiction.
+fn find_temporal_relation_conflicts(
+    assertions: &[GraphConflictAssertion],
+    exclusive_predicates: &BTreeSet<String>,
+) -> Vec<Value> {
+    let mut conflicts = Vec::new();
+    for left_index in 0..assertions.len() {
+        let left = &assertions[left_index];
+        if !exclusive_predicates.contains(&left.predicate) {
+            continue;
+        }
+        for right in assertions.iter().skip(left_index + 1) {
+            if left.subject_id != right.subject_id
+                || left.predicate != right.predicate
+                || left.object_id == right.object_id
+                || !temporal_intervals_overlap(
+                    left.valid_from_unix, left.valid_to_unix,
+                    right.valid_from_unix, right.valid_to_unix,
+                )
+            {
+                continue;
+            }
+            let overlap_from = left.valid_from_unix.max(right.valid_from_unix);
+            let overlap_to = match (left.valid_to_unix, right.valid_to_unix) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            conflicts.push(json!({
+                "subject_entity_id": left.subject_id,
+                "subject_name": left.subject_name,
+                "predicate": left.predicate,
+                "left": {
+                    "relation_id": left.relation_id,
+                    "object_entity_id": left.object_id,
+                    "object_name": left.object_name,
+                    "source_claim_id": left.source_claim_id,
+                    "claim_validation_status": left.claim_validation_status,
+                    "valid_from_unix": left.valid_from_unix,
+                    "valid_to_unix": left.valid_to_unix
+                },
+                "right": {
+                    "relation_id": right.relation_id,
+                    "object_entity_id": right.object_id,
+                    "object_name": right.object_name,
+                    "source_claim_id": right.source_claim_id,
+                    "claim_validation_status": right.claim_validation_status,
+                    "valid_from_unix": right.valid_from_unix,
+                    "valid_to_unix": right.valid_to_unix
+                },
+                "overlap": {
+                    "valid_from_unix": overlap_from,
+                    "valid_to_unix": overlap_to
+                },
+                "classification": "candidate_conflict_requires_review"
+            }));
+        }
+    }
+    conflicts.sort_by(|left, right| {
+        left["subject_entity_id"].as_str().cmp(&right["subject_entity_id"].as_str())
+            .then_with(|| left["predicate"].as_str().cmp(&right["predicate"].as_str()))
+            .then_with(|| left["left"]["relation_id"].as_str().cmp(&right["left"]["relation_id"].as_str()))
+            .then_with(|| left["right"]["relation_id"].as_str().cmp(&right["right"]["relation_id"].as_str()))
+    });
+    conflicts
+}
+
+/// Finds overlapping, mutually exclusive relation assertions without changing
+/// claim state. Historical non-overlapping versions are intentionally not conflicts.
+pub async fn evaluate_graph_conflicts(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<GraphConflictEvaluationRequest>,
+) -> ApiResult {
+    const MAX_PREDICATES: usize = 32;
+    const MAX_ASSERTIONS: usize = 2_000;
+    if request.exclusive_predicates.is_empty()
+        || request.exclusive_predicates.len() > MAX_PREDICATES
+    {
+        return Err(err(StatusCode::BAD_REQUEST,
+            "Supply between 1 and 32 explicitly exclusive predicates"));
+    }
+    let mut predicates = BTreeSet::new();
+    for predicate in request.exclusive_predicates {
+        let predicate = predicate.trim().to_string();
+        if !bounded_graph_text(&predicate, 128) || !predicates.insert(predicate) {
+            return Err(err(StatusCode::BAD_REQUEST,
+                "Exclusive predicates must be non-empty, bounded, and unique"));
+        }
+    }
+
+    let mut assertions = Vec::new();
+    let mut truncated = false;
+    for predicate in &predicates {
+        let remaining = MAX_ASSERTIONS.saturating_sub(assertions.len());
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        let limit = (remaining + 1) as i64;
+        let rows = sqlx::query(
+            "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
+                    r.predicate,r.object_entity_id,object.canonical_name AS object_name,
+                    r.source_claim_id,r.valid_from_unix,r.valid_to_unix,c.validation_status
+             FROM knowledge_graph_relations r
+             JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+             JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
+             JOIN knowledge_claims c ON c.id=r.source_claim_id
+             WHERE r.predicate=?
+               AND c.validation_status IN ('verified','unverified','conflicted')
+               AND (? IS NULL OR (r.valid_from_unix<=? AND
+                    (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)))
+             ORDER BY r.subject_entity_id,r.valid_from_unix,r.id
+             LIMIT ?"
+        )
+        .bind(predicate)
+        .bind(request.as_of_unix)
+        .bind(request.as_of_unix)
+        .bind(request.as_of_unix)
+        .bind(limit)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if rows.len() > remaining {
+            truncated = true;
+        }
+        for row in rows.into_iter().take(remaining) {
+            assertions.push(GraphConflictAssertion {
+                relation_id: row.get("id"),
+                subject_id: row.get("subject_entity_id"),
+                subject_name: row.get("subject_name"),
+                predicate: row.get("predicate"),
+                object_id: row.get("object_entity_id"),
+                object_name: row.get("object_name"),
+                source_claim_id: row.get("source_claim_id"),
+                claim_validation_status: row.get("validation_status"),
+                valid_from_unix: row.get("valid_from_unix"),
+                valid_to_unix: row.get("valid_to_unix"),
+            });
+        }
+        if truncated { break; }
+    }
+
+    let conflicts = find_temporal_relation_conflicts(&assertions, &predicates);
+    Ok(Json(json!({
+        "format": "crai-graph-conflict-evaluation-v1",
+        "status": if truncated { "partial" } else { "complete" },
+        "as_of_unix": request.as_of_unix,
+        "exclusive_predicates": predicates,
+        "scanned_assertion_count": assertions.len(),
+        "candidate_conflict_count": conflicts.len(),
+        "candidate_conflicts": conflicts,
+        "truncated": truncated,
+        "policy": "Only operator-declared mutually exclusive predicates are compared. Valid-time intervals must overlap. Results are candidates for human review and never mutate claims."
+    })))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct GraphSearchQuery {
     pub q: String,
@@ -1746,6 +1936,43 @@ mod tests {
         assert!(super::calculate_confidence_calibration(&[(f64::NAN, true)], 10).is_err());
         assert!(super::calculate_confidence_calibration(&[(0.5, true)], 1).is_err());
         assert!(super::calculate_confidence_calibration(&[], 10).is_err());
+    }
+
+
+    #[test]
+    fn graph_conflicts_require_exclusive_predicate_and_overlapping_valid_time() {
+        let assertion = |id: &str, object: &str, from: i64, to: Option<i64>, predicate: &str| {
+            super::GraphConflictAssertion {
+                relation_id: id.into(), subject_id: "subject".into(),
+                subject_name: "Subject".into(), predicate: predicate.into(),
+                object_id: object.into(), object_name: object.into(),
+                source_claim_id: format!("claim-{id}"),
+                claim_validation_status: "verified".into(),
+                valid_from_unix: from, valid_to_unix: to,
+            }
+        };
+        let rows = vec![
+            assertion("r1", "A", 10, Some(20), "primary_dc"),
+            assertion("r2", "B", 15, Some(25), "primary_dc"),
+            assertion("r3", "C", 21, Some(30), "primary_dc"),
+            assertion("r4", "D", 10, Some(20), "has_role"),
+            assertion("r5", "E", 10, Some(20), "has_role"),
+            assertion("r6", "A", 10, Some(20), "primary_dc"),
+        ];
+        let exclusive = BTreeSet::from(["primary_dc".to_string()]);
+        let conflicts = super::find_temporal_relation_conflicts(&rows, &exclusive);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0]["left"]["relation_id"], "r1");
+        assert_eq!(conflicts[0]["right"]["relation_id"], "r2");
+        assert_eq!(conflicts[0]["overlap"]["valid_from_unix"], 15);
+        assert_eq!(conflicts[0]["overlap"]["valid_to_unix"], 20);
+    }
+
+    #[test]
+    fn open_ended_relation_intervals_overlap_and_closed_boundaries_are_inclusive() {
+        assert!(super::temporal_intervals_overlap(10, None, 100, Some(110)));
+        assert!(super::temporal_intervals_overlap(10, Some(20), 20, Some(30)));
+        assert!(!super::temporal_intervals_overlap(10, Some(19), 20, Some(30)));
     }
 
     #[test]

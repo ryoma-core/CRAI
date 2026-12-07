@@ -63,6 +63,13 @@ Keep **Entity** and **Claim** separate:
 
 A Claim must not be treated as verified merely because an LLM generated it or reported high confidence.
 
+The graph also exposes `POST /api/knowledge/graph/conflicts/evaluate`.
+Callers must explicitly declare the predicates that are mutually exclusive.
+The evaluator reports candidate conflicts only when distinct objects share a
+subject and predicate and their valid-time intervals overlap. Disjoint
+historical versions are not conflicts. The result is a review queue, not an
+automatic claim-state mutation or semantic proof.
+
 The graph exposes a read-only operator-label calibration diagnostic at
 `POST /api/knowledge/graph/confidence/evaluate`. Supply 1-500 unique
 `relation_id` / `observed_correct` labels and optionally 2-20 reliability
