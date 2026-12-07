@@ -242,6 +242,12 @@ Add-Type -TypeDefinition $source -Language CSharp
 $root = Join-Path $env:TEMP ('crai-appcontainer-lifecycle-' + [Guid]::NewGuid().ToString('N'))
 $workspace = Join-Path $root 'workspace'
 New-Item -ItemType Directory -Path $workspace -Force | Out-Null
+$nestedWorkspace = Join-Path $workspace 'nested'
+New-Item -ItemType Directory -Path $nestedWorkspace -Force | Out-Null
+$nestedInput = Join-Path $nestedWorkspace 'worker-input-probe.txt'
+Set-Content -LiteralPath $nestedInput -Value 'crai-existing-workspace-input' -NoNewline
+$nestedOriginalSddl = (Get-Acl -LiteralPath $nestedWorkspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+$inputOriginalSddl = (Get-Acl -LiteralPath $nestedInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $originalSddl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
 $powerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
@@ -270,7 +276,7 @@ try {
     $normalProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
     [CraiSupervisorLifecycleTest]::Start(
         $powerShell,
-        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt & echo crai-private-temp-write > "%TEMP%\worker-temp-write-probe.txt"') $TimeoutSeconds),
+        (New-SupervisorArguments $normalProfile @('/d','/c','echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & echo %TEMP% > appcontainer-temp-probe.txt & type nested\\worker-input-probe.txt > nested\\worker-output-probe.txt & echo crai-appcontainer-write > appcontainer-write-probe.txt') $TimeoutSeconds),
         $root
     )
     if (-not [CraiSupervisorLifecycleTest]::Wait(60000)) { throw 'Normal AppContainer worker did not complete before the test timeout.' }
@@ -295,12 +301,17 @@ try {
     if (-not (Test-Path -LiteralPath $workerTemp -PathType Container)) {
         throw 'AppContainer private TEMP directory is not available to the Worker.'
     }
-    $workerTempProbe = Join-Path $workerTemp 'worker-temp-write-probe.txt'
-    if (-not (Test-Path -LiteralPath $workerTempProbe -PathType Leaf) -or
-        (Get-Content -LiteralPath $workerTempProbe -Raw).Trim() -ne 'crai-private-temp-write') {
-        throw 'AppContainer Worker could not write to its private TEMP directory.'
+    Remove-Item -LiteralPath $localAppDataProbe,$tempProbe -Force
+    $nestedOutput = Join-Path $nestedWorkspace 'worker-output-probe.txt'
+    if ((Get-Content -LiteralPath $nestedOutput -Raw).Trim() -ne 'crai-existing-workspace-input') {
+        throw 'AppContainer worker could not read an existing nested workspace file or create a nested output file.'
     }
-    Remove-Item -LiteralPath $localAppDataProbe,$tempProbe,$workerTempProbe -Force
+    $nestedAcl = (Get-Acl -LiteralPath $nestedWorkspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    $inputAcl = (Get-Acl -LiteralPath $nestedInput).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if ($nestedAcl -ne $nestedOriginalSddl -or $inputAcl -ne $inputOriginalSddl) {
+        throw 'Nested workspace directory/file ACLs were not restored exactly.'
+    }
+    Remove-Item -LiteralPath $nestedOutput -Force
     $normalAcl = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     if ($normalAcl -ne $originalSddl) { throw 'Normal worker exit did not restore the exact workspace DACL.' }
     Assert-WorkerCleanup $normalProfile

@@ -512,9 +512,15 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
         Invoke-WithAclLock $target {
             if (Test-Path -LiteralPath $target) {
                 $item = Get-Item -LiteralPath $target -Force
-                if (-not $item.PSIsContainer -or
-                    ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                    throw "ACL recovery target is no longer a safe directory: $target"
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "ACL recovery target is no longer a safe filesystem object: $target"
+                }
+                if ($record.schema_version -eq 1 -and -not $item.PSIsContainer) {
+                    throw "Legacy ACL recovery target is no longer a directory: $target"
+                }
+                if ($record.schema_version -eq 2 -and $null -ne $entry.is_directory -and
+                    [bool]$entry.is_directory -ne [bool]$item.PSIsContainer) {
+                    throw "ACL recovery target type changed since the journal was written: $target"
                 }
 
                 $acl = Get-Acl -LiteralPath $target
@@ -532,6 +538,27 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
                     $acl.PurgeAccessRules($packageSid)
                 }
                 Set-Acl -LiteralPath $target -AclObject $acl
+
+                if ($record.schema_version -eq 2 -and $entry.recursive -and $item.PSIsContainer -and $null -ne $packageSid) {
+                    # Also clean files and directories created by the Worker after
+                    # the journal was written. They may have inherited the job SID.
+                    $pending = [Collections.Generic.Stack[string]]::new()
+                    $pending.Push($target)
+                    while ($pending.Count -gt 0) {
+                        $directory = $pending.Pop()
+                        foreach ($child in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
+                            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                                throw "Refusing to traverse a reparse point during ACL recovery: $($child.FullName)"
+                            }
+                            Invoke-WithAclLock $child.FullName {
+                                $childAcl = Get-Acl -LiteralPath $child.FullName
+                                $childAcl.PurgeAccessRules($packageSid)
+                                Set-Acl -LiteralPath $child.FullName -AclObject $childAcl
+                            }
+                            if ($child.PSIsContainer) { $pending.Push($child.FullName) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -573,12 +600,28 @@ $exitCode = 1
 try {
     $accessTargets = [ordered]@{}
     $accessTargets[$workspace] = 'Modify'
+    # Existing files do not automatically receive a newly added inherited ACE.
+    # Explicitly grant this worker's SID to the current workspace tree, while
+    # rejecting reparse points so traversal cannot escape the job directory.
+    $pendingWorkspace = [Collections.Generic.Stack[string]]::new()
+    $pendingWorkspace.Push($workspace)
+    while ($pendingWorkspace.Count -gt 0) {
+        $directory = $pendingWorkspace.Pop()
+        foreach ($child in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
+            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Workspace contains a reparse point that cannot be sandboxed: $($child.FullName)"
+            }
+            $accessTargets[$child.FullName] = 'Modify'
+            if ($child.PSIsContainer) { $pendingWorkspace.Push($child.FullName) }
+        }
+    }
     $readPaths = @()
     $configuredReadPaths = [Environment]::GetEnvironmentVariable('CRAI_ASSET_SANDBOX_READ_PATHS')
     if ($configuredReadPaths) {
         $readPaths += $configuredReadPaths.Split([IO.Path]::PathSeparator) | Where-Object { $_ }
     }
     $workerDirectory = [IO.Path]::GetFullPath((Split-Path -Parent $worker))
+    if (-not $accessTargets.Contains($worker)) { $accessTargets[$worker] = 'ReadAndExecute' }
     $readPaths += $workerDirectory
     $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
     $defaultBlenderUserRoot = Join-Path $appData 'Blender Foundation\Blender'
@@ -602,8 +645,17 @@ try {
     }
 
     $entries = @()
+    $workspacePrefix = $workspace.TrimEnd('\\') + '\\'
     foreach ($target in $accessTargets.Keys) {
-        $entries += [ordered]@{ path = $target }
+        $isWorkspaceRoot = $target.Equals($workspace, [StringComparison]::OrdinalIgnoreCase)
+        $isWorkspaceChild = $target.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)
+        if ($isWorkspaceChild -and -not $isWorkspaceRoot) { continue }
+        $item = Get-Item -LiteralPath $target -Force
+        $entries += [ordered]@{
+            path = $target
+            is_directory = [bool]$item.PSIsContainer
+            recursive = [bool]$isWorkspaceRoot
+        }
     }
     $journal = [ordered]@{
         schema_version = 2
