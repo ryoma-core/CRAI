@@ -173,6 +173,102 @@ fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+
+/// Host-side process outcome. A cancelled or timed-out process is killed and
+/// reaped before this function returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostTermination {
+    Exited,
+    TimedOut,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostProcessReport {
+    pub termination: HostTermination,
+    pub exit_code: Option<i32>,
+    pub elapsed_millis: u128,
+}
+
+#[derive(Debug)]
+pub enum HostRunnerError {
+    InvalidTimeout,
+    Spawn(std::io::Error),
+    Wait(std::io::Error),
+    Kill(std::io::Error),
+}
+
+impl std::fmt::Display for HostRunnerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTimeout => write!(f, "host process timeout must be greater than zero"),
+            Self::Spawn(error) => write!(f, "host process spawn failed: {error}"),
+            Self::Wait(error) => write!(f, "host process wait failed: {error}"),
+            Self::Kill(error) => write!(f, "host process termination failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for HostRunnerError {}
+
+/// Runs one conformance host process with bounded wait and cooperative
+/// cancellation. stdout/stderr are detached to avoid pipe-buffer deadlocks.
+/// The caller must place the child in a Windows Job Object when process-tree
+/// containment is required; this portable runner only owns the direct child.
+pub fn run_host_process<F>(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+    mut cancelled: F,
+) -> Result<HostProcessReport, HostRunnerError>
+where
+    F: FnMut() -> bool,
+{
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    if timeout.is_zero() {
+        return Err(HostRunnerError::InvalidTimeout);
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let mut child = command.spawn().map_err(HostRunnerError::Spawn)?;
+
+    loop {
+        if let Some(status) = child.try_wait().map_err(HostRunnerError::Wait)? {
+            return Ok(HostProcessReport {
+                termination: HostTermination::Exited,
+                exit_code: status.code(),
+                elapsed_millis: started.elapsed().as_millis(),
+            });
+        }
+
+        let termination = if cancelled() {
+            Some(HostTermination::Cancelled)
+        } else if Instant::now() >= deadline {
+            Some(HostTermination::TimedOut)
+        } else {
+            None
+        };
+
+        if let Some(termination) = termination {
+            if let Err(error) = child.kill() {
+                if child.try_wait().map_err(HostRunnerError::Wait)?.is_none() {
+                    return Err(HostRunnerError::Kill(error));
+                }
+            }
+            let status = child.wait().map_err(HostRunnerError::Wait)?;
+            return Ok(HostProcessReport {
+                termination,
+                exit_code: status.code(),
+                elapsed_millis: started.elapsed().as_millis(),
+            });
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
