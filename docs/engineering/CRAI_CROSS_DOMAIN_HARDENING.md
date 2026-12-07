@@ -95,7 +95,9 @@ replication, and physics evidence before accepting the result.
 
 The Chromium DevTools harness now accepts a project ID and executes these
 read-only API workflows from the actual CRAI browser origin using the current
-session control token:
+session control token. It also interacts with the mounted Unified execution
+trace UI to exercise correlation filtering, producer-kind filtering, event
+detail expansion, read-only evidence playback, and producer reconciliation:
 - project trace load and project identity validation;
 - cross-system ledger integrity verification;
 - runtime lock-order status;

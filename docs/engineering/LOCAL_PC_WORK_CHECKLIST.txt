@@ -388,7 +388,7 @@ Game E2E:
 [ ] Preserve replay input, state hashes, screenshots, diffs, and test logs.
 
 Unified UI:
-[ ] Start Edge or Chrome with --remote-debugging-port=9222 and open CRAI.
+[ ] Start Edge or Chrome with --remote-debugging-port=9222, open CRAI, select the target project, and navigate to its Engineering workspace so Unified execution trace is mounted.
 [ ] Run scripts\Test-CraiBrowserE2E.ps1 -ProjectId '<project-id>' and preserve browser-e2e.json plus browser screenshot.
 [ ] Exercise project selection, timeline filtering, event details, causal trace,
     producer reconciliation, and read-only evidence playback in the browser.
