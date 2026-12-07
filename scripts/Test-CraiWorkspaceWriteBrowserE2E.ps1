@@ -139,14 +139,69 @@ try {
     await waitFor(() => panel.querySelector('.project-engineering-batch-state strong')?.textContent.trim() === 'applied', 'applied Patch Batch');
     const appliedContent = await readFile();
     if (appliedContent !== proposed) throw new Error('Applied workspace bytes do not match the proposed content.');
+
+    // Apply a second approved batch to the same disposable file. The first
+    // batch's rollback must refuse to overwrite these newer bytes.
+    const firstBatchId = batchId;
+    const firstBatchTitle = 'CRAI disposable workspace write E2E';
+    const secondBatchTitle = 'CRAI disposable workspace write E2E successor';
+    setValue(title, secondBatchTitle);
+    loadButton.click();
+    await waitFor(() => {
+      const area = labelControl('변경할 전체 파일 내용', 'textarea');
+      return area && area.value === proposed ? area : null;
+    }, 'successor baseline file content');
+    const secondMarker = '// CRAI disposable Browser E2E successor ' + crypto.randomUUID();
+    const secondProposed = proposed + secondMarker + '\n';
+    setValue(contentArea, secondProposed);
+    createButton.click();
+    await waitFor(() => {
+      const state = panel.querySelector('.project-engineering-batch-state');
+      return state && state.querySelector('code') && state.querySelector('code').textContent.trim() !== firstBatchId && state.querySelector('strong')?.textContent.trim() === 'proposed' ? state : null;
+    }, 'successor Patch Batch');
+    const secondBatchId = panel.querySelector('.project-engineering-batch-state code').textContent.trim();
+    const secondApprove = buttonByText('승인');
+    if (!secondApprove || secondApprove.disabled) throw new Error('Successor approve button is missing or disabled.');
+    secondApprove.click();
+    await waitFor(() => panel.querySelector('.project-engineering-batch-state strong')?.textContent.trim() === 'approved', 'successor approval');
+    const secondApply = buttonByText('변경 적용');
+    if (!secondApply || secondApply.disabled) throw new Error('Successor apply button is missing or disabled.');
+    confirmMode = 'apply';
+    secondApply.click();
+    await waitFor(() => panel.querySelector('.project-engineering-batch-state strong')?.textContent.trim() === 'applied', 'successor apply');
+    if (await readFile() !== secondProposed) throw new Error('Successor batch did not write the expected bytes.');
+
+    const selectBatch = async titleText => {
+      const entry = Array.from(panel.querySelectorAll('.project-engineering-batch-list button')).find(button => button.innerText.includes(titleText));
+      if (!entry) throw new Error('Patch Batch history entry not found: ' + titleText);
+      entry.click();
+      await wait(150);
+    };
+    await selectBatch(firstBatchTitle);
     confirmMode = 'rollback';
+    const staleRollback = buttonByText('변경 되돌리기');
+    if (!staleRollback || staleRollback.disabled) throw new Error('Original batch rollback button is missing or disabled.');
+    staleRollback.click();
+    await waitFor(() => panel.querySelector('.project-engineering-error')?.textContent.trim(), 'stale-hash rollback rejection');
+    if (await readFile() !== secondProposed) throw new Error('Stale rollback overwrote a newer file revision.');
+    const staleRollbackRejected = true;
+
+    await selectBatch(secondBatchTitle);
+    const rollbackSuccessor = buttonByText('변경 되돌리기');
+    if (!rollbackSuccessor || rollbackSuccessor.disabled) throw new Error('Successor rollback button is missing or disabled.');
+    rollbackSuccessor.click();
+    await wait(300);
+    await waitFor(() => panel.querySelector('.project-engineering-result')?.textContent.includes('rolled_back'), 'successor rollback');
+    if (await readFile() !== proposed) throw new Error('Successor rollback did not restore the first applied revision.');
+
+    await selectBatch(firstBatchTitle);
     const rollback = buttonByText('변경 되돌리기');
-    if (!rollback || rollback.disabled) throw new Error('Rollback button is missing or disabled.');
+    if (!rollback || rollback.disabled) throw new Error('Original batch recovery rollback button is missing or disabled.');
     rollback.click();
     await wait(300);
-    await waitFor(() => panel.querySelector('.project-engineering-result')?.textContent.includes('rolled_back'), 'rollback result');
+    await waitFor(() => panel.querySelector('.project-engineering-result')?.textContent.includes('rolled_back'), 'original rollback recovery');
     const restoredContent = await readFile();
-    if (restoredContent !== original) throw new Error('Rollback did not restore the exact original file bytes.');
+    if (restoredContent !== original) throw new Error('Final rollback did not restore the exact original file bytes.');
     const refresh = buttonByText('상태 새로고침');
     if (refresh) {
       refresh.click();
@@ -167,6 +222,8 @@ try {
         apply_confirmation_cancelled_without_write: true,
         apply: true,
         applied_bytes_match_proposal: true,
+        stale_hash_rollback_rejected_without_overwrite: staleRollbackRejected,
+        successor_rollback_recovered_previous_revision: true,
         rollback: true,
         original_bytes_restored: true,
         audit_verify_valid: auditBody.valid === true
