@@ -119,7 +119,7 @@ public static class CraiNativeAppContainer
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
     private static extern int DeleteAppContainerProfile(string name);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
-    private static extern int GetAppContainerFolderPath(string appContainerSid, out IntPtr path);
+    private static extern int GetAppContainerFolderPath(IntPtr appContainerSid, out IntPtr path);
     [DllImport("ole32.dll")]
     private static extern void CoTaskMemFree(IntPtr memory);
     [DllImport("advapi32.dll", SetLastError=true)]
@@ -318,8 +318,7 @@ public static class CraiNativeAppContainer
         {
             int hr = DeriveAppContainerSidFromAppContainerName(profileName, out sid);
             if (hr != 0) Marshal.ThrowExceptionForHR(hr);
-            string packageSidText = SidToString(sid);
-            hr = GetAppContainerFolderPath(packageSidText, out appContainerFolder);
+            hr = GetAppContainerFolderPath(sid, out appContainerFolder);
             if (hr != 0) Marshal.ThrowExceptionForHR(hr);
             if (appContainerFolder == IntPtr.Zero)
                 throw new InvalidOperationException("GetAppContainerFolderPath returned a null path.");
