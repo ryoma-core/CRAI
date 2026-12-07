@@ -690,7 +690,7 @@ pub async fn request_game_project_directory_registration(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let linked_project = require_asset_project_write(&state, &asset_project_id).await?;
+    let _linked_project = require_asset_project_write(&state, &asset_project_id).await?;
     let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
         .bind(&asset_project_id)
         .fetch_optional(&state.agent_db)
@@ -2300,7 +2300,7 @@ pub async fn approve_job(
     let target_project_id = require_asset_project_write(&state, &project_id).await?;
     let mut tx = state.agent_db.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
-        .bind(now()).bind(&job_id).bind(&project_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .bind(now()).bind(&job_id).bind(&project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if result.rows_affected() == 0 {
         return Err(err(
             StatusCode::CONFLICT,
@@ -3452,7 +3452,7 @@ pub async fn promote_asset(
             crate::cross_system_ledger::EventIngestRequest {
                 source:"asset".into(),
                 event_type:"asset.promotion.retry_requested".into(),
-                external_event_id:format!("{existing_id}:retry:{}",now()),
+                external_event_id:format!("{existing_id}:retry:{retry_command_id}"),
                 correlation_id:Some(job_id.clone()),
                 actor:Some("asset-workspace".into()),
                 occurred_at_unix:Some(now()),
