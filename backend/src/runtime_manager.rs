@@ -1111,7 +1111,7 @@ mod tests {
         sqlx::query(
             "INSERT INTO runtime_admission_leases
              (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix)
-             VALUES('runtime',0,'replacement-owner',500,100)",
+             VALUES('runtime',0,'replacement-owner',300,100)",
         )
         .execute(&pool)
         .await
