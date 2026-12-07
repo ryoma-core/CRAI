@@ -205,14 +205,23 @@ mod platform {
         reject_unsupported_strict_mode()?;
         const CREATE_SUSPENDED: u32 = 0x00000004;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        command.as_std_mut().creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        command
+            .as_std_mut()
+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         Ok(())
     }
 
     fn validate_supervisor_mode(value: Option<&str>) -> Result<(), String> {
-        match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        match value
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "required" | "strict" => Ok(()),
-            _ => Err("The AppContainer supervisor is reserved for required/strict sandbox mode".into()),
+            _ => Err(
+                "The AppContainer supervisor is reserved for required/strict sandbox mode".into(),
+            ),
         }
     }
 
@@ -500,9 +509,14 @@ mod platform {
         }
 
         #[test]
-        fn closing_job_guard_terminates_the_suspended_worker_process() {
-            let mut command = StdCommand::new("cmd.exe");
-            command.args(["/C", "ping -n 60 127.0.0.1 >NUL"]);
+        fn closing_job_guard_terminates_the_contained_worker_process() {
+            let system_root = std::env::var_os("SystemRoot")
+                .expect("SystemRoot must be set on Windows");
+            let ping = std::path::PathBuf::from(system_root)
+                .join("System32")
+                .join("ping.exe");
+            let mut command = StdCommand::new(ping);
+            command.args(["-n", "60", "127.0.0.1"]);
             prepare_std(&mut command).expect("prepare suspended Windows worker");
             let mut child = command.spawn().expect("spawn suspended Windows worker");
             let guard = JobGuard::attach(child.id())
@@ -532,8 +546,13 @@ mod platform {
 
         #[test]
         fn suspended_child_receives_configured_windows_job_object_limits() {
-            let mut command = StdCommand::new("cmd.exe");
-            command.args(["/C", "ping -n 20 127.0.0.1 >NUL"]);
+            let system_root = std::env::var_os("SystemRoot")
+                .expect("SystemRoot must be set on Windows");
+            let ping = std::path::PathBuf::from(system_root)
+                .join("System32")
+                .join("ping.exe");
+            let mut command = StdCommand::new(ping);
+            command.args(["-n", "20", "127.0.0.1"]);
             prepare_std(&mut command).expect("prepare suspended Windows worker");
             let mut child = command.spawn().expect("spawn suspended Windows worker");
             let guard =
@@ -751,7 +770,10 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{attach, prepare_async, prepare_std, prepare_supervisor_async, quota_requested, terminate, JobGuard};
+pub use platform::{
+    attach, prepare_async, prepare_std, prepare_supervisor_async, quota_requested, terminate,
+    JobGuard,
+};
 
 #[cfg(not(windows))]
 pub struct JobGuard;

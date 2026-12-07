@@ -1188,7 +1188,7 @@ mod tests {
             .unwrap();
         let first_schema = OnceCell::new();
         let second_schema = OnceCell::new();
-        let first = acquire_distributed_admission(
+        let mut first = acquire_distributed_admission(
             &pool,
             "http://runtime.test|",
             1,
