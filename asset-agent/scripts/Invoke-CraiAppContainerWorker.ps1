@@ -111,14 +111,14 @@ public static class CraiNativeAppContainer
         public uint totalPageFaultCount, totalProcesses, activeProcesses, totalTerminatedProcesses;
     }
 
-    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
-    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int CreateAppContainerProfile(string name, string display, string description,
         IntPtr capabilities, uint count, out IntPtr sid);
-    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int DeleteAppContainerProfile(string name);
-    [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int GetAppContainerFolderPath(string appContainerSid, out IntPtr path);
     [DllImport("ole32.dll")]
     private static extern void CoTaskMemFree(IntPtr memory);
