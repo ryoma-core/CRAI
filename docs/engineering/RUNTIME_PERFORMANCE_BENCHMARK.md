@@ -1,0 +1,42 @@
+# CRAI Runtime Performance Benchmark
+
+This Windows PowerShell runner measures a configured llama.cpp-compatible OpenAI endpoint. It complements the runtime budget estimate and the host resource telemetry collector; it does not replace either.
+
+## Run
+
+Create a UTF-8 text file with one representative Korean or technical query per line. Lines beginning with # and blank lines are ignored. The raw query text and generated responses are not stored in the report.
+
+~~~powershell
+$env:CRAI_TEXT_MODEL_ID = 'your-exact-model-id'
+.\scripts\Measure-CraiRuntimePerformance.ps1 -RuntimeBaseUrl 'http://127.0.0.1:8081' -ModelId $env:CRAI_TEXT_MODEL_ID -QueriesFile '.\runtime-queries.txt' -WarmupRequests 3 -Requests 60 -MaxTokens 256 -OutputPath '.\artifacts\runtime-performance.json'
+~~~
+
+Optional -RuntimeProcessId records the selected process Working Set before and after the run. The script first verifies that the exact model ID appears in GET /v1/models.
+
+## Report
+
+The JSON report contains:
+- successful/failed requests and error rate;
+- p50/p95/p99/min/max request latency;
+- sequential request throughput and completion tokens/second when the runtime returns token usage;
+- host CPU/RAM identity and optional runtime-process Working Set;
+- before/after GPU snapshots, per-device VRAM/utilization, and nvidia-smi --query-compute-apps process memory when available;
+- query SHA-256 values instead of raw query text.
+
+## Interpretation and limits
+
+- This is a sequential baseline with concurrency fixed at one. It does not measure scheduler queueing, multi-agent contention, or failover under load.
+- GPU samples are taken around each request, so very short VRAM peaks can be missed.
+- Device-wide VRAM is not attributable to CRAI alone. Per-process memory depends on NVIDIA driver support for the compute-app query.
+- RuntimeBudget KV-cache and model-weight values remain estimates unless verified against the loaded model/runtime metadata.
+- Run separate trials for each model/profile and keep the model, context size, generation parameters, query corpus, driver, and machine load fixed when comparing results.
+- Do not compare a cold model load with a warmed run. Record startup/load time separately.
+- This benchmark is not an acceptance pass for runtime optimization until representative concurrent, memory-pressure, failover, and soak workloads have also been measured.
+
+## Suggested experiment sequence
+
+1. Run once after a fresh runtime start and label it cold-start.
+2. Run a warmed sequential baseline with at least 60 requests.
+3. Repeat with the same model/context and compare p50/p95/p99, throughput, error rate, and GPU memory.
+4. Use the existing backend/evaluation/stress-knowledge-query.ps1 for concurrent Knowledge API load. Do not interpret it as direct model-inference throughput.
+5. Test failover and memory pressure separately, recording the active model ID and runtime transition events for every run.
