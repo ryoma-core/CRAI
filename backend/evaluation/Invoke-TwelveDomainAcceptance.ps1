@@ -300,14 +300,28 @@ try {
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
-    $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped) {'PARTIAL'} else {'PASS'}
     $backendPass = (Get-CommandStatus 'Backend workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Backend release build') -eq 'PASS'
     $assetPass = (Get-CommandStatus 'Asset Agent workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Asset Agent release build') -eq 'PASS'
     $frontendPass = (Get-CommandStatus 'Frontend lint') -eq 'PASS' -and (Get-CommandStatus 'Frontend production build') -eq 'PASS'
+    $fullAcceptanceGaps = [Collections.Generic.List[string]]::new()
+    if (-not $backendPass) { $fullAcceptanceGaps.Add('Backend domain test/build suite has not passed.') }
+    if (-not $assetPass) { $fullAcceptanceGaps.Add('Asset Agent test/build suite has not passed.') }
+    if ($assetAgentLifecycleStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Asset Agent pairing/heartbeat/revocation lifecycle has not passed.') }
+    if ($appContainerSupervisorLifecycleStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Windows AppContainer Supervisor lifecycle acceptance has not passed.') }
+    if ($runtimeSoakStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Live runtime concurrent soak has not passed.') }
+    if ($game.status -ne 'PASS') { $fullAcceptanceGaps.Add('Project-owned Bevy/Game E2E has not passed.') }
+    if ($browserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend and both browser E2E suites have not passed.') }
+    $fullAcceptanceGaps.Add('Live Blender generation and exact GLB-to-Bevy re-import are not yet integrated into this acceptance runner.')
+    $fullAcceptanceGaps.Add('Outbound network-egress certification is not yet integrated into this acceptance runner.')
+    $fullAcceptanceGaps.Add('Runtime telemetry, failover continuity, and bounded memory-pressure gates are not yet integrated into this acceptance runner.')
+    $fullAcceptanceGaps.Add('Longitudinal retrieval and Cognitive Memory evaluation still require operator-supplied evaluation cases.')
+    $fullAcceptanceComplete = ($fullAcceptanceGaps.Count -eq 0)
+    $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped -or -not $fullAcceptanceComplete) {'PARTIAL'} else {'PASS'}
 
     $report = [ordered]@{
         schema_version=1;run_id=$runId;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
-        repository_root=$RepositoryRoot;git_head=$head;working_tree_dirty=$dirty;overall_status=$overall;game_e2e=$game
+        repository_root=$RepositoryRoot;git_head=$head;working_tree_dirty=$dirty;overall_status=$overall
+        full_acceptance_complete=$fullAcceptanceComplete;full_acceptance_gaps=@($fullAcceptanceGaps);game_e2e=$game
         appcontainer_probe_status=$appContainerProbeStatus;appcontainer_supervisor_lifecycle_status=$appContainerSupervisorLifecycleStatus
         asset_agent_lifecycle_status=$assetAgentLifecycleStatus;browser_e2e_status=$browserE2EStatus;asset_studio_e2e_status=$assetStudioE2EStatus
         runtime_soak_status=$runtimeSoakStatus
