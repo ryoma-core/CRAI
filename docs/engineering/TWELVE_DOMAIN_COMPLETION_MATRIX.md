@@ -91,7 +91,7 @@ Write-Host "Acceptance process exit code: $acceptanceExitCode"
 
 - Domain 4: added an independent-file SQLite contention test proving exactly one scheduler claim wins across separate pools. This is a deterministic concurrency fixture; separate OS-process and worker-kill stress evidence remains outstanding.
 - Domain 7: extracted one-time pairing-code consumption into a transaction helper with expiry, replay, and concurrent-pool tests; added Windows DPAPI current-user round-trip/corrupt-ciphertext tests and a disposable Agent API lifecycle acceptance for pairing, heartbeat, replay denial, revocation, and revoked-token rejection.
-- Domain 8: the production supervisor now inspects the actual TokenCapabilities list and rejects internetClient, internetClientServer, and privateNetworkClientServer before resuming the worker. Added corrupt-journal fail-closed and concurrent startup recovery lifecycle tests, plus a real approved Blender → GLB validation → linked Bevy reload E2E runner. The AppContainer boundary probe now verifies a host-reachable non-loopback listener is unreachable from the worker, in addition to loopback denial and production TokenCapabilities rejection.
+- Domain 8: the production supervisor now inspects the actual TokenCapabilities list and rejects internetClient, internetClientServer, and privateNetworkClientServer before resuming the worker. Added corrupt-journal fail-closed and concurrent startup recovery lifecycle tests, plus a real approved Blender â GLB validation â linked Bevy reload E2E runner. The AppContainer boundary probe now verifies a host-reachable non-loopback listener is unreachable from the worker, in addition to loopback denial and production TokenCapabilities rejection.
 - Domain 9: added a shared SQLite admission FIFO test that holds the first lease and proves later waiters cannot bypass the earlier waiter. The unified acceptance runner can now execute runtime telemetry, concurrent soak, failover continuity, and bounded memory-pressure checks.
 - Domain 12: the unified acceptance runner now reports `full_acceptance_complete` separately and cannot label the twelve-domain platform complete from core compile/test success alone.
 - Domain 10: added `game-e2e-sdk` as an engine-neutral Rust crate. It defines `RunIdentity`, `GameE2eAdapter`, typed evidence, strict provenance/category/assertion/replay/path validation, and deterministic unit fixtures. The twelve-domain Windows acceptance runner formats, tests, and release-builds this SDK. These checks are source-level gates only until run on Windows; host-runner process lifecycle remains a separate target-platform gate.
@@ -209,3 +209,22 @@ Root causes identified from the log:
 The runner now has a full-mode normalization stage: it runs rustfmt for all three Rust packages, generates standalone package lockfiles, and publishes only formatter changes plus the two package lockfiles as a dedicated `[skip ci]` GitLab commit. It refuses to mix pre-existing tracked user edits into that commit, restores its local formatter diff after publication, and fast-forwards the checkout to the published master commit before testing.
 
 **Validation state:** remediation and the self-publishing normalization stage are committed but have not yet been executed. The next `OCI-TEST-LATEST.log` must confirm all repaired tests, all three formatting checks, locked package tests, and the Frontend lint/build.
+
+## OCI follow-up findings and fixes (2026-12-07)
+
+The latest uploaded `OCI-TEST-LATEST.log` at this revision records a run started at `20261207_090248_UTC`, testing commit `8df1d861` on Ubuntu 24.04.5 (2 vCPU, approximately 952 MiB RAM, 4 GiB swap). Result: 10 PASS, 3 FAIL, 1 SKIP.
+
+- Backend Cargo Check and Backend Rust Formatting passed.
+- Backend Cargo Test ran 905 tests: 901 passed, 2 failed, 2 ignored. The two failures were the real-process Runtime Admission priority fixture and the cross-Backend SQLite admission release test.
+- Asset Agent formatting and all-target tests passed (23 tests); Python QA passed (18 tests).
+- Game E2E SDK formatting passed; its host-runner cancellation test failed because it required a numeric exit code after process cancellation on Unix.
+- Docker Compose, Frontend Docker build, Bash syntax, and Git whitespace checks passed. PowerShell syntax was skipped because `pwsh` is unavailable on OCI.
+- Formatting normalization correctly refused to mix pre-existing tracked working-tree modifications into its generated commit. This is a safety guard, not a formatter failure.
+
+Remediation committed after that run:
+
+- `27c36506`: the Runtime Admission `hold` child fixture no longer requires a release-file environment variable because its parent intentionally kills it to model process loss.
+- `ba67ed62`: added an explicit awaited graceful lease-release path and used it in the shared-slot regression test. The test wait budget is five seconds to avoid treating transient low-resource scheduling delay as a product failure.
+- `af521da5`: Game E2E cancellation assertions now follow the platform contract: Unix signal termination has no numeric `ExitStatus::code()`; Windows reports a termination code.
+
+**Validation state:** these changes are committed to `master`, but have not yet been executed by the OCI runner. The 09:02 UTC log is pre-fix evidence. A new OCI `./test.sh` run after pulling the latest `master` is required before marking these regressions resolved.
