@@ -2155,11 +2155,11 @@ mod memory_export_tests {
     #[test]
     fn export_cursor_and_page_size_are_bounded() {
         let (limit, cursor) = super::validate_memory_export_query(None, None).unwrap();
-        assert_eq!(limit, 100);
+        assert_eq!(limit, 25);
         assert_eq!(cursor, None);
         let (limit, cursor) =
             super::validate_memory_export_query(Some("memory-100"), Some(500)).unwrap();
-        assert_eq!(limit, 100);
+        assert_eq!(limit, 50);
         assert_eq!(cursor, Some("memory-100"));
         assert!(super::validate_memory_export_query(Some(" "), None).is_err());
         assert!(super::validate_memory_export_query(Some(" padded "), None).is_err());
