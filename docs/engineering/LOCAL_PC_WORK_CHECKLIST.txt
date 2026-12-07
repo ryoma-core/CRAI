@@ -374,6 +374,7 @@ Runtime Optimization:
     target model, concurrency 4, and at least 300 seconds.
 [ ] Record per-device VRAM, compute-process memory, p50/p95/p99, throughput,
     completion tokens/sec, and error rate.
+[ ] Run scripts\Test-CraiRuntimeMemoryPressure.ps1 -QueriesFile .\scripts\runtime-queries.sample.txt -MemoryPressureMiB 256 -MinimumAvailableMemoryMiB 4096 -Confirm; inspect the reserve and request-continuity report. The script allocates bounded memory in its own PowerShell process and never stops or reconfigures CRAI runtimes.
 [ ] Run scripts\Test-CraiRuntimeFailoverContinuity.ps1 with concurrency 2-4 and representative prompts; manually stop and restore only the primary runtime when prompted.
 [ ] Run scripts\\Test-CraiRuntimeFailover.ps1. While it waits, manually stop
     or isolate the primary runtime; restore it after failover activation.
@@ -398,6 +399,8 @@ Game E2E:
 Unified UI:
 [ ] Start Edge or Chrome with --remote-debugging-port=9222, open CRAI, select the target project, and navigate to its Engineering workspace so Unified execution trace is mounted.
 [ ] Run scripts\Test-CraiBrowserE2E.ps1 -ProjectId '<project-id>' and preserve browser-e2e.json plus browser screenshot.
+[ ] Verify Asset Studio GET /api/asset-projects, /jobs, /conversation, and /artifacts reject missing/invalid x-crai-control-token; verify the React artifact download button succeeds with the session token.
+[ ] Verify linked Game Project reads require workspace.read and mutations require workspace.write; projects without a linked Game Project still require the CRAI control token.
 [ ] Require result=PASS_API_WORKFLOW; PARTIAL means event data or screenshot evidence was insufficient and must not be counted as complete.
 [ ] Confirm correlation/producer filters match expected event counts, detail/playback show the selected event identity, and reconciliation reports COMPLETE.
 [ ] Exercise project selection, timeline filtering, event details, causal trace,
@@ -414,6 +417,7 @@ Cross-System Intelligence:
 [ ] Run ledger integrity verification and confirm no event was silently changed.
 [ ] Verify Agent action allowlist and Asset/Toolchain job admission reject
     unknown job classes/types and requests without the approval gate.
+[ ] Verify direct compiler-check execution is protected by CRAI control-token authentication, a scoped process.execute grant, and the global non-Job compiler_check/cargo_check|cargo_test allowlist; verify compiler-check read endpoints require the control token and workspace.read.
 [ ] Create a Revision from a succeeded GLB-producing Asset Job and confirm the
     revision passes global Asset Job policy and remains awaiting_approval.
 [ ] Trigger a QA rework case and confirm the new follow-up is policy-gated and

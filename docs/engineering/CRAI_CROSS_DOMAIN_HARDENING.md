@@ -165,6 +165,25 @@ that is configured in the Backend environment.
 
 ## Global policy execution-boundary expansion (2026-12-07)
 
+- Added a distinct `evaluate_non_job_execution` policy for the direct
+  Compiler Check endpoint. It allows only the `compiler_check` surface and
+  `cargo_check`/`cargo_test` operations, and the caller must first obtain a
+  scoped `process.execute` grant. This is separate from durable Asset and
+  Toolchain Job admission.
+- Compiler Check create/list/detail endpoints now require the CRAI control
+  token; project-scoped permission enforcement remains independently required.
+- Asset Studio project listing, job/conversation reads, and artifact GETs now
+  require the control token. Linked-project job/conversation/artifact reads
+  additionally require `workspace.read`. Artifact downloads use an
+  authenticated fetch and Blob URL instead of an unauthenticated anchor.
+- Added `scripts/Test-CraiRuntimeMemoryPressure.ps1` as a bounded Windows
+  host-memory pressure continuity test. It requires ShouldProcess confirmation,
+  preserves a configurable free-memory reserve, records Backend chat
+  continuity and optional GPU telemetry, and never terminates/reconfigures
+  a CRAI runtime. It does not claim to inject allocations into llama-server.
+
+## Global policy execution-boundary expansion (2026-12-07)
+
 The shared policy module is now called by Agent action validation and by
 Asset/Toolchain job admission paths. It maintains a fixed Agent action allowlist,
 requires approval-gated flows for patch proposals and durable Asset/Toolchain
