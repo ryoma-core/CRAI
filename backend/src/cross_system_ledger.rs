@@ -1622,6 +1622,43 @@ mod tests {
         close_concurrent_ledger_pools(first_pool, second_pool, path).await;
     }
 
+    #[tokio::test]
+    async fn producer_external_id_reuse_with_changed_payload_is_a_conflict() {
+        let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
+        let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let first = append_trusted_event_in_transaction(
+            &mut *first_tx,
+            "project-1",
+            request(),
+            101,
+        )
+        .await
+        .unwrap();
+        first_tx.commit().await.unwrap();
+
+        let mut changed = request();
+        changed.payload = json!({"scene":"different-payload"});
+        let mut second_tx = second_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let conflict = append_trusted_event_in_transaction(
+            &mut *second_tx,
+            "project-1",
+            changed,
+            102,
+        )
+        .await
+        .unwrap_err();
+        assert!(conflict.contains("different event payload"));
+        second_tx.rollback().await.unwrap();
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_events")
+            .fetch_one(&first_pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(first["idempotent_replay"], false);
+        close_concurrent_ledger_pools(first_pool, second_pool, path).await;
+    }
+
     #[test]
     fn causal_ancestry_reports_cycles_missing_parents_and_depth_limits() {
         let events = ["a", "b", "c"]
