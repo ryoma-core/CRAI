@@ -545,7 +545,12 @@ mod tests {
         )
         .expect("timed-out host should be terminated and reaped");
         assert_eq!(report.termination, HostTermination::TimedOut);
+        // Unix represents signal termination with code=None; Windows reports
+        // the process termination status as an integer.
+        #[cfg(windows)]
         assert!(report.exit_code.is_some());
+        #[cfg(unix)]
+        assert_eq!(report.exit_code, None);
     }
 
     #[test]
