@@ -42,3 +42,44 @@ CRAI Knowledge는 General과 Asset 두 개의 독립 영역으로 운영하는 �
 현재 Backend의 Sync 진입점은 단일 knowledge_source_dir() 및 knowledge_root_dir()를 사용한다. 단일 Root 기준 프로세스 간 Build Lock, 문서별 Checkpoint/Journal, Incremental Artifact 재사용은 존재하지만, General/Asset의 완전한 독립 Generation 및 Index 경로가 구현됐다고 간주해서는 안 된다.
 
 이 문서는 설계 기준이다. 기존 D:\RYOMA-AI\Knowledge 자료를 이동하거나 새 Generation을 만들기 전에 Backend의 Domain 분리 구현과 로컬 Source 분류를 먼저 완료한다.
+
+## Persistent Sync Jobs (Windows operator workflow)
+
+The background Sync API stores its current job in `State/SyncJobs/current.json`
+and appends lifecycle events to `State/SyncJobs/events.jsonl`. The job ID and
+last recorded stage survive a backend restart. On startup, a previously running
+job is marked `interrupted`; posting to the resume endpoint starts the same job
+again and relies on the existing verified document and embedding checkpoints.
+
+- `POST /api/knowledge/sync/start`: start a new Incremental Sync, or attach the
+  existing resumable job when it is paused/interrupted.
+- `GET /api/knowledge/sync/status`: read job ID, status, stage and error.
+- `POST /api/knowledge/sync/pause`: request a cooperative pause.
+- `POST /api/knowledge/sync/resume`: resume a paused/interrupted job.
+
+Pause is currently honored at safe stage boundaries: after Extraction/Generation
+build and after Embedding publication, before Retriever activation. A pause
+requested during an Embedding batch does not abort that batch; it waits for the
+Embedding stage to finish. A hard backend stop can interrupt the current
+uncommitted batch, while already flushed Embedding checkpoint batches and
+document checkpoints remain available for restart recovery. The Active
+Generation pointer is not changed by a pause.
+
+Use the PowerShell entry points:
+
+```powershell
+# Start in the background and return immediately
+.\scripts\Sync-CRAIKnowledge.ps1 -NoWait
+
+# Attach to a running job, wait for completion, or resume a paused/interrupted job
+.\scripts\Sync-CRAIKnowledge.ps1
+
+# Inspect, request a safe pause, or resume
+.\scripts\Control-CRAIKnowledgeSync.ps1 -Action status
+.\scripts\Control-CRAIKnowledgeSync.ps1 -Action pause
+.\scripts\Control-CRAIKnowledgeSync.ps1 -Action resume
+```
+
+The legacy synchronous `POST /api/knowledge/sync` endpoint remains available
+for existing evaluation and crash-injection tooling. New operator workflows
+should use the persistent background job endpoints above.

@@ -1,0 +1,267 @@
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncJobRecord {
+    pub schema_version: u32,
+    pub job_id: String,
+    pub status: String,
+    pub stage: String,
+    pub pause_requested: bool,
+    pub resumable: bool,
+    pub started_at_unix: u64,
+    pub updated_at_unix: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct SyncJobManager {
+    root: PathBuf,
+    current: Arc<Mutex<Option<SyncJobRecord>>>,
+}
+
+impl SyncJobManager {
+    pub fn open(knowledge_root: &Path) -> Result<Self, String> {
+        let root = knowledge_root.join("State").join("SyncJobs");
+        fs::create_dir_all(&root)
+            .map_err(|error| format!("Sync job state directory creation failed: {error}"))?;
+        let current_path = root.join("current.json");
+        let mut current = if current_path.is_file() {
+            let bytes = fs::read(&current_path)
+                .map_err(|error| format!("Sync job state read failed: {error}"))?;
+            Some(serde_json::from_slice::<SyncJobRecord>(&bytes)
+                .map_err(|error| format!("Sync job state is invalid: {error}"))?)
+        } else {
+            None
+        };
+
+        // A backend process cannot still own a job after this process starts.
+        // Preserve its ID/stage and rely on the existing document/embedding
+        // checkpoints to resume only verified work.
+        if let Some(record) = current.as_mut() {
+            if record.status == "running" {
+                record.status = "interrupted".into();
+                record.pause_requested = false;
+                record.resumable = true;
+                record.updated_at_unix = now_unix();
+                append_event(&root, &json!({
+                    "event": "recovered_after_backend_restart",
+                    "job_id": record.job_id,
+                    "stage": record.stage,
+                    "at_unix": record.updated_at_unix
+                }))?;
+                write_record(&current_path, record)?;
+            }
+        }
+
+        Ok(Self { root, current: Arc::new(Mutex::new(current)) })
+    }
+
+    pub fn begin(&self) -> Result<SyncJobRecord, String> {
+        let mut guard = self.current.lock()
+            .map_err(|_| "Sync job state lock poisoned".to_string())?;
+        let mut record = match guard.as_ref() {
+            Some(existing) if existing.status == "running" =>
+                return Err(format!("Knowledge Sync job {} is already running", existing.job_id)),
+            Some(existing) if existing.status == "paused" || existing.status == "interrupted" => {
+                let mut resumed = existing.clone();
+                resumed.status = "running".into();
+                resumed.pause_requested = false;
+                resumed.resumable = true;
+                resumed.last_error = None;
+                resumed.updated_at_unix = now_unix();
+                resumed
+            }
+            _ => SyncJobRecord {
+                schema_version: 1,
+                job_id: Uuid::new_v4().to_string(),
+                status: "running".into(),
+                stage: "starting".into(),
+                pause_requested: false,
+                resumable: true,
+                started_at_unix: now_unix(),
+                updated_at_unix: now_unix(),
+                last_error: None,
+            },
+        };
+        record.status = "running".into();
+        record.updated_at_unix = now_unix();
+        self.persist_event(&json!({
+            "event": "started_or_resumed",
+            "job_id": record.job_id,
+            "stage": record.stage,
+            "at_unix": record.updated_at_unix
+        }))?;
+        self.persist(&record)?;
+        *guard = Some(record.clone());
+        Ok(record)
+    }
+
+    pub fn set_stage(&self, stage: &str) -> Result<(), String> {
+        let mut guard = self.current.lock()
+            .map_err(|_| "Sync job state lock poisoned".to_string())?;
+        let Some(record) = guard.as_mut() else { return Ok(()); };
+        if record.status != "running" { return Ok(()); }
+        record.stage = stage.to_string();
+        record.updated_at_unix = now_unix();
+        self.persist(record)
+    }
+
+    pub fn pause_requested(&self) -> bool {
+        self.current.lock().ok()
+            .and_then(|guard| guard.as_ref().map(|record| record.pause_requested))
+            .unwrap_or(false)
+    }
+
+    pub fn request_pause(&self) -> Result<SyncJobRecord, String> {
+        let mut guard = self.current.lock()
+            .map_err(|_| "Sync job state lock poisoned".to_string())?;
+        let record = guard.as_mut().ok_or("No Knowledge Sync job exists")?;
+        if record.status != "running" {
+            return Err(format!("Cannot pause a job in '{}' state", record.status));
+        }
+        record.pause_requested = true;
+        record.updated_at_unix = now_unix();
+        self.persist_event(&json!({
+            "event": "pause_requested",
+            "job_id": record.job_id,
+            "stage": record.stage,
+            "at_unix": record.updated_at_unix
+        }))?;
+        self.persist(record)?;
+        Ok(record.clone())
+    }
+
+    pub fn mark_paused(&self) -> Result<(), String> {
+        self.update(|record| {
+            record.status = "paused".into();
+            record.pause_requested = false;
+            record.resumable = true;
+            record.updated_at_unix = now_unix();
+        })
+    }
+
+    pub fn complete(&self) -> Result<(), String> {
+        self.update(|record| {
+            record.status = "completed".into();
+            record.stage = "completed".into();
+            record.pause_requested = false;
+            record.resumable = false;
+            record.last_error = None;
+            record.updated_at_unix = now_unix();
+        })
+    }
+
+    pub fn fail(&self, error: &str) -> Result<(), String> {
+        self.update(|record| {
+            record.status = "failed".into();
+            record.pause_requested = false;
+            record.resumable = true;
+            record.last_error = Some(error.to_string());
+            record.updated_at_unix = now_unix();
+        })
+    }
+
+    pub fn snapshot(&self) -> Result<Option<SyncJobRecord>, String> {
+        self.current.lock()
+            .map(|guard| guard.clone())
+            .map_err(|_| "Sync job state lock poisoned".to_string())
+    }
+
+    fn update(&self, mutate: impl FnOnce(&mut SyncJobRecord)) -> Result<(), String> {
+        let mut guard = self.current.lock()
+            .map_err(|_| "Sync job state lock poisoned".to_string())?;
+        let record = guard.as_mut().ok_or("No Knowledge Sync job exists")?;
+        mutate(record);
+        self.persist(record)
+    }
+
+    fn persist(&self, record: &SyncJobRecord) -> Result<(), String> {
+        write_record(&self.root.join("current.json"), record)
+    }
+
+    fn persist_event(&self, event: &serde_json::Value) -> Result<(), String> {
+        append_event(&self.root, event)
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn write_record(path: &Path, record: &SyncJobRecord) -> Result<(), String> {
+    let temporary = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|error| format!("Sync job state serialization failed: {error}"))?;
+    {
+        let mut file = File::create(&temporary)
+            .map_err(|error| format!("Sync job temporary state creation failed: {error}"))?;
+        file.write_all(&bytes)
+            .and_then(|_| file.write_all(b"\n"))
+            .and_then(|_| file.sync_all())
+            .map_err(|error| format!("Sync job state durability write failed: {error}"))?;
+    }
+    fs::rename(&temporary, path)
+        .map_err(|error| format!("Sync job state publication failed: {error}"))
+}
+
+fn append_event(root: &Path, event: &serde_json::Value) -> Result<(), String> {
+    let path = root.join("events.jsonl");
+    let mut file = OpenOptions::new().create(true).append(true).open(path)
+        .map_err(|error| format!("Sync job event log open failed: {error}"))?;
+    serde_json::to_writer(&mut file, event)
+        .map_err(|error| format!("Sync job event serialization failed: {error}"))?;
+    file.write_all(b"\n")
+        .and_then(|_| file.flush())
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("Sync job event durability write failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn running_job_becomes_resumable_after_restart() {
+        let temp = tempdir().unwrap();
+        let manager = SyncJobManager::open(temp.path()).unwrap();
+        let first = manager.begin().unwrap();
+        manager.set_stage("embedding").unwrap();
+        drop(manager);
+
+        let recovered = SyncJobManager::open(temp.path()).unwrap();
+        let snapshot = recovered.snapshot().unwrap().unwrap();
+        assert_eq!(snapshot.job_id, first.job_id);
+        assert_eq!(snapshot.status, "interrupted");
+        assert_eq!(snapshot.stage, "embedding");
+        let resumed = recovered.begin().unwrap();
+        assert_eq!(resumed.job_id, first.job_id);
+        assert_eq!(resumed.status, "running");
+    }
+
+    #[test]
+    fn pause_request_is_durable_and_can_be_resumed() {
+        let temp = tempdir().unwrap();
+        let manager = SyncJobManager::open(temp.path()).unwrap();
+        let started = manager.begin().unwrap();
+        manager.request_pause().unwrap();
+        assert!(manager.pause_requested());
+        manager.mark_paused().unwrap();
+        let paused = manager.snapshot().unwrap().unwrap();
+        assert_eq!(paused.status, "paused");
+        let resumed = manager.begin().unwrap();
+        assert_eq!(resumed.job_id, started.job_id);
+        assert!(!resumed.pause_requested);
+    }
+}

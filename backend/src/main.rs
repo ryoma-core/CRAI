@@ -42,6 +42,7 @@ mod knowledge_diff;
 mod knowledge_extraction;
 mod knowledge_graph;
 mod knowledge_search;
+mod knowledge_sync_job;
 mod lock_order;
 mod memory_lifecycle;
 mod patch_engine;
@@ -109,6 +110,7 @@ pub struct AppState {
     project_lifecycle_lock: lock_order::TrackedMutex<()>,
     // Serializes local Asset Vision QA completion so duplicate worker callbacks cannot race report writes.
     pub(crate) asset_vision_qa_lock: lock_order::TrackedMutex<()>,
+    sync_jobs: knowledge_sync_job::SyncJobManager,
 }
 
 #[derive(Deserialize)]
@@ -392,6 +394,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
         project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
         asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
+        sync_jobs: knowledge_sync_job::SyncJobManager::open(&knowledge_root)?,
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
@@ -491,6 +494,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(search_knowledge_vector_only),
         )
         .route("/api/knowledge/sync", post(sync_knowledge))
+        .route("/api/knowledge/sync/start", post(start_knowledge_sync))
+        .route("/api/knowledge/sync/status", get(sync_job_status))
+        .route("/api/knowledge/sync/pause", post(pause_knowledge_sync))
+        .route("/api/knowledge/sync/resume", post(start_knowledge_sync))
         .route("/api/knowledge/rebuild", post(rebuild_knowledge))
         .route("/api/knowledge/pipeline/status", get(pipeline_status))
         .route("/api/knowledge/extract/status", get(extract_status))
@@ -8553,6 +8560,7 @@ async fn run_knowledge_pipeline(
     eprintln!("Knowledge pipeline requested: mode={mode:?}");
     let _guard = state.pipeline_lock.lock().await;
     eprintln!("Knowledge pipeline lock acquired: mode={mode:?}");
+    if matches!(&mode, pipeline::BuildMode::Incremental) { let _ = state.sync_jobs.set_stage("inventory_and_extraction"); }
 
     let source_root = knowledge_source_dir();
     let knowledge_root = knowledge_root_dir();
@@ -8661,6 +8669,14 @@ async fn run_knowledge_pipeline(
             })),
         )
     })?;
+
+    if matches!(&mode, pipeline::BuildMode::Incremental) {
+        let _ = state.sync_jobs.set_stage("embedding");
+        if state.sync_jobs.pause_requested() {
+            state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
+            return Ok(Json(json!({"success":false,"paused":true,"resumable":true,"stage":"embedding","generation_id":stats.generation_id,"message":"Sync paused at a durable stage boundary. Resume reuses verified Extraction checkpoints."})));
+        }
+    }
 
     let generation_dir = knowledge_root
         .join("Generations")
@@ -8821,6 +8837,14 @@ async fn run_knowledge_pipeline(
         json!({"skipped":true,"reason":"secondary ANN build requires CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE=1 and CRAI_KNOWLEDGE_ANN_ENABLED=1"})
     };
 
+    if matches!(&mode, pipeline::BuildMode::Incremental) {
+        let _ = state.sync_jobs.set_stage("retriever_preparation");
+        if state.sync_jobs.pause_requested() {
+            state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
+            return Ok(Json(json!({"success":false,"paused":true,"resumable":true,"stage":"retriever_preparation","generation_id":stats.generation_id,"message":"Sync paused after Embedding publication and before Retriever activation."})));
+        }
+    }
+
     // Load the new Retriever before changing the active generation.
     let chunk_path = knowledge_root
         .join("Generations")
@@ -8889,6 +8913,7 @@ async fn run_knowledge_pipeline(
     }
 
     // Acquire the write lock before activating the new generation.
+    if matches!(&mode, pipeline::BuildMode::Incremental) { let _ = state.sync_jobs.set_stage("generation_activation"); }
     let mut active = state.retriever.write().await;
 
     // Activate only after the new Retriever has loaded successfully.
@@ -8983,6 +9008,70 @@ async fn sync_knowledge(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     run_knowledge_pipeline(state, pipeline::BuildMode::Incremental).await
+}
+
+async fn start_knowledge_sync(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let job = state.sync_jobs.begin().map_err(|error| (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"Knowledge Sync job cannot start", "details":error})),
+    ))?;
+    let job_id = job.job_id.clone();
+    let worker_state = state.clone();
+    tokio::spawn(async move {
+        match run_knowledge_pipeline(worker_state.clone(), pipeline::BuildMode::Incremental).await {
+            Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {}
+            Ok(response) if response.0.get("success").and_then(Value::as_bool) == Some(true) => {
+                if let Err(error) = worker_state.sync_jobs.complete() {
+                    eprintln!("Knowledge Sync completion state persistence failed: {error}");
+                }
+            }
+            Ok(response) => {
+                let error = format!("Sync returned without success: {}", response.0);
+                let _ = worker_state.sync_jobs.fail(&error);
+            }
+            Err(error) => {
+                let message = error.1.0.to_string();
+                eprintln!("Knowledge Sync job failed: {message}");
+                let _ = worker_state.sync_jobs.fail(&message);
+            }
+        }
+    });
+    Ok(Json(json!({
+        "success": true,
+        "accepted": true,
+        "job_id": job_id,
+        "status": "running",
+        "status_endpoint": "/api/knowledge/sync/status",
+        "pause_endpoint": "/api/knowledge/sync/pause",
+        "resume_endpoint": "/api/knowledge/sync/resume"
+    })))
+}
+
+async fn sync_job_status(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let job = state.sync_jobs.snapshot().map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Could not read Knowledge Sync job", "details":error})),
+    ))?;
+    Ok(Json(json!({"job":job})))
+}
+
+async fn pause_knowledge_sync(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let job = state.sync_jobs.request_pause().map_err(|error| (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"Knowledge Sync pause request rejected", "details":error})),
+    ))?;
+    Ok(Json(json!({
+        "success": true,
+        "pause_requested": true,
+        "effective_at": "next_safe_stage_boundary",
+        "job": job
+    })))
 }
 
 async fn rebuild_knowledge(

@@ -4,7 +4,8 @@ param(
     [string]$SourceRoot,
     [string]$BaseUrl = 'http://127.0.0.1:8080',
     [ValidateRange(60, 86400)][int]$SyncTimeoutSec = 86400,
-    [switch]$RequireSecondaryEmbedding
+    [switch]$RequireSecondaryEmbedding,
+    [switch]$NoWait
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,11 +72,51 @@ try {
     Write-Host 'Mode: existing local sources only; Incremental Generation; no downloads; no FullRebuild'
     Write-Host '==================================================' -ForegroundColor Cyan
 
-    $syncUri = "$base/api/knowledge/sync"
-    $result = Invoke-RestMethod -Method Post -Uri $syncUri -TimeoutSec $SyncTimeoutSec
-    if ($result.success -ne $true) {
-        throw 'CRAI incremental Knowledge Sync did not report success. Inspect the backend response and logs.'
+    $statusUri = "$base/api/knowledge/sync/status"
+    $jobStatus = Invoke-RestMethod -Method Get -Uri $statusUri -TimeoutSec 15
+    $existingJob = $jobStatus.job
+    if ($existingJob -and $existingJob.status -eq 'running') {
+        $jobId = [string]$existingJob.job_id
+        Write-Host "Attaching to running Sync job: $jobId" -ForegroundColor Yellow
+    } else {
+        $startEndpoint = if ($existingJob -and $existingJob.status -in @('paused', 'interrupted')) { 'resume' } else { 'start' }
+        $result = Invoke-RestMethod -Method Post -Uri "$base/api/knowledge/sync/$startEndpoint" -TimeoutSec 30
+        if ($result.success -ne $true -or -not $result.job_id) {
+            throw 'CRAI Knowledge Sync job was not accepted by the backend.'
+        }
+        $jobId = [string]$result.job_id
+        Write-Host "Knowledge Sync job accepted: $jobId" -ForegroundColor Green
     }
+
+    if ($NoWait) {
+        Write-Host "Background Sync continues inside CRAI Backend. Job ID: $jobId" -ForegroundColor Green
+        Write-Host "Status: $statusUri"
+        return
+    }
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 10
+        $jobStatus = Invoke-RestMethod -Method Get -Uri $statusUri -TimeoutSec 15
+        $job = $jobStatus.job
+        if (-not $job) { throw 'Backend returned no persistent Knowledge Sync job record.' }
+        Write-Host ("[{0:mm\:ss}] status={1}; stage={2}; job={3}" -f $watch.Elapsed, $job.status, $job.stage, $job.job_id)
+        if ($job.status -eq 'failed') {
+            throw "Knowledge Sync failed: $($job.last_error)"
+        }
+        if ($job.status -eq 'paused') {
+            Write-Warning "Knowledge Sync paused safely at stage '$($job.stage)'. Run this script again to resume."
+            return
+        }
+        if ($job.status -eq 'interrupted') {
+            Write-Warning "Backend stopped during Sync. Restart CRAI, then run this script again to resume."
+            return
+        }
+        if ($watch.Elapsed.TotalSeconds -ge $SyncTimeoutSec) {
+            Write-Warning "Client wait timed out. The backend job continues. Job ID: $jobId"
+            return
+        }
+    } while ($job.status -ne 'completed')
 
     $policySearch = Invoke-RestMethod -Method Post -Uri "$base/api/knowledge/search" -ContentType 'application/json' -Body (@{
         query = 'CRAI Agent Engineering Rules'
@@ -89,7 +130,7 @@ try {
     }
 
     Write-Host "Indexed Agent policy verified: $($indexedPolicy[0].source_path)" -ForegroundColor Green
-    $result | ConvertTo-Json -Depth 20
+    $job | ConvertTo-Json -Depth 20
     $elapsed = (Get-Date) - $startedAt
     Write-Host "CRAI incremental Knowledge Sync completed in $([math]::Round($elapsed.TotalMinutes, 2)) minute(s)." -ForegroundColor Green
 } catch {
