@@ -131,7 +131,7 @@ try {
     for ($worker=0; $worker -lt $Concurrency; $worker++) {
         $ps = [PowerShell]::Create()
         $ps.RunspacePool = $pool
-        $null = $ps.AddScript($workerScript).AddArgument($chatUri).AddArgument($ModelId).AddArgument($queries).AddArgument($MaxTokens).AddArgument($client).AddArgument($stopAt).AddArgument($results).AddArgument($worker)
+        $null = $ps.AddScript($workerScript.ToString()).AddArgument($chatUri).AddArgument($ModelId).AddArgument($queries).AddArgument($MaxTokens).AddArgument($client).AddArgument($stopAt).AddArgument($results).AddArgument($worker)
         $handle = $ps.BeginInvoke()
         $workers.Add([pscustomobject]@{powershell=$ps;handle=$handle;worker_id=$worker})
     }
