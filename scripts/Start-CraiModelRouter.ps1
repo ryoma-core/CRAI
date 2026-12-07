@@ -38,10 +38,6 @@ if (-not $resolvedTextModel.StartsWith($modelsPrefix, [StringComparison]::Ordina
     throw "Text model must be located under ModelsDirectory: $resolvedTextModel"
 }
 
-# General and Asset profiles share one Qwen4 Generation model.
-# Image inference is enabled only if the installed llama.cpp build advertises image input.
-$resolvedVisionModel = $resolvedTextModel
-$visionModelBytes = [uint64]0
 function Get-GgufModelBytes([string]$ModelPath) {
     $modelFile = Get-Item -LiteralPath $ModelPath -ErrorAction Stop
     $files = @($modelFile)
@@ -63,7 +59,6 @@ function Get-GgufModelBytes([string]$ModelPath) {
 
 $textModelBytes = Get-GgufModelBytes $resolvedTextModel
 $textModelWeightsMiB = [uint64][Math]::Ceiling($textModelBytes / 1MB)
-$visionModelWeightsMiB = $textModelWeightsMiB
 function Get-RouterCanonicalModelId([string]$ModelPath, [string]$ModelsRoot) {
     $parentName = [IO.Path]::GetFileName((Split-Path -Parent $ModelPath))
     if (-not [string]::IsNullOrWhiteSpace($parentName) -and
@@ -328,7 +323,6 @@ try {
     }
 
     $textEntry = Find-RouterModelEntry -Entries $routerEntries -ModelPath $resolvedTextModel -ModelsRoot $resolvedModels -Role "Generation"
-    $visionEntry = $textEntry
     $visionModalities = @($textEntry.architecture.input_modalities)
     if ($visionModalities -notcontains "image") {
         throw "The configured Qwen4 model does not advertise image input. Router startup was rolled back; verify the llama.cpp build and model support."

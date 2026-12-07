@@ -419,7 +419,7 @@ negative, boundary, malformed-input, and unavailable-environment tests.
 
 기존 `POST /api/evaluation/answers/run`은 Claim Coverage와 Citation 구조를 계산한다. 다음 필드를 사용하면 모델별 품질과 추론 그래프 구조도 비교할 수 있다.
 
-- 응답의 `model_id`는 예: `qwen3-8b-q4km`, `gemma-3-12b`처럼 실제 실행 모델을 구분한다.
+- 응답의 `model_id`는 예: `qwen3-8b-q4km`, `candidate-model-b`처럼 실제 실행 모델을 구분한다.
 - 각 관측 Claim에 `expected_claim_id`를 넣어 정답 Claim과 명시적으로 연결한다. 이 연결이 없으면 기존 lexical matching 경로를 사용한다.
 - `reasoning_steps`는 `id`, `depends_on`, `supports_claim_ids`를 포함한다. 알 수 없는 의존성/Claim 참조 및 순환 그래프를 검출한다.
 - Dataset Case의 `mutually_exclusive_claim_groups`는 상호 배타 Claim 그룹을 정의한다. 해당 Claim을 둘 이상 함께 주장하면 모순으로 집계한다.
@@ -454,7 +454,7 @@ negative, boundary, malformed-input, and unavailable-environment tests.
 ~~~json
 {
   "claim_id": "claim-001",
-  "reviewer_model_id": "gemma-reviewer-v1",
+  "reviewer_model_id": "independent-reviewer-v1",
   "verdict": "supported",
   "evidence_ids": ["K1"]
 }
@@ -484,7 +484,7 @@ deployment:
     "sha256": "<64-character model file SHA-256>"
   },
   {
-    "model_id": "gemma-3-12b",
+    "model_id": "candidate-model-b",
     "runtime_url": "http://127.0.0.1:8083",
     "sha256": "<64-character model file SHA-256>"
   }
@@ -561,7 +561,7 @@ included in generation prompts, preventing answer-label leakage.
       }]
     }]
   },
-  "model_ids": ["qwen3-8b", "gemma-3-12b"]
+  "model_ids": ["qwen3-8b", "candidate-model-b"]
 }
 ~~~
 
@@ -580,7 +580,7 @@ Example PowerShell invocation:
 $dataset = Get-Content .\answer-golden-v1.json -Raw | ConvertFrom-Json
 $body = @{
   dataset = $dataset
-  model_ids = @("qwen3-8b", "gemma-3-12b")
+  model_ids = @("qwen3-8b", "candidate-model-b")
 } | ConvertTo-Json -Depth 100
 
 $result = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/evaluation/answers/benchmark" -ContentType "application/json" -Body $body

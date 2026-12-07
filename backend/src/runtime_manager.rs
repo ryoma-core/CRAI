@@ -645,7 +645,9 @@ impl RuntimeManager {
     fn model_weights_mib_for_profile(&self, profile: RuntimeProfile) -> Option<u64> {
         let key = match profile {
             RuntimeProfile::General => "CRAI_TEXT_MODEL_WEIGHTS_MIB",
-            RuntimeProfile::Asset if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) => {
+            RuntimeProfile::Asset
+                if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) =>
+            {
                 "CRAI_TEXT_MODEL_WEIGHTS_MIB"
             }
             RuntimeProfile::Asset => "CRAI_VISION_MODEL_WEIGHTS_MIB",
@@ -661,7 +663,9 @@ impl RuntimeManager {
     fn moe_cache_mib_for_profile(&self, profile: RuntimeProfile) -> u64 {
         let key = match profile {
             RuntimeProfile::General => "CRAI_TEXT_MOE_CACHE_MIB",
-            RuntimeProfile::Asset if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) => {
+            RuntimeProfile::Asset
+                if self.model_id(RuntimeProfile::Asset) == self.model_id(RuntimeProfile::General) =>
+            {
                 "CRAI_TEXT_MOE_CACHE_MIB"
             }
             RuntimeProfile::Asset => "CRAI_VISION_MOE_CACHE_MIB",
@@ -930,11 +934,17 @@ impl RuntimeManager {
             .to_string();
         let previous_model = self.model_id(previous).map(str::to_string);
 
-        if previous == requested && self.model_is_loaded(&target_model).await.unwrap_or(false) {
+        let same_model_loaded = previous_model.as_deref() == Some(target_model.as_str())
+            && self.model_is_loaded(&target_model).await.unwrap_or(false);
+        if same_model_loaded {
+            *self.active_profile.write().await = requested;
+            self.failover_active.store(false, Ordering::Release);
             return Ok(json!({
                 "active_profile": requested.as_str(),
                 "model_id": target_model,
-                "changed": false,
+                "previous_profile": previous.as_str(),
+                "changed": previous != requested,
+                "model_reused": true,
                 "status": "ready"
             }));
         }
@@ -2135,13 +2145,38 @@ mod tests {
             String::new(),
         );
 
-        assert_eq!(manager.model_id_for_profile(RuntimeProfile::General), Some("qwen4-unified"));
-        assert_eq!(manager.model_id_for_profile(RuntimeProfile::Asset), Some("qwen4-unified"));
+        assert_eq!(
+            manager.model_id_for_profile(RuntimeProfile::General),
+            Some("qwen4-unified")
+        );
+        assert_eq!(
+            manager.model_id_for_profile(RuntimeProfile::Asset),
+            Some("qwen4-unified")
+        );
 
         let status = manager.status_json(RuntimeProfile::Asset, None);
         assert_eq!(status["vision_model_configured"], true);
         assert_eq!(status["vision_model_id"], "qwen4-unified");
         assert_eq!(status["switching_supported"], true);
+    }
+
+    #[tokio::test]
+    async fn switching_profiles_reuses_the_loaded_unified_model() {
+        let (url, server, _) = start_mock_router(None).await;
+        let manager = RuntimeManager::new(
+            Client::new(),
+            url,
+            "text-model".into(),
+            String::new(),
+        );
+
+        let result = manager.switch_to(RuntimeProfile::Asset).await.unwrap();
+        assert_eq!(result["active_profile"], "asset");
+        assert_eq!(result["model_id"], "text-model");
+        assert_eq!(result["model_reused"], true);
+        assert_eq!(manager.active_profile().await, RuntimeProfile::Asset);
+
+        server.abort();
     }
 
     #[test]
@@ -2152,8 +2187,14 @@ mod tests {
             "text-model".into(),
             "legacy-vision-model".into(),
         );
-        assert_eq!(manager.model_id_for_profile(RuntimeProfile::General), Some("text-model"));
-        assert_eq!(manager.model_id_for_profile(RuntimeProfile::Asset), Some("legacy-vision-model"));
+        assert_eq!(
+            manager.model_id_for_profile(RuntimeProfile::General),
+            Some("text-model")
+        );
+        assert_eq!(
+            manager.model_id_for_profile(RuntimeProfile::Asset),
+            Some("legacy-vision-model")
+        );
     }
 
     #[test]
