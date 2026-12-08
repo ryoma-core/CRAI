@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_layer_indices() {
         let mut input = sample();
-        let mut duplicate = NativeMoeLayerInput {
+        let duplicate = NativeMoeLayerInput {
             layer_index: 2,
             expert_count: 8,
             resident_expert_count: 4,
@@ -417,8 +417,7 @@ mod tests {
             transfer_duration_us: 0,
             cpu_fallback_count: 0,
         };
-        duplicate.layer_index = input.layers[0].layer_index;
-        input.layers.push(duplicate);
+                input.layers.push(duplicate);
         assert!(!validate(&input));
     }
 
