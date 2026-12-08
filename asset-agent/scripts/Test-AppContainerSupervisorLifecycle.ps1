@@ -940,5 +940,24 @@ finally {
     }
     if ($raceProfile) { try { [CraiSupervisorLifecycleTest]::DeleteProfile($raceProfile) } catch { } }
     if ($corruptJournalFile -and (Test-Path -LiteralPath $corruptJournalFile -PathType Leaf)) { Remove-Item -LiteralPath $corruptJournalFile -Force -ErrorAction SilentlyContinue }
+    foreach ($journal in @($missingSidJournal,$mismatchJournal)) {
+        if ($journal -and (Test-Path -LiteralPath $journal -PathType Leaf)) {
+            Remove-Item -LiteralPath $journal -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($sidText in @($missingSid,$mismatchSid)) {
+        if ($sidText) {
+            try {
+                $cleanupAcl = Get-Acl -LiteralPath $workspace
+                $cleanupAcl.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]::new([string]$sidText))
+                Set-Acl -LiteralPath $workspace -AclObject $cleanupAcl
+            } catch { }
+        }
+    }
+    foreach ($profile in @($missingSidProfile,$mismatchProfile,$otherProfile)) {
+        if ($profile) {
+            try { [CraiSupervisorLifecycleTest]::DeleteProfile([string]$profile) } catch { }
+        }
+    }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
