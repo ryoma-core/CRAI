@@ -221,7 +221,7 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
 async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation_id: &str)
     -> Result<(String, usize), String> {
     let conversation = sqlx::query(
-        "SELECT id,title,created_at,updated_at,project_id FROM conversations WHERE id=?")
+        "SELECT id,title,created_at,updated_at,project_id,is_archived FROM conversations WHERE id=?")
         .bind(conversation_id).fetch_optional(pool).await.map_err(|error| error.to_string())?
         .ok_or_else(|| "Conversation disappeared before archive".to_string())?;
     let project_id: Option<String> = conversation.try_get("project_id").map_err(|error| error.to_string())?;
@@ -467,10 +467,10 @@ pub(crate) async fn search_archives(pool:&SqlitePool,root:&FsPath,query:&str,lim
                 continue;
             }
         };
-        let wanted=candidates.iter().map(|(_,id,_)|id.as_str()).collect::<HashSet<_>>();
+        let wanted=candidates.iter().map(|(_,id,_)|id.clone()).collect::<HashSet<_>>();
         for record in parse_records(&payload)? {
             if let ArchiveRecord::Message{id,conversation_id,role,content,created_at,..}=record {
-                if !wanted.contains(id.as_str()) || (role!="user" && role!="assistant"){continue;}
+                if !wanted.contains(&id) || (role!="user" && role!="assistant"){continue;}
                 let matched=candidates.iter().find(|(_,message,_)|message==&id).map(|(_,_,n)|*n).unwrap_or(0);
                 hits.push(ArchiveSearchHit {
                     archive_id:archive_id.clone(),
