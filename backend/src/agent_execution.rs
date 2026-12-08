@@ -6481,6 +6481,45 @@ async fn enrich_experience_groups_with_embeddings(
     const EMBEDDING_BATCH_SIZE: usize = 32;
     const COSINE_THRESHOLD: f32 = 0.82;
 
+    let source_digest = sqlx::query_scalar::<_, String>(
+        "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?;
+
+    if let Some(source_digest) = source_digest.as_deref() {
+        let cached = sqlx::query_scalar::<_, String>(
+            "SELECT clusters_json FROM agent_experience_embedding_consolidations
+             WHERE project_id=? AND source_digest=? AND model_id=?",
+        )
+        .bind(project_id)
+        .bind(source_digest)
+        .bind(provider.model_id())
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| format!("Experience embedding cache query failed: {error}"))?;
+        if let Some(cached) = cached {
+            let entries = serde_json::from_str::<Vec<Value>>(&cached)
+                .map_err(|error| format!("Experience embedding cache is invalid JSON: {error}"))?;
+            for group in groups {
+                let action = group.get("action").and_then(Value::as_str).unwrap_or_default();
+                let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default();
+                if let Some(entry) = entries.iter().find(|entry| {
+                    entry.get("action").and_then(Value::as_str) == Some(action)
+                        && entry.get("outcome").and_then(Value::as_str) == Some(outcome)
+                }) {
+                    if let Some(object) = group.as_object_mut() {
+                        object.insert("embedding_clusters".into(), entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new())));
+                        object.insert("embedding_model_id".into(), json!(provider.model_id()));
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
+
     let rows = sqlx::query(
         "SELECT action_type,outcome,summary FROM agent_experiences
          WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?",
@@ -6548,24 +6587,61 @@ async fn enrich_experience_groups_with_embeddings(
             cluster.examples.push(summary.chars().take(600).collect());
         }
     }
+    let mut cache_entries = Vec::new();
+    for (key, group_clusters) in &clusters {
+        let values = group_clusters.iter().map(|cluster| {
+            let mut fingerprint = Sha256::new();
+            fingerprint.update(provider.model_id().as_bytes());
+            fingerprint.update(key.0.as_bytes());
+            fingerprint.update(key.1.as_bytes());
+            for value in &cluster.centroid {
+                fingerprint.update(value.to_bits().to_le_bytes());
+            }
+            json!({
+                "cluster_id": hex::encode(fingerprint.finalize()),
+                "observation_count": cluster.count,
+                "similarity_method": "embedding_cosine_v1",
+                "model_id": provider.model_id(),
+                "cosine_threshold": COSINE_THRESHOLD,
+                "examples": cluster.examples
+            })
+        }).collect::<Vec<_>>();
+        cache_entries.push(json!({"action":key.0,"outcome":key.1,"clusters":values}));
+    }
     for group in groups {
-        let key = (
-            group.get("action").and_then(Value::as_str).unwrap_or_default().to_string(),
-            group.get("outcome").and_then(Value::as_str).unwrap_or_default().to_string(),
-        );
-        let Some(group_clusters) = clusters.get(&key) else { continue };
-        let values = group_clusters.iter().map(|cluster| json!({
-            "cluster_id": hex::encode(Sha256::digest(format!("{}:{}:{}:{}", provider.model_id(), key.0, key.1, cluster.count).as_bytes())),
-            "observation_count": cluster.count,
-            "similarity_method": "embedding_cosine_v1",
-            "model_id": provider.model_id(),
-            "cosine_threshold": COSINE_THRESHOLD,
-            "examples": cluster.examples
-        })).collect::<Vec<_>>();
-        if let Some(object) = group.as_object_mut() {
-            object.insert("embedding_clusters".into(), Value::Array(values));
-            object.insert("embedding_model_id".into(), json!(provider.model_id()));
+        let action = group.get("action").and_then(Value::as_str).unwrap_or_default();
+        let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default();
+        if let Some(entry) = cache_entries.iter().find(|entry| {
+            entry.get("action").and_then(Value::as_str) == Some(action)
+                && entry.get("outcome").and_then(Value::as_str) == Some(outcome)
+        }) {
+            if let Some(object) = group.as_object_mut() {
+                object.insert("embedding_clusters".into(), entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new())));
+                object.insert("embedding_model_id".into(), json!(provider.model_id()));
+            }
         }
+    }
+    if let Some(source_digest) = source_digest {
+        let encoded = serde_json::to_string(&cache_entries)
+            .map_err(|error| format!("Experience embedding cache serialization failed: {error}"))?;
+        sqlx::query(
+            "INSERT INTO agent_experience_embedding_consolidations
+             (project_id,source_digest,model_id,clusters_json,created_at_unix)
+             VALUES(?,?,?,?,?)
+             ON CONFLICT(project_id) DO UPDATE SET
+                source_digest=excluded.source_digest,
+                model_id=excluded.model_id,
+                clusters_json=excluded.clusters_json,
+                created_at_unix=excluded.created_at_unix",
+        )
+        .bind(project_id)
+        .bind(source_digest)
+        .bind(provider.model_id())
+        .bind(&encoded)
+        .bind(now_unix())
+        .execute(pool)
+        .await
+        .map_err(|error| format!("Experience embedding cache persistence failed: {error}"))?;
     }
     Ok(())
 }

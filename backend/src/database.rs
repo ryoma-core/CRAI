@@ -744,6 +744,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             consolidated_at_unix INTEGER NOT NULL,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS agent_experience_embedding_consolidations (
+            project_id TEXT PRIMARY KEY,
+            source_digest TEXT NOT NULL CHECK(length(source_digest)=64),
+            model_id TEXT NOT NULL,
+            clusters_json TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
         -- Global capabilities are separate from project grants because acquisition APIs
         -- currently operate on a shared Knowledge workspace rather than a project resource.
         CREATE TABLE IF NOT EXISTS system_permission_grants (
