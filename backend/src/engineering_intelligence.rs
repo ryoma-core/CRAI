@@ -2689,3 +2689,99 @@ mod integration_test_target_tests {
         ));
     }
 }
+
+
+#[cfg(test)]
+mod resource_intelligence_tests {
+    use super::*;
+
+    fn sample() -> ResourceSampleInput {
+        ResourceSampleInput {
+            cpu_percent: 35.0,
+            memory_percent: 55.0,
+            free_memory_mb: 8192,
+            gpu_memory_percent: None,
+            active_jobs: Some(0),
+            gpu_utilization_percent: None,
+            gpu_memory_used_mb: None,
+            gpu_memory_total_mb: None,
+            disk_read_mb_s: None,
+            disk_write_mb_s: None,
+            disk_queue_length: None,
+            disk_latency_ms: None,
+            network_rx_mb_s: None,
+            network_tx_mb_s: None,
+            network_utilization_percent: None,
+            process_cpu_percent: None,
+            process_memory_mb: None,
+            agent_running: None,
+            agent_queued: None,
+            llm_in_flight: None,
+            llm_queue_depth: None,
+            llm_request_latency_ms: None,
+            llm_tokens_per_second: None,
+            source: "unit-test".into(),
+        }
+    }
+
+    #[test]
+    fn cpu_is_only_a_dispatch_bottleneck_when_work_is_waiting() {
+        let mut input = sample();
+        input.cpu_percent = 96.0;
+        assert_eq!(diagnose_resource_sample(&input)["status"], "normal");
+        input.agent_queued = Some(2);
+        let diagnosis = diagnose_resource_sample(&input);
+        assert_eq!(diagnosis["status"], "critical");
+        assert_eq!(diagnosis["bottlenecks"][0]["component"], "cpu_saturation");
+        assert!(diagnosis["recommended_actions"].as_array().unwrap().contains(&json!("reduce_agent_dispatch_parallelism")));
+    }
+
+    #[test]
+    fn gpu_memory_and_compute_pressure_are_distinguished() {
+        let mut input = sample();
+        input.gpu_memory_percent = Some(98.0);
+        input.gpu_utilization_percent = Some(99.0);
+        input.llm_in_flight = Some(1);
+        let diagnosis = diagnose_resource_sample(&input);
+        let components = diagnosis["bottlenecks"].as_array().unwrap().iter()
+            .filter_map(|item| item["component"].as_str()).collect::<Vec<_>>();
+        assert!(components.contains(&"gpu_vram_pressure"));
+        assert!(components.contains(&"gpu_compute_saturation"));
+        assert_eq!(diagnosis["status"], "critical");
+    }
+
+    #[test]
+    fn disk_and_network_require_correlated_latency_and_pressure() {
+        let mut input = sample();
+        input.disk_queue_length = Some(8.0);
+        input.disk_latency_ms = Some(60.0);
+        input.network_utilization_percent = Some(97.0);
+        input.llm_request_latency_ms = Some(12000.0);
+        let diagnosis = diagnose_resource_sample(&input);
+        let components = diagnosis["bottlenecks"].as_array().unwrap().iter()
+            .filter_map(|item| item["component"].as_str()).collect::<Vec<_>>();
+        assert!(components.contains(&"disk_io_contention"));
+        assert!(components.contains(&"network_saturation"));
+        assert!(components.contains(&"llm_queue_congestion") == false);
+    }
+
+    #[test]
+    fn missing_extended_metrics_are_unknown_not_zero_pressure() {
+        let diagnosis = diagnose_resource_sample(&sample());
+        assert_eq!(diagnosis["status"], "normal");
+        assert_eq!(diagnosis["bottlenecks"].as_array().unwrap().len(), 0);
+        assert!(diagnosis["limitations"].as_array().unwrap().iter()
+            .any(|item| item.as_str().unwrap_or_default().contains("Missing metrics are unknown")));
+    }
+
+    #[test]
+    fn llm_queue_pressure_recommends_admission_control() {
+        let mut input = sample();
+        input.llm_queue_depth = Some(5);
+        input.llm_request_latency_ms = Some(11000.0);
+        let diagnosis = diagnose_resource_sample(&input);
+        assert_eq!(diagnosis["status"], "critical");
+        assert!(diagnosis["recommended_actions"].as_array().unwrap()
+            .contains(&json!("apply_llm_admission_control_and_route_to_healthy_runtime")));
+    }
+}
