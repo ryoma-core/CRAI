@@ -809,7 +809,9 @@ pub async fn get_resource_status(
         if status.as_deref() == Some("warning") { host_pressure_severity = "warning"; }
     }
     let mut applied_actions: Vec<&str> = Vec::new();
-    if capacity < 4 { applied_actions.push("reduce_dag_dispatch_parallelism"); }
+    if matches!(reason, "critical_resource_bottleneck" | "resource_bottleneck_throttled" | "critical_resource_pressure" | "resource_pressure_throttled") {
+        applied_actions.push("reduce_dag_dispatch_parallelism");
+    }
     if matches!(host_pressure_severity, "warning" | "critical") { applied_actions.push("reduce_llm_admission_capacity"); }
     let active_profile = state.runtime_manager.active_profile().await;
     let runtime_admission = state.runtime_manager.status_json(active_profile, None)
