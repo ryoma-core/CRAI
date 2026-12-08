@@ -120,3 +120,21 @@ catalog entry `corrupt` and prevents search or restore from consuming it.
 Staging files are not removed merely because another Backend instance starts.
 Only regular staging files older than 24 hours are eligible for startup cleanup,
 so a second process cannot delete a file that a live compaction worker is writing.
+
+
+## Project Experience Memory retrieval consolidation
+
+The project Experience Memory keeps its original action-level observations in
+`agent_experiences`. Retrieval now consolidates matching observations by the
+stable `action_type` and `outcome` pair instead of presenting repeated rows as
+independent memories. Each returned group retains its observation count,
+average recorded confidence, latest observation timestamp, and up to three
+distinct bounded summaries.
+
+Consolidation is read-time only: source observations are not merged, overwritten,
+or deleted. Success and failure outcomes remain separate groups, and the
+resulting context is explicitly advisory rather than an instruction or a
+guarantee that a past outcome will recur. The current retrieval window remains
+bounded to the latest 100 observations and the three highest-ranked matching
+groups. Persistent semantic clustering, contradiction resolution, and
+cross-project memory remain future work.
