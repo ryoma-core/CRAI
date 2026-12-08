@@ -9964,6 +9964,50 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(rejected_detail["files"][0]["status"], "approved");
         assert_eq!(rejected_detail["files"][1]["status"], "approved");
 
+        // Inject a process-like interruption after the first file has been restored.
+        // The second rollback request must recognize the original hash and resume safely.
+        std::fs::write(project_root.join("src/third.rs"), "third-original\\n").unwrap();
+        let (status, partial_batch) = send_json(
+            &app,
+            "POST",
+            "/api/projects/contract-project/patch-batches",
+            Some(json!({
+                "title": "Interrupted rollback recovery fixture",
+                "task_id": null,
+                "files": [
+                    {"path": "src/lib.rs", "proposed_content": "partial-updated\\n"},
+                    {"path": "src/third.rs", "proposed_content": "third-updated\\n"}
+                ]
+            })),
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        let partial_batch_id = partial_batch["batch_id"].as_str().unwrap().to_string();
+        let partial_detail_uri = format!("/api/projects/contract-project/patch-batches/{partial_batch_id}");
+        let (status, _) = send_json(&app, "POST", &format!("{partial_detail_uri}/approve"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, applied_partial) = send_json(&app, "POST", &format!("{partial_detail_uri}/apply"), None).await;
+        assert_eq!(status, StatusCode::OK, "partial rollback fixture apply: {applied_partial}");
+
+        workspace::inject_patch_rollback_interruption_after(&partial_batch_id, 1);
+        let (status, interrupted) = send_json(&app, "POST", &format!("{partial_detail_uri}/rollback"), None).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(interrupted["error"].as_str().unwrap_or_default().contains("Injected rollback interruption"));
+        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-updated\\n");
+        let rollback_marker_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_patch_batch_rollbacks WHERE batch_id=?",
+        ).bind(&partial_batch_id).fetch_one(&state.agent_db).await.unwrap();
+        assert_eq!(rollback_marker_count, 0, "interrupted rollback must not publish a completion marker");
+
+        let (status, resumed_rollback) = send_json(&app, "POST", &format!("{partial_detail_uri}/rollback"), None).await;
+        assert_eq!(status, StatusCode::OK, "resumed rollback: {resumed_rollback}");
+        assert_eq!(resumed_rollback["status"], "rolled_back");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-original\\n");
+        let (status, resumed_detail) = send_json(&app, "GET", &partial_detail_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(resumed_detail["rollback_status"], "rolled_back");
+
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id = 'contract-project'",
         )
