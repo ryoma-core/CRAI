@@ -354,7 +354,7 @@ case "$CRAI_TEST_MODE" in
         ;;
 esac
 case "$CRAI_TEST_GROUP" in
-    all|backend-check|backend-unit|backend-integration|asset-python|docker-config|frontend-docker) ;;
+    all|backend-check|backend-unit|backend-integration|backend-release|asset-python|docker-config|frontend-docker) ;;
     *) log "[ERROR] Invalid CRAI_TEST_GROUP=$CRAI_TEST_GROUP"; exit 2 ;;
 esac
 run_group() { [ "$CRAI_TEST_GROUP" = "all" ] || [ "$CRAI_TEST_GROUP" = "$1" ]; }
@@ -571,6 +571,16 @@ PY
 
 if [ "$CRAI_TEST_GROUP" = "all" ] && [ "$CRAI_TEST_MODE" = "full" ]; then
     run_step "Rust Formatting Normalization and Lockfile Publication" publish_rust_formatting_and_lockfiles
+fi
+
+if [ "$CRAI_TEST_GROUP" = "backend-release" ]; then
+    # Exercise the optimized production profile explicitly without forcing every
+    # memory-constrained full-suite run to compile a second artifact profile.
+    export CARGO_PROFILE_RELEASE_DEBUG="${CRAI_CARGO_RELEASE_DEBUG:-0}"
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CRAI_CARGO_RELEASE_CODEGEN_UNITS:-16}"
+    log "[INFO] Cargo release debug info: $CARGO_PROFILE_RELEASE_DEBUG"
+    log "[INFO] Cargo release codegen units: $CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+    run_step "Backend Cargo Release Build (locked production profile)" cargo build --release --locked --manifest-path "$ROOT_DIR/backend/Cargo.toml"
 fi
 
 if run_group backend-check; then
