@@ -520,14 +520,57 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         lifecycle_blocked_nodes.extend(newly_blocked);
     }
 
+    // A running dependency is not a completed prerequisite. Keep planned
+    // descendants out of future topological waves until that active task reaches
+    // a dependency-satisfying state; propagate the wait through planned chains.
+    let mut active_dependency_blocked_nodes: BTreeSet<String> = tasks
+        .iter()
+        .filter(|task| task.status == "planned")
+        .filter(|task| !invalid_nodes.contains(&task.id))
+        .filter(|task| !lifecycle_blocked_nodes.contains(&task.id))
+        .filter(|task| {
+            task_dependencies(&task.details).iter().any(|dependency| {
+                by_id
+                    .get(dependency.as_str())
+                    .is_some_and(|record| record.status == "in_progress")
+            })
+        })
+        .map(|task| task.id.clone())
+        .collect();
+    loop {
+        let newly_waiting: Vec<String> = tasks
+            .iter()
+            .filter(|task| task.status == "planned")
+            .filter(|task| !invalid_nodes.contains(&task.id))
+            .filter(|task| !lifecycle_blocked_nodes.contains(&task.id))
+            .filter(|task| !active_dependency_blocked_nodes.contains(&task.id))
+            .filter(|task| {
+                task_dependencies(&task.details)
+                    .iter()
+                    .any(|dependency| active_dependency_blocked_nodes.contains(dependency))
+            })
+            .map(|task| task.id.clone())
+            .collect();
+        if newly_waiting.is_empty() {
+            break;
+        }
+        active_dependency_blocked_nodes.extend(newly_waiting);
+    }
+
     let mut indegree = BTreeMap::<String, usize>::new();
     for task in tasks {
-        if !invalid_nodes.contains(&task.id) && !lifecycle_blocked_nodes.contains(&task.id) {
+        if !invalid_nodes.contains(&task.id)
+            && !lifecycle_blocked_nodes.contains(&task.id)
+            && !active_dependency_blocked_nodes.contains(&task.id)
+        {
             indegree.insert(task.id.clone(), 0);
         }
     }
     for task in tasks {
-        if invalid_nodes.contains(&task.id) || lifecycle_blocked_nodes.contains(&task.id) {
+        if invalid_nodes.contains(&task.id)
+            || lifecycle_blocked_nodes.contains(&task.id)
+            || active_dependency_blocked_nodes.contains(&task.id)
+        {
             continue;
         }
         for dependency in task_dependencies(&task.details) {
@@ -691,6 +734,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         "immediately_runnable_parallel_group":immediate_ready,
         "invalid_task_ids":invalid_nodes.into_iter().collect::<Vec<_>>(),
         "lifecycle_blocked_task_ids":lifecycle_blocked_nodes.into_iter().collect::<Vec<_>>(),
+        "active_dependency_blocked_task_ids":active_dependency_blocked_nodes.into_iter().collect::<Vec<_>>(),
         "cycle_or_cycle_dependent_task_ids":cycle_or_downstream,
         "deadlock_task_ids":cycle_members.iter().cloned().collect::<Vec<_>>(),
         "deadlock_dependent_task_ids":cycle_dependent_nodes.iter().cloned().collect::<Vec<_>>(),
@@ -3029,6 +3073,34 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item["task_id"] == "already-running"));
+    }
+
+    #[test]
+    fn agent_task_dag_does_not_schedule_descendants_of_active_dependencies() {
+        let tasks = vec![
+            task("active", "in_progress", &[], 3),
+            task("waiting", "planned", &["active"], 3),
+            task("downstream", "planned", &["waiting"], 3),
+            task("independent", "planned", &[], 3),
+        ];
+        let dag = build_agent_task_dag(&tasks);
+        let waiting = dag["active_dependency_blocked_task_ids"]
+            .as_array()
+            .unwrap();
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting.iter().any(|id| id == "waiting"));
+        assert!(waiting.iter().any(|id| id == "downstream"));
+
+        let waves = dag["topological_waves"].as_array().unwrap();
+        assert_eq!(waves.len(), 1);
+        assert_eq!(waves[0].as_array().unwrap().len(), 1);
+        assert_eq!(waves[0][0]["task_id"], "independent");
+
+        let ready = dag["immediately_runnable_parallel_group"]
+            .as_array()
+            .unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0]["task_id"], "independent");
     }
 
     #[test]
