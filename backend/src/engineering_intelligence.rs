@@ -493,7 +493,7 @@ pub async fn record_resource_sample(
         .bind(json!({
             "previous_severity":previous_severity,
             "current_severity":current_severity,
-            "diagnosis":diagnosis
+            "diagnosis":diagnosis.clone()
         }).to_string())
         .bind(now)
         .execute(&mut *tx)
