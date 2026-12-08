@@ -318,6 +318,23 @@ impl RetrievalRoutePlan {
     }
 }
 
+fn lowered_byte_to_original_byte(question: &str, lowered_offset: usize) -> Option<usize> {
+    let mut lowered_bytes = 0usize;
+    for (original_offset, ch) in question.char_indices() {
+        if lowered_bytes == lowered_offset {
+            return Some(original_offset);
+        }
+        lowered_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if lowered_bytes == lowered_offset {
+            return Some(original_offset + ch.len_utf8());
+        }
+        if lowered_bytes > lowered_offset {
+            return None;
+        }
+    }
+    (lowered_bytes == lowered_offset).then_some(question.len())
+}
+
 fn extract_ordered_subgoals(question: &str) -> Vec<String> {
     const MARKERS: &[&str] = &[
         "then ",
@@ -339,10 +356,15 @@ fn extract_ordered_subgoals(question: &str) -> Vec<String> {
         let marker_lower = marker.to_lowercase();
         let mut offset = 0usize;
         while let Some(relative) = lower[offset..].find(&marker_lower) {
-            let start = offset + relative;
-            let end = start + marker.len();
-            boundaries.push((start, end));
-            offset = end;
+            let lowered_start = offset + relative;
+            let lowered_end = lowered_start + marker_lower.len();
+            if let (Some(start), Some(end)) = (
+                lowered_byte_to_original_byte(question, lowered_start),
+                lowered_byte_to_original_byte(question, lowered_end),
+            ) {
+                boundaries.push((start, end));
+            }
+            offset = lowered_end;
             if offset >= lower.len() {
                 break;
             }
@@ -354,7 +376,10 @@ fn extract_ordered_subgoals(question: &str) -> Vec<String> {
     let mut clauses = Vec::new();
     for (index, (_, marker_end)) in boundaries.iter().enumerate() {
         let end = boundaries.get(index + 1).map(|(start, _)| *start).unwrap_or(question.len());
-        if *marker_end >= end || end > question.len() {
+        if *marker_end >= end || end > question.len()
+            || !question.is_char_boundary(*marker_end)
+            || !question.is_char_boundary(end)
+        {
             continue;
         }
         let mut clause = question[*marker_end..end].trim();
@@ -536,6 +561,14 @@ mod tests {
         assert_eq!(plan.queries[0], question);
         assert!(plan.queries.iter().any(|query| query.contains("inspect the owning function")));
         assert!(plan.queries.iter().any(|query| query.contains("verify the database write")));
+    }
+
+    #[test]
+    fn ordered_subgoal_offsets_remain_utf8_safe_after_expanding_lowercase_mapping() {
+        let question = "İşlem akışını incele, then inspect the owning function, after that verify the write.";
+        let plan = QueryPlan::from_question(question);
+        assert!(plan.queries.iter().any(|query| query.contains("inspect the owning function")));
+        assert!(plan.queries.iter().any(|query| query.contains("verify the write")));
     }
 
     #[test]
