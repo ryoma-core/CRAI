@@ -26,7 +26,7 @@ After the lexical graph and draft brief are committed, Asset Research optionally
 - Model output is a proposed relation, not factual verification. Evidence review and provenance remain required.
 - Runtime errors, malformed JSON, and unavailable models do not fail the completed research job; the lexical graph remains available.
 
-The current request is bounded to 64 claims and 12 pairs per inference request. The model ID is configured with `CRAI_ASSET_RESEARCH_MODEL`, defaulting to `default`.
+The current request is bounded to 48 claims, 96 cross-source pairs per research job, and 24 pairs per inference request. Each request has a 45-second timeout. The model ID is configured with `CRAI_ASSET_RESEARCH_MODEL`, defaulting to `default`. The model-reported confidence is not calibrated probability and must not be interpreted as one.
 
 ## Evaluation still required
 
