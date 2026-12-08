@@ -260,12 +260,16 @@ async fn shared_resource_admission_limit(pool: &SqlitePool, configured: usize) -
     let rows = sqlx::query_scalar::<_, String>(
         "SELECT sample.diagnosis_json FROM engineering_resource_samples sample
          WHERE sample.observed_at_unix>=?
+           AND json_extract(sample.diagnosis_json,'$.status') IN ('normal','warning','critical')
            AND sample.id=(
              SELECT latest.id FROM engineering_resource_samples latest
              WHERE latest.project_id=sample.project_id
+               AND latest.observed_at_unix>=?
+               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
              ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
            )",
     )
+    .bind(now.saturating_sub(120))
     .bind(now.saturating_sub(120))
     .fetch_all(pool)
     .await;
@@ -2687,6 +2691,11 @@ mod resource_admission_tests {
             .bind(now).execute(&pool).await.unwrap();
         sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('b','project-b',?,'{"status":"critical"}')"#)
             .bind(now).execute(&pool).await.unwrap();
+        assert_eq!(shared_resource_admission_limit(&pool, 4).await, 1);
+
+        // A newer partial sample must not erase the last known critical state.
+        sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('b-partial','project-b',?,'{"status":"partial"}')"#)
+            .bind(now + 1).execute(&pool).await.unwrap();
         assert_eq!(shared_resource_admission_limit(&pool, 4).await, 1);
 
         sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('a2','project-a',?,'{"status":"normal"}')"#)
