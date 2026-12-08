@@ -600,10 +600,16 @@ pub fn apply_knowledge_context(
 
         let id = format!("K{}", citations.len() + 1);
         let truncated = chunk.content.chars().count() > content.chars().count();
-        let source_type = if chunk.source_path.starts_with("cold-archive://") {
+        let is_cold_archive = chunk.source_path.starts_with("cold-archive://");
+        let source_type = if is_cold_archive {
             "Cold Archive conversation message"
         } else {
             "Active Knowledge Generation chunk"
+        };
+        let score_type = if is_cold_archive {
+            "Archive lexical match score"
+        } else {
+            "Knowledge RRF fusion score"
         };
 
         context.push_str(&format!(
@@ -613,13 +619,15 @@ pub fn apply_knowledge_context(
              Chunk ID: {}\n\
              Document ID: {}\n\
              Chunk Index: {}\n\
-             Retrieval Fusion Score: {:.4}\n\
+             Retrieval Score Type: {}\n\
+             Retrieval Score: {:.4}\n\
              Content:\n{}\n",
             source_type,
             chunk.source_path,
             chunk.chunk_id,
             chunk.document_id,
             chunk.chunk_index,
+            score_type,
             chunk.score,
             content
         ));

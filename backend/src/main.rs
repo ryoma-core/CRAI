@@ -7720,7 +7720,8 @@ async fn chat(
         let archive_fallback_attempted = chunks.len() < 2;
         let mut archive_fallback_hits = Vec::new();
         if archive_fallback_attempted {
-            match cold_archive::search_archives(&state.user_db, &state.archive_root, query, 5).await {
+            let archive_query = queries.join(" ");
+            match cold_archive::search_archives(&state.user_db, &state.archive_root, &archive_query, 5).await {
                 Ok(hits) => {
                     for hit in hits {
                         let chunk_id = format!("cold-archive:{}:{}", hit.archive_id, hit.message_id);
@@ -7902,7 +7903,9 @@ async fn chat(
                 "chunk_id": chunk.chunk_id,
                 "document_id": chunk.document_id,
                 "final_rank": index + 1,
-                "fusion_score": chunk.score
+                "retrieval_score_type": if chunk.source_path.starts_with("cold-archive://") { "archive_lexical_overlap" } else { "rrf_fusion" },
+                "retrieval_score": chunk.score,
+                "fusion_score": if chunk.source_path.starts_with("cold-archive://") { Value::Null } else { json!(chunk.score) }
             })).collect::<Vec<_>>()
         }));
         database::persist_retrieval_run(
