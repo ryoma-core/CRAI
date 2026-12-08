@@ -1279,7 +1279,7 @@ fn best_fit_specialist_recipients(
         AgentRole::AssetAgent => &[],
     };
     if candidates.len() <= 1 {
-        return candidates.iter().filter_map(|candidate| candidate.as_str()).collect();
+        return candidates.iter().map(|candidate| candidate.as_str()).collect();
     }
 
     let task_text = specialist_task_text(task_details);
@@ -1294,9 +1294,9 @@ fn best_fit_specialist_recipients(
     };
     let second_score = ranked.get(1).map(|entry| entry.1).unwrap_or(0);
     if best_score >= 2 && best_score >= second_score.saturating_add(2) {
-        best_role.as_str().into_iter().collect()
+        vec![best_role.as_str()]
     } else {
-        candidates.iter().filter_map(|candidate| candidate.as_str()).collect()
+        candidates.iter().map(|candidate| candidate.as_str()).collect()
     }
 }
 
