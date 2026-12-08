@@ -1309,28 +1309,32 @@ async fn load_specialist_history(
     project_id: &str,
 ) -> Option<Value> {
     let cutoff = now_unix().saturating_sub(30 * 24 * 60 * 60);
-    let rows = sqlx::query(
-        "SELECT role,status FROM agent_task_role_states
-         WHERE project_id=? AND role IN ('Reviewer','Tester')
-           AND status IN ('completed','warning','failed')
-           AND updated_at_unix>=?
-         ORDER BY updated_at_unix DESC LIMIT 400",
-    )
-    .bind(project_id)
-    .bind(cutoff)
-    .fetch_all(&mut **tx)
-    .await
-    .ok()?;
     let mut stats = BTreeMap::<String, (u64, u64, u64)>::new();
-    for row in rows {
-        let role: String = row.try_get("role").ok()?;
-        let status: String = row.try_get("status").ok()?;
-        let entry = stats.entry(role).or_insert((0, 0, 0));
-        match status.as_str() {
-            "completed" => entry.0 = entry.0.saturating_add(1),
-            "warning" => entry.1 = entry.1.saturating_add(1),
-            "failed" => entry.2 = entry.2.saturating_add(1),
-            _ => {}
+    // Keep equal per-role sample budgets so a high-volume specialist cannot
+    // crowd the other role out of the history window.
+    for role in ["Reviewer", "Tester"] {
+        let rows = sqlx::query(
+            "SELECT status FROM agent_task_role_states
+             WHERE project_id=? AND role=?
+               AND status IN ('completed','warning','failed')
+               AND updated_at_unix>=?
+             ORDER BY updated_at_unix DESC LIMIT 200",
+        )
+        .bind(project_id)
+        .bind(role)
+        .bind(cutoff)
+        .fetch_all(&mut **tx)
+        .await
+        .ok()?;
+        let entry = stats.entry(role.to_string()).or_insert((0, 0, 0));
+        for row in rows {
+            let status: String = row.try_get("status").ok()?;
+            match status.as_str() {
+                "completed" => entry.0 = entry.0.saturating_add(1),
+                "warning" => entry.1 = entry.1.saturating_add(1),
+                "failed" => entry.2 = entry.2.saturating_add(1),
+                _ => {}
+            }
         }
     }
     let mut history = serde_json::Map::new();
