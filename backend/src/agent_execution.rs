@@ -43,6 +43,35 @@ enum AgentRole {
 }
 
 impl AgentRole {
+    fn from_scheduler_name(value: &str) -> Option<Self> {
+        match value {
+            "Architect" => Some(Self::Architect),
+            "Developer" => Some(Self::Developer),
+            "Reviewer" => Some(Self::Reviewer),
+            "Tester" => Some(Self::Tester),
+            _ => None,
+        }
+    }
+
+    fn scheduler_name(self) -> Option<&'static str> {
+        match self {
+            Self::Architect => Some("Architect"),
+            Self::Developer => Some("Developer"),
+            Self::Reviewer => Some("Reviewer"),
+            Self::Tester => Some("Tester"),
+            Self::AssetAgent => None,
+        }
+    }
+
+    pub(crate) fn scheduler_role(details: &Value) -> Option<&'static str> {
+        match details.get("agent_role") {
+            None => Some("Developer"),
+            Some(Value::String(role)) => Self::from_scheduler_name(role)?.scheduler_name(),
+            Some(_) => None,
+        }
+    }
+
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Architect => "Architect",
