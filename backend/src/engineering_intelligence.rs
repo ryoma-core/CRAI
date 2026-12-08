@@ -355,7 +355,7 @@ pub async fn finish_agent_execution_span(
              SELECT 1 FROM agent_task_dispatches d
              WHERE d.id=? AND d.lease_owner=? AND d.lease_epoch=?
                AND d.lease_expires_at_unix>=?
-               AND d.status IN ('claimed','running')
+               AND d.status IN ('claimed','running','completed','failed','cancelled')
            )",
     )
     .bind(status)

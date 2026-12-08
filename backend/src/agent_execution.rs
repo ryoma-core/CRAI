@@ -8996,6 +8996,51 @@ pub async fn recover_stale_runs(
     })))
 }
 
+struct AgentOrchestrationSpanGuard {
+    pool: sqlx::SqlitePool,
+    span_id: String,
+    dispatch_id: String,
+    lease_owner: String,
+    lease_epoch: i64,
+    finalized: bool,
+}
+
+impl AgentOrchestrationSpanGuard {
+    async fn finish(&mut self, status: &str, failure_stage: Option<&str>) -> Result<bool, String> {
+        if self.finalized {
+            return Ok(true);
+        }
+        let result = crate::engineering_intelligence::finish_agent_execution_span(
+            &self.pool, &self.span_id, &self.dispatch_id, &self.lease_owner,
+            self.lease_epoch, status, failure_stage,
+        ).await?;
+        self.finalized = true;
+        Ok(result)
+    }
+}
+
+impl Drop for AgentOrchestrationSpanGuard {
+    fn drop(&mut self) {
+        if self.finalized {
+            return;
+        }
+        let pool = self.pool.clone();
+        let span_id = self.span_id.clone();
+        let dispatch_id = self.dispatch_id.clone();
+        let lease_owner = self.lease_owner.clone();
+        let lease_epoch = self.lease_epoch;
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = crate::engineering_intelligence::finish_agent_execution_span(
+                    &pool, &span_id, &dispatch_id, &lease_owner, lease_epoch,
+                    "interrupted", Some("agent_run_exited_before_finalization"),
+                ).await;
+            });
+        }
+        self.finalized = true;
+    }
+}
+
 pub async fn process_chat_response(
     state: &Arc<AppState>,
     project_id: &str,
@@ -9261,10 +9306,18 @@ pub async fn process_chat_response(
             (Some(task_id), Some(owner), Some(epoch)) if epoch >= 1 => {
                 let role = request_payload.get("crai_agent_role").and_then(Value::as_str)
                     .unwrap_or("Developer");
-                Some(crate::engineering_intelligence::start_agent_execution_span(
+                let span_id = crate::engineering_intelligence::start_agent_execution_span(
                     &state.agent_db, project_id, task_id, dispatch_id, Some(&run_id),
                     "agent_orchestration", role, owner, epoch,
-                ).await.map_err(|error| api_error(StatusCode::CONFLICT, error))?)
+                ).await.map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+                Some(AgentOrchestrationSpanGuard {
+                    pool: state.agent_db.clone(),
+                    span_id,
+                    dispatch_id: dispatch_id.to_string(),
+                    lease_owner: owner.to_string(),
+                    lease_epoch: epoch,
+                    finalized: false,
+                })
             }
             _ => return Err(api_error(StatusCode::CONFLICT, "Task dispatch lease identity is incomplete for Agent span")),
         }
@@ -9842,15 +9895,11 @@ pub async fn process_chat_response(
 
     persist_action_experiences(&state.agent_db, project_id, &run_id, &actions, &results).await;
 
-    if let (Some(span_id), Some((dispatch_id, owner, epoch))) = (
-        orchestration_span.as_deref(),
-        dispatch_lease.as_ref(),
-    ) {
+    if let Some(span) = orchestration_span.as_mut() {
         let span_status = if cancelled { "cancelled" } else if status == "failed" { "failed" } else { "completed" };
         let failure_stage = (span_status == "failed").then_some("agent_run_failed");
-        let finalized = crate::engineering_intelligence::finish_agent_execution_span(
-            &state.agent_db, span_id, dispatch_id, owner, *epoch, span_status, failure_stage,
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let finalized = span.finish(span_status, failure_stage).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if !finalized {
             eprintln!("Agent orchestration span was not finalized because its dispatch lease identity changed");
         }
