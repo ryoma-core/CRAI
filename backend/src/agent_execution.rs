@@ -1232,13 +1232,9 @@ fn terminal_role_recipients(
             let role_name = value
                 .as_str()
                 .ok_or("Task recipient_roles entries must be strings")?;
-            let recipient = match role_name {
-                "Architect" => "Architect",
-                "Developer" => "Developer",
-                "Reviewer" => "Reviewer",
-                "Tester" => "Tester",
-                _ => return Err(format!("Unsupported task recipient role: {role_name}")),
-            };
+            let recipient = AgentRole::from_scheduler_name(role_name)
+                .map(AgentRole::as_str)
+                .ok_or_else(|| format!("Unsupported task recipient role: {role_name}"))?;
             if recipient == role.as_str() {
                 return Err(format!(
                     "Task recipient role {recipient} cannot receive its own handoff"
