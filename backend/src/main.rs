@@ -460,7 +460,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/projects/{project_id}/resource-samples",
-            post(engineering_intelligence::record_resource_sample),
+            get(engineering_intelligence::get_resource_samples)
+                .post(engineering_intelligence::record_resource_sample),
         )
         .route(
             "/api/projects/{project_id}/resource-status",
