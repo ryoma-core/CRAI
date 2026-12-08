@@ -6511,8 +6511,15 @@ async fn enrich_experience_groups_with_embeddings(
                         && entry.get("outcome").and_then(Value::as_str) == Some(outcome)
                 }) {
                     if let Some(object) = group.as_object_mut() {
-                        object.insert("embedding_clusters".into(), entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new())));
+                        let cached_clusters = entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new()));
+                        object.insert("embedding_clusters".into(), cached_clusters.clone());
                         object.insert("embedding_model_id".into(), json!(provider.model_id()));
+                        if is_failure_experience_outcome(outcome) {
+                            let repeated = cached_clusters.as_array().into_iter().flatten()
+                                .filter(|cluster| cluster.get("observation_count").and_then(Value::as_u64).unwrap_or(0) >= 2)
+                                .cloned().collect::<Vec<_>>();
+                            object.insert("failure_pattern_candidates".into(), json!(repeated));
+                        }
                     }
                 }
             }
@@ -6616,8 +6623,15 @@ async fn enrich_experience_groups_with_embeddings(
                 && entry.get("outcome").and_then(Value::as_str) == Some(outcome)
         }) {
             if let Some(object) = group.as_object_mut() {
-                object.insert("embedding_clusters".into(), entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new())));
+                let computed_clusters = entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new()));
+                object.insert("embedding_clusters".into(), computed_clusters.clone());
                 object.insert("embedding_model_id".into(), json!(provider.model_id()));
+                if is_failure_experience_outcome(outcome) {
+                    let repeated = computed_clusters.as_array().into_iter().flatten()
+                        .filter(|cluster| cluster.get("observation_count").and_then(Value::as_u64).unwrap_or(0) >= 2)
+                        .cloned().collect::<Vec<_>>();
+                    object.insert("failure_pattern_candidates".into(), json!(repeated));
+                }
             }
         }
     }
