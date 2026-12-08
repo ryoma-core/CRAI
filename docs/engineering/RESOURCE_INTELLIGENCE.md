@@ -32,7 +32,7 @@ The Backend derives active Agent dispatch count from its durable dispatch table 
 
 ## Bottleneck diagnosis rules v1
 
-The rules produce `normal`, `warning`, or `critical`, a list of bottleneck hypotheses, evidence values, and recommended actions.
+The rules produce `normal`, `warning`, or `critical`, a list of bottleneck hypotheses, evidence values, and recommended actions. The emitted `confidence` is a heuristic policy score, not a calibrated probability.
 
 | Diagnosis | Correlated signals | Recommended response |
 |---|---|---|
