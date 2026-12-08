@@ -30,6 +30,8 @@ const DEFAULT_EXECUTION_STAGE_BUDGET_SECONDS: i64 = 600;
 const TOOL_FEEDBACK_STAGE_BUDGET_SECONDS: i64 = 240;
 const FINAL_SYNTHESIS_STAGE_BUDGET_SECONDS: i64 = 180;
 const MAX_AGENT_RUN_DURATION_SECONDS: i64 = 3600;
+const AGENT_RUNTIME_POOL_LEASE_TTL_SECS: i64 = 120;
+const AGENT_RUNTIME_POOL_LEASE_RENEW_SECS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AgentRole {
@@ -4936,6 +4938,110 @@ fn agent_runtime_pool_capacity() -> usize {
             .as_deref(),
     )
 }
+struct AgentRuntimePoolPermit {
+    _local_permit: tokio::sync::OwnedSemaphorePermit,
+    pool: sqlx::SqlitePool,
+    lease_id: String,
+    renewal_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl AgentRuntimePoolPermit {
+    fn new(
+        pool: &sqlx::SqlitePool,
+        lease_id: String,
+        local_permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Self {
+        let renewal_pool = pool.clone();
+        let renewal_id = lease_id.clone();
+        let renewal_task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS)).await;
+                let now = unix_now_seconds();
+                let renewed = sqlx::query(
+                    "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
+                )
+                .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
+                .bind(&renewal_id)
+                .bind(now)
+                .execute(&renewal_pool)
+                .await;
+                if !matches!(renewed, Ok(result) if result.rows_affected() == 1) {
+                    break;
+                }
+            }
+        });
+        Self {
+            _local_permit: local_permit,
+            pool: pool.clone(),
+            lease_id,
+            renewal_task: Some(renewal_task),
+        }
+    }
+}
+
+impl Drop for AgentRuntimePoolPermit {
+    fn drop(&mut self) {
+        if let Some(task) = self.renewal_task.take() {
+            task.abort();
+        }
+        let pool = self.pool.clone();
+        let lease_id = self.lease_id.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id=?")
+                    .bind(lease_id)
+                    .execute(&pool)
+                    .await;
+            });
+        }
+        // If the runtime is shutting down, the lease expires automatically.
+    }
+}
+
+async fn claim_agent_runtime_pool_lease(
+    pool: &sqlx::SqlitePool,
+    runtime_url: &str,
+) -> Result<Option<String>, String> {
+    let now = unix_now_seconds();
+    let capacity = agent_runtime_pool_capacity() as i64;
+    let endpoint = runtime_url.trim_end_matches('/');
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| format!("Begin Agent runtime capacity lease: {error}"))?;
+    sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE lease_expires_at_unix<=?")
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Expire Agent runtime capacity leases: {error}"))?;
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE runtime_url=? AND lease_expires_at_unix>?",
+    )
+    .bind(endpoint)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("Count Agent runtime capacity leases: {error}"))?;
+    if active >= capacity {
+        return Ok(None);
+    }
+    let lease_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix) VALUES(?,?,?,?)",
+    )
+    .bind(&lease_id)
+    .bind(endpoint)
+    .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Insert Agent runtime capacity lease: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("Commit Agent runtime capacity lease: {error}"))?;
+    Ok(Some(lease_id))
+}
+
 
 fn agent_runtime_pool_semaphore(
     runtime_url: &str,
@@ -4971,7 +5077,7 @@ async fn select_agent_runtime_candidate(
     request_payload: &Value,
     fallback_runtime_url: &str,
     isolation_required: bool,
-) -> Result<(String, Option<tokio::sync::OwnedSemaphorePermit>), String> {
+) -> Result<(String, Option<AgentRuntimePoolPermit>), String> {
     let candidates = role.runtime_candidates_for_request(request_payload, fallback_runtime_url);
     if candidates.len() <= 1 && !role.runtime_pool_is_configured(request_payload) {
         return Ok((
@@ -5042,20 +5148,31 @@ async fn select_agent_runtime_candidate(
 
     healthy.sort_by_key(|(latency, _)| *latency);
     for (_, candidate) in healthy {
-        let pool = agent_runtime_pool_semaphore(&candidate)?;
-        if let Ok(permit) = pool.try_acquire_owned() {
-            return Ok((candidate, Some(permit)));
+        let local_pool = agent_runtime_pool_semaphore(&candidate)?;
+        if let Ok(local_permit) = local_pool.try_acquire_owned() {
+            if let Some(lease_id) = claim_agent_runtime_pool_lease(pool, &candidate).await? {
+                return Ok((
+                    candidate,
+                    Some(AgentRuntimePoolPermit::new(pool, lease_id, local_permit)),
+                ));
+            }
         }
     }
 
     if !isolation_required {
         let fallback = fallback_runtime_url.trim_end_matches('/').to_string();
         if role.runtime_pool_is_configured(request_payload) {
-            let pool = agent_runtime_pool_semaphore(&fallback)?;
-            let permit = pool
+            let local_pool = agent_runtime_pool_semaphore(&fallback)?;
+            let local_permit = local_pool
                 .try_acquire_owned()
-                .map_err(|_| "Shared runtime fallback is at Agent pool capacity".to_string())?;
-            return Ok((fallback, Some(permit)));
+                .map_err(|_| "Shared runtime fallback is at local Agent pool capacity".to_string())?;
+            let lease_id = claim_agent_runtime_pool_lease(pool, &fallback)
+                .await?
+                .ok_or_else(|| "Shared runtime fallback is at cross-process Agent pool capacity".to_string())?;
+            return Ok((
+                fallback,
+                Some(AgentRuntimePoolPermit::new(pool, lease_id, local_permit)),
+            ));
         }
         return Ok((fallback, None));
     }
