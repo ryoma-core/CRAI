@@ -1884,11 +1884,12 @@ fn execution_plan_document() -> Value {
             "sequence":[
                 {"role":"Architect","stage":"initial_analysis"},
                 {"role":"Developer","stage":"first_tool_feedback"},
-                {"role":"Reviewer","stage":"additional_cycle_1"},
-                {"role":"Developer","stage":"additional_cycle_2"},
-                {"role":"Tester","stage":"additional_cycle_3"},
+                {"role":"Reviewer + Tester","stage":"round_1_independent_consultation"},
+                {"role":"Developer","stage":"round_1_reconciliation"},
+                {"role":"Reviewer + Tester","stage":"round_2_post_change_review"},
                 {"role":"Asset Agent","stage":"separately_approved_paired_worker"}
             ],
+            "max_collaboration_rounds":crate::ryoma_decision::MAX_COLLABORATION_ROUNDS,
             "parallel_specialist_models":"conditional"
         },
         "stages": [
@@ -1902,6 +1903,7 @@ fn execution_plan_document() -> Value {
             "max_actions_per_model_response": MAX_ACTIONS,
             "max_total_actions": MAX_TOTAL_ACTIONS,
             "max_additional_followup_steps": MAX_ADDITIONAL_FOLLOWUP_STEPS,
+            "max_collaboration_rounds": crate::ryoma_decision::MAX_COLLABORATION_ROUNDS,
             "max_run_duration_seconds": MAX_AGENT_RUN_DURATION_SECONDS
         },
         "termination": [
@@ -12794,6 +12796,10 @@ mod tests {
         assert_eq!(
             plan["limits"]["max_additional_followup_steps"],
             MAX_ADDITIONAL_FOLLOWUP_STEPS
+        );
+        assert_eq!(
+            plan["limits"]["max_collaboration_rounds"],
+            crate::ryoma_decision::MAX_COLLABORATION_ROUNDS
         );
         assert_eq!(
             plan["role_orchestration"]["parallel_specialist_models"],
