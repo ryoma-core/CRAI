@@ -104,7 +104,7 @@ function Get-CraiResourceSample {
     $llmInFlight=$null; $llmQueueDepth=$null; $llmLatencyMs=$null; $llmQueueWaitMs=$null; $llmLeaseDurationMs=$null
     try {
         $runtime = Invoke-RestMethod -Method Get -Uri ($ApiBaseUrl.TrimEnd('/')+'/api/runtime/status') -Headers $headers -TimeoutSec 3
-        $admission=$runtime.runtime_profile.request_admission
+        $admission=$runtime.request_admission
         if ($null -ne $admission.active_requests) {
             $llmInFlight=[int]$admission.active_requests
         } elseif ($null -ne $admission.max_in_flight -and $null -ne $admission.available_slots) {
