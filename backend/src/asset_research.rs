@@ -98,11 +98,32 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             reviewer TEXT NOT NULL,
             disposition TEXT NOT NULL CHECK(disposition IN ('supported','contradicted','dismissed')),
             rationale TEXT NOT NULL,
+            evidence_sha256 TEXT NOT NULL DEFAULT ''
+                CHECK(length(evidence_sha256) IN (0,64)),
             created_at_unix INTEGER NOT NULL,
             FOREIGN KEY(claim_id) REFERENCES asset_research_claims(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_asset_research_claim_reviews_claim
             ON asset_research_claim_reviews(claim_id,created_at_unix,id);
+        CREATE TABLE IF NOT EXISTS asset_research_claim_relations (
+            id TEXT PRIMARY KEY,
+            research_job_id TEXT NOT NULL,
+            left_claim_id TEXT NOT NULL,
+            right_claim_id TEXT NOT NULL,
+            relation_type TEXT NOT NULL CHECK(relation_type IN (
+                'potential_entailment','potential_contradiction','related'
+            )),
+            confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1),
+            analysis_method TEXT NOT NULL,
+            rationale TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(left_claim_id,right_claim_id,analysis_method),
+            FOREIGN KEY(research_job_id) REFERENCES asset_research_jobs(id) ON DELETE CASCADE,
+            FOREIGN KEY(left_claim_id) REFERENCES asset_research_claims(id) ON DELETE CASCADE,
+            FOREIGN KEY(right_claim_id) REFERENCES asset_research_claims(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_research_claim_relations_job
+            ON asset_research_claim_relations(research_job_id,relation_type,confidence DESC);
         CREATE TABLE IF NOT EXISTS asset_design_briefs (
             id TEXT PRIMARY KEY,
             research_job_id TEXT NOT NULL UNIQUE,
@@ -168,6 +189,21 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             .execute(pool)
             .await?;
         }
+    }
+
+    let review_columns = sqlx::query("PRAGMA table_info(asset_research_claim_reviews)")
+        .fetch_all(pool)
+        .await?;
+    if !review_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "evidence_sha256")
+    {
+        sqlx::query(
+            "ALTER TABLE asset_research_claim_reviews
+             ADD COLUMN evidence_sha256 TEXT NOT NULL DEFAULT ''",
+        )
+        .execute(pool)
+        .await?;
     }
 
     let timestamp = now();
@@ -417,6 +453,28 @@ pub async fn get_job(
         })
         .collect();
 
+    let relations = sqlx::query(
+        "SELECT id,left_claim_id,right_claim_id,relation_type,confidence,
+                analysis_method,rationale,created_at_unix
+         FROM asset_research_claim_relations
+         WHERE research_job_id=?
+         ORDER BY confidence DESC,created_at_unix,id",
+    )
+    .bind(&research_job_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let relation_values: Vec<Value> = relations.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),
+        "left_claim_id":row.get::<String,_>("left_claim_id"),
+        "right_claim_id":row.get::<String,_>("right_claim_id"),
+        "relation_type":row.get::<String,_>("relation_type"),
+        "confidence":row.get::<f64,_>("confidence"),
+        "analysis_method":row.get::<String,_>("analysis_method"),
+        "rationale":row.get::<String,_>("rationale"),
+        "created_at_unix":row.get::<i64,_>("created_at_unix")
+    })).collect();
+
     let claims = sqlx::query(
         "SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,
                 c.normalized_text,c.subject,c.predicate,c.object,c.structure_status,
@@ -459,7 +517,8 @@ pub async fn get_job(
         .collect();
 
     let claim_reviews = sqlx::query(
-        "SELECT r.id,r.claim_id,r.reviewer,r.disposition,r.rationale,r.created_at_unix
+        "SELECT r.id,r.claim_id,r.reviewer,r.disposition,r.rationale,
+                r.evidence_sha256,r.created_at_unix
          FROM asset_research_claim_reviews r
          JOIN asset_research_claims c ON c.id=r.claim_id
          WHERE c.research_job_id=?
@@ -478,6 +537,7 @@ pub async fn get_job(
                 "reviewer":row.get::<String,_>("reviewer"),
                 "disposition":row.get::<String,_>("disposition"),
                 "rationale":row.get::<String,_>("rationale"),
+                "evidence_sha256":row.get::<String,_>("evidence_sha256"),
                 "created_at_unix":row.get::<i64,_>("created_at_unix")
             })
         })
@@ -517,6 +577,7 @@ pub async fn get_job(
         },
         "sources":source_values,
         "claims":claim_values,
+        "claim_relations":relation_values,
         "claim_reviews":claim_review_values,
         "brief":brief
     })))
@@ -579,14 +640,17 @@ pub async fn resolve_claim(
     let timestamp = now();
     sqlx::query(
         "INSERT INTO asset_research_claim_reviews(
-            id,claim_id,reviewer,disposition,rationale,created_at_unix
-         ) VALUES(?,?,'operator',?,?,?)",
+            id,claim_id,reviewer,disposition,rationale,evidence_sha256,created_at_unix
+         )
+         SELECT ?,?,'operator',?,?,source_sha256,?
+         FROM asset_research_claims WHERE id=?",
     )
     .bind(&review_id)
     .bind(&claim_id)
     .bind(disposition)
     .bind(rationale)
     .bind(timestamp)
+    .bind(&claim_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -598,6 +662,10 @@ pub async fn resolve_claim(
     Ok(Json(json!({
         "claim_id":claim_id,
         "validation_status":disposition,
+        "evidence_sha256":sqlx::query_scalar::<_, String>(
+            "SELECT source_sha256 FROM asset_research_claims WHERE id=?"
+        ).bind(&claim_id).fetch_one(&mut *tx).await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?,
         "review_id":review_id,
         "note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."
     })))
@@ -1078,6 +1146,58 @@ async fn run_research_job(
     .await
     .map_err(|error| error.to_string())?;
 
+    let claim_rows = sqlx::query(
+        "SELECT id,source_id,subject,predicate,object,polarity
+         FROM asset_research_claims
+         WHERE research_job_id=? AND structure_status='heuristic_svo_v1'
+         ORDER BY source_id,id",
+    )
+    .bind(job_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    for left_index in 0..claim_rows.len() {
+        for right_index in (left_index + 1)..claim_rows.len() {
+            let left = &claim_rows[left_index];
+            let right = &claim_rows[right_index];
+            let left_source: String = left.get("source_id");
+            let right_source: String = right.get("source_id");
+            if left_source == right_source {
+                continue;
+            }
+            let Some((relation_type, confidence, rationale)) = classify_claim_relation(
+                left.get::<Option<String>, _>("subject").as_deref(),
+                left.get::<Option<String>, _>("predicate").as_deref(),
+                left.get::<Option<String>, _>("object").as_deref(),
+                left.get::<i64, _>("polarity"),
+                right.get::<Option<String>, _>("subject").as_deref(),
+                right.get::<Option<String>, _>("predicate").as_deref(),
+                right.get::<Option<String>, _>("object").as_deref(),
+                right.get::<i64, _>("polarity"),
+            ) else {
+                continue;
+            };
+            sqlx::query(
+                "INSERT OR IGNORE INTO asset_research_claim_relations(
+                    id,research_job_id,left_claim_id,right_claim_id,relation_type,
+                    confidence,analysis_method,rationale,created_at_unix
+                 ) VALUES(?,?,?,?,?,?, 'lexical_spo_overlap_v1', ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(job_id)
+            .bind(left.get::<String, _>("id"))
+            .bind(right.get::<String, _>("id"))
+            .bind(relation_type)
+            .bind(confidence)
+            .bind(rationale)
+            .bind(timestamp)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+    }
+
     let brief = build_design_brief(&query, &sources);
     let digest = hex::encode(Sha256::digest(brief.as_bytes()));
     sqlx::query(
@@ -1279,6 +1399,75 @@ fn extract_subject_predicate_object(text: &str) -> (Option<String>, Option<Strin
     }
 
     (None, None, None, "unparsed")
+}
+
+fn normalized_word_set(value: &str) -> std::collections::BTreeSet<String> {
+    value
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| token.len() > 1)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn token_jaccard(left: &str, right: &str) -> f64 {
+    let left = normalized_word_set(left);
+    let right = normalized_word_set(right);
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let intersection = left.intersection(&right).count() as f64;
+    let union = left.union(&right).count() as f64;
+    intersection / union
+}
+
+// Candidate links are deliberately lexical and explainable. They are not NLI results.
+fn classify_claim_relation<'a>(
+    left_subject: Option<&str>,
+    left_predicate: Option<&str>,
+    left_object: Option<&str>,
+    left_polarity: i64,
+    right_subject: Option<&str>,
+    right_predicate: Option<&str>,
+    right_object: Option<&str>,
+    right_polarity: i64,
+) -> Option<(&'static str, f64, &'static str)> {
+    let (Some(left_subject), Some(left_predicate), Some(left_object),
+         Some(right_subject), Some(right_predicate), Some(right_object)) =
+        (left_subject, left_predicate, left_object, right_subject, right_predicate, right_object)
+    else {
+        return None;
+    };
+
+    if !left_subject.eq_ignore_ascii_case(right_subject)
+        || !left_predicate.eq_ignore_ascii_case(right_predicate)
+    {
+        return None;
+    }
+
+    let similarity = token_jaccard(left_object, right_object);
+    if similarity < 0.50 {
+        return None;
+    }
+
+    if left_polarity != right_polarity {
+        Some((
+            "potential_contradiction",
+            similarity,
+            "Matching subject and predicate with overlapping object terms but opposite polarity; manual evidence review required.",
+        ))
+    } else if similarity >= 0.65 {
+        Some((
+            "potential_entailment",
+            similarity,
+            "Matching subject and predicate with high object-term overlap; lexical support candidate only, not semantic entailment proof.",
+        ))
+    } else {
+        Some((
+            "related",
+            similarity,
+            "Matching subject and predicate with partial object-term overlap; related-claim candidate only.",
+        ))
+    }
 }
 
 fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
@@ -1833,6 +2022,27 @@ mod tests {
         assert_eq!(claims[0].object.as_deref(), Some("metal"));
         assert_eq!(claims[0].structure_status, "heuristic_svo_v1");
         // Structure extraction must never imply factual verification.
+    }
+
+    #[test]
+    fn claim_relation_candidates_require_matching_subject_and_predicate() {
+        let support = classify_claim_relation(
+            Some("The wheel"), Some("is made from"), Some("steel metal alloy"), 1,
+            Some("The wheel"), Some("is made from"), Some("metal steel"), 1,
+        ).unwrap();
+        assert_eq!(support.0, "potential_entailment");
+        assert!(support.1 >= 0.65);
+
+        let conflict = classify_claim_relation(
+            Some("The wheel"), Some("is made from"), Some("steel metal"), 1,
+            Some("The wheel"), Some("is made from"), Some("steel metal"), -1,
+        ).unwrap();
+        assert_eq!(conflict.0, "potential_contradiction");
+
+        assert!(classify_claim_relation(
+            Some("The wheel"), Some("is made from"), Some("steel metal"), 1,
+            Some("The axle"), Some("is made from"), Some("steel metal"), 1,
+        ).is_none());
     }
 
     #[test]
