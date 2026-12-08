@@ -1,50 +1,97 @@
 # CRAI Implementation Status: 2026-12-08
 
-All changes in this record were committed directly to `master`. Commit messages use `[skip ci]` as configured by the project.
+All implementation changes in this increment were committed directly to `master`. Commit messages use `[skip ci]` as configured by the project. This document separates implemented behavior from acceptance work that still needs a real runtime.
 
-## Implemented in this session
+## 1. Asset Intelligence: runtime semantic relation pass
 
-### 1. Asset Intelligence
-- Added nullable Subject / Predicate / Object fields with an explicit heuristic parse status and additive SQLite migration.
-- Added cross-source Claim relation records: potential entailment, potential contradiction, and related candidates. The current algorithm requires matching heuristic subject/predicate fields and uses token Jaccard overlap; it is not an NLI model and never changes verification status automatically.
-- Claim Review now records the source SHA-256 associated with the operator's disposition. Existing review rows retain an empty digest rather than receiving invented provenance.
-- Research Job detail exposes the persisted relation graph.
+Implemented:
 
-### 2. Cognitive Memory
-- Persistent Experience Memory now emits deterministic summary clusters within each existing action/outcome group.
-- Clustering uses token Jaccard similarity >= 0.55, stable SHA-256 fingerprints, and bounded examples.
-- Success and failure remain separate; original experience rows are not merged or deleted. This is lexical near-duplicate clustering, not embedding-semantic clustering.
+- Existing heuristic Subject / Predicate / Object extraction and lexical cross-source relation graph remain as candidate-generation layers.
+- Added a runtime NLI pass through the configured OpenAI-compatible chat completion endpoint.
+- The model classifies directional entailment, reverse entailment, mutual entailment, contradiction, or neutral.
+- Model relations are stored separately with `analysis_method=runtime_nli_v1` and an explicit `relation_direction`.
+- Only known cross-source claim-pair IDs and finite model confidence values in [0,1] at or above 0.75 are persisted.
+- The pass is bounded to 48 claims, 96 pairs per research job, 24 pairs per request, and a 45-second request timeout.
+- Model failure or malformed output leaves the lexical graph intact and does not fail an already completed Research Job.
+- Added a 16-case directional NLI golden dataset and a PowerShell evaluation harness reporting accuracy, macro-F1, per-class precision/recall/F1, and invalid outputs.
 
-### 3. Multi-Agent
-- Healthy specialist runtime candidates are ranked by active cross-process lease count, then model identity probe latency, then endpoint URL.
-- The atomic capacity lease remains authoritative after ranking; the rank is advisory under concurrency.
-- Added a deterministic ordering unit test. Existing role isolation, identity probes, circuit health, local semaphore, and SQLite lease renewal remain in place.
+Important limitation: model-reported confidence is not calibrated probability. NLI relations remain proposed graph edges, not verified facts. The golden evaluation has not yet been run against the actual local model.
 
-### 4. DAG Scheduler
-- Existing code already has lease epochs/fencing, bounded retry backoff, recovery capacity reservation, compare-and-swap claims, and independent-pool single-winner tests.
-- `backend/tests/fault_recovery.rs` contains a real child-process termination test proving SQLite rolls back an uncommitted transaction.
-- A real OCI process-kill test that proves a persisted DAG dispatch is reclaimed and resumed is still outstanding.
+## 2. Cognitive Memory: persistent embedding clusters
 
-### 5. Windows Infrastructure
-- Added a Windows-only test that launches a suspended PowerShell process, assigns a one-process Job Object before resume, attempts a child process, and queries `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION` to assert the active-process ceiling is enforced.
-- Existing tests inspect configured CPU/memory/process limits and verify limits survive interactive-process preservation.
-- The new test has not been executed on the paired Windows workstation. Memory/CPU saturation and full supervisor crash/ACL recovery still require live Windows acceptance.
+Implemented:
 
-### 6. Self-Repair
-- Existing rollback implementation supports exact-hash preflight for both still-applied and already-restored files, resumable interrupted rollback, hash-guarded compensation, idempotent rollback markers, and audit/lineage persistence.
-- The Windows/OCI operational fault-injection path and operator-intervention workflow still need end-to-end execution evidence.
+- Existing action/outcome consolidation and lexical Jaccard clustering are preserved.
+- When an EmbeddingProvider is configured, the latest 1,000 experience observations are embedded in batches of 32.
+- Clustering uses cosine similarity, default threshold 0.82, configurable with `CRAI_EXPERIENCE_CLUSTER_COSINE_THRESHOLD` (valid range 0.50–0.99).
+- Clusters are isolated by action and outcome; success and failure observations cannot merge across outcome boundaries.
+- Up to three examples are retained per cluster.
+- Embedding clusters are persisted in `agent_experience_embedding_consolidations`, keyed by project, source digest, and model ID. A changed source snapshot or model ID invalidates the cache.
+- Repeated failure clusters with at least two observations are surfaced as failure-pattern candidates. These are recurrence signals, not causal diagnoses.
+- Added a labeled embedding-pair fixture and a PowerShell calibration harness.
+
+Important limitation: clustering is similarity grouping, not causal failure diagnosis. The threshold and benchmark need calibration against real CRAI experience records.
+
+## 3. Multi-Agent: suitability and failed-specialist handoff
+
+Existing implementation verified in source:
+
+- Task-specific best-fit routing scores bounded task metadata and selects a clearly better Reviewer or Tester; weak/tied scores preserve the existing fan-out.
+- Explicit `recipient_roles` remains authoritative.
+- A validated `specialist_failover` graph can route a failed specialist's finding and evidence to a replacement role. The graph rejects unknown roles, self-targets, and cycles.
+- Runtime candidates are ranked by active cross-process lease count, then model identity probe latency, then endpoint URL. Atomic capacity lease acquisition remains authoritative.
+- Handoffs are immutable, task-scoped, and evidence references are hash-checked when resolved.
+
+Important limitation: this is task-metadata suitability plus runtime-load balancing, not historical specialist-success learning. Failover hands off the failed finding; it does not blindly replay the failed specialist's side effects.
+
+## 4. DAG Scheduler: durable recovery foundation
+
+Existing implementation verified in source:
+
+- Expired dispatch leases are fenced and marked failed/expired.
+- A background scheduler scans due failed dispatches that already have an Agent Run, claims them with compare-and-swap, increments the lease epoch, and resumes the same persisted Agent Run through the checkpointed resume path.
+- Recovery renews the new lease while the resumed run is active and re-checks approval gates.
+- Existing tests cover independent-pool single-winner recovery claims and process termination during an uncommitted SQLite transaction.
+
+Outstanding acceptance: terminate the actual OCI Backend during a persisted running DAG dispatch, force/await lease expiry, and verify exactly one new lease owner resumes the same Agent Run and checkpoints without duplicate task execution.
+
+## 5. Windows Infrastructure: Job Object and Supervisor
+
+Implemented test coverage:
+
+- Added a Windows-only Job Object active-process quota enforcement test.
+- Added a Windows-only memory quota probe using a bounded Job Object memory limit and an oversized worker allocation.
+- Existing tests verify finite CPU hard-cap, memory, and active-process settings and limit preservation.
+- The existing AppContainer supervisor lifecycle script covers abnormal worker exit, timeout/process-tree cleanup, supervisor Job Object termination, abandoned ACL journal recovery, and exact ACL restoration.
+
+Outstanding acceptance:
+
+- Run the new process and memory tests on the paired Windows workstation.
+- Add/execute a CPU saturation measurement that demonstrates actual throttling, not only configured CPU hard-cap state.
+- Capture the full supervisor lifecycle report and verify every cleanup field.
+
+## 6. Self-Repair: interrupted rollback recovery
+
+Implemented:
+
+- Existing rollback preflight accepts only the exact applied hash or exact original hash for each file.
+- Already-restored files are skipped on retry; unknown or changed content is never overwritten.
+- Added a targeted test-only interruption hook scoped to one Patch Batch.
+- Extended the HTTP lifecycle test to interrupt rollback after the first file restore, verify that no completion marker was committed, retry the rollback, and verify both original file hashes and the final idempotent rollback marker.
+
+Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
 
 ## Verification status
 
-- GitLab master head after this work: `56c58d9d8a30202a153ed5e51c8e8ccefb15bc07`.
-- A manually requested GitLab pipeline (pipeline IID 4486) was created for commit `8dab2f0a`, but GitLab rejected all three jobs immediately with `failure_reason=ci_quota_exceeded`. No formatter, compiler, or test command ran in that pipeline.
-- The commits after `8dab2f0a` are not covered by that pipeline.
-- No Windows Job Object test, supervisor lifecycle test, OCI process-kill test, or live Research Job flow has been executed in this session.
+- Changes were pushed to GitLab `master`.
+- The new commits use `[skip ci]`; they therefore do not represent successful CI runs.
+- The earlier manually requested pipeline IID 4486 failed before jobs ran with `failure_reason=ci_quota_exceeded`. No formatter, compiler, or test command was executed by that pipeline.
+- No local Windows or OCI runtime tests were executed during this implementation increment.
 
-## Next acceptance sequence
+## Next execution order
 
-1. Restore GitLab runner quota or run `cargo fmt --all -- --check`, `cargo test --locked`, and the Asset Agent Windows-target checks in the Windows workstation.
-2. Execute the Windows Job Object active-process overrun test and the supervisor lifecycle acceptance script; capture the JSON report and verify exact ACL restoration and process cleanup.
-3. In OCI staging, terminate the Backend process during a persisted running DAG dispatch, wait for the lease-expiry/recovery worker, and verify exactly one replacement owner resumes the same Agent Run/checkpoints without duplicate task execution.
-4. Run Self-Repair rollback failure injection against a disposable workspace, including interruption after one file restore and an audit/database failure, then verify idempotent resume and the original file hashes.
-5. Replace lexical claim/memory candidate heuristics with independently evaluated semantic models only after a labeled dataset and false-positive/false-negative measurements exist.
+1. Run backend formatting and Rust tests after runner quota is restored.
+2. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
+3. Execute Windows Job Object memory/process tests and supervisor crash/ACL recovery on the paired workstation; add CPU saturation acceptance.
+4. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
+5. Execute Self-Repair partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
