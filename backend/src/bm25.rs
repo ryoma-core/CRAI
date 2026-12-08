@@ -305,7 +305,7 @@ impl Bm25Index {
 
         results.truncate(top_k);
         results
-    }}
+    }
 }
 
 impl Default for Bm25Index {
