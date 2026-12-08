@@ -1300,6 +1300,92 @@ fn best_fit_specialist_recipients(
     }
 }
 
+fn validate_specialist_failover_graph(
+    configuration: &Value,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let object = configuration
+        .as_object()
+        .ok_or("specialist_failover must be an object keyed by source role")?;
+    let mut graph = BTreeMap::<String, Vec<String>>::new();
+    for (source, targets) in object {
+        let source_role = AgentRole::from_scheduler_name(source)
+            .ok_or_else(|| format!("Unsupported specialist failover source role: {source}"))?;
+        let target_values = targets
+            .as_array()
+            .ok_or_else(|| format!("Failover targets for {source} must be an array"))?;
+        if target_values.len() > 3 {
+            return Err(format!("Failover targets for {source} may contain at most three roles"));
+        }
+        let mut unique = Vec::new();
+        for target in target_values {
+            let target_name = target
+                .as_str()
+                .ok_or_else(|| format!("Failover targets for {source} must be strings"))?;
+            let target_role = AgentRole::from_scheduler_name(target_name)
+                .ok_or_else(|| format!("Unsupported specialist failover role: {target_name}"))?;
+            if target_role == source_role {
+                return Err(format!("Specialist failover for {source} cannot target itself"));
+            }
+            if !unique.iter().any(|existing| existing == target_name) {
+                unique.push(target_name.to_string());
+            }
+        }
+        graph.insert(source.to_string(), unique);
+    }
+
+    fn visit(
+        node: &str,
+        graph: &BTreeMap<String, Vec<String>>,
+        visiting: &mut BTreeSet<String>,
+        visited: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
+        if visited.contains(node) {
+            return Ok(());
+        }
+        if !visiting.insert(node.to_string()) {
+            return Err("specialist_failover contains a delegation cycle".into());
+        }
+        if let Some(targets) = graph.get(node) {
+            for target in targets {
+                visit(target, graph, visiting, visited)?;
+            }
+        }
+        visiting.remove(node);
+        visited.insert(node.to_string());
+        Ok(())
+    }
+
+    let mut visiting = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    for role in graph.keys() {
+        visit(role, &graph, &mut visiting, &mut visited)?;
+    }
+    Ok(graph)
+}
+
+fn configured_specialist_failover(
+    role: AgentRole,
+    task_details: Option<&Value>,
+) -> Result<Option<Vec<&'static str>>, String> {
+    let Some(configuration) = task_details.and_then(|details| details.get("specialist_failover"))
+    else {
+        return Ok(None);
+    };
+    let graph = validate_specialist_failover_graph(configuration)?;
+    let Some(targets) = graph.get(role.as_str()) else {
+        return Ok(None);
+    };
+    targets
+        .iter()
+        .map(|target| {
+            AgentRole::from_scheduler_name(target)
+                .map(AgentRole::as_str)
+                .ok_or_else(|| format!("Unsupported specialist failover role: {target}"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
 fn terminal_role_recipients(
     role: AgentRole,
     task_details: Option<&Value>,
@@ -1383,7 +1469,12 @@ async fn publish_terminal_role_message(
         .map(serde_json::from_str::<Value>)
         .transpose()
         .map_err(|e| format!("Task recipient configuration is invalid JSON: {e}"))?;
-    let recipients = terminal_role_recipients(role, parsed_details.as_ref())?;
+    let mut recipients = terminal_role_recipients(role, parsed_details.as_ref())?;
+    if status == "failed" {
+        if let Some(failover) = configured_specialist_failover(role, parsed_details.as_ref())? {
+            recipients = failover;
+        }
+    }
     if recipients.is_empty() {
         return Ok(());
     }
@@ -16003,6 +16094,45 @@ mod dynamic_recipient_tests {
         );
         let invalid = json!({"recipient_policy":"random"});
         assert!(terminal_role_recipients(AgentRole::Developer, Some(&invalid)).is_err());
+    }
+
+    #[test]
+    fn failed_specialist_uses_configured_failover_chain() {
+        let details = json!({
+            "specialist_failover": {
+                "Reviewer":["Tester"],
+                "Tester":["Architect"]
+            }
+        });
+        assert_eq!(
+            configured_specialist_failover(AgentRole::Reviewer, Some(&details)).unwrap(),
+            Some(vec!["Tester"])
+        );
+        assert_eq!(
+            configured_specialist_failover(AgentRole::Tester, Some(&details)).unwrap(),
+            Some(vec!["Architect"])
+        );
+        assert_eq!(
+            configured_specialist_failover(AgentRole::Developer, Some(&details)).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn specialist_failover_rejects_cycles_and_invalid_roles() {
+        let cycle = json!({
+            "specialist_failover": {
+                "Reviewer":["Tester"],
+                "Tester":["Reviewer"]
+            }
+        });
+        assert!(configured_specialist_failover(AgentRole::Reviewer, Some(&cycle)).is_err());
+
+        let unknown = json!({"specialist_failover":{"Reviewer":["Asset Agent"]}});
+        assert!(configured_specialist_failover(AgentRole::Reviewer, Some(&unknown)).is_err());
+
+        let self_target = json!({"specialist_failover":{"Reviewer":["Reviewer"]}});
+        assert!(configured_specialist_failover(AgentRole::Reviewer, Some(&self_target)).is_err());
     }
 
     #[test]
