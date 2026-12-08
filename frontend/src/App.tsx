@@ -1,6 +1,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
+import './RedlineTheme.css'
+import RavenCompanion from './RavenCompanion'
 import EvaluationWorkspace from './EvaluationWorkspace'
 import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
@@ -634,7 +636,20 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'assets' ? 'Asset Studio' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? '인텔리전스 코어' : '새 대화'
+  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'assets' ? 'Asset Studio' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? 'System Intelligence' : 'Command Center'
+
+  const activeOperation = loading
+    ? { title: '응답 생성', detail: 'LLM 추론 및 응답 스트리밍', phase: 'INFERENCE' }
+    : knowledgePipelineBusy
+      ? { title: 'Knowledge Pipeline', detail: '문서 동기화 또는 인덱스 재구축', phase: 'KNOWLEDGE' }
+      : knowledgeBusy
+        ? { title: 'Knowledge Research', detail: 'Source 검색 및 근거 수집', phase: 'RESEARCH' }
+        : projectBusy
+          ? { title: 'Project Engineering', detail: 'Workspace 작업 실행', phase: 'PROJECT' }
+          : coldArchiveBusy
+            ? { title: 'Cold Archive', detail: '아카이브 처리 및 검증', phase: 'ARCHIVE' }
+            : null
+  const companionState = error ? 'error' : activeOperation ? (loading ? 'thinking' : 'working') : 'idle'
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -1926,6 +1941,13 @@ ${fileContext}`
           </button>
 
           <button
+            className={`nav-item ${activeView === 'intelligence' ? 'active' : ''}`}
+            onClick={() => setActiveView('intelligence')}
+          >
+            <span>⌘</span> System Intelligence
+          </button>
+
+          <button
             className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('knowledge')
@@ -1963,6 +1985,8 @@ ${fileContext}`
               <span>Private environment</span>
             </div>
           </div>
+
+          <RavenCompanion state={companionState} activity={activeOperation} />
 
           <div className="version-label">
             CRAI PREVIEW <span>0.1.0</span>
@@ -2811,6 +2835,26 @@ ${fileContext}`
       </main>
 
       <aside className="context-panel">
+        <section className="task-monitor" aria-live="polite">
+          <div className="task-monitor-heading">
+            <span className="section-title">TASK MONITOR</span>
+            <span className={activeOperation ? 'task-live is-running' : 'task-live'}>{activeOperation ? 'LIVE' : 'STANDBY'}</span>
+          </div>
+          {activeOperation ? (
+            <div className="task-monitor-active">
+              <span className="task-phase">{activeOperation.phase}</span>
+              <strong>{activeOperation.title}</strong>
+              <p>{activeOperation.detail}</p>
+              <div className="task-activity-track"><span /></div>
+              <small>실제 UI 작업 상태 · 진행률은 아직 측정하지 않음</small>
+            </div>
+          ) : (
+            <div className="task-monitor-idle">
+              <strong>대기 중인 작업 없음</strong>
+              <p>새 요청을 보내면 실행 상태가 여기에 표시돼.</p>
+            </div>
+          )}
+        </section>
         <div className="panel-heading">
           <span>ENVIRONMENT</span>
         </div>

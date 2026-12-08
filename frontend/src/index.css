@@ -2,8 +2,8 @@
 
 :root {
   font-family: Inter, "Segoe UI", sans-serif;
-  color: #18181A;
-  background: #FFD500;
+  color: #eaf0f8;
+  background: #080d17;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -47,7 +47,7 @@ button:disabled {
 
 ::selection {
   color: #FFFFFF;
-  background: #0055BF;
+  background: #e32636;
 }
 
 ::-webkit-scrollbar {
