@@ -7,7 +7,7 @@ index 0000000..0000000 100644
  
 +    std::mutex telemetry_mutex;
      stats stats_small; // up to 8 tokens per ubatch
-@@ -1311,4 +1312,8 @@
+@@ -1311,4 +1312,7 @@
          ggml_backend_tensor_copy_async(backend, backend, src_view, dst_view);
  
 -        stats_copy.hits  += n;
@@ -17,7 +17,7 @@ index 0000000..0000000 100644
 +            stats_copy.hits  += n;
 +            stats_copy.bytes += ggml_nbytes(src_view);
 +        }
-@@ -1374,4 +1379,8 @@
+@@ -1374,5 +1378,8 @@
          };
          size_t n_hit = 0;
 -        if (!g.lru.plan(il, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
@@ -28,7 +28,7 @@ index 0000000..0000000 100644
 +                GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
 +            }
          }
-@@ -1425,6 +1434,9 @@
+@@ -1425,5 +1432,8 @@
 -        stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
 -        st.hits   += n_hit;
 -        st.misses += fills.size() + cpu.size();
@@ -42,7 +42,7 @@ index 0000000..0000000 100644
 +            st.cpu    += cpu.size();
 +            st.bytes  += bytes;
 +        }
-@@ -1574,4 +1586,5 @@
+@@ -1574,4 +1584,5 @@
  llama_moe_cache_telemetry llama_moe_cache::get_telemetry() const {
      llama_moe_cache_telemetry result;
 -    const auto & p = *pimpl;
