@@ -353,9 +353,8 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
             });
         }
 
-        let retrieval_link_sql = format!(
-            "SELECT id,message_id FROM retrieval_runs WHERE message_id IN ({marks}) AND status='completed'",
-        );
+        let retrieval_link_sql =
+            format!("SELECT id,message_id FROM retrieval_runs WHERE message_id IN ({marks})");
         let mut retrieval_query = sqlx::query(&retrieval_link_sql);
         for id in &message_ids {
             retrieval_query = retrieval_query.bind(id);
