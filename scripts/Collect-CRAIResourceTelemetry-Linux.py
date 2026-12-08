@@ -187,7 +187,7 @@ def runtime_admission(api_base_url: str, token: str) -> dict[str, int | float | 
     try:
         with urllib.request.urlopen(request, timeout=3) as response:
             payload = json.loads(response.read().decode("utf-8"))
-        admission = payload.get("runtime_profile", {}).get("request_admission", {})
+        admission = payload.get("request_admission", {})
         for source, target in (
             ("active_requests", "llm_in_flight"),
             ("queued_requests", "llm_queue_depth"),
