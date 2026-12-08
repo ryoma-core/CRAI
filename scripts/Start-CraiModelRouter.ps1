@@ -170,12 +170,39 @@ try {
     Set-Content -LiteralPath $pidPath -Value $process.Id -Encoding ascii
     $metadataPath = Join-Path $runtimeRoot "router.json"
     $routerMetadata = [ordered]@{
+        schema_version = 1
         process_id = $process.Id
         executable_path = $resolvedServer
         port = $Port
         models_directory = $resolvedModels
         preset_path = $presetPath
+        preset_sha256 = (Get-FileHash -LiteralPath $presetPath -Algorithm SHA256).Hash.ToLowerInvariant()
         started_at_utc = $process.StartTime.ToUniversalTime().ToString("o")
+        startup_status = "starting"
+        runtime_tuning = [ordered]@{
+            model_id = $textModelCanonicalId
+            model_weights_bytes = $textModelBytes
+            model_weights_mib = $textModelWeightsMiB
+            context_size = $TextContextSize
+            requested_gpu_layers = $GpuLayers
+            gpu_auto_fit_enabled = [bool]($AutoFit -and $supportsAutoFit)
+            gpu_fit_target_mib = if ($AutoFit -and $supportsAutoFit) { $FitTargetMiB } else { $null }
+            cpu_moe_enabled = [bool]$EnableCpuMoe
+            moe_cache_mib = if ($EnableCpuMoe) { $MoeCacheMiB } else { 0 }
+            moe_cache_cpu_share = if ($EnableCpuMoe) { $MoeCacheCpuShare } else { 0.0 }
+            max_parallel = $MaxParallel
+            max_loaded_models = $MaxLoadedModels
+            mmap_enabled = [bool]$supportsLoadMode
+            lazy_loading_enabled = [bool]($supportsLoadMode -and $supportsLazyMode)
+            capabilities = [ordered]@{
+                fit = [bool]$supportsAutoFit
+                cpu_moe = [bool]($helpText -match [regex]::Escape("--cpu-moe"))
+                moe_cache_mib = [bool]($helpText -match [regex]::Escape("--moe-cache-mib"))
+                moe_cache_cpu_share = [bool]($helpText -match [regex]::Escape("--moe-cache-cpu-share"))
+                load_mode = [bool]$supportsLoadMode
+                lazy_mode = [bool]$supportsLazyMode
+            }
+        }
     }
     $metadataTemporaryPath = "$metadataPath.$([guid]::NewGuid().ToString('N')).tmp"
     $routerMetadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $metadataTemporaryPath -Encoding UTF8
@@ -335,6 +362,17 @@ try {
     if ($visionModalities -notcontains "image") {
         Write-Warning "GET /models did not expose image input metadata. Router startup will continue, but image support is NOT verified; run Test-CraiVisionRuntime.ps1 with a real image."
     }
+
+    # Persist the effective model identity and capability-detected tuning profile.
+    # This is diagnostic metadata only; it does not alter llama.cpp runtime behavior.
+    $routerMetadata.startup_status = "ready"
+    $routerMetadata.runtime_tuning.model_id = [string]$textEntry.id
+    $routerMetadata.runtime_tuning.image_input_metadata_available = [bool]$hasModalityMetadata
+    $routerMetadata.runtime_tuning.image_input_modalities = @($visionModalities)
+    $metadataTemporaryPath = "$metadataPath.$([guid]::NewGuid().ToString('N')).tmp"
+    $routerMetadata | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $metadataTemporaryPath -Encoding UTF8
+    Move-Item -LiteralPath $metadataTemporaryPath -Destination $metadataPath -Force
+
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "User")
     [Environment]::SetEnvironmentVariable("CRAI_RUNTIME_MAX_IN_FLIGHT", [string]$MaxParallel, "Process")
     [Environment]::SetEnvironmentVariable("CRAI_TEXT_MODEL_ID", [string]$textEntry.id, "User")
