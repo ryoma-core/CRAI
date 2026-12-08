@@ -6165,6 +6165,32 @@ struct ExperienceAggregate {
     first_seen: i64,
     last_seen: i64,
     observations: Vec<String>,
+    semantic_clusters: Vec<ExperienceSemanticCluster>,
+}
+
+#[derive(Default)]
+struct ExperienceSemanticCluster {
+    fingerprint: String,
+    count: usize,
+    representative_tokens: BTreeSet<String>,
+    examples: Vec<String>,
+}
+
+fn experience_summary_tokens(summary: &str) -> BTreeSet<String> {
+    summary
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| token.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn experience_token_similarity(left: &BTreeSet<String>, right: &BTreeSet<String>) -> f64 {
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let intersection = left.intersection(right).count() as f64;
+    let union = left.union(right).count() as f64;
+    intersection / union
 }
 
 fn is_failure_experience_outcome(outcome: &str) -> bool {
@@ -6197,6 +6223,34 @@ fn consolidate_experience_snapshot(
         group.confidence_sum += confidence.clamp(0.0, 1.0);
         group.first_seen = group.first_seen.min(created_at);
         group.last_seen = group.last_seen.max(created_at);
+
+        let summary_tokens = experience_summary_tokens(&summary);
+        if !summary_tokens.is_empty() {
+            let matching_cluster = group.semantic_clusters.iter().position(|cluster| {
+                experience_token_similarity(&cluster.representative_tokens, &summary_tokens)
+                    >= 0.55
+            });
+            let cluster = if let Some(index) = matching_cluster {
+                &mut group.semantic_clusters[index]
+            } else {
+                let canonical = summary_tokens.iter().cloned().collect::<Vec<_>>().join(" ");
+                let fingerprint = hex::encode(Sha256::digest(canonical.as_bytes()));
+                group.semantic_clusters.push(ExperienceSemanticCluster {
+                    fingerprint,
+                    count: 0,
+                    representative_tokens: summary_tokens.clone(),
+                    examples: Vec::new(),
+                });
+                group.semantic_clusters.last_mut().expect("cluster was just inserted")
+            };
+            cluster.count = cluster.count.saturating_add(1);
+            if cluster.examples.len() < 3
+                && !cluster.examples.iter().any(|existing| existing == &summary)
+            {
+                cluster.examples.push(summary.chars().take(600).collect());
+            }
+        }
+
         if group.observations.len() < 3
             && !group.observations.iter().any(|existing| existing == &summary)
         {
@@ -6227,7 +6281,13 @@ fn consolidate_experience_snapshot(
                 },
                 "first_observed_at_unix": group.first_seen,
                 "last_observed_at_unix": group.last_seen,
-                "observations": group.observations
+                "observations": group.observations,
+                "semantic_clusters": group.semantic_clusters.into_iter().map(|cluster| json!({
+                    "cluster_id":cluster.fingerprint,
+                    "observation_count":cluster.count,
+                    "similarity_method":"token_jaccard_v1",
+                    "examples":cluster.examples
+                })).collect::<Vec<_>>()
             })
         })
         .collect()
@@ -11735,6 +11795,21 @@ mod tests {
             group["outcome"] == "failed"
                 && group["observations"][0] == "updated failure evidence"
         }));
+    }
+
+    #[test]
+    fn semantic_experience_clusters_group_similar_summaries_deterministically() {
+        let groups = consolidate_experience_snapshot(vec![
+            ("build_asset".into(), "failed".into(), "Blender worker timed out while exporting mesh".into(), 0.8, 10),
+            ("build_asset".into(), "failed".into(), "Blender worker timeout during mesh export".into(), 0.7, 11),
+            ("build_asset".into(), "failed".into(), "Git fetch authentication rejected".into(), 0.9, 12),
+            ("build_asset".into(), "passed".into(), "Blender worker exported mesh successfully".into(), 0.9, 13),
+        ]);
+        let failed = groups.iter().find(|group| group["outcome"] == "failed").unwrap();
+        let clusters = failed["semantic_clusters"].as_array().unwrap();
+        assert_eq!(clusters.len(), 2);
+        assert!(clusters.iter().any(|cluster| cluster["observation_count"] == 2));
+        assert!(groups.iter().any(|group| group["outcome"] == "passed"));
     }
 
     #[test]
