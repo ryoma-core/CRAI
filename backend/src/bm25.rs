@@ -135,19 +135,6 @@ impl Bm25Index {
             .unwrap_or(0)
     }
 
-    fn calculate_idf(&self, term: &str) -> f64 {
-        let total = self.documents.len() as f64;
-
-        if total <= 0.0 {
-            return 0.0;
-        }
-
-        let frequency = self.document_frequency(term) as f64;
-
-        // BM25+ style positive IDF.
-        (1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln()
-    }
-
     pub fn search(&self, query: &str, top_k: usize) -> Vec<SearchResult> {
         if self.documents.is_empty() || top_k == 0 || query.trim().is_empty() {
             return Vec::new();
@@ -178,6 +165,29 @@ impl Bm25Index {
             .cloned()
             .collect();
 
+        // Query-wide statistics are invariant for every candidate document.
+        // Compute them once instead of repeating HashMap lookups and IDF math
+        // inside the candidate-by-term scoring loop.
+        let total_documents = self.documents.len() as f64;
+        let rare_term_threshold = (self.documents.len() / 100).max(2);
+        let query_term_stats: Vec<(&str, usize, f64, bool, bool)> = query_terms
+            .iter()
+            .filter_map(|(term, frequency)| {
+                let document_frequency = self.inverted_index.get(term)?.len();
+                let idf = (1.0
+                    + (total_documents - document_frequency as f64 + 0.5)
+                        / (document_frequency as f64 + 0.5))
+                    .ln();
+                Some((
+                    term.as_str(),
+                    *frequency,
+                    idf,
+                    explicit_identifiers.contains(term),
+                    document_frequency <= rare_term_threshold,
+                ))
+            })
+            .collect();
+
         let mut candidate_indices = HashSet::new();
 
         for term in query_terms.keys() {
@@ -200,7 +210,9 @@ impl Bm25Index {
             let mut matched_terms = 0usize;
             let mut matched_identifiers = 0usize;
 
-            for (term, query_frequency) in &query_terms {
+            for &(term, query_frequency, idf, is_explicit_identifier, is_rare_term) in
+                &query_term_stats
+            {
                 let tf = self
                     .inverted_index
                     .get(term)
@@ -218,11 +230,10 @@ impl Bm25Index {
 
                 matched_terms += 1;
 
-                if explicit_identifiers.contains(term) {
+                if is_explicit_identifier {
                     matched_identifiers += 1;
                 }
 
-                let idf = self.calculate_idf(term);
                 let tf = tf as f64;
                 let doc_len = indexed.document_length as f64;
 
@@ -241,16 +252,12 @@ impl Bm25Index {
                 };
 
                 // Query repetition has a small effect, not unlimited influence.
-                let query_weight = 1.0 + ((*query_frequency as f64 - 1.0).min(2.0) * 0.15);
+                let query_weight = 1.0 + ((query_frequency as f64 - 1.0).min(2.0) * 0.15);
 
                 score += bm25 * query_weight;
 
                 // Rare terms are useful signals, but never hard filters.
-                let document_frequency = self.document_frequency(term);
-
-                if document_frequency > 0
-                    && document_frequency <= (self.documents.len() / 100).max(2)
-                {
+                if is_rare_term {
                     score += idf * RARE_TERM_WEIGHT;
                 }
             }
@@ -298,7 +305,7 @@ impl Bm25Index {
 
         results.truncate(top_k);
         results
-    }
+    }}
 }
 
 impl Default for Bm25Index {
