@@ -3025,18 +3025,26 @@ mod tests {
                 details: json!({"depends_on":["a","b"],"agent_role":"UntrustedRole"}),
                 details_parse_error: false,
             },
+            TaskRecord {
+                id: "d".into(),
+                title: "Malformed role".into(),
+                status: "planned".into(),
+                details: json!({"depends_on":[],"agent_role":42}),
+                details_parse_error: false,
+            },
+            task("e", "planned", &[], 3),
         ];
         let dag = build_agent_task_dag(&tasks);
         assert_eq!(dag["topological_waves"].as_array().unwrap().len(), 1);
-        assert_eq!(dag["topological_waves"][0].as_array().unwrap().len(), 2);
-        assert_eq!(dag["invalid_task_ids"], json!(["c"]));
-        assert_eq!(
-            dag["immediately_runnable_parallel_group"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(dag["topological_waves"][0].as_array().unwrap().len(), 3);
+        assert_eq!(dag["invalid_task_ids"], json!(["c", "d"]));
+        let runnable = dag["immediately_runnable_parallel_group"]
+            .as_array()
+            .unwrap();
+        assert_eq!(runnable.len(), 3);
+        assert!(runnable.iter().any(|task| {
+            task["task_id"] == "e" && task["agent_role"] == "Developer"
+        }));
         assert_eq!(dag["mode"], "lease_based_parallel_execution");
     }
 
