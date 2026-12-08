@@ -87,6 +87,9 @@ if not initial:
 if initial["status"] != "running" or not initial["agent_run_id"]:
     raise SystemExit("Select a dispatch with status=running and a persisted agent_run_id.")
 run_id = initial["agent_run_id"]
+run_before = fetch_run(run_id)
+if not run_before:
+    raise SystemExit("Selected dispatch points to a missing Agent Run.")
 initial_counts = checkpoint_counts(run_id)
 if sum(initial_counts) < 1:
     raise SystemExit("Selected Agent Run has no persisted role checkpoints yet; wait for real progress and retry.")
@@ -190,6 +193,8 @@ try:
         report["same_agent_run_id"]
         and report["checkpoint_counts_preserved"]
         and report["single_active_owner"]
+        and run_after is not None
+        and run_after["updated_at_unix"] >= run_before["updated_at_unix"]
         and recovered["lease_epoch"] > initial["lease_epoch"]
         and recovered["lease_owner"] != initial["lease_owner"]
     )
@@ -202,3 +207,11 @@ except Exception as error:
     report["error"] = str(error)
     print(json.dumps(report, indent=2), file=sys.stderr)
     raise
+finally:
+    # Never leave the staging Backend stopped because the harness itself failed.
+    try:
+        running = docker("inspect", "-f", "{{.State.Running}}", container, check=False)
+        if running.returncode == 0 and running.stdout.strip() == "false":
+            docker("start", container)
+    except Exception as restart_error:
+        print(f"CRITICAL: could not ensure Backend restart: {restart_error}", file=sys.stderr)
