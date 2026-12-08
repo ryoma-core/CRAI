@@ -333,6 +333,7 @@ Asset Production / Windows boundary:
 
 Runtime Optimization:
 [ ] Run scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId <id> -ApiBaseUrl http://127.0.0.1:8080 -IntervalSeconds 15 for at least five minutes; preserve the resource-status JSON and collector output.
+[ ] On the OCI host, run python3 scripts/Collect-CRAIResourceTelemetry-Linux.py --project-id <id> --api-base-url http://127.0.0.1:8080 --interval-seconds 15; preserve the resource-status JSON and collector output.
 [ ] Verify CPU/RAM, process CPU/RAM, GPU utilization/VRAM, disk queue/latency, network link utilization, Agent dispatches, and LLM in-flight/queue-wait metrics. NULL means unavailable, not zero.
 [ ] Apply controlled CPU pressure while Agent work is queued; verify the CPU bottleneck evidence and reduced DAG dispatch parallelism.
 [ ] Create LLM admission contention; verify queued_requests/last_queue_wait_ms and adaptive_max_in_flight reduction without terminating in-flight requests.
