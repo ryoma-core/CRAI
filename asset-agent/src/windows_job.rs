@@ -668,6 +668,87 @@ mod platform {
         }
 
         #[test]
+        fn job_object_cpu_hard_cap_throttles_a_parallel_worker() {
+            let system_root =
+                std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
+            let powershell = std::path::PathBuf::from(system_root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            let mut command = StdCommand::new(powershell);
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Add-Type -TypeDefinition 'using System; using System.Threading.Tasks; public static class CraiCpuQuotaProbe { public static void Run(int seconds) { var until = DateTime.UtcNow.AddSeconds(seconds); Parallel.For(0, Environment.ProcessorCount * 2, i => { double value = i + 123.456; while (DateTime.UtcNow < until) value = Math.Sqrt(value + 1.0); }); } }'; [CraiCpuQuotaProbe]::Run(8)",
+            ]);
+            prepare_std(&mut command).expect("prepare suspended CPU quota probe");
+            let mut child = command.spawn().expect("spawn suspended CPU quota probe");
+            let process = unsafe {
+                OpenProcess(
+                    PROCESS_TERMINATE
+                        | PROCESS_SET_QUOTA
+                        | PROCESS_QUERY_INFORMATION
+                        | PROCESS_SUSPEND_RESUME,
+                    0,
+                    child.id(),
+                )
+            };
+            assert!(!process.is_null(), "OpenProcess failed for CPU quota probe");
+            let guard = JobGuard::attach_handle_with_limits(
+                process,
+                Some(4),
+                Some(512usize * 1024 * 1024),
+                Some(1000),
+            );
+            unsafe { CloseHandle(process); }
+            let guard = guard.expect("attach CPU quota probe to 10-percent Job Object");
+            assert_eq!(guard.cpu_rate, Some(1000));
+
+            let started = std::time::Instant::now();
+            let status = child.wait().expect("wait for CPU quota worker");
+            let elapsed = started.elapsed().as_secs_f64();
+            assert!(status.success(), "CPU quota probe failed: {status}");
+
+            let mut accounting = BasicAccountingInformation {
+                total_user_time: 0,
+                total_kernel_time: 0,
+                this_period_total_user_time: 0,
+                this_period_total_kernel_time: 0,
+                total_page_fault_count: 0,
+                total_processes: 0,
+                active_processes: 0,
+                total_terminated_processes: 0,
+            };
+            let mut returned = 0u32;
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    guard.handle,
+                    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                    &mut accounting as *mut _ as *mut c_void,
+                    std::mem::size_of::<BasicAccountingInformation>() as u32,
+                    &mut returned,
+                )
+            };
+            assert_ne!(queried, 0, "QueryInformationJobObject(CPU accounting) failed");
+            let cpu_seconds =
+                (accounting.total_user_time + accounting.total_kernel_time) as f64 / 10_000_000.0;
+            let processor_count = std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1) as f64;
+            let allowed_cpu_seconds = processor_count * 0.10 * elapsed * 1.5 + 1.0;
+            assert!(
+                cpu_seconds > 0.1,
+                "CPU quota probe did not perform measurable CPU work"
+            );
+            assert!(
+                cpu_seconds <= allowed_cpu_seconds,
+                "Job Object CPU hard cap was exceeded: {cpu_seconds:.3}s CPU over {elapsed:.3}s wall time; allowed {allowed_cpu_seconds:.3}s"
+            );
+        }
+
+        #[test]
         fn job_object_enforces_a_finite_memory_limit_against_worker_allocation() {
             let system_root =
                 std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
