@@ -151,31 +151,31 @@ The frontend allows up to 4 MiB of attached source files, and conversation persi
 ## Cold Archive lifecycle (disposable User DB only)
 
 The Cold Archive is distinct from the existing logical conversation archive.
-All Cold Archive API endpoints require the configured \`CRAI_CONTROL_TOKEN\` in
-the \`x-crai-control-token\` header (32-256 characters).
+All Cold Archive API endpoints require the configured `CRAI_CONTROL_TOKEN` in
+the `x-crai-control-token` header (32-256 characters).
 
-1. Configure \`CRAI_COLD_ARCHIVE_DIR\` to a dedicated archive directory. The default
-   is \`<CRAI_DATA_DIR>\Archives\Cold\`.
+1. Configure `CRAI_COLD_ARCHIVE_DIR` to a dedicated archive directory. The default
+   is `<CRAI_DATA_DIR>\Archives\Cold`.
 2. Confirm the User DB contains an old personal conversation with no attachments.
 3. Confirm project-owned conversations, attached conversations, and conversations
    associated with an active QueryExecution are excluded.
-4. Call \`POST /api/cold-archives/compact\` with
-   \`{"older_than_days":180,"limit":10}\`, Content-Type JSON and the control-token header.
+4. Call `POST /api/cold-archives/compact` with
+   `{"older_than_days":180,"limit":10}`, Content-Type JSON and the control-token header.
 5. Confirm the API reports archive IDs and counts, the source conversation is absent
-   from the live conversations table, and one catalog row plus one \`.jsonl.zst\` file exist.
-6. Call \`GET /api/cold-archives/{archive_id}/verify\` and confirm both SHA-256 values
+   from the live conversations table, and one catalog row plus one `.jsonl.zst` file exist.
+6. Call `GET /api/cold-archives/{archive_id}/verify` and confirm both SHA-256 values
    and record count. A tampered archive must be rejected and marked corrupt.
-7. Call \`GET /api/cold-archives\`, then
-   \`GET /api/cold-archives/{archive_id}/conversations\` to obtain the original
+7. Call `GET /api/cold-archives`, then
+   `GET /api/cold-archives/{archive_id}/conversations` to obtain the original
    conversation ID and its original logical archive state.
-8. Call \`GET /api/cold-archives/search?q=<encoded-term>\` and confirm the archived
+8. Call `GET /api/cold-archives/search?q=<encoded-term>` and confirm the archived
    message is returned with archive ID and SHA-256 provenance.
-9. Call \`POST /api/cold-archives/{archive_id}/conversations/{conversation_id}/restore\`.
+9. Call `POST /api/cold-archives/{archive_id}/conversations/{conversation_id}/restore`.
 10. Confirm original conversation/message IDs and Evidence Envelope values are
     restored, QueryExecution message references are relinked, and the archive file
     remains unchanged.
 11. Repeat restore and confirm HTTP 409 rather than overwriting live data.
-12. Set \`CRAI_COLD_ARCHIVE_AUTO_COMPACT=true\` only after manual verification;
+12. Set `CRAI_COLD_ARCHIVE_AUTO_COMPACT=true` only after manual verification;
     the background worker waits 24 hours before the first automatic pass.
 
 The compaction API is destructive to the live conversation rows after the archive

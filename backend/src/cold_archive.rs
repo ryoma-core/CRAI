@@ -110,7 +110,7 @@ fn bounded_excerpt(content: &str, terms: &[String], max_chars: usize) -> (String
     }
     let lowered = content.to_lowercase();
     let first_match = terms.iter()
-        .filter_map(|term| lowered.find(term))
+        .filter_map(|term| lowered.find(term.as_str()))
         .min()
         .unwrap_or(0);
     let match_character = lowered[..first_match].chars().count();
@@ -118,7 +118,7 @@ fn bounded_excerpt(content: &str, terms: &[String], max_chars: usize) -> (String
     let end = (start + max_chars).min(characters.len());
     let mut excerpt = String::new();
     if start > 0 { excerpt.push_str("[... earlier content omitted ...]\n"); }
-    excerpt.extend(characters[start..end].iter());
+    excerpt.extend(characters[start..end].iter().copied());
     if end < characters.len() { excerpt.push_str("\n[... later content omitted ...]"); }
     (excerpt, true)
 }
