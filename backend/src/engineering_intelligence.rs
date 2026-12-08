@@ -413,7 +413,7 @@ pub async fn record_resource_sample(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
     headers: HeaderMap,
-    Json(p): Json<ResourceSampleInput>,
+    Json(mut p): Json<ResourceSampleInput>,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
@@ -492,8 +492,14 @@ pub async fn record_resource_sample(
     // projects so a low-pressure sample from another project cannot clear a
     // critical host-level limit.
     let recent_diagnoses: Vec<String> = sqlx::query_scalar(
-        "SELECT diagnosis_json FROM engineering_resource_samples
-         WHERE observed_at_unix>=? ORDER BY observed_at_unix DESC LIMIT 100",
+        "SELECT sample.diagnosis_json FROM engineering_resource_samples sample
+         WHERE sample.observed_at_unix>=?
+           AND sample.id=(
+             SELECT latest.id FROM engineering_resource_samples latest
+             WHERE latest.project_id=sample.project_id
+             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
+           )
+         ORDER BY sample.project_id LIMIT 100",
     )
     .bind(now.saturating_sub(120))
     .fetch_all(&state.agent_db)
