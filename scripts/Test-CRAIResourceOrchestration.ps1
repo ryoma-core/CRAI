@@ -129,5 +129,10 @@ $finalStatus = Get-ResourceStatus
 $report.final_host_pressure_severity = $finalStatus.host_pressure_severity
 $report.final_llm_admission_limit = $finalStatus.host_effective_llm_admission_limit
 $report.final_dag_parallelism = $finalStatus.recommended_parallelism
-$report.result = if ($finalStatus.host_pressure_severity -eq 'normal') { 'PASS' } else { 'RESTORED_PROJECT_SAMPLE_BUT_OTHER_HOST_PRESSURE_REMAINS' }
+if ($finalStatus.host_pressure_severity -eq 'normal') {
+    Assert-Equal $finalStatus.host_effective_llm_admission_limit $maxInFlight 'Normal-state LLM admission limit was not restored'
+    $report.result = 'PASS'
+} else {
+    $report.result = 'RESTORED_PROJECT_SAMPLE_BUT_OTHER_HOST_PRESSURE_REMAINS'
+}
 $report | ConvertTo-Json -Depth 12
