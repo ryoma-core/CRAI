@@ -805,10 +805,52 @@ pub async fn record_resource_sample(
     if diagnosis.get("status").and_then(Value::as_str) == Some(global_severity) {
         state.runtime_manager.set_resource_pressure(global_severity);
     }
+    // Knowledge indexing has durable pause points after extraction, embedding,
+    // and before retriever activation. Pause only for critical CPU/RAM pressure;
+    // do not pause for GPU-only pressure or terminate an in-flight stage.
+    let critical_indexing_pressure = global_severity == "critical"
+        && (p.cpu_percent >= 98.0 || p.memory_percent >= 95.0 || p.free_memory_mb < 512);
+    let sync_job_snapshot = state.sync_jobs.snapshot().map_err(|error| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, format!("Read Knowledge Sync state: {error}"))
+    })?;
+    let mut indexing_control = json!({
+        "action":"none",
+        "reason":"resource_pressure_below_indexing_pause_threshold"
+    });
+    if critical_indexing_pressure {
+        if sync_job_snapshot.as_ref().is_some_and(|job| job.status == "running") {
+            match state.sync_jobs.request_pause_for_resource_pressure() {
+                Ok(job) => {
+                    indexing_control = json!({
+                        "action":"pause_requested",
+                        "reason":"critical_cpu_or_host_memory_pressure",
+                        "effective_at":"next_durable_stage_boundary",
+                        "job_id":job.job_id
+                    });
+                }
+                Err(error) => indexing_control = json!({"action":"not_applied","reason":error}),
+            }
+        } else {
+            indexing_control = json!({
+                "action":"not_applied",
+                "reason":"no_running_knowledge_sync_job"
+            });
+        }
+    } else if sync_job_snapshot.as_ref().is_some_and(|job| {
+        job.status == "paused" && job.pause_reason.as_deref() == Some("resource_pressure")
+    }) {
+        indexing_control = json!({
+            "action":"resume_required",
+            "reason":"resource_pressure_recovered",
+            "automatic_resume":false,
+            "resume_endpoint":"/api/knowledge/sync/resume"
+        });
+    }
 
     Ok(Json(json!({
         "id":id,"recorded":true,"observed_at_unix":now,
         "diagnosis":diagnosis,
+        "indexing_control":indexing_control,
         "retention":{"max_age_days":7,"max_samples_per_project":1000}
     })))
 }

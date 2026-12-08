@@ -114,7 +114,7 @@ pub struct AppState {
     project_lifecycle_lock: lock_order::TrackedMutex<()>,
     // Serializes local Asset Vision QA completion so duplicate worker callbacks cannot race report writes.
     pub(crate) asset_vision_qa_lock: lock_order::TrackedMutex<()>,
-    sync_jobs: knowledge_sync_job::SyncJobManager,
+    pub(crate) sync_jobs: knowledge_sync_job::SyncJobManager,
 }
 
 #[derive(Deserialize)]

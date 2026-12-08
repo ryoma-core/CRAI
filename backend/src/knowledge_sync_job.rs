@@ -20,6 +20,8 @@ pub struct SyncJobRecord {
     pub started_at_unix: u64,
     pub updated_at_unix: u64,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub pause_reason: Option<String>,
 }
 
 #[derive(Clone)]
@@ -77,6 +79,7 @@ impl SyncJobManager {
                 resumed.pause_requested = false;
                 resumed.resumable = true;
                 resumed.last_error = None;
+                resumed.pause_reason = None;
                 resumed.updated_at_unix = now_unix();
                 resumed
             }
@@ -90,6 +93,7 @@ impl SyncJobManager {
                 started_at_unix: now_unix(),
                 updated_at_unix: now_unix(),
                 last_error: None,
+                pause_reason: None,
             },
         };
         record.status = "running".into();
@@ -122,6 +126,14 @@ impl SyncJobManager {
     }
 
     pub fn request_pause(&self) -> Result<SyncJobRecord, String> {
+        self.request_pause_with_reason("operator")
+    }
+
+    pub fn request_pause_for_resource_pressure(&self) -> Result<SyncJobRecord, String> {
+        self.request_pause_with_reason("resource_pressure")
+    }
+
+    fn request_pause_with_reason(&self, reason: &str) -> Result<SyncJobRecord, String> {
         let mut guard = self.current.lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
         let record = guard.as_mut().ok_or("No Knowledge Sync job exists")?;
@@ -129,9 +141,11 @@ impl SyncJobManager {
             return Err(format!("Cannot pause a job in '{}' state", record.status));
         }
         record.pause_requested = true;
+        record.pause_reason = Some(reason.to_string());
         record.updated_at_unix = now_unix();
         self.persist_event(&json!({
             "event": "pause_requested",
+            "reason": reason,
             "job_id": record.job_id,
             "stage": record.stage,
             "at_unix": record.updated_at_unix
@@ -260,6 +274,22 @@ mod tests {
         let resumed = recovered.begin().unwrap();
         assert_eq!(resumed.job_id, first.job_id);
         assert_eq!(resumed.status, "running");
+    }
+
+    #[test]
+    fn resource_pressure_pause_reason_is_persisted_until_resume() {
+        let temp = TestDirectory::new();
+        let manager = SyncJobManager::open(temp.path()).unwrap();
+        manager.begin().unwrap();
+        let paused = manager.request_pause_for_resource_pressure().unwrap();
+        assert_eq!(paused.pause_reason.as_deref(), Some("resource_pressure"));
+        manager.mark_paused().unwrap();
+        let snapshot = manager.snapshot().unwrap().unwrap();
+        assert_eq!(snapshot.status, "paused");
+        assert_eq!(snapshot.pause_reason.as_deref(), Some("resource_pressure"));
+        let resumed = manager.begin().unwrap();
+        assert_eq!(resumed.status, "running");
+        assert_eq!(resumed.pause_reason, None);
     }
 
     #[test]
