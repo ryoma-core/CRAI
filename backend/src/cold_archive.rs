@@ -21,7 +21,7 @@ const MAX_SEARCH_HITS: usize = 12;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "record_type", rename_all = "snake_case")]
 enum ArchiveRecord {
-    Conversation { id: String, title: String, created_at: String, updated_at: String },
+    Conversation { id: String, title: String, created_at: String, updated_at: String, is_archived: i64 },
     Message {
         id: String, conversation_id: String, role: String, content: String,
         evidence_envelope_json: Option<String>, created_at: String,
@@ -132,7 +132,8 @@ pub(crate) async fn initialize(pool: &SqlitePool, root: &FsPath) -> Result<(), S
             archive_id TEXT NOT NULL REFERENCES cold_archives(id) ON DELETE CASCADE,
             conversation_id TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL, message_count INTEGER NOT NULL CHECK(message_count>=0),
-            restored_at TEXT, PRIMARY KEY(archive_id,conversation_id), UNIQUE(conversation_id)
+            restored_at TEXT, is_archived INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(archive_id,conversation_id), UNIQUE(conversation_id)
         );
         CREATE INDEX IF NOT EXISTS idx_cold_archive_conversations_restore
             ON cold_archive_conversations(restored_at,updated_at);
@@ -145,6 +146,14 @@ pub(crate) async fn initialize(pool: &SqlitePool, root: &FsPath) -> Result<(), S
         CREATE INDEX IF NOT EXISTS idx_cold_archive_terms_lookup
             ON cold_archive_terms(term,archive_id,message_id);
     "#).execute(pool).await.map_err(|error| error.to_string())?;
+    let catalog_columns = sqlx::query("PRAGMA table_info(cold_archive_conversations)")
+        .fetch_all(pool).await.map_err(|error| error.to_string())?;
+    if !catalog_columns.iter().any(|row| {
+        row.get::<String, _>("name").eq_ignore_ascii_case("is_archived")
+    }) {
+        sqlx::query("ALTER TABLE cold_archive_conversations ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0")
+            .execute(pool).await.map_err(|error| error.to_string())?;
+    }
     recover_orphan_files(pool, root).await
 }
 
@@ -241,6 +250,7 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
         title: conversation.try_get("title").map_err(|error| error.to_string())?,
         created_at: conversation.try_get("created_at").map_err(|error| error.to_string())?,
         updated_at: conversation.try_get("updated_at").map_err(|error| error.to_string())?,
+        is_archived: conversation.try_get("is_archived").map_err(|error| error.to_string())?,
     }];
     for row in &messages {
         records.push(ArchiveRecord::Message {
@@ -295,6 +305,7 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
     let created_at: String = conversation.try_get("created_at").map_err(|error| error.to_string())?;
     let updated_at: String = conversation.try_get("updated_at").map_err(|error| error.to_string())?;
     let title: String = conversation.try_get("title").map_err(|error| error.to_string())?;
+    let is_archived: i64 = conversation.try_get("is_archived").map_err(|error| error.to_string())?;
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     sqlx::query(
         "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,\
@@ -304,10 +315,11 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
         .bind(&payload_hash).bind(compressed.len() as i64).bind(payload.len() as i64)
         .bind(records.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
     sqlx::query(
-        "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count) \
-         VALUES (?,?,?,?,?,?)")
+        "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) \
+         VALUES (?,?,?,?,?,?,?)")
         .bind(&archive_id).bind(conversation_id).bind(&title).bind(&created_at).bind(&updated_at)
-        .bind(messages.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        .bind(messages.len() as i64).bind(is_archived)
+        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
     for row in &messages {
         let role: String = row.try_get("role").map_err(|e| e.to_string())?;
         if role != "user" && role != "assistant" { continue; }
@@ -454,48 +466,45 @@ async fn restore_conversation(pool:&SqlitePool,root:&FsPath,archive_id:&str,conv
     let mut conversation=None;let mut messages=Vec::new();let mut links=Vec::new();
     for record in parse_records(&payload)? {
         match &record {
-            ArchiveRecord::Conversation{id,title,created_at,updated_at} if id==conversation_id=>{
-                conversation=Some((title.clone(),created_at.clone(),updated_at.clone()));
+            ArchiveRecord::Conversation{id,title,created_at,updated_at,is_archived} if id==conversation_id=>{
+                conversation=Some((title.clone(),created_at.clone(),updated_at.clone(),*is_archived));
             }
             ArchiveRecord::Message{conversation_id:owner,..} if owner==conversation_id=>messages.push(record.clone()),
             ArchiveRecord::QueryLink{..}=>links.push(record),
             _=>{}
         }
     }
-    let(title,created_at,updated_at)=conversation.ok_or_else(||"Conversation is not part of this Cold Archive".to_string())?;
+    let(title,created_at,updated_at,is_archived)=conversation
+        .ok_or_else(||"Conversation is not part of this Cold Archive".to_string())?;
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    let result=async{
-        let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE id=?")
-            .bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-        if exists!=0{return Err("Conversation already exists; refusing to overwrite live data".to_string());}
-        sqlx::query("INSERT INTO conversations(id,project_id,title,is_archived,created_at,updated_at) VALUES (?,NULL,?,1,?,?)")
-            .bind(conversation_id).bind(title).bind(created_at).bind(updated_at)
-            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        for record in &messages {
-            if let ArchiveRecord::Message{id,conversation_id,role,content,evidence_envelope_json,created_at}=record {
-                sqlx::query("INSERT INTO messages(id,conversation_id,role,content,evidence_envelope_json,created_at) VALUES (?,?,?,?,?,?)")
-                    .bind(id).bind(conversation_id).bind(role).bind(content).bind(evidence_envelope_json).bind(created_at)
-                    .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-            }
+    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE id=?")
+        .bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if exists!=0{return Err("Conversation already exists; refusing to overwrite live data".to_string());}
+    sqlx::query("INSERT INTO conversations(id,project_id,title,is_archived,created_at,updated_at) VALUES (?,NULL,?,?,?,?)")
+        .bind(conversation_id).bind(title).bind(is_archived).bind(created_at).bind(updated_at)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    for record in &messages {
+        if let ArchiveRecord::Message{id,conversation_id,role,content,evidence_envelope_json,created_at}=record {
+            sqlx::query("INSERT INTO messages(id,conversation_id,role,content,evidence_envelope_json,created_at) VALUES (?,?,?,?,?,?)")
+                .bind(id).bind(conversation_id).bind(role).bind(content).bind(evidence_envelope_json).bind(created_at)
+                .execute(&mut *tx).await.map_err(|e|e.to_string())?;
         }
-        for record in &links {
-            if let ArchiveRecord::QueryLink{query_execution_id,message_id}=record {
-                let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?")
-                    .bind(message_id).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-                if exists==0{continue;}
-                let linked=sqlx::query("UPDATE query_executions SET message_id=? WHERE id=? AND (message_id IS NULL OR message_id=?)")
-                    .bind(message_id).bind(query_execution_id).bind(message_id)
-                    .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-                if linked.rows_affected()==0{return Err(format!("QueryExecution {query_execution_id} could not be safely relinked"));}
-            }
+    }
+    for record in &links {
+        if let ArchiveRecord::QueryLink{query_execution_id,message_id}=record {
+            let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?")
+                .bind(message_id).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+            if exists==0{continue;}
+            let linked=sqlx::query("UPDATE query_executions SET message_id=? WHERE id=? AND (message_id IS NULL OR message_id=?)")
+                .bind(message_id).bind(query_execution_id).bind(message_id)
+                .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+            if linked.rows_affected()==0{return Err(format!("QueryExecution {query_execution_id} could not be safely relinked"));}
         }
-        let marked=sqlx::query("UPDATE cold_archive_conversations SET restored_at=CURRENT_TIMESTAMP WHERE archive_id=? AND conversation_id=? AND restored_at IS NULL")
-            .bind(archive_id).bind(conversation_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        if marked.rows_affected()!=1{return Err("Cold Archive conversation is already restored or not cataloged".into());}
-        tx.commit().await.map_err(|e|e.to_string())?;
-        Ok::<(),String>(())
-    }.await;
-    result?;
+    }
+    let marked=sqlx::query("UPDATE cold_archive_conversations SET restored_at=CURRENT_TIMESTAMP WHERE archive_id=? AND conversation_id=? AND restored_at IS NULL")
+        .bind(archive_id).bind(conversation_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if marked.rows_affected()!=1{return Err("Cold Archive conversation is already restored or not cataloged".into());}
+    tx.commit().await.map_err(|e|e.to_string())?;
     Ok(messages.len())
 }
 
@@ -506,8 +515,60 @@ pub async fn list(State(state):State<std::sync::Arc<crate::AppState>>)
     ->Result<Json<Vec<ArchiveSummary>>,(StatusCode,Json<Value>)>{
     list_archives(&state.user_db).await.map(Json).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
+#[derive(Debug, Clone, Serialize)]
+pub struct ArchiveConversationSummary {
+    pub conversation_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub message_count: i64,
+    pub is_archived: bool,
+    pub restored_at: Option<String>,
+}
+
+pub async fn list_conversations(
+    State(state):State<std::sync::Arc<crate::AppState>>,
+    Path(archive_id):Path<String>,
+)->Result<Json<Vec<ArchiveConversationSummary>>,(StatusCode,Json<Value>)>{
+    let rows=sqlx::query(
+        "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at \
+         FROM cold_archive_conversations WHERE archive_id=? ORDER BY updated_at DESC",
+    ).bind(&archive_id).fetch_all(&state.user_db).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?;
+    let items=rows.into_iter().map(|row|Ok(ArchiveConversationSummary{
+        conversation_id:row.try_get("conversation_id").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?,
+        title:row.try_get("title").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?,
+        created_at:row.try_get("created_at").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?,
+        updated_at:row.try_get("updated_at").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?,
+        message_count:row.try_get("message_count").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?,
+        is_archived:row.try_get::<i64,_>("is_archived").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?!=0,
+        restored_at:row.try_get("restored_at").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e.to_string()))?,
+    })).collect::<Result<Vec<_>,_>>()?;
+    Ok(Json(items))
+}
+
+pub async fn verify(
+    State(state):State<std::sync::Arc<crate::AppState>>,
+    Path(archive_id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let(payload,archive_hash)=load_archive_bytes(&state.user_db,&state.archive_root,&archive_id).await
+        .map_err(|e|api_error(StatusCode::CONFLICT,e))?;
+    let records=parse_records(&payload).map_err(|e|api_error(StatusCode::CONFLICT,e))?;
+    Ok(Json(json!({
+        "archive_id":archive_id,
+        "verified":true,
+        "archive_sha256":archive_hash,
+        "payload_sha256":sha256(&payload),
+        "record_count":records.len(),
+        "uncompressed_size_bytes":payload.len()
+    })))
+}
+
 pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(query):Query<ArchiveSearchQuery>)
     ->Result<Json<Vec<ArchiveSearchHit>>,(StatusCode,Json<Value>)>{
+    if query.q.len() > 2048 {
+        return Err(api_error(StatusCode::BAD_REQUEST,"Cold Archive search query exceeds 2048 bytes"));
+    }
     search_archives(&state.user_db,&state.archive_root,&query.q,8).await.map(Json)
         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
@@ -551,7 +612,7 @@ mod tests{
     #[test]
     fn zstd_jsonl_round_trip_preserves_records_and_hashes(){
         let records=vec![
-            ArchiveRecord::Conversation{id:"c1".into(),title:"archive".into(),created_at:"2020".into(),updated_at:"2020".into()},
+            ArchiveRecord::Conversation{id:"c1".into(),title:"archive".into(),created_at:"2020".into(),updated_at:"2020".into(),is_archived:1},
             ArchiveRecord::Message{id:"m1".into(),conversation_id:"c1".into(),role:"user".into(),content:"integrity".into(),evidence_envelope_json:None,created_at:"2020".into()}
         ];
         let payload=encode_records(&records).unwrap();

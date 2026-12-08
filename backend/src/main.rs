@@ -1110,6 +1110,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/cold-archives", get(cold_archive::list))
         .route("/api/cold-archives/search", get(cold_archive::search))
         .route("/api/cold-archives/compact", post(cold_archive::compact))
+        .route("/api/cold-archives/{archive_id}/verify", get(cold_archive::verify))
+        .route("/api/cold-archives/{archive_id}/conversations", get(cold_archive::list_conversations))
         .route(
             "/api/cold-archives/{archive_id}/conversations/{conversation_id}/restore",
             post(cold_archive::restore),
