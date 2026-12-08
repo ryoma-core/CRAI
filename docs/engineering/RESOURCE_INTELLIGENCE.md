@@ -1,0 +1,113 @@
+# CRAI Resource Intelligence
+
+Status: first integrated implementation committed; Windows collection, Rust tests, and OCI multi-instance behavior still require runtime acceptance.
+
+## Goal
+
+Resource Intelligence closes the loop between telemetry, bottleneck diagnosis, and safe orchestration:
+
+1. **Monitoring** records host, process, Agent, and LLM admission signals.
+2. **Detection** correlates multiple signals and emits explainable bottleneck hypotheses.
+3. **Orchestration** applies reversible admission/concurrency controls and records what was actually changed.
+
+A high utilization percentage alone is not considered proof of a bottleneck. Diagnosis rules require corroborating signals where possible. Missing metrics remain unknown rather than being coerced to zero.
+
+## Telemetry model
+
+The existing `engineering_resource_samples` table was extended additively. Existing samples remain intact; unavailable new fields are NULL.
+
+| Domain | Signals |
+|---|---|
+| CPU | Host CPU utilization, selected CRAI/LLM process CPU |
+| RAM | Host memory utilization/free MiB, selected process working set |
+| GPU | GPU utilization, VRAM used/total/free percentage |
+| Disk | Read/write MiB/s, queue length, average transfer latency |
+| Network | RX/TX MiB/s and estimated link utilization |
+| Agent | Active dispatches counted server-side, optional running/queued worker counts |
+| LLM | Runtime in-flight admissions, local queue waiters, queue wait duration, runtime lease duration |
+
+The Windows collector uses CIM performance classes and `nvidia-smi`. GPU values are device-wide and may include unrelated processes. Process CPU/RAM is an aggregate over the configured process names; it is not a per-Agent attribution model.
+
+The Backend derives active Agent dispatch count from its durable dispatch table when the collector omits it. LLM admission metrics come from RuntimeManager. `llm_lease_duration_ms` measures the lifetime of the runtime admission lease, not pure model inference latency. Actual provider inference latency and tokens/second remain optional metrics and are not fabricated by the collector.
+
+## Bottleneck diagnosis rules v1
+
+The rules produce `normal`, `warning`, or `critical`, a list of bottleneck hypotheses, evidence values, and recommended actions.
+
+| Diagnosis | Correlated signals | Recommended response |
+|---|---|---|
+| CPU saturation | Host CPU >= 90% and Agent dispatches or queued work exist | Reduce DAG dispatch concurrency |
+| Host memory pressure | RAM >= 92% or free RAM < 1 GiB; critical at >= 97% or < 512 MiB | Defer memory-intensive work and reduce batch sizes |
+| GPU VRAM pressure | VRAM >= 90%; critical at >= 97% | Serialize GPU work; operator may reduce context or offload |
+| GPU compute saturation | GPU utilization >= 95% while LLM work is in flight/queued | Reduce new LLM admissions |
+| Disk I/O contention | Disk queue >= 4 and average transfer latency >= 25 ms; critical at queue >= 8 and latency >= 50 ms | Throttle indexing and asset I/O |
+| LLM queue congestion | Queue depth > 0 and observed admission queue wait >= 1 s; critical at >= 4 waiters and >= 5 s | Reduce new LLM admissions |
+| Network/remote path pressure suspected | Link utilization >= 85% and runtime lease duration >= 3 s | Reduce remote-runtime concurrency and apply backoff |
+
+Network diagnosis is intentionally labelled *suspected*: high network utilization plus a long runtime lease does not prove network causality. A separate measured endpoint RTT or request-level remote inference duration is needed to isolate the network from model service time.
+
+## Orchestration v1
+
+### DAG dispatch
+
+The existing project resource policy still enforces its configured CPU/RAM/VRAM thresholds and maximum parallelism. The new diagnosis adds a second safety cap:
+
+- `critical`: one new DAG dispatch at a time.
+- `warning`: halve the current dispatch capacity, rounded up.
+- `normal`: use the configured policy capacity.
+- Missing/stale samples do not grant extra capacity; the configured policy cap remains authoritative.
+- Samples older than 120 seconds are stale.
+
+### LLM admission
+
+RuntimeManager now has a short-lived adaptive admission limit:
+
+- `critical`: one new LLM request admission.
+- `warning`: at most half the configured `CRAI_RUNTIME_MAX_IN_FLIGHT`, rounded up.
+- `normal`: restore the configured limit.
+- Existing in-flight requests are never killed. The policy gates new admissions and expires after 120 seconds unless refreshed.
+- When Backend instances share the admission SQLite database, each admission also checks the worst fresh diagnosis across projects before claiming a distributed lease. This prevents one process's low-pressure local state from overriding another process's critical host sample.
+- Runtime status exposes configured/adaptive capacity, active requests, queued local waiters, last queue wait, and last lease duration.
+
+The runtime admission scope is reported explicitly. Without the shared SQLite admission store, the adaptive LLM limit is process-local and cannot guarantee a cluster-wide cap.
+
+### Actions intentionally not automatic
+
+The system does not kill processes, unload models, rewrite context length, change GPU offload layers, or modify Job Object quotas automatically. Those operations need a separate verified action protocol with preflight, rollback, and operator policy. For now they are recommendations, not claimed executions.
+
+## API
+
+- `POST /api/projects/{project_id}/resource-samples`: authenticated telemetry ingest.
+- `GET /api/projects/{project_id}/resource-status`: latest metrics, freshness, diagnosis, recommended parallelism, actual applied actions, and RuntimeManager admission state.
+- `GET/PUT /api/projects/{project_id}/resource-policy`: project dispatch limits.
+
+The sample endpoint remains protected by `CRAI_CONTROL_TOKEN` and the project `workspace.write` grant. Status requires `workspace.read`.
+
+## Windows collector
+
+Run from the repository root:
+
+```powershell
+$env:CRAI_CONTROL_TOKEN = '<control-token>'
+.\scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId '<project-id>' -ApiBaseUrl 'http://127.0.0.1:8080' -IntervalSeconds 15
+```
+
+Use `-Once` for one sample. `-ProcessNames` can override the default process list:
+
+```powershell
+.\scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId '<project-id>' -ProcessNames @('CRAI-Backend','llama-server') -Once
+```
+
+The collector requires the Windows CIM performance providers and optionally `nvidia-smi.exe`. Unsupported metrics are submitted as NULL. Do not commit the control token or write it to logs.
+
+## Acceptance
+
+1. Start the collector and confirm fresh CPU/RAM/GPU/disk/network/process samples.
+2. Generate CPU pressure while Agent tasks are queued; verify `cpu_saturation` and lower DAG dispatch capacity.
+3. Generate LLM admission contention; verify queue depth/wait and lower adaptive LLM capacity. Confirm in-flight requests finish and new admissions wait.
+4. Exercise high VRAM, disk queue/latency, and network utilization with corroborating signals. Verify the classifier does not diagnose from a single unrelated counter.
+5. Stop the collector for more than 120 seconds; verify status becomes stale/unknown and adaptive limits expire back to configured values.
+6. Run two Backend instances sharing the same Agent DB; submit a critical sample through one instance and verify the other instance observes the shared pressure before distributed admission.
+7. Inspect `GET /api/projects/{project_id}/resource-status` and engineering observability logs; verify recommended actions are distinguished from actually applied actions.
+
+No local Windows or OCI runtime acceptance has been executed in this implementation increment. Do not treat these features as verified until the above tests pass.
