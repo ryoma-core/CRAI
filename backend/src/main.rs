@@ -7221,6 +7221,41 @@ fn sse_chunk_has_first_content_delta(buffer: &mut Vec<u8>, chunk: &[u8]) -> bool
     }
 }
 
+#[cfg(test)]
+mod sse_instrumentation_tests {
+    use super::*;
+
+    #[test]
+    fn ttft_parser_ignores_comments_empty_deltas_and_done() {
+        let mut buffer = Vec::new();
+        assert!(!sse_chunk_has_first_content_delta(&mut buffer, b": keepalive\n"));
+        assert!(!sse_chunk_has_first_content_delta(&mut buffer, b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n"));
+        assert!(!sse_chunk_has_first_content_delta(&mut buffer, b"data: [DONE]\n"));
+    }
+
+    #[test]
+    fn ttft_parser_handles_split_sse_frames_and_first_nonempty_content() {
+        let mut buffer = Vec::new();
+        assert!(!sse_chunk_has_first_content_delta(
+            &mut buffer,
+            b"data: {\"choices\":[{\"delta\":{\"content\":"
+        ));
+        assert!(sse_chunk_has_first_content_delta(
+            &mut buffer,
+            b"\"hello\"}}]}\r\n\r\n"
+        ));
+    }
+
+    #[test]
+    fn ttft_parser_does_not_count_reasoning_only_delta() {
+        let mut buffer = Vec::new();
+        assert!(!sse_chunk_has_first_content_delta(
+            &mut buffer,
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n"
+        ));
+    }
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
