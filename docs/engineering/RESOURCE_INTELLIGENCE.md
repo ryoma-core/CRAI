@@ -81,7 +81,7 @@ The system does not kill processes, unload models, rewrite context length, chang
 - `GET /api/projects/{project_id}/resource-status`: latest metrics, freshness, diagnosis, recommended parallelism, actual applied actions, and RuntimeManager admission state.
 - `GET/PUT /api/projects/{project_id}/resource-policy`: project dispatch limits.
 
-The sample endpoint remains protected by `CRAI_CONTROL_TOKEN` and the project `workspace.write` grant. Status requires `workspace.read`.
+The sample endpoint remains protected by `CRAI_CONTROL_TOKEN` and the project `workspace.write` grant. Status requires `workspace.read`. Changes between normal/warning/critical diagnosis states are appended to `engineering_observability_events` as `resource_intelligence/bottleneck_state_changed` events.
 
 ## Windows collector
 
