@@ -192,6 +192,141 @@ pub(crate) async fn initialize(pool: &SqlitePool, root: &FsPath) -> Result<(), S
     recover_orphan_files(pool, root).await
 }
 
+/// Reconcile a fully published archive whose catalog transaction was interrupted.
+/// The original conversation must be absent before the orphan can become authoritative.
+async fn reconcile_orphan_archive(
+    pool: &SqlitePool,
+    root: &FsPath,
+    relative: &str,
+) -> Result<bool, String> {
+    let path = safe_archive_path(root, relative)?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file()
+        || metadata.len() == 0 || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES {
+        return Err("Orphan archive is not a bounded regular file".into());
+    }
+    let compressed = fs::read(&path).map_err(|error| error.to_string())?;
+    let payload = decode_archive(&compressed)?;
+    let records = parse_records(&payload)?;
+    let mut conversation: Option<(String, String, String, i64)> = None;
+    let mut messages = Vec::new();
+    let mut message_ids = HashSet::new();
+    for record in &records {
+        match record {
+            ArchiveRecord::Conversation { id, title, created_at, updated_at, is_archived } => {
+                if conversation.is_some() {
+                    return Err("Orphan archive contains multiple conversations".into());
+                }
+                conversation = Some((id.clone(), title.clone(), created_at.clone(), *is_archived));
+            }
+            ArchiveRecord::Message { id, conversation_id, role, content, .. } => {
+                if !message_ids.insert(id.clone()) {
+                    return Err("Orphan archive contains duplicate message IDs".into());
+                }
+                messages.push((id.clone(), conversation_id.clone(), role.clone(), content.clone()));
+            }
+            ArchiveRecord::QueryLink { message_id, .. }
+            | ArchiveRecord::RetrievalLink { message_id, .. } => {
+                if !message_ids.contains(message_id) {
+                    // Links may precede no messages in valid archives; validate after the full scan below.
+                }
+            }
+        }
+    }
+    let (conversation_id, title, created_at, is_archived) =
+        conversation.ok_or_else(|| "Orphan archive has no conversation record".to_string())?;
+    if messages.iter().any(|(_, owner, _, _)| owner != &conversation_id) {
+        return Err("Orphan archive contains a message owned by another conversation".into());
+    }
+    for record in &records {
+        match record {
+            ArchiveRecord::QueryLink { message_id, .. }
+            | ArchiveRecord::RetrievalLink { message_id, .. }
+                if !message_ids.contains(message_id) =>
+            {
+                return Err("Orphan archive contains a dangling execution link".into());
+            }
+            _ => {}
+        }
+    }
+    let exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM conversations WHERE id=?",
+    )
+    .bind(&conversation_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    if exists != 0 {
+        return Ok(false);
+    }
+
+    let archive_id = relative
+        .strip_prefix("archive-")
+        .and_then(|value| value.strip_suffix(".jsonl.zst"))
+        .ok_or_else(|| "Orphan archive filename is invalid".to_string())?;
+    Uuid::parse_str(archive_id).map_err(|_| "Orphan archive ID is invalid".to_string())?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let still_absent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM conversations WHERE id=?",
+    )
+    .bind(&conversation_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if still_absent != 0 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) VALUES(?,?, 'zstd',?,?,?,?,?,?,'ready')",
+    )
+    .bind(archive_id)
+    .bind(FORMAT_VERSION)
+    .bind(relative)
+    .bind(sha256(&compressed))
+    .bind(sha256(&payload))
+    .bind(compressed.len() as i64)
+    .bind(payload.len() as i64)
+    .bind(records.len() as i64)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) VALUES(?,?,?,?,?,?,?)",
+    )
+    .bind(archive_id)
+    .bind(&conversation_id)
+    .bind(&title)
+    .bind(&created_at)
+    .bind(records.iter().find_map(|record| match record {
+        ArchiveRecord::Conversation { updated_at, .. } => Some(updated_at.as_str()),
+        _ => None,
+    }).unwrap_or(&created_at))
+    .bind(messages.len() as i64)
+    .bind(is_archived)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    for (message_id, _, role, content) in &messages {
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        for term in search_terms(content) {
+            sqlx::query(
+                "INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES(?,?,?,?)",
+            )
+            .bind(archive_id)
+            .bind(&conversation_id)
+            .bind(message_id)
+            .bind(term)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), String> {
     let registered = sqlx::query_scalar::<_, String>("SELECT relative_path FROM cold_archives")
         .fetch_all(pool).await.map_err(|error| error.to_string())?
@@ -200,13 +335,23 @@ async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), St
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else { continue };
-        if name.starts_with(".staging-") && path.is_file() {
+        if name.starts_with(".staging-") {
+            let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                continue;
+            }
             fs::remove_file(&path).map_err(|error| error.to_string())?;
         } else if name.starts_with("archive-") && name.ends_with(".jsonl.zst")
-            && path.is_file() && !registered.contains(name) {
-            // A final file may be the only surviving copy after an ambiguous commit
-            // or database restore. Preserve it for operator reconciliation.
-            eprintln!("Cold Archive orphan retained for recovery: {}", path.display());
+            && !registered.contains(name) {
+            match reconcile_orphan_archive(pool, root, name).await {
+                Ok(true) => eprintln!("Recovered Cold Archive catalog from orphan: {name}"),
+                Ok(false) => eprintln!(
+                    "Cold Archive orphan retained because its conversation is still live: {name}"
+                ),
+                Err(error) => eprintln!(
+                    "Cold Archive orphan retained for manual reconciliation ({name}): {error}"
+                ),
+            }
         }
     }
     Ok(())
@@ -223,7 +368,7 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     -> Result<(Vec<u8>, String), String> {
     let row = sqlx::query(
         "SELECT relative_path,archive_sha256,payload_sha256,compressed_size_bytes, \
-                uncompressed_size_bytes,format_version,codec \
+                uncompressed_size_bytes,record_count,format_version,codec \
          FROM cold_archives WHERE id=? AND status='ready'")
         .bind(archive_id).fetch_optional(pool).await.map_err(|error| error.to_string())?
         .ok_or_else(|| "Cold Archive not found or not ready".to_string())?;
@@ -232,6 +377,7 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     let payload_hash: String = row.try_get("payload_sha256").map_err(|error| error.to_string())?;
     let expected_size: i64 = row.try_get("compressed_size_bytes").map_err(|error| error.to_string())?;
     let expected_payload_size: i64 = row.try_get("uncompressed_size_bytes").map_err(|error| error.to_string())?;
+    let expected_record_count: i64 = row.try_get("record_count").map_err(|error| error.to_string())?;
     let format_version: i64 = row.try_get("format_version").map_err(|error| error.to_string())?;
     let codec: String = row.try_get("codec").map_err(|error| error.to_string())?;
     if !(1..=FORMAT_VERSION).contains(&format_version) || codec != "zstd" {
@@ -281,6 +427,17 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     if sha256(&payload) != payload_hash {
         mark_archive_corrupt(pool, archive_id).await;
         return Err("Cold Archive payload SHA-256 verification failed".into());
+    }
+    let records = match parse_records(&payload) {
+        Ok(records) => records,
+        Err(error) => {
+            mark_archive_corrupt(pool, archive_id).await;
+            return Err(error);
+        }
+    };
+    if records.len() as i64 != expected_record_count {
+        mark_archive_corrupt(pool, archive_id).await;
+        return Err("Cold Archive record count does not match its catalog entry".into());
     }
     Ok((payload, archive_hash))
 }
