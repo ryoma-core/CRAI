@@ -22,5 +22,12 @@
     "expert residency/cache hit/miss/eviction",
     "pinned host memory registration and fallback",
     "expert prefetch transfer bytes/duration and stall accounting"
+  ],
+  "patch_series": [
+    {
+      "path": "third_party/patches/llama.cpp/0001-crai-kv-allocator-telemetry.patch",
+      "purpose": "Expose exact allocator buffer bytes, K/V tensor bytes, and aggregate occupied/capacity cells from llama_kv_cache.",
+      "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
+    }
   ]
 }

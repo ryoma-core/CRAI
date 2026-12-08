@@ -1,0 +1,57 @@
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 0000000..0000000 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -151,6 +151,14 @@ public:
+     uint32_t get_size()     const;
+     uint32_t get_n_seq_max() const;
+     uint32_t get_n_stream() const;
++
++    // CRAI telemetry: allocator-backed cache sizes and live cell occupancy.
++    size_t get_size_bytes() const;
++    size_t get_size_k_bytes() const;
++    size_t get_size_v_bytes() const;
++    uint64_t get_used_cells_total() const;
++    uint64_t get_total_cells() const;
+ 
+     bool get_has_shift() const;
+ 
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 0000000..0000000 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1034,6 +1034,26 @@ uint32_t llama_kv_cache::get_size() const {
+     return cells.size();
+ }
+ 
++size_t llama_kv_cache::get_size_bytes() const {
++    return total_size();
++}
++
++size_t llama_kv_cache::get_size_k_bytes() const {
++    return size_k_bytes();
++}
++
++size_t llama_kv_cache::get_size_v_bytes() const {
++    return size_v_bytes();
++}
++
++uint64_t llama_kv_cache::get_used_cells_total() const {
++    uint64_t used = 0;
++    for (uint32_t stream = 0; stream < n_stream; ++stream) {
++        used += v_cells[stream].get_used();
++    }
++    return used;
++}
++
++uint64_t llama_kv_cache::get_total_cells() const {
++    uint64_t total = 0;
++    for (uint32_t stream = 0; stream < n_stream; ++stream) {
++        total += v_cells[stream].size();
++    }
++    return total;
++}
++
+ uint32_t llama_kv_cache::get_n_seq_max() const {
+     return n_seq_max;
+ }

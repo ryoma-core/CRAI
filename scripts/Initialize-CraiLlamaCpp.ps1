@@ -46,7 +46,22 @@ if ($LASTEXITCODE -ne 0 -or $ActualCommit -ne $Commit) {
     throw "Pinned source verification failed. Expected $Commit, got $ActualCommit."
 }
 
+$PatchPath = Join-Path $PSScriptRoot "..\\third_party\\patches\\llama.cpp\\0001-crai-kv-allocator-telemetry.patch"
+if (-not (Test-Path -LiteralPath $PatchPath -PathType Leaf)) {
+    throw "Required CRAI llama.cpp patch is missing: $PatchPath"
+}
+& $Git.Source -C $Destination apply --reverse --check $PatchPath 2>$null
+$PatchAlreadyApplied = ($LASTEXITCODE -eq 0)
+if (-not $PatchAlreadyApplied) {
+    & $Git.Source -C $Destination apply --check $PatchPath
+    if ($LASTEXITCODE -ne 0) { throw "CRAI telemetry patch does not apply cleanly to pinned llama.cpp source." }
+    & $Git.Source -C $Destination apply $PatchPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed to apply CRAI telemetry patch." }
+}
+$PatchHash = (Get-FileHash -LiteralPath $PatchPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
 Write-Host "Verified llama.cpp source: $ActualCommit ($Tag)" -ForegroundColor Green
+Write-Host "CRAI patch: $PatchHash (already applied: $PatchAlreadyApplied)" -ForegroundColor Green
 Write-Host "Source directory: $Destination"
 if (-not $Build) {
     Write-Host "Source acquisition only. Re-run with -Build after reviewing the Windows toolchain." -ForegroundColor Yellow
@@ -77,6 +92,8 @@ if (-not $Server) { throw "Build completed but llama-server.exe was not found." 
 $Hash = (Get-FileHash -LiteralPath $Server.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 [pscustomobject]@{
     source_commit = $ActualCommit
+    patch_sha256 = $PatchHash
+    patch_already_applied = $PatchAlreadyApplied
     release_tag = $Tag
     build_directory = $BuildPath
     server_path = $Server.FullName
