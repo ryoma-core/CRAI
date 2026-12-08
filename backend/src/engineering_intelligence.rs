@@ -583,7 +583,7 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
             "apply_llm_admission_control");
     }
 
-    let confidence = if findings.is_empty() { 0.0 } else if findings.iter().any(|f| f["component"] == "llm_queue_congestion" || f["component"] == "disk_io_contention" || f["component"] == "network_saturation") { 0.85 } else { 0.75 };
+    let confidence = if findings.is_empty() { 0.0 } else if findings.iter().any(|f| f["component"] == "llm_queue_congestion" || f["component"] == "disk_io_contention" || f["component"] == "network_or_remote_runtime_path_pressure_suspected") { 0.85 } else { 0.75 };
     json!({
         "status":severity,
         "bottlenecks":findings,
