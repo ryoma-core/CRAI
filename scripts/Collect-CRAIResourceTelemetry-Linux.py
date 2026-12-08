@@ -194,7 +194,7 @@ def runtime_admission(api_base_url: str, token: str) -> dict[str, int | float | 
         ):
             if admission.get(source) is not None:
                 result[target] = admission[source]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return result
 
