@@ -1883,6 +1883,7 @@ fn execution_plan_document() -> Value {
             "runtime_models_persisted_with_agent_run":true,
             "parallel_reviewer_tester_consultation":"enabled_only_when_runtime_urls_and_model_ids_differ",
             "parallel_reviewer_tester_default":false,
+            "decision_policy_version":crate::ryoma_decision::DECISION_POLICY_VERSION,
             "sequence":[
                 {"role":"Architect","stage":"initial_analysis"},
                 {"role":"Developer","stage":"first_tool_feedback"},

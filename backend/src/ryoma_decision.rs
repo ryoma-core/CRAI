@@ -1,3 +1,4 @@
+pub const DECISION_POLICY_VERSION: &str = "ryoma-decision-constitution-v1";
 pub const MAX_COLLABORATION_ROUNDS: usize = 2;
 pub const MAX_ADDITIONAL_FOLLOWUP_STEPS: usize = MAX_COLLABORATION_ROUNDS - 1;
 
@@ -26,6 +27,7 @@ mod tests {
 
     #[test]
     fn collaboration_budget_is_exactly_two_rounds() {
+        assert_eq!(DECISION_POLICY_VERSION, "ryoma-decision-constitution-v1");
         assert_eq!(MAX_COLLABORATION_ROUNDS, 2);
         assert_eq!(MAX_ADDITIONAL_FOLLOWUP_STEPS, 1);
     }
