@@ -107,6 +107,16 @@ export default function AssetResearchPanel(props: { assetProjectId: string; asse
     }catch(error){setNotice(error instanceof Error?error.message:String(error))}
     finally{setBusy(false)}
   }
+  const retry=async()=>{
+    if(!detail||busy||props.disabled)return
+    setBusy(true)
+    try{
+      const result=await request<{id:string}>('/asset-projects/'+encodeURIComponent(props.assetProjectId)+'/research/'+encodeURIComponent(detail.job.id)+'/retry',{method:'POST'})
+      await load(result.id)
+      setNotice('기존 기록을 보존한 새 Research Job을 생성했습니다.')
+    }catch(error){setNotice(error instanceof Error?error.message:String(error))}
+    finally{setBusy(false)}
+  }
   const cancel=async()=>{
     if(!detail||busy||props.disabled)return
     setBusy(true)
@@ -132,7 +142,7 @@ export default function AssetResearchPanel(props: { assetProjectId: string; asse
     </label>}
     {detail&&<div className="asset-research-detail">
       <div className="asset-research-status"><strong>{detail.job.status}</strong>{detail.job.error&&<span>{detail.job.error}</span>}
-        {['queued','running'].includes(detail.job.status)&&<button type="button" className="secondary-button" onClick={()=>void cancel()} disabled={busy||props.disabled}>Cancel Research</button>}
+        {['queued','running'].includes(detail.job.status)&&<button type="button" className="secondary-button" onClick={()=>void cancel()} disabled={busy||props.disabled}>Cancel Research</button>}{['failed','interrupted','cancelled'].includes(detail.job.status)&&<button type="button" className="secondary-button" onClick={()=>void retry()} disabled={busy||props.disabled}>Retry as new Job</button>}
       </div>
       <div className="asset-research-sources"><h4>Sources · {detail.sources.length}</h4>
         {detail.sources.length===0?<small>검색 결과가 아직 없습니다.</small>:detail.sources.map(source=><article key={source.id}>

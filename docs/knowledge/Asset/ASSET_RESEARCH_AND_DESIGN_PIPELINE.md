@@ -246,6 +246,6 @@ Remaining implementation/acceptance work:
 
 - Add approved official technical-document adapters with provider-specific licensing/provenance.
 - Add structured claim extraction, contradiction handling, confidence calibration, and Asset-scoped lexical/semantic retrieval.
-- Add explicit retry/requeue semantics for interrupted/failed jobs and durable cancellation/recovery tests. Active Research Jobs are bounded to two per Asset Project.
+- Retry now creates a new Research Job linked to the prior attempt, preserving old sources and error history. Active Research Jobs are bounded to two per Asset Project. Durable cancellation/recovery tests remain pending.
 - Expand SSRF/DNS tests, adapter fixtures, rate limiting, and provider quota handling.
 - Run Backend formatting/tests, Frontend lint/build, and Windows Asset Agent → Blender → GLB → Bevy end-to-end acceptance. No runtime or Windows acceptance result is implied by source changes alone.

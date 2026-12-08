@@ -23,10 +23,12 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(r#"
         CREATE TABLE IF NOT EXISTS asset_research_jobs (
             id TEXT PRIMARY KEY, asset_project_id TEXT NOT NULL, query TEXT NOT NULL,
+            parent_job_id TEXT,
             status TEXT NOT NULL CHECK(status IN ('queued','running','cancel_requested','succeeded','failed','cancelled','interrupted')),
             error TEXT, created_at_unix INTEGER NOT NULL, started_at_unix INTEGER,
             completed_at_unix INTEGER, updated_at_unix INTEGER NOT NULL,
-            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE
+            FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(parent_job_id) REFERENCES asset_research_jobs(id) ON DELETE SET NULL
         );
         CREATE INDEX IF NOT EXISTS idx_asset_research_jobs_project
             ON asset_research_jobs(asset_project_id,created_at_unix DESC,id);
@@ -54,6 +56,12 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     let has_license=source_columns.iter().any(|row|row.get::<String,_>("name")=="license");
     if !has_license {
         sqlx::query("ALTER TABLE asset_research_sources ADD COLUMN license TEXT NOT NULL DEFAULT 'unknown'")
+            .execute(pool).await?;
+    }
+    let job_columns=sqlx::query("PRAGMA table_info(asset_research_jobs)").fetch_all(pool).await?;
+    let has_parent=job_columns.iter().any(|row|row.get::<String,_>("name")=="parent_job_id");
+    if !has_parent {
+        sqlx::query("ALTER TABLE asset_research_jobs ADD COLUMN parent_job_id TEXT")
             .execute(pool).await?;
     }
     let timestamp = now();
@@ -122,16 +130,59 @@ pub async fn list_jobs(
     State(state): State<Arc<AppState>>, Path(asset_project_id): Path<String>, headers: HeaderMap,
 ) -> ApiResult {
     authorize_project(&state,&headers,&asset_project_id,false).await?;
-    let rows=sqlx::query("SELECT j.id,j.query,j.status,j.error,j.created_at_unix,j.updated_at_unix,(SELECT COUNT(*) FROM asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,b.id AS brief_id,b.status AS brief_status FROM asset_research_jobs j LEFT JOIN asset_design_briefs b ON b.research_job_id=j.id WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
+    let rows=sqlx::query("SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,(SELECT COUNT(*) FROM asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,b.id AS brief_id,b.status AS brief_status FROM asset_research_jobs j LEFT JOIN asset_design_briefs b ON b.research_job_id=j.id WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
         .bind(&asset_project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let items:Vec<Value>=rows.into_iter().map(|r|json!({
         "id":r.get::<String,_>("id"),"query":r.get::<String,_>("query"),
         "status":r.get::<String,_>("status"),"error":r.get::<Option<String>,_>("error"),
+        "parent_job_id":r.get::<Option<String>,_>("parent_job_id"),
         "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),
         "source_count":r.get::<i64,_>("source_count"),"brief_id":r.get::<Option<String>,_>("brief_id"),
         "brief_status":r.get::<Option<String>,_>("brief_status")
     })).collect();
     Ok(Json(json!({"items":items})))
+}
+
+pub async fn retry_job(
+    State(state): State<Arc<AppState>>, Path((asset_project_id,research_job_id)): Path<(String,String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    authorize_project(&state,&headers,&asset_project_id,true).await?;
+    let mut tx=state.agent_db.begin_with("BEGIN IMMEDIATE").await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let original=sqlx::query("SELECT query,status FROM asset_research_jobs WHERE id=? AND asset_project_id=?")
+        .bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Research Job was not found"))?;
+    let original_status:String=original.get("status");
+    if !matches!(original_status.as_str(),"failed"|"interrupted"|"cancelled") {
+        return Err(err(StatusCode::CONFLICT,"Only failed, interrupted, or cancelled Research Jobs can be retried"));
+    }
+    let active_count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_research_jobs WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')")
+        .bind(&asset_project_id).fetch_one(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if active_count>=2 {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS,"At most two active Asset Research Jobs are allowed per Asset Project"));
+    }
+    let query:String=original.get("query");
+    let id=Uuid::new_v4().to_string();
+    let timestamp=now();
+    sqlx::query("INSERT INTO asset_research_jobs(id,asset_project_id,query,parent_job_id,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,'queued',?,?)")
+        .bind(&id).bind(&asset_project_id).bind(&query).bind(&research_job_id)
+        .bind(timestamp).bind(timestamp).execute(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let pool=state.agent_db.clone();
+    let job_id=id.clone();
+    let query_for_worker=query.clone();
+    tokio::spawn(async move {
+        if let Err(error)=run_research_job(&pool,&job_id,&query_for_worker).await {
+            let timestamp=now();
+            let _=sqlx::query("UPDATE asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=?,completed_at_unix=?,updated_at_unix=? WHERE id=? AND status IN ('queued','running','cancel_requested')")
+                .bind(error.chars().take(1200).collect::<String>()).bind(timestamp).bind(timestamp).bind(&job_id).execute(&pool).await;
+        }
+    });
+    Ok(Json(json!({"id":id,"parent_job_id":research_job_id,"status":"queued"})))
 }
 
 pub async fn get_job(
