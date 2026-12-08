@@ -2,7 +2,7 @@
 
 The Asset Agent's `windows_job` tests previously verified that configured CPU, memory, and active-process limits were present in the Job Object. The Windows-only test `job_object_rejects_a_child_when_active_process_limit_is_exceeded` now exercises kernel enforcement with a one-process Job Object:
 
-1. Start a suspended `cmd.exe` process.
+1. Start a suspended Windows PowerShell process.
 2. Assign it to a Job Object configured with `JOB_OBJECT_LIMIT_ACTIVE_PROCESS=1`.
 3. Resume it only after successful Job Object assignment.
 4. Have the command attempt to create a child process.
