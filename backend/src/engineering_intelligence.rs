@@ -609,6 +609,25 @@ pub async fn effective_parallelism(
     let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb FROM engineering_resource_policies WHERE project_id=?")
         .bind(project_id).fetch_optional(pool).await?;
     let Some(policy) = policy else {
+        let latest = sqlx::query(
+            "SELECT observed_at_unix,diagnosis_json FROM engineering_resource_samples
+             WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
+        ).bind(project_id).fetch_optional(pool).await?;
+        if let Some(row) = latest {
+            let observed: i64 = row.get("observed_at_unix");
+            let fresh = now.saturating_sub(observed) <= 120 && observed <= now + 30;
+            if fresh {
+                let diagnosis = serde_json::from_str::<Value>(&row.get::<String,_>("diagnosis_json")).unwrap_or(Value::Null);
+                match diagnosis.get("status").and_then(Value::as_str) {
+                    Some("critical") => return Ok((1, "critical_resource_bottleneck")),
+                    Some("warning") => {
+                        let base = requested.min(4);
+                        return Ok((base.min(((base + 1) / 2).max(1)), "resource_bottleneck_throttled"));
+                    }
+                    _ => {}
+                }
+            }
+        }
         return Ok((requested.min(4), "resource_policy_not_configured"));
     };
     let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix,diagnosis_json FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
@@ -2794,6 +2813,21 @@ mod resource_intelligence_tests {
         assert!(components.contains(&"disk_io_contention"));
         assert!(components.contains(&"network_saturation"));
         assert!(components.contains(&"llm_queue_congestion") == false);
+    }
+
+    #[test]
+    fn llm_queue_wait_is_a_bottleneck_signal() {
+        let mut input = sample();
+        input.llm_queue_depth = Some(2);
+        input.llm_queue_wait_ms = Some(1500.0);
+        let warning = diagnose_resource_sample(&input);
+        assert_eq!(warning["status"], "warning");
+        assert_eq!(warning["bottlenecks"][0]["component"], "llm_queue_congestion");
+
+        input.llm_queue_depth = Some(5);
+        input.llm_queue_wait_ms = Some(6000.0);
+        let critical = diagnose_resource_sample(&input);
+        assert_eq!(critical["status"], "critical");
     }
 
     #[test]
