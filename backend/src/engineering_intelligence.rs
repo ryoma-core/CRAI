@@ -655,18 +655,29 @@ fn apply_resource_hysteresis(
     let current_findings = current.get("bottlenecks").and_then(Value::as_array)
         .cloned().unwrap_or_default();
     let mut retained = Vec::new();
+    let mut retain_previous_critical = false;
+    let mut merged = current_findings;
     for finding in previous_findings.into_iter().flatten() {
         let component = finding.get("component").and_then(Value::as_str).unwrap_or_default();
-        if resource_component_below_release(component, sample)
-            && !current_findings.iter().any(|item| item.get("component").and_then(Value::as_str) == Some(component))
-        {
+        if !resource_component_below_release(component, sample) {
+            continue;
+        }
+        if finding.get("severity").and_then(Value::as_str) == Some("critical") {
+            retain_previous_critical = true;
+        }
+        if let Some(existing) = merged.iter_mut().find(|item| {
+            item.get("component").and_then(Value::as_str) == Some(component)
+        }) {
+            if finding.get("severity").and_then(Value::as_str) == Some("critical") {
+                existing["severity"] = json!("critical");
+            }
+        } else {
             retained.push(finding.clone());
         }
     }
-    if retained.is_empty() {
+    if retained.is_empty() && !retain_previous_critical {
         return current;
     }
-    let mut merged = current_findings;
     let mut actions = current.get("recommended_actions").and_then(Value::as_array)
         .cloned().unwrap_or_default();
     for finding in retained {
@@ -688,7 +699,9 @@ fn apply_resource_hysteresis(
         }
         merged.push(finding);
     }
-    current["status"] = json!(if previous_status == "critical" || current_status == "critical" {
+    current["status"] = json!(if previous_status == "critical" && retain_previous_critical
+        || current_status == "critical"
+    {
         "critical"
     } else {
         "warning"

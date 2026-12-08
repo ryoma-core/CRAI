@@ -2745,9 +2745,12 @@ mod resource_admission_tests {
         manager.set_resource_pressure("partial");
         assert_eq!(manager.effective_in_flight_limit(), 1);
         manager.set_resource_pressure("warning");
+        assert_eq!(manager.effective_in_flight_limit(), 1, "critical-to-warning transition is held during cooldown");
+        manager.resource_pressure_changed_unix.store(1, Ordering::Release);
+        manager.set_resource_pressure("warning");
         assert_eq!(manager.effective_in_flight_limit(), ((maximum + 1) / 2).max(1));
         manager.set_resource_pressure("normal");
-        assert_eq!(manager.effective_in_flight_limit(), 1, "de-escalation is held during cooldown");
+        assert_eq!(manager.effective_in_flight_limit(), ((maximum + 1) / 2).max(1), "warning-to-normal transition is held during cooldown");
         manager.resource_pressure_changed_unix.store(1, Ordering::Release);
         manager.set_resource_pressure("normal");
         assert_eq!(manager.effective_in_flight_limit(), maximum);
