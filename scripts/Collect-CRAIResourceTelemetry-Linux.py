@@ -14,6 +14,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 from typing import Any
 
 PROC = pathlib.Path("/proc")
@@ -23,7 +24,7 @@ SYS = pathlib.Path("/sys")
 def read_cpu_counters() -> tuple[int, int]:
     fields = (PROC / "stat").read_text(encoding="ascii").splitlines()[0].split()[1:]
     values = [int(value) for value in fields]
-    total = sum(values)
+    total = sum(values[:8])  # guest/guest_nice are already included in user/nice.
     idle = values[3] + (values[4] if len(values) > 4 else 0)
     return total, idle
 
@@ -77,7 +78,7 @@ def process_snapshot(names: set[str]) -> tuple[int, int, int]:
     return ticks, rss_kib, count
 
 
-def disk_snapshot() -> tuple[int, int, int, int, int]:
+def disk_snapshot() -> tuple[int, int, int, int, int, int]:
     reads = writes = sectors_read = sectors_written = weighted_ms = in_progress = 0
     for line in (PROC / "diskstats").read_text(encoding="ascii").splitlines():
         parts = line.split()
@@ -102,7 +103,7 @@ def disk_snapshot() -> tuple[int, int, int, int, int]:
         sectors_written += fields[6]
         in_progress += fields[8]
         weighted_ms += fields[10]
-    return reads, writes, sectors_read, sectors_written, (weighted_ms << 32) | in_progress
+    return reads, writes, sectors_read, sectors_written, weighted_ms, in_progress
 
 
 def network_snapshot() -> tuple[int, int, int]:
@@ -218,9 +219,9 @@ def collect_sample(process_names: set[str], api_base_url: str, token: str) -> di
     write_delta = max(0, disk_after[3] - disk_before[3])
     read_mb_s = round(read_delta * 512 / elapsed / (1024 * 1024), 3)
     write_mb_s = round(write_delta * 512 / elapsed / (1024 * 1024), 3)
-    disk_queue = float(disk_after[4] & 0xFFFFFFFF)
+    disk_queue = float(disk_after[5])
     completed_io = max(0, (disk_after[0] + disk_after[1]) - (disk_before[0] + disk_before[1]))
-    weighted_delta = max(0, (disk_after[4] >> 32) - (disk_before[4] >> 32))
+    weighted_delta = max(0, disk_after[4] - disk_before[4])
     disk_latency = round(weighted_delta / completed_io, 3) if completed_io > 0 else None
 
     rx_delta = max(0, network_after[0] - network_before[0])
@@ -277,7 +278,7 @@ def main() -> int:
         request = urllib.request.Request(
             args.api_base_url.rstrip("/")
             + "/api/projects/"
-            + urllib.parse.quote(args.project_id, safe="")
+            + quote(args.project_id, safe="")
             + "/resource-samples",
             data=body,
             headers={"Content-Type": "application/json", "x-crai-control-token": token},
