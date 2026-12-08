@@ -88,6 +88,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             llm_queue_depth INTEGER CHECK(llm_queue_depth >= 0),
             llm_request_latency_ms REAL CHECK(llm_request_latency_ms >= 0),
             llm_queue_wait_ms REAL CHECK(llm_queue_wait_ms >= 0),
+            llm_lease_duration_ms REAL CHECK(llm_lease_duration_ms >= 0),
             llm_tokens_per_second REAL CHECK(llm_tokens_per_second >= 0),
             diagnosis_json TEXT NOT NULL DEFAULT '{}',
             source TEXT NOT NULL, observed_at_unix INTEGER NOT NULL,
@@ -181,6 +182,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("llm_queue_depth", "INTEGER"),
         ("llm_request_latency_ms", "REAL"),
         ("llm_queue_wait_ms", "REAL"),
+        ("llm_lease_duration_ms", "REAL"),
         ("llm_tokens_per_second", "REAL"),
         ("diagnosis_json", "TEXT NOT NULL DEFAULT '{}'"),
     ] {
@@ -403,6 +405,7 @@ pub struct ResourceSampleInput {
     #[serde(default)] llm_queue_depth: Option<i64>,
     #[serde(default)] llm_request_latency_ms: Option<f64>,
     #[serde(default)] llm_queue_wait_ms: Option<f64>,
+    #[serde(default)] llm_lease_duration_ms: Option<f64>,
     #[serde(default)] llm_tokens_per_second: Option<f64>,
     source: String,
 }
@@ -426,7 +429,7 @@ pub async fn record_resource_sample(
         || p.gpu_memory_used_mb.is_some_and(|v| v < 0)
         || p.gpu_memory_total_mb.is_some_and(|v| v < 0)
         || p.gpu_memory_used_mb.zip(p.gpu_memory_total_mb).is_some_and(|(used,total)| used > total || total == 0)
-        || [p.disk_read_mb_s,p.disk_write_mb_s,p.disk_queue_length,p.disk_latency_ms,p.network_rx_mb_s,p.network_tx_mb_s,p.process_cpu_percent,p.llm_request_latency_ms,p.llm_queue_wait_ms,p.llm_tokens_per_second]
+        || [p.disk_read_mb_s,p.disk_write_mb_s,p.disk_queue_length,p.disk_latency_ms,p.network_rx_mb_s,p.network_tx_mb_s,p.process_cpu_percent,p.llm_request_latency_ms,p.llm_queue_wait_ms,p.llm_lease_duration_ms,p.llm_tokens_per_second]
             .into_iter().flatten().any(|v| !v.is_finite() || v < 0.0)
         || p.network_utilization_percent.is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
         || [p.process_memory_mb,p.agent_running,p.agent_queued,p.llm_in_flight,p.llm_queue_depth].into_iter().flatten().any(|v| v < 0)
@@ -467,16 +470,16 @@ pub async fn record_resource_sample(
         disk_read_mb_s,disk_write_mb_s,disk_queue_length,disk_latency_ms,
         network_rx_mb_s,network_tx_mb_s,network_utilization_percent,
         process_cpu_percent,process_memory_mb,agent_running,agent_queued,
-        llm_in_flight,llm_queue_depth,llm_request_latency_ms,llm_queue_wait_ms,llm_tokens_per_second,
+        llm_in_flight,llm_queue_depth,llm_request_latency_ms,llm_queue_wait_ms,llm_lease_duration_ms,llm_tokens_per_second,
         diagnosis_json,source,observed_at_unix
-    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(p.cpu_percent).bind(p.memory_percent).bind(p.free_memory_mb)
         .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0))
         .bind(p.gpu_utilization_percent).bind(p.gpu_memory_used_mb).bind(p.gpu_memory_total_mb)
         .bind(p.disk_read_mb_s).bind(p.disk_write_mb_s).bind(p.disk_queue_length).bind(p.disk_latency_ms)
         .bind(p.network_rx_mb_s).bind(p.network_tx_mb_s).bind(p.network_utilization_percent)
         .bind(p.process_cpu_percent).bind(p.process_memory_mb).bind(p.agent_running).bind(p.agent_queued)
-        .bind(p.llm_in_flight).bind(p.llm_queue_depth).bind(p.llm_request_latency_ms).bind(p.llm_queue_wait_ms).bind(p.llm_tokens_per_second)
+        .bind(p.llm_in_flight).bind(p.llm_queue_depth).bind(p.llm_request_latency_ms).bind(p.llm_queue_wait_ms).bind(p.llm_lease_duration_ms).bind(p.llm_tokens_per_second)
         .bind(diagnosis.to_string()).bind(p.source.trim()).bind(now)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     // Keep a bounded seven-day window and at most 1,000 samples per project.
@@ -704,6 +707,7 @@ pub async fn get_resource_status(
             "llm_queue_depth":r.try_get::<Option<i64>,_>("llm_queue_depth").unwrap_or(None),
             "llm_request_latency_ms":r.try_get::<Option<f64>,_>("llm_request_latency_ms").unwrap_or(None),
             "llm_queue_wait_ms":r.try_get::<Option<f64>,_>("llm_queue_wait_ms").unwrap_or(None),
+            "llm_lease_duration_ms":r.try_get::<Option<f64>,_>("llm_lease_duration_ms").unwrap_or(None),
             "llm_tokens_per_second":r.try_get::<Option<f64>,_>("llm_tokens_per_second").unwrap_or(None),
             "active_jobs":r.get::<i64,_>("active_jobs"),
             "source":r.get::<String,_>("source"),
@@ -2769,6 +2773,7 @@ mod resource_intelligence_tests {
             llm_queue_depth: None,
             llm_request_latency_ms: None,
             llm_queue_wait_ms: None,
+            llm_lease_duration_ms: None,
             llm_tokens_per_second: None,
             source: "unit-test".into(),
         }
