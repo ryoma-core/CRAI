@@ -2720,6 +2720,8 @@ mod resource_admission_tests {
         let maximum = manager.max_in_flight;
         manager.set_resource_pressure("critical");
         assert_eq!(manager.effective_in_flight_limit(), 1);
+        manager.set_resource_pressure("partial");
+        assert_eq!(manager.effective_in_flight_limit(), 1);
         manager.set_resource_pressure("warning");
         assert_eq!(manager.effective_in_flight_limit(), ((maximum + 1) / 2).max(1));
         manager.set_resource_pressure("normal");
