@@ -1216,10 +1216,107 @@ async fn persist_agent_role_state(
     }
 }
 
+fn specialist_task_text(task_details: Option<&Value>) -> String {
+    let Some(details) = task_details else {
+        return String::new();
+    };
+    let mut fragments = Vec::new();
+    for key in [
+        "title",
+        "intent",
+        "description",
+        "acceptance_criteria",
+        "constraints",
+        "domain",
+        "specialist_tags",
+    ] {
+        match details.get(key) {
+            Some(Value::String(value)) => fragments.push(value.as_str()),
+            Some(Value::Array(values)) => {
+                fragments.extend(values.iter().filter_map(Value::as_str));
+            }
+            _ => {}
+        }
+    }
+    fragments.join(" ").to_ascii_lowercase()
+}
+
+fn specialist_suitability_score(role: AgentRole, task_text: &str) -> usize {
+    let keywords: &[&str] = match role {
+        AgentRole::Reviewer => &[
+            "security", "authorization", "permission", "correctness", "regression",
+            "compatibility", "concurrency", "race", "invariant", "review", "risk",
+            "unsafe", "authentication", "privacy",
+        ],
+        AgentRole::Tester => &[
+            "test", "testing", "coverage", "integration", "end-to-end", "e2e",
+            "acceptance", "failure", "boundary", "edge case", "scenario", "reproduction",
+        ],
+        AgentRole::Developer => &[
+            "implement", "implementation", "refactor", "bug", "fix", "performance",
+            "optimization", "code change",
+        ],
+        AgentRole::Architect => &[
+            "architecture", "system design", "schema design", "migration", "tradeoff",
+            "technical design",
+        ],
+        AgentRole::AssetAgent => &[],
+    };
+    keywords
+        .iter()
+        .filter(|keyword| task_text.contains(**keyword))
+        .count()
+}
+
+fn best_fit_specialist_recipients(
+    role: AgentRole,
+    task_details: Option<&Value>,
+) -> Vec<&'static str> {
+    let candidates: &[AgentRole] = match role {
+        AgentRole::Developer => &[AgentRole::Reviewer, AgentRole::Tester],
+        AgentRole::Architect => &[AgentRole::Developer],
+        AgentRole::Reviewer | AgentRole::Tester => &[AgentRole::Developer],
+        AgentRole::AssetAgent => &[],
+    };
+    if candidates.len() <= 1 {
+        return candidates.iter().filter_map(|candidate| candidate.as_str()).collect();
+    }
+
+    let task_text = specialist_task_text(task_details);
+    let mut ranked = candidates
+        .iter()
+        .map(|candidate| (*candidate, specialist_suitability_score(*candidate, &task_text)))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| right.1.cmp(&left.1));
+
+    let Some((best_role, best_score)) = ranked.first().copied() else {
+        return Vec::new();
+    };
+    let second_score = ranked.get(1).map(|entry| entry.1).unwrap_or(0);
+    if best_score >= 2 && best_score >= second_score.saturating_add(2) {
+        best_role.as_str().into_iter().collect()
+    } else {
+        candidates.iter().filter_map(|candidate| candidate.as_str()).collect()
+    }
+}
+
 fn terminal_role_recipients(
     role: AgentRole,
     task_details: Option<&Value>,
 ) -> Result<Vec<&'static str>, String> {
+    if let Some(policy) = task_details
+        .and_then(|details| details.get("recipient_policy"))
+        .and_then(Value::as_str)
+    {
+        if !matches!(policy, "default" | "best_fit") {
+            return Err(format!("Unsupported recipient_policy: {policy}"));
+        }
+        if policy == "best_fit"
+            && task_details.is_some_and(|details| details.get("recipient_roles").is_none())
+        {
+            return Ok(best_fit_specialist_recipients(role, task_details));
+        }
+    }
     if let Some(configured) = task_details.and_then(|details| details.get("recipient_roles")) {
         let roles = configured
             .as_array()
@@ -15862,6 +15959,50 @@ mod dynamic_recipient_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn best_fit_policy_prioritizes_the_most_suitable_specialist() {
+        let security = json!({
+            "recipient_policy":"best_fit",
+            "title":"Review security authorization and permission invariants"
+        });
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, Some(&security)).unwrap(),
+            vec!["Reviewer"]
+        );
+
+        let integration = json!({
+            "recipient_policy":"best_fit",
+            "title":"Add integration tests and end-to-end acceptance coverage"
+        });
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, Some(&integration)).unwrap(),
+            vec!["Tester"]
+        );
+
+        let cross_cutting = json!({
+            "recipient_policy":"best_fit",
+            "title":"Security regression test and concurrency boundary validation"
+        });
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, Some(&cross_cutting)).unwrap(),
+            vec!["Reviewer", "Tester"]
+        );
+    }
+
+    #[test]
+    fn best_fit_policy_falls_back_to_safe_default_for_ambiguous_tasks() {
+        let ambiguous = json!({
+            "recipient_policy":"best_fit",
+            "title":"Update the project"
+        });
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, Some(&ambiguous)).unwrap(),
+            vec!["Reviewer", "Tester"]
+        );
+        let invalid = json!({"recipient_policy":"random"});
+        assert!(terminal_role_recipients(AgentRole::Developer, Some(&invalid)).is_err());
     }
 
     #[test]
