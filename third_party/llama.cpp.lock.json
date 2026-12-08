@@ -28,6 +28,11 @@
       "path": "third_party/patches/llama.cpp/0001-crai-kv-allocator-telemetry.patch",
       "purpose": "Expose exact allocator buffer bytes, K/V tensor bytes, and aggregate occupied/capacity cells from llama_kv_cache.",
       "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
+    },
+    {
+      "path": "third_party/patches/llama.cpp/0002-crai-moe-cache-telemetry.patch",
+      "purpose": "Expose observed MoE cache hit/miss, CPU fallback, eviction, upload-byte, and GPU cache-capacity counters.",
+      "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
     }
   ]
 }

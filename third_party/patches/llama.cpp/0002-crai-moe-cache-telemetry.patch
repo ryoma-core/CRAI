@@ -1,0 +1,67 @@
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 0000000..0000000 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -45,6 +45,15 @@ using llama_moe_cache_build_experts_t = ggml_tensor * (*)(ggml_tensor * cur, ggm
+     ggml_tensor * mm_ids, bool cached, void * user_data);
+ 
++struct llama_moe_cache_telemetry {
++    size_t hits = 0;
++    size_t misses = 0;
++    size_t cpu_fallbacks = 0;
++    size_t evictions = 0;
++    size_t uploaded_bytes = 0;
++    size_t capacity_bytes = 0;
++};
++
+ enum llama_moe_cache_scale {
+     LLAMA_MOE_CACHE_SCALE_WEIGHT,
+     LLAMA_MOE_CACHE_SCALE_INPUT,
+@@ -92,6 +101,8 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+ 
++    llama_moe_cache_telemetry get_telemetry() const;
++
+ private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 0000000..0000000 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -42,6 +42,7 @@ struct moe_cache_lru {
+     std::vector<int8_t>  list_of; // [n_slots] class list of the slot
+     int32_t n_filled = 0;         // slots that hold an expert
++    uint64_t evictions = 0;       // CRAI: replacements of an already resident expert
+ 
+     std::vector<float>   crf;      // [n_layer*n_expert]
+@@ -292,6 +293,7 @@         for (int32_t e : misses) {
+             const int32_t s = victim(il);
+             if (key_of[s] >= 0) {
++                evictions++;
+                 slot_map[key_layer(key_of[s])][key_expert(key_of[s])] = empty;
+             } else {
+                 n_filled++;
+@@ -677,6 +679,24 @@ void llama_moe_cache::flush_uploads(ggml_backend_t backend) {
+     }
+ }
+ 
++llama_moe_cache_telemetry llama_moe_cache::get_telemetry() const {
++    llama_moe_cache_telemetry result;
++    const auto & p = *pimpl;
++    result.hits = p.stats_small.hits + p.stats_large.hits + p.stats_copy.hits;
++    result.misses = p.stats_small.misses + p.stats_large.misses;
++    result.cpu_fallbacks = p.stats_small.cpu + p.stats_large.cpu;
++    result.uploaded_bytes = p.stats_small.bytes + p.stats_large.bytes;
++    for (const auto & group : p.groups) {
++        result.evictions += group.lru.evictions;
++    }
++    for (const auto & device : p.devices) {
++        result.capacity_bytes += device.buf_size;
++    }
++    return result;
++}
++
+ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, size_t> res;
