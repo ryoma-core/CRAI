@@ -146,3 +146,34 @@ The frontend allows up to 4 MiB of attached source files, and conversation persi
 7. Repeat with a project-owned Archive deliberately left behind in a disposable test database. Confirm the UI reports a split-database inconsistency instead of claiming full deletion.
 8. Repeat personal Archive deletion with a dropped response. Confirm the refreshed Archive list determines whether deletion completed.
 
+
+
+## Cold Archive lifecycle (disposable User DB only)
+
+The Cold Archive is distinct from the existing logical conversation archive.
+
+1. Configure \`CRAI_COLD_ARCHIVE_DIR\` to a disposable archive directory.
+2. Confirm the User DB contains an old personal conversation with no attachments.
+3. Confirm project-owned conversations, attached conversations, and conversations
+   associated with an active QueryExecution are excluded.
+4. Call \`POST /api/cold-archives/compact\` with \`{"older_than_days":180,"limit":10}\`.
+5. Confirm the API reports the archive IDs and counts, the source conversation is
+   absent from the live conversations table, and one catalog row plus one
+   \`.jsonl.zst\` file exist.
+6. Compare the archive SHA-256 and payload SHA-256 by calling the archive search
+   endpoint for a known term. A tampered archive must be rejected and marked corrupt.
+7. Call \`GET /api/cold-archives\` and record the archive ID and conversation ID.
+8. Call \`GET /api/cold-archives/search?q=<encoded-term>\` and confirm the archived
+   message is returned with archive provenance.
+9. Call \`POST /api/cold-archives/{archive_id}/conversations/{conversation_id}/restore\`.
+10. Confirm original conversation/message IDs and Evidence Envelope values are
+    restored, QueryExecution message references are relinked, and the archive file
+    remains unchanged.
+11. Repeat restore and confirm HTTP 409 rather than overwriting live data.
+12. Set \`CRAI_COLD_ARCHIVE_AUTO_COMPACT=true\` only after manual verification;
+    the background worker waits 24 hours before the first automatic pass.
+
+The compaction API is destructive to the live conversation rows after the archive
+file and catalog transaction are prepared. Use only disposable data until the
+Windows recovery and restore tests pass. Automatic compaction is disabled by
+default.

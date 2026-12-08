@@ -171,7 +171,8 @@ async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), St
 async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     -> Result<(Vec<u8>, String), String> {
     let row = sqlx::query(
-        "SELECT relative_path,archive_sha256,payload_sha256,compressed_size_bytes \
+        "SELECT relative_path,archive_sha256,payload_sha256,compressed_size_bytes, \
+                uncompressed_size_bytes,format_version,codec \
          FROM cold_archives WHERE id=? AND status='ready'")
         .bind(archive_id).fetch_optional(pool).await.map_err(|error| error.to_string())?
         .ok_or_else(|| "Cold Archive not found or not ready".to_string())?;
@@ -179,6 +180,12 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     let archive_hash: String = row.try_get("archive_sha256").map_err(|error| error.to_string())?;
     let payload_hash: String = row.try_get("payload_sha256").map_err(|error| error.to_string())?;
     let expected_size: i64 = row.try_get("compressed_size_bytes").map_err(|error| error.to_string())?;
+    let expected_payload_size: i64 = row.try_get("uncompressed_size_bytes").map_err(|error| error.to_string())?;
+    let format_version: i64 = row.try_get("format_version").map_err(|error| error.to_string())?;
+    let codec: String = row.try_get("codec").map_err(|error| error.to_string())?;
+    if format_version != FORMAT_VERSION || codec != "zstd" {
+        return Err("Cold Archive format or codec version is unsupported".into());
+    }
     let path = safe_archive_path(root, &relative)?;
     let metadata = fs::metadata(&path).map_err(|error| format!("Cold Archive file unavailable: {error}"))?;
     if metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES || metadata.len() as i64 != expected_size {
@@ -191,6 +198,9 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
         return Err("Cold Archive SHA-256 verification failed".into());
     }
     let payload = decode_archive(&compressed)?;
+    if payload.len() as i64 != expected_payload_size {
+        return Err("Cold Archive uncompressed size does not match its catalog entry".into());
+    }
     if sha256(&payload) != payload_hash {
         let _ = sqlx::query("UPDATE cold_archives SET status='corrupt' WHERE id=?")
             .bind(archive_id).execute(pool).await;
@@ -200,13 +210,14 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
 }
 
 async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation_id: &str)
-    -> Result<usize, String> {
+    -> Result<(String, usize), String> {
     let conversation = sqlx::query(
         "SELECT id,title,created_at,updated_at,project_id FROM conversations WHERE id=?")
         .bind(conversation_id).fetch_optional(pool).await.map_err(|error| error.to_string())?
         .ok_or_else(|| "Conversation disappeared before archive".to_string())?;
     let project_id: Option<String> = conversation.try_get("project_id").map_err(|error| error.to_string())?;
     if project_id.is_some() { return Err("Project-owned conversations are not eligible".into()); }
+    let original_updated_at: String = conversation.try_get("updated_at").map_err(|error| error.to_string())?;
 
     let messages = sqlx::query(
         "SELECT id,conversation_id,role,content,evidence_envelope_json,created_at \
@@ -217,8 +228,8 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
         .collect::<Result<Vec<_>,_>>()?;
     if !message_ids.is_empty() {
         let marks = std::iter::repeat("?").take(message_ids.len()).collect::<Vec<_>>().join(",");
-        let mut query = sqlx::query_scalar::<_,i64>(&format!(
-            "SELECT COUNT(*) FROM attachments WHERE message_id IN ({marks})"));
+        let attachment_sql = format!("SELECT COUNT(*) FROM attachments WHERE message_id IN ({marks})");
+        let mut query = sqlx::query_scalar::<_,i64>(&attachment_sql);
         for id in &message_ids { query = query.bind(id); }
         if query.fetch_one(pool).await.map_err(|error| error.to_string())? > 0 {
             return Err("Conversation contains attachments not supported by this archive format".into());
@@ -243,9 +254,10 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
     }
     if !message_ids.is_empty() {
         let marks = std::iter::repeat("?").take(message_ids.len()).collect::<Vec<_>>().join(",");
-        let mut query = sqlx::query(&format!(
+        let link_sql = format!(
             "SELECT id,message_id FROM query_executions WHERE message_id IN ({marks}) \
-             AND status IN ('answered','failed','interrupted')"));
+             AND status IN ('answered','failed','interrupted')");
+        let mut query = sqlx::query(&link_sql);
         for id in &message_ids { query = query.bind(id); }
         for row in query.fetch_all(pool).await.map_err(|error| error.to_string())? {
             records.push(ArchiveRecord::QueryLink {
@@ -308,17 +320,30 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
                     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
             }
         }
-        let deleted = sqlx::query("DELETE FROM conversations WHERE id=? AND project_id IS NULL")
-            .bind(conversation_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        let current_updated_at: Option<String> = sqlx::query_scalar(
+            "SELECT updated_at FROM conversations WHERE id=? AND project_id IS NULL",
+        ).bind(conversation_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+        let current_message_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM messages WHERE conversation_id=?",
+        ).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+        if current_updated_at.as_deref() != Some(original_updated_at.as_str())
+            || current_message_count != messages.len() as i64 {
+            return Err("Conversation changed while the archive was being prepared; retry later".into());
+        }
+        let deleted = sqlx::query(
+            "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?",
+        ).bind(conversation_id).bind(&original_updated_at)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
         if deleted.rows_affected() != 1 { return Err("Conversation ownership changed before archive commit".to_string()); }
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok::<(),String>(())
     }.await;
     if let Err(error) = commit_result {
-        let _ = fs::remove_file(&final_path);
+        // Do not unlink after an ambiguous commit failure. Startup reconciliation
+        // removes the file only if the catalog transaction did not commit.
         return Err(error);
     }
-    Ok(messages.len())
+    Ok((archive_id, messages.len()))
 }
 
 async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: usize)
@@ -347,7 +372,7 @@ async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: us
         archives_created:Vec::new(), skipped_active_or_unsupported:0 };
     for id in ids {
         match archive_one_conversation(pool,root,&id).await {
-            Ok(count) => { stats.conversations_archived+=1; stats.messages_archived+=count; stats.archives_created.push(id); }
+            Ok((archive_id,count)) => { stats.conversations_archived+=1; stats.messages_archived+=count; stats.archives_created.push(archive_id); }
             Err(error) => { eprintln!("Cold Archive skipped {id}: {error}"); stats.skipped_active_or_unsupported+=1; }
         }
     }
@@ -436,7 +461,7 @@ async fn restore_conversation(pool:&SqlitePool,root:&FsPath,archive_id:&str,conv
             ArchiveRecord::Conversation{id,title,created_at,updated_at} if id==conversation_id=>{
                 conversation=Some((title.clone(),created_at.clone(),updated_at.clone()));
             }
-            ArchiveRecord::Message{conversation_id:owner,..} if owner==conversation_id=>messages.push(record),
+            ArchiveRecord::Message{conversation_id:owner,..} if owner==conversation_id=>messages.push(record.clone()),
             ArchiveRecord::QueryLink{..}=>links.push(record),
             _=>{}
         }

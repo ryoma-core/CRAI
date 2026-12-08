@@ -13,6 +13,7 @@ mod answer_evaluation;
 mod answer_human_evaluation;
 mod answer_statistics;
 mod archive_ingest;
+mod cold_archive;
 mod asset;
 mod bm25;
 mod capability_router;
@@ -95,6 +96,7 @@ const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 pub struct AppState {
     pub(crate) backend_instance_id: String,
     pub(crate) knowledge_root: PathBuf,
+    pub(crate) archive_root: PathBuf,
     pub(crate) runtime_manager: Arc<runtime_manager::RuntimeManager>,
     pub(crate) client: Client,
     pub(crate) runtime_url: String,
@@ -244,6 +246,9 @@ fn knowledge_catalog_dir() -> PathBuf {
 fn data_root_dir() -> PathBuf {
     configured_root("CRAI_DATA_DIR", "Data")
 }
+fn cold_archive_root_dir() -> PathBuf {
+    configured_root("CRAI_COLD_ARCHIVE_DIR", "Archives").join("Cold")
+}
 fn config_root_dir() -> PathBuf {
     configured_root("CRAI_CONFIG_DIR", "Config")
 }
@@ -310,6 +315,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
+    let cold_archive_root = cold_archive_root_dir();
+    cold_archive::initialize(&databases.user, &cold_archive_root)
+        .await
+        .map_err(|error| std::io::Error::other(format!("Cold Archive initialization failed: {error}")))?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
@@ -385,6 +394,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime_url,
         system_prompt,
         knowledge_root: knowledge_root_dir(),
+        archive_root: cold_archive_root.clone(),
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
         knowledge_status: knowledge_status.clone(),
         embedding_provider,
@@ -399,6 +409,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     spawn_knowledge_refresh_scheduler(state.clone());
     memory_lifecycle::spawn_cleanup_worker(state.user_db.clone());
+    cold_archive::spawn_auto_worker(state.user_db.clone(), cold_archive_root.clone());
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 
     // CORS
@@ -1095,6 +1106,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/archives/{id}/restore",
             post(workspace::restore_archive),
+        )
+        .route("/api/cold-archives", get(cold_archive::list))
+        .route("/api/cold-archives/search", get(cold_archive::search))
+        .route("/api/cold-archives/compact", post(cold_archive::compact))
+        .route(
+            "/api/cold-archives/{archive_id}/conversations/{conversation_id}/restore",
+            post(cold_archive::restore),
         )
         .route(
             "/api/archives/{id}",
@@ -7692,9 +7710,37 @@ async fn chat(
 
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
-        let (chunks, retrieval_trace) = retriever
+        let (mut chunks, retrieval_trace) = retriever
             .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
             .await;
+        let archive_fallback_attempted = chunks.len() < 2;
+        let mut archive_fallback_hits = Vec::new();
+        if archive_fallback_attempted {
+            match cold_archive::search_archives(&state.user_db, &state.archive_root, query, 5).await {
+                Ok(hits) => {
+                    for hit in hits {
+                        let chunk_id = format!("cold-archive:{}:{}", hit.archive_id, hit.message_id);
+                        if chunks.iter().any(|chunk| chunk.chunk_id == chunk_id) {
+                            continue;
+                        }
+                        chunks.push(retriever::RetrievedChunk {
+                            chunk_id,
+                            document_id: hit.conversation_id.clone(),
+                            source_path: format!("cold-archive://{}/{}", hit.archive_id, hit.conversation_title),
+                            extension: "archive".to_string(),
+                            source_size_bytes: hit.content.len() as u64,
+                            chunk_index: 0,
+                            content: hit.content.clone(),
+                            score: hit.score,
+                            generation_id: None,
+                            source_sha256: None,
+                        });
+                        archive_fallback_hits.push(hit);
+                    }
+                }
+                Err(error) => eprintln!("Cold Archive retrieval deferred: {error}"),
+            }
+        }
 
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
@@ -7707,6 +7753,13 @@ async fn chat(
                 content: chunk.content.clone(),
                 metadata: json!({
                     "document_id": chunk.document_id,
+                    "retrieval_source": if chunk.source_path.starts_with("cold-archive://") { "cold_archive" } else { "active_knowledge" },
+                    "archive_id": archive_fallback_hits.iter()
+                        .find(|hit| chunk.chunk_id == format!("cold-archive:{}:{}", hit.archive_id, hit.message_id))
+                        .map(|hit| hit.archive_id.clone()),
+                    "archive_sha256": archive_fallback_hits.iter()
+                        .find(|hit| chunk.chunk_id == format!("cold-archive:{}:{}", hit.archive_id, hit.message_id))
+                        .map(|hit| hit.archive_sha256.clone()),
                     "source_path": chunk.source_path,
                     "extension": chunk.extension,
                     "source_size_bytes": chunk.source_size_bytes,
@@ -7827,7 +7880,14 @@ async fn chat(
             },
             "channel_hits": retrieval_trace.channel_hits,
             "fallback_reasons": retrieval_trace.fallback_reasons,
+            "archive_fallback": {
+                "attempted": archive_fallback_attempted,
+                "used": !archive_fallback_hits.is_empty(),
+                "result_count": archive_fallback_hits.len(),
+                "reason": "active_knowledge_insufficient"
+            },
             "returned_candidates": chunks.iter().enumerate().map(|(index, chunk)| json!({
+                "source_kind": if chunk.source_path.starts_with("cold-archive://") { "archive_message" } else { "knowledge_chunk" },
                 "chunk_id": chunk.chunk_id,
                 "document_id": chunk.document_id,
                 "final_rank": index + 1,

@@ -51,3 +51,31 @@ its temporary retrieval context.
 - Repeated insertion of the same source is idempotent and updates the temporary copy.
 - Releasing one run cascades only its child evidence rows.
 - Durable Knowledge Generation and Archive files are not modified by Working Memory cleanup.
+
+
+## Cold Archive and Working Memory handoff
+
+The Cold Archive is a separate immutable storage tier, not the existing
+\`conversations.is_archived\` UI flag. Personal conversations older than 180 days
+can be serialized as JSONL and compressed with Zstandard. The catalog stores both
+the compressed-file SHA-256 and the uncompressed-payload SHA-256. The active
+Knowledge Generation is not modified.
+
+Cold Archive retrieval is attempted only after active Knowledge retrieval returns
+fewer than two chunks. Retrieved archive messages are added to the same
+QueryExecution-scoped Working Memory evidence table with source kind
+\`archive_message\`; they retain archive ID and archive SHA-256 provenance. Releasing
+the QueryExecution removes only these temporary evidence rows, not the archive.
+
+The daily compaction worker is opt-in through
+\`CRAI_COLD_ARCHIVE_AUTO_COMPACT=true\`; it waits 24 hours after startup before its
+first run. The manual compact endpoint is available independently. Project-owned
+conversations, conversations with attachments, and conversations linked to active
+or unknown QueryExecution states are excluded. A global active execution lease
+also pauses compaction to avoid racing an in-flight chat.
+
+Restoration recreates the conversation and messages using their original IDs,
+then relinks QueryExecution message references. It refuses to overwrite a
+conversation already present in the live database. Archive files remain available
+after restoration, and the catalog marks the conversation as restored so archive
+search does not return a duplicate.
