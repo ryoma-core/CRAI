@@ -5300,6 +5300,14 @@ fn preserves_runtime_isolation(candidate: &str, shared_runtime: &str) -> bool {
     candidate.trim_end_matches('/') != shared_runtime.trim_end_matches('/')
 }
 
+fn sort_runtime_candidates_by_load(candidates: &mut [(i64, Duration, String)]) {
+    candidates.sort_by(|left, right| {
+        left.0.cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
+    });
+}
+
 async fn select_agent_runtime_candidate(
     client: &reqwest::Client,
     pool: &sqlx::SqlitePool,
@@ -5392,11 +5400,7 @@ async fn select_agent_runtime_candidate(
         .map_err(|error| format!("Read Agent runtime active load: {error}"))?;
         load_ranked.push((active_leases, latency, candidate));
     }
-    load_ranked.sort_by(|left, right| {
-        left.0.cmp(&right.0)
-            .then_with(|| left.1.cmp(&right.1))
-            .then_with(|| left.2.cmp(&right.2))
-    });
+    sort_runtime_candidates_by_load(&mut load_ranked);
 
     for (_, _, candidate) in load_ranked {
         let local_pool = agent_runtime_pool_semaphore(&candidate)?;
@@ -11590,6 +11594,20 @@ mod tests {
 
         restarted_pool.close().await;
         let _ = std::fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn specialist_runtime_selection_prefers_lower_load_then_lower_latency() {
+        let mut candidates = vec![
+            (1, Duration::from_millis(5), "http://runtime-c".to_string()),
+            (0, Duration::from_millis(40), "http://runtime-b".to_string()),
+            (0, Duration::from_millis(10), "http://runtime-a".to_string()),
+        ];
+        sort_runtime_candidates_by_load(&mut candidates);
+        assert_eq!(
+            candidates.iter().map(|item| item.2.as_str()).collect::<Vec<_>>(),
+            vec!["http://runtime-a", "http://runtime-b", "http://runtime-c"]
+        );
     }
 
     #[test]
