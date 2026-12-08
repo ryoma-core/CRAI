@@ -75,7 +75,7 @@ index 0000000..0000000 100644
  #include "llama.h"
 +#include "../../src/llama-context.h"
  #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
-@@ -1102,5 +1103,35 @@
+@@ -1102,5 +1103,36 @@
      void reset_metrics_bucket() {
          metrics.reset_bucket();
      }
@@ -84,7 +84,9 @@ index 0000000..0000000 100644
 +        if (ctx_tgt == nullptr) {
 +            return json::object();
 +        }
-+        const auto telemetry = ctx_tgt->get_crai_native_telemetry();
++        // Complete pending backend work before reading mutable KV cell occupancy.
+        ctx_tgt->synchronize();
+        const auto telemetry = ctx_tgt->get_crai_native_telemetry();
 +        json kv = nullptr;
 +        if (telemetry.kv_available) {
 +            kv = {
@@ -111,7 +113,7 @@ index 0000000..0000000 100644
 +    }
 +
  private:
-@@ -5892,8 +5923,10 @@
+@@ -5892,8 +5924,10 @@
          if (queue_tasks.is_sleeping()) {
              std::unique_lock<std::mutex> lock(mutex_cache);
              res->ok(cached_props);
