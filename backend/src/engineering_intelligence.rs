@@ -87,7 +87,10 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             llm_in_flight INTEGER CHECK(llm_in_flight >= 0),
             llm_queue_depth INTEGER CHECK(llm_queue_depth >= 0),
             llm_request_latency_ms REAL CHECK(llm_request_latency_ms >= 0),
+            llm_ttft_ms REAL CHECK(llm_ttft_ms >= 0),
+            llm_inference_latency_ms REAL CHECK(llm_inference_latency_ms >= 0),
             llm_queue_wait_ms REAL CHECK(llm_queue_wait_ms >= 0),
+            agent_attribution_json TEXT,
             llm_lease_duration_ms REAL CHECK(llm_lease_duration_ms >= 0),
             llm_tokens_per_second REAL CHECK(llm_tokens_per_second >= 0),
             diagnosis_json TEXT NOT NULL DEFAULT '{}',
@@ -183,7 +186,10 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("llm_in_flight", "INTEGER"),
         ("llm_queue_depth", "INTEGER"),
         ("llm_request_latency_ms", "REAL"),
+        ("llm_ttft_ms", "REAL"),
+        ("llm_inference_latency_ms", "REAL"),
         ("llm_queue_wait_ms", "REAL"),
+        ("agent_attribution_json", "TEXT"),
         ("llm_lease_duration_ms", "REAL"),
         ("llm_tokens_per_second", "REAL"),
         ("diagnosis_json", "TEXT NOT NULL DEFAULT '{}'"),
@@ -406,11 +412,40 @@ pub struct ResourceSampleInput {
     #[serde(default)] llm_in_flight: Option<i64>,
     #[serde(default)] llm_queue_depth: Option<i64>,
     #[serde(default)] llm_request_latency_ms: Option<f64>,
+    #[serde(default)] llm_ttft_ms: Option<f64>,
+    #[serde(default)] llm_inference_latency_ms: Option<f64>,
+    #[serde(default)] agent_attribution: Option<Value>,
     #[serde(default)] llm_queue_wait_ms: Option<f64>,
     #[serde(default)] llm_lease_duration_ms: Option<f64>,
     #[serde(default)] llm_tokens_per_second: Option<f64>,
     source: String,
 }
+fn valid_agent_attribution(value: &Value) -> bool {
+    let Some(agents) = value.as_object() else { return false };
+    if agents.is_empty() || agents.len() > 32 {
+        return false;
+    }
+    agents.iter().all(|(agent, metrics)| {
+        if !bounded_text(agent, 64) {
+            return false;
+        }
+        let Some(metrics) = metrics.as_object() else { return false };
+        let mut found_metric = false;
+        for field in ["cpu_percent", "memory_mb", "vram_mb"] {
+            if let Some(value) = metrics.get(field) {
+                let Some(number) = value.as_f64() else { return false };
+                if !number.is_finite() || number < 0.0
+                    || (field == "cpu_percent" && number > 100.0)
+                {
+                    return false;
+                }
+                found_metric = true;
+            }
+        }
+        found_metric
+    })
+}
+
 pub async fn record_resource_sample(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -431,10 +466,11 @@ pub async fn record_resource_sample(
         || p.gpu_memory_used_mb.is_some_and(|v| v < 0)
         || p.gpu_memory_total_mb.is_some_and(|v| v < 0)
         || p.gpu_memory_used_mb.zip(p.gpu_memory_total_mb).is_some_and(|(used,total)| used > total || total == 0)
-        || [p.disk_read_mb_s,p.disk_write_mb_s,p.disk_queue_length,p.disk_latency_ms,p.network_rx_mb_s,p.network_tx_mb_s,p.process_cpu_percent,p.llm_request_latency_ms,p.llm_queue_wait_ms,p.llm_lease_duration_ms,p.llm_tokens_per_second]
+        || [p.disk_read_mb_s,p.disk_write_mb_s,p.disk_queue_length,p.disk_latency_ms,p.network_rx_mb_s,p.network_tx_mb_s,p.process_cpu_percent,p.llm_request_latency_ms,p.llm_ttft_ms,p.llm_inference_latency_ms,p.llm_queue_wait_ms,p.llm_lease_duration_ms,p.llm_tokens_per_second]
             .into_iter().flatten().any(|v| !v.is_finite() || v < 0.0)
         || p.network_utilization_percent.is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
         || [p.process_memory_mb,p.agent_running,p.agent_queued,p.llm_in_flight,p.llm_queue_depth].into_iter().flatten().any(|v| v < 0)
+        || p.agent_attribution.as_ref().is_some_and(|value| !valid_agent_attribution(value))
         || !bounded_text(&p.source, 64)
     {
         return Err(err(
@@ -540,16 +576,20 @@ pub async fn record_resource_sample(
         disk_read_mb_s,disk_write_mb_s,disk_queue_length,disk_latency_ms,
         network_rx_mb_s,network_tx_mb_s,network_utilization_percent,
         process_cpu_percent,process_memory_mb,agent_running,agent_queued,
-        llm_in_flight,llm_queue_depth,llm_request_latency_ms,llm_queue_wait_ms,llm_lease_duration_ms,llm_tokens_per_second,
+        llm_in_flight,llm_queue_depth,llm_request_latency_ms,llm_ttft_ms,llm_inference_latency_ms,
+        llm_queue_wait_ms,llm_lease_duration_ms,llm_tokens_per_second,agent_attribution_json,
         diagnosis_json,source,observed_at_unix
-    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(p.cpu_percent).bind(p.memory_percent).bind(p.free_memory_mb)
         .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0))
         .bind(p.gpu_utilization_percent).bind(p.gpu_memory_used_mb).bind(p.gpu_memory_total_mb)
         .bind(p.disk_read_mb_s).bind(p.disk_write_mb_s).bind(p.disk_queue_length).bind(p.disk_latency_ms)
         .bind(p.network_rx_mb_s).bind(p.network_tx_mb_s).bind(p.network_utilization_percent)
         .bind(p.process_cpu_percent).bind(p.process_memory_mb).bind(p.agent_running).bind(p.agent_queued)
-        .bind(p.llm_in_flight).bind(p.llm_queue_depth).bind(p.llm_request_latency_ms).bind(p.llm_queue_wait_ms).bind(p.llm_lease_duration_ms).bind(p.llm_tokens_per_second)
+        .bind(p.llm_in_flight).bind(p.llm_queue_depth).bind(p.llm_request_latency_ms)
+        .bind(p.llm_ttft_ms).bind(p.llm_inference_latency_ms)
+        .bind(p.llm_queue_wait_ms).bind(p.llm_lease_duration_ms).bind(p.llm_tokens_per_second)
+        .bind(p.agent_attribution.as_ref().map(Value::to_string))
         .bind(diagnosis.to_string()).bind(p.source.trim()).bind(now)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     // Keep a bounded seven-day window and at most 1,000 samples per project.
@@ -783,8 +823,14 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
         && p.llm_queue_wait_ms.is_some_and(|v| v >= 1000.0)
     {
         let level = if p.llm_queue_depth.unwrap_or(0) >= 4 && p.llm_queue_wait_ms.unwrap_or(0.0) >= 5000.0 { "critical" } else { "warning" };
-        add("llm_queue_congestion",level,json!({"llm_queue_depth":p.llm_queue_depth,"llm_queue_wait_ms":p.llm_queue_wait_ms,"llm_request_latency_ms":p.llm_request_latency_ms,"llm_tokens_per_second":p.llm_tokens_per_second}),
-            "apply_llm_admission_control");
+        add("llm_queue_congestion",level,json!({
+            "llm_queue_depth":p.llm_queue_depth,
+            "llm_queue_wait_ms":p.llm_queue_wait_ms,
+            "llm_request_latency_ms":p.llm_request_latency_ms,
+            "llm_ttft_ms":p.llm_ttft_ms,
+            "llm_inference_latency_ms":p.llm_inference_latency_ms,
+            "llm_tokens_per_second":p.llm_tokens_per_second
+        }),"apply_llm_admission_control");
     }
 
     let mut unknown_domains: Vec<&str> = Vec::new();
@@ -972,7 +1018,11 @@ pub async fn get_resource_samples(
             "llm_queue_wait_ms":row.try_get::<Option<f64>,_>("llm_queue_wait_ms").unwrap_or(None),
             "llm_lease_duration_ms":row.try_get::<Option<f64>,_>("llm_lease_duration_ms").unwrap_or(None),
             "llm_request_latency_ms":row.try_get::<Option<f64>,_>("llm_request_latency_ms").unwrap_or(None),
+            "llm_ttft_ms":row.try_get::<Option<f64>,_>("llm_ttft_ms").unwrap_or(None),
+            "llm_inference_latency_ms":row.try_get::<Option<f64>,_>("llm_inference_latency_ms").unwrap_or(None),
             "llm_tokens_per_second":row.try_get::<Option<f64>,_>("llm_tokens_per_second").unwrap_or(None),
+            "agent_attribution":row.try_get::<Option<String>,_>("agent_attribution_json").unwrap_or(None)
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
             "active_jobs":row.get::<i64,_>("active_jobs"),
             "source":row.get::<String,_>("source"),
             "diagnosis":diagnosis
@@ -1040,6 +1090,10 @@ pub async fn get_resource_status(
             "llm_in_flight":r.try_get::<Option<i64>,_>("llm_in_flight").unwrap_or(None),
             "llm_queue_depth":r.try_get::<Option<i64>,_>("llm_queue_depth").unwrap_or(None),
             "llm_request_latency_ms":r.try_get::<Option<f64>,_>("llm_request_latency_ms").unwrap_or(None),
+            "llm_ttft_ms":r.try_get::<Option<f64>,_>("llm_ttft_ms").unwrap_or(None),
+            "llm_inference_latency_ms":r.try_get::<Option<f64>,_>("llm_inference_latency_ms").unwrap_or(None),
+            "agent_attribution":r.try_get::<Option<String>,_>("agent_attribution_json").unwrap_or(None)
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
             "llm_queue_wait_ms":r.try_get::<Option<f64>,_>("llm_queue_wait_ms").unwrap_or(None),
             "llm_lease_duration_ms":r.try_get::<Option<f64>,_>("llm_lease_duration_ms").unwrap_or(None),
             "llm_tokens_per_second":r.try_get::<Option<f64>,_>("llm_tokens_per_second").unwrap_or(None),
@@ -3161,6 +3215,9 @@ mod resource_intelligence_tests {
             llm_in_flight: None,
             llm_queue_depth: None,
             llm_request_latency_ms: None,
+            llm_ttft_ms: None,
+            llm_inference_latency_ms: None,
+            agent_attribution: None,
             llm_queue_wait_ms: None,
             llm_lease_duration_ms: None,
             llm_tokens_per_second: None,
