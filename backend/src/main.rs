@@ -9966,7 +9966,7 @@ mod workspace_patch_batch_http_tests {
 
         // Inject a process-like interruption after the first file has been restored.
         // The second rollback request must recognize the original hash and resume safely.
-        std::fs::write(project_root.join("src/third.rs"), "third-original\\n").unwrap();
+        std::fs::write(project_root.join("src/third.rs"), "third-original\n").unwrap();
         let (status, partial_batch) = send_json(
             &app,
             "POST",
@@ -9975,8 +9975,8 @@ mod workspace_patch_batch_http_tests {
                 "title": "Interrupted rollback recovery fixture",
                 "task_id": null,
                 "files": [
-                    {"path": "src/lib.rs", "proposed_content": "partial-updated\\n"},
-                    {"path": "src/third.rs", "proposed_content": "third-updated\\n"}
+                    {"path": "src/lib.rs", "proposed_content": "partial-updated\n"},
+                    {"path": "src/third.rs", "proposed_content": "third-updated\n"}
                 ]
             })),
         ).await;
@@ -9992,8 +9992,8 @@ mod workspace_patch_batch_http_tests {
         let (status, interrupted) = send_json(&app, "POST", &format!("{partial_detail_uri}/rollback"), None).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(interrupted["error"].as_str().unwrap_or_default().contains("Injected rollback interruption"));
-        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\\n");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-updated\\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-updated\n");
         let rollback_marker_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_patch_batch_rollbacks WHERE batch_id=?",
         ).bind(&partial_batch_id).fetch_one(&state.agent_db).await.unwrap();
@@ -10002,8 +10002,8 @@ mod workspace_patch_batch_http_tests {
         let (status, resumed_rollback) = send_json(&app, "POST", &format!("{partial_detail_uri}/rollback"), None).await;
         assert_eq!(status, StatusCode::OK, "resumed rollback: {resumed_rollback}");
         assert_eq!(resumed_rollback["status"], "rolled_back");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\\n");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-original\\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-original\n");
         let (status, resumed_detail) = send_json(&app, "GET", &partial_detail_uri, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(resumed_detail["rollback_status"], "rolled_back");
