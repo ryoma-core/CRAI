@@ -103,6 +103,18 @@ Important limitations:
 - Automatic actions currently limit DAG dispatch and new LLM admissions only. Process termination, model unload, context rewriting, and GPU offload changes remain operator recommendations.
 - No Windows collector, pressure-injection, two-Backend shared-admission, or OCI runtime acceptance was executed during this implementation increment.
 
+## Follow-up implementation increment (2026-12-08)
+
+Implemented on `master` after the initial status snapshot:
+
+- Query & Reasoning: the bounded QueryPlan now extracts explicitly ordered prose subgoals in addition to enumerated items. Multi-hop intent increases the candidate budget and selects graph plus project-symbol routes when project context exists. Ordered connectors such as "then" / "그 다음" are not misclassified as historical-time intent. UTF-8 byte offsets are mapped back to the original string before slicing.
+- Answer completeness: the response validator recognizes numbered sections, bullets, and Markdown checklists. Bullet requirements can match numbered answer headings by label; one answer heading still cannot satisfy multiple requested items.
+- Cross-System Intelligence: producer reconciliation can optionally verify event_type and canonical payload SHA-256 in addition to external_event_id. The endpoint reports missing and mismatched events separately and remains read-only. Legacy ID-only requests remain supported.
+- Multi-Agent: best-fit Reviewer/Tester routing can use recent 30-day terminal outcome history, with up to 200 observations per role and a minimum sample of eight. A Wilson lower confidence bound adds a conservative routing bonus; configured failover candidates are stably ranked by the same signal.
+- Multi-Agent history is an execution-completion proxy, not human-adjudicated answer correctness. It must not be described as a learned quality model or calibrated specialist accuracy.
+
+The implementation changes include focused unit tests. They have **not** been executed: manually created pipeline IID 4654 failed with `failure_reason=ci_quota_exceeded` before any job started. No formatter, compiler, or test result is implied.
+
 ## Verification status
 
 - Changes were pushed to GitLab `master`.
