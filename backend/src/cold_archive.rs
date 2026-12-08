@@ -203,6 +203,13 @@ async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), St
     Ok(())
 }
 
+async fn mark_archive_corrupt(pool: &SqlitePool, archive_id: &str) {
+    let _ = sqlx::query("UPDATE cold_archives SET status='corrupt' WHERE id=?")
+        .bind(archive_id)
+        .execute(pool)
+        .await;
+}
+
 async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     -> Result<(Vec<u8>, String), String> {
     let row = sqlx::query(
@@ -221,24 +228,48 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     if format_version != FORMAT_VERSION || codec != "zstd" {
         return Err("Cold Archive format or codec version is unsupported".into());
     }
-    let path = safe_archive_path(root, &relative)?;
-    let metadata = fs::metadata(&path).map_err(|error| format!("Cold Archive file unavailable: {error}"))?;
+    let path = match safe_archive_path(root, &relative) {
+        Ok(path) => path,
+        Err(error) => {
+            mark_archive_corrupt(pool, archive_id).await;
+            return Err(error);
+        }
+    };
+    let metadata = match fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            mark_archive_corrupt(pool, archive_id).await;
+            return Err(format!("Cold Archive file unavailable: {error}"));
+        }
+    };
     if metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES || metadata.len() as i64 != expected_size {
+        mark_archive_corrupt(pool, archive_id).await;
         return Err("Cold Archive size does not match its catalog entry".into());
     }
-    let compressed = fs::read(&path).map_err(|error| error.to_string())?;
+    let compressed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            mark_archive_corrupt(pool, archive_id).await;
+            return Err(error.to_string());
+        }
+    };
     if sha256(&compressed) != archive_hash {
-        let _ = sqlx::query("UPDATE cold_archives SET status='corrupt' WHERE id=?")
-            .bind(archive_id).execute(pool).await;
+        mark_archive_corrupt(pool, archive_id).await;
         return Err("Cold Archive SHA-256 verification failed".into());
     }
-    let payload = decode_archive(&compressed)?;
+    let payload = match decode_archive(&compressed) {
+        Ok(payload) => payload,
+        Err(error) => {
+            mark_archive_corrupt(pool, archive_id).await;
+            return Err(error);
+        }
+    };
     if payload.len() as i64 != expected_payload_size {
+        mark_archive_corrupt(pool, archive_id).await;
         return Err("Cold Archive uncompressed size does not match its catalog entry".into());
     }
     if sha256(&payload) != payload_hash {
-        let _ = sqlx::query("UPDATE cold_archives SET status='corrupt' WHERE id=?")
-            .bind(archive_id).execute(pool).await;
+        mark_archive_corrupt(pool, archive_id).await;
         return Err("Cold Archive payload SHA-256 verification failed".into());
     }
     Ok((payload, archive_hash))
@@ -764,11 +795,40 @@ mod tests{
         let restored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE conversation_id='c1'")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(restored, 2);
+        let restored_archive_flag: i64 = sqlx::query_scalar(
+            "SELECT is_archived FROM conversations WHERE id='c1'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(restored_archive_flag, 0);
         let relinked: Option<String> = sqlx::query_scalar("SELECT message_id FROM query_executions WHERE id='qe1'")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(relinked.as_deref(), Some("m2"));
         assert!(restore_conversation(&pool, &root, archive_id, "c1").await.is_err());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn archive_hash_mismatch_marks_catalog_corrupt() {
+        let (pool, root) = test_pool().await;
+        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('c-corrupt','Corruption test','2020-01-01','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m-corrupt','c-corrupt','user','tamper detection','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        let stats = compact_eligible(&pool, &root, 180, 1).await.unwrap();
+        let archive_id = stats.archives_created.first().unwrap();
+        let relative: String = sqlx::query_scalar(
+            "SELECT relative_path FROM cold_archives WHERE id=?",
+        ).bind(archive_id).fetch_one(&pool).await.unwrap();
+        let path = safe_archive_path(&root, &relative).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.push(0);
+        fs::write(&path, bytes).unwrap();
+
+        assert!(load_archive_bytes(&pool, &root, archive_id).await.is_err());
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM cold_archives WHERE id=?",
+        ).bind(archive_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(status, "corrupt");
         let _ = fs::remove_dir_all(&root);
     }
 
