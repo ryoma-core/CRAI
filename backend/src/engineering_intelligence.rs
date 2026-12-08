@@ -733,7 +733,9 @@ pub async fn effective_parallelism(
     let Some(policy) = policy else {
         let latest = sqlx::query(
             "SELECT observed_at_unix,diagnosis_json FROM engineering_resource_samples
-             WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
+             WHERE project_id=?
+               AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
+             ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
         ).bind(project_id).fetch_optional(pool).await?;
         if let Some(row) = latest {
             let observed: i64 = row.get("observed_at_unix");
@@ -752,7 +754,7 @@ pub async fn effective_parallelism(
         }
         return Ok((requested.min(4), "resource_policy_not_configured"));
     };
-    let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix,diagnosis_json FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+    let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(project_id).fetch_optional(pool).await?;
     let sample = latest.as_ref().map(|r| (
         r.get("cpu_percent"), r.get("memory_percent"), r.get("free_memory_mb"),
@@ -772,13 +774,20 @@ pub async fn effective_parallelism(
         now,
         sample_time,
     );
-    let fresh = sample_time.is_some_and(|t| now.saturating_sub(t) <= 120 && t <= now + 30);
-    let diagnosis = latest.as_ref()
+    let diagnosis_latest = sqlx::query(
+        "SELECT observed_at_unix,diagnosis_json FROM engineering_resource_samples
+         WHERE project_id=?
+           AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
+         ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
+    ).bind(project_id).fetch_optional(pool).await?;
+    let diagnosis_time = diagnosis_latest.as_ref().map(|row| row.get::<i64,_>("observed_at_unix"));
+    let diagnosis_fresh = diagnosis_time.is_some_and(|t| now.saturating_sub(t) <= 120 && t <= now + 30);
+    let diagnosis = diagnosis_latest.as_ref()
         .and_then(|row| serde_json::from_str::<Value>(&row.get::<String,_>("diagnosis_json")).ok());
-    if fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("critical") {
+    if diagnosis_fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("critical") {
         return Ok((1, "critical_resource_bottleneck"));
     }
-    if fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("warning") {
+    if diagnosis_fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("warning") {
         let policy_limit = requested.min(policy.get::<i64,_>("max_parallelism").max(1) as usize).min(4);
         let diagnosis_limit = ((policy_limit + 1) / 2).max(1);
         return Ok((base_capacity.min(diagnosis_limit), "resource_bottleneck_throttled"));
