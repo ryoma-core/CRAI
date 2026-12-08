@@ -238,14 +238,15 @@ The first backend/UI vertical slice is present in source:
 
 - Persistent Asset-scoped Research Jobs, Source provenance, and editable Design Brief records live in the Agent database. Startup marks in-flight research as interrupted; it does not silently replay outbound requests.
 - The initial adapters use the fixed English Wikipedia MediaWiki API and Wikidata search API endpoints. It accepts no caller-provided URLs, disables redirects, pins a resolved public IPv4 address, applies request/response limits, and records source excerpts, provider-specific license labels, and SHA-256 digests.
+- Official technical-document adapters now retrieve query-selected, fixed Blender 5.0 Manual pages and Bevy 0.20.1 docs.rs API pages. The provider hosts and page URLs are code-defined, HTTPS-only, redirect-disabled, DNS-pinned, content-type checked, and bounded to 1 MiB per response. HTML script/style blocks are excluded from extracted text. Blender and Bevy source versions are explicit in provenance.
 - Asset Workspace can create and inspect Research Jobs, edit and approve a Design Brief, and submit an approved brief through the existing Asset Job creation path.
 - Production handoff creates an awaiting-approval Asset Job. It does not approve or execute Blender work automatically.
 - Retrieved excerpts are explicitly labeled unverified. This initial implementation does not claim model-verified factual extraction.
 
 Remaining implementation/acceptance work:
 
-- Add approved official technical-document adapters with provider-specific licensing/provenance.
-- Add structured claim extraction, contradiction handling, confidence calibration, and Asset-scoped lexical/semantic retrieval.
+- Expand official technical-document coverage beyond the initial query-selected Blender 5.0 Manual and Bevy 0.20.1 API pages; add deterministic adapter fixtures and provider-specific rate-limit handling.
+- Add structured claim extraction, contradiction handling, confidence calibration, and Asset-scoped lexical/semantic retrieval. Current excerpts remain unverified and are not model-verified facts.
 - Retry now creates a new Research Job linked to the prior attempt, preserving old sources and error history. Active Research Jobs are bounded to two per Asset Project. Durable cancellation/recovery tests remain pending.
 - Expand SSRF/DNS tests, adapter fixtures, rate limiting, and provider quota handling.
 - Run Backend formatting/tests, Frontend lint/build, and Windows Asset Agent → Blender → GLB → Bevy end-to-end acceptance. No runtime or Windows acceptance result is implied by source changes alone.
