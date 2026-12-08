@@ -297,6 +297,15 @@ mod platform {
             process: Handle,
             active_process_limit_override: Option<u32>,
         ) -> io::Result<Self> {
+            Self::attach_handle_with_limits(process, active_process_limit_override, None, None)
+        }
+
+        fn attach_handle_with_limits(
+            process: Handle,
+            active_process_limit_override: Option<u32>,
+            memory_limit_override: Option<usize>,
+            cpu_rate_override: Option<u32>,
+        ) -> io::Result<Self> {
             let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
             if handle.is_null() {
                 // Keep the child suspended. The spawn wrapper terminates it after
@@ -312,8 +321,16 @@ mod platform {
                 kill_on_drop: true,
             };
             let configured = (|| {
-                let memory_limit = memory_limit_bytes()?;
-                let cpu_rate = cpu_rate()?;
+                let memory_limit = match memory_limit_override {
+                    Some(limit) if limit > 0 => Some(limit),
+                    Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Memory limit override must be positive")),
+                    None => memory_limit_bytes()?,
+                };
+                let cpu_rate = match cpu_rate_override {
+                    Some(rate) if (1..=10_000).contains(&rate) => Some(rate),
+                    Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "CPU rate override must be between 1 and 10000")),
+                    None => cpu_rate()?,
+                };
                 let active_process_limit = match active_process_limit_override {
                     Some(limit) => limit,
                     None => active_process_limit()?,
@@ -648,6 +665,61 @@ mod platform {
 
             guard.terminate();
             let _ = child.wait();
+        }
+
+        #[test]
+        fn job_object_enforces_a_finite_memory_limit_against_worker_allocation() {
+            let system_root =
+                std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
+            let powershell = std::path::PathBuf::from(system_root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            let mut command = StdCommand::new(powershell);
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference='Stop'; try { $buffers = New-Object 'System.Collections.Generic.List[byte[]]'; 1..16 | ForEach-Object { $buffers.Add([byte[]]::new(64MB)) }; Start-Sleep -Seconds 30 } catch { exit 42 }",
+            ]);
+            prepare_std(&mut command).expect("prepare suspended memory-limit probe");
+            let mut child = command.spawn().expect("spawn suspended memory-limit probe");
+            let process = unsafe {
+                OpenProcess(
+                    PROCESS_TERMINATE
+                        | PROCESS_SET_QUOTA
+                        | PROCESS_QUERY_INFORMATION
+                        | PROCESS_SUSPEND_RESUME,
+                    0,
+                    child.id(),
+                )
+            };
+            assert!(!process.is_null(), "OpenProcess failed for memory-limit probe");
+            let limit = 256usize * 1024 * 1024;
+            let guard = JobGuard::attach_handle_with_limits(process, Some(4), Some(limit), Some(8500));
+            unsafe { CloseHandle(process); }
+            let guard = guard.expect("attach memory-limit probe to bounded Job Object");
+            assert_eq!(guard.memory_limit, Some(limit));
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                match child.try_wait().expect("query memory-limit worker status") {
+                    Some(status) => {
+                        assert!(!status.success(), "memory-limit probe unexpectedly completed normally");
+                        break;
+                    }
+                    None if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    None => {
+                        guard.terminate();
+                        let _ = child.wait();
+                        panic!("worker continued after exceeding the configured Job Object memory limit");
+                    }
+                }
+            }
+            guard.terminate();
         }
 
         #[test]
