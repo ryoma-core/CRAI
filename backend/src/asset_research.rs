@@ -882,11 +882,15 @@ struct ResearchSource {
     sha256: String,
 }
 
-async fn pinned_provider_client(host: &str) -> Result<reqwest::Client, String> {
-    if !matches!(
+fn is_allowed_research_host(host: &str) -> bool {
+    matches!(
         host,
         "en.wikipedia.org" | "www.wikidata.org" | "docs.blender.org" | "docs.rs"
-    ) {
+    )
+}
+
+async fn pinned_provider_client(host: &str) -> Result<reqwest::Client, String> {
+    if !is_allowed_research_host(host) {
         return Err("Research provider is not in the fixed host allowlist".into());
     }
 
@@ -961,7 +965,12 @@ async fn search_approved_sources(query: &str) -> Result<Vec<ResearchSource>, Str
         Err(error) => errors.push(error),
     }
 
-    if sources.is_empty() && errors.len() == 3 {
+    let expected_provider_failures = if selected_official_documents(query).is_empty() {
+        2
+    } else {
+        3
+    };
+    if sources.is_empty() && errors.len() == expected_provider_failures {
         return Err(errors.join("; "));
     }
 
@@ -1278,10 +1287,39 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 fn strip_html(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
+    // Documentation pages may contain scripts and styles unrelated to their
+    // visible prose. Remove those blocks before reducing markup to plain text.
+    let mut sanitized = input.to_string();
+    for tag in ["script", "style"] {
+        loop {
+            let lower = sanitized.to_ascii_lowercase();
+            let opening = format!("<{tag}");
+            let closing = format!("</{tag}");
+            let Some(start) = lower.find(&opening) else {
+                break;
+            };
+            let Some(open_end) = lower[start..].find('>') else {
+                sanitized.replace_range(start.., " ");
+                break;
+            };
+            let content_start = start + open_end + 1;
+            let Some(close_start) = lower[content_start..].find(&closing) else {
+                sanitized.replace_range(start.., " ");
+                break;
+            };
+            let close_start = content_start + close_start;
+            let Some(close_end) = lower[close_start..].find('>') else {
+                sanitized.replace_range(start.., " ");
+                break;
+            };
+            sanitized.replace_range(start..close_start + close_end + 1, " ");
+        }
+    }
+
+    let mut output = String::with_capacity(sanitized.len());
     let mut in_tag = false;
 
-    for character in input.chars() {
+    for character in sanitized.chars() {
         match character {
             '<' => in_tag = true,
             '>' => in_tag = false,
@@ -1391,9 +1429,12 @@ mod tests {
     #[test]
     fn official_document_hosts_are_not_user_controlled() {
         for document in selected_official_documents("bevy asset glb") {
-            assert!(matches!(document.host, "docs.blender.org" | "docs.rs"));
+            assert!(is_allowed_research_host(document.host));
             assert!(document.url.starts_with("https://"));
         }
+        assert!(!is_allowed_research_host("127.0.0.1"));
+        assert!(!is_allowed_research_host("localhost"));
+        assert!(!is_allowed_research_host("attacker.example"));
     }
 
     #[test]
