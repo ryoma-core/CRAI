@@ -3096,7 +3096,7 @@ mod tests {
         ).await.unwrap();
         assert!(!reclaimed);
         sqlx::query(
-            "UPDATE agent_task_dispatches SET lease_owner='worker-a',lease_epoch=7 WHERE id='dispatch-1'"
+            "UPDATE agent_task_dispatches SET lease_owner='worker-a',lease_epoch=7,status='completed' WHERE id='dispatch-1'"
         ).execute(&pool).await.unwrap();
         let row = sqlx::query("SELECT status,ended_at_unix_ms FROM agent_execution_spans WHERE span_id=?")
             .bind(&span).fetch_one(&pool).await.unwrap();
