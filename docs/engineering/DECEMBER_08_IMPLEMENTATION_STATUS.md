@@ -67,7 +67,7 @@ Implemented test coverage:
 Outstanding acceptance:
 
 - Run the new process and memory tests on the paired Windows workstation.
-- Add/execute a CPU saturation measurement that demonstrates actual throttling, not only configured CPU hard-cap state.
+- Run the CPU saturation probe and confirm actual throttling on the paired Windows workstation.
 - Capture the full supervisor lifecycle report and verify every cleanup field.
 
 ## 6. Self-Repair: interrupted rollback recovery
@@ -76,10 +76,11 @@ Implemented:
 
 - Existing rollback preflight accepts only the exact applied hash or exact original hash for each file.
 - Already-restored files are skipped on retry; unknown or changed content is never overwritten.
-- Added a targeted test-only interruption hook scoped to one Patch Batch.
-- Extended the HTTP lifecycle test to interrupt rollback after the first file restore, verify that no completion marker was committed, retry the rollback, and verify both original file hashes and the final idempotent rollback marker.
+- Added test-only, batch-scoped interruption and audit-failure hooks.
+- The HTTP lifecycle test interrupts rollback after the first file restore, confirms no completion marker exists, then resumes and verifies the original files and idempotent marker.
+- The same test injects audit persistence failure after file restoration, verifies compensation returns the file to its applied content, then retries rollback successfully.
 
-Added test-only, batch-scoped interruption and audit-failure hooks. The HTTP lifecycle test now interrupts after the first file restore, confirms no completion marker exists, then resumes and verifies the original files and idempotent marker. It also injects audit persistence failure after file restoration, verifies compensation returns the file to its applied content, then retries rollback successfully. Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
+Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
 
 ## Verification status
 
