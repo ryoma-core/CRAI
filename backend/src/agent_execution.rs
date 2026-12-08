@@ -5002,8 +5002,21 @@ async fn claim_agent_runtime_pool_lease(
     pool: &sqlx::SqlitePool,
     runtime_url: &str,
 ) -> Result<Option<String>, String> {
+    claim_agent_runtime_pool_lease_with_capacity(
+        pool,
+        runtime_url,
+        agent_runtime_pool_capacity(),
+    )
+    .await
+}
+
+async fn claim_agent_runtime_pool_lease_with_capacity(
+    pool: &sqlx::SqlitePool,
+    runtime_url: &str,
+    capacity: usize,
+) -> Result<Option<String>, String> {
     let now = unix_now_seconds();
-    let capacity = agent_runtime_pool_capacity() as i64;
+    let capacity = capacity.clamp(1, 64) as i64;
     let endpoint = runtime_url.trim_end_matches('/');
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -16294,5 +16307,94 @@ mod role_state_atomicity_tests {
         );
         assert_eq!(global_revision, 1);
         pool.close().await;
+    }
+}
+
+
+#[cfg(test)]
+mod agent_runtime_pool_lease_tests {
+    use super::claim_agent_runtime_pool_lease_with_capacity;
+    use sqlx::{
+        sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+        SqlitePool,
+    };
+    use std::{str::FromStr, time::Duration};
+    use uuid::Uuid;
+
+    async fn open_shared_pool(path: &std::path::Path) -> SqlitePool {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .filename(path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn endpoint_capacity_is_shared_across_independent_sqlite_pools() {
+        let path = std::env::temp_dir().join(format!("crai-agent-pool-{}.sqlite", Uuid::new_v4()));
+        let first = open_shared_pool(&path).await;
+        let second = open_shared_pool(&path).await;
+        sqlx::query(
+            "CREATE TABLE agent_runtime_pool_leases (
+                id TEXT PRIMARY KEY,
+                runtime_url TEXT NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&first)
+        .await
+        .unwrap();
+
+        let (left, right) = tokio::join!(
+            claim_agent_runtime_pool_lease_with_capacity(&first, "http://127.0.0.1:8082/", 1),
+            claim_agent_runtime_pool_lease_with_capacity(&second, "http://127.0.0.1:8082", 1)
+        );
+        let left = left.unwrap();
+        let right = right.unwrap();
+        assert_ne!(left.is_some(), right.is_some());
+
+        first.close().await;
+        second.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn expired_endpoint_capacity_lease_is_reclaimed() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_runtime_pool_leases (
+                id TEXT PRIMARY KEY,
+                runtime_url TEXT NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix) VALUES('expired','http://127.0.0.1:8082',0,0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let lease = claim_agent_runtime_pool_lease_with_capacity(&pool, "http://127.0.0.1:8082", 1)
+            .await
+            .unwrap();
+        assert!(lease.is_some());
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE id='expired'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
     }
 }
