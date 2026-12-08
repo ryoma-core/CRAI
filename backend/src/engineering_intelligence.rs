@@ -558,13 +558,17 @@ pub async fn record_resource_sample(
     let recent_diagnoses: Vec<String> = sqlx::query_scalar(
         "SELECT sample.diagnosis_json FROM engineering_resource_samples sample
          WHERE sample.observed_at_unix>=?
+           AND json_extract(sample.diagnosis_json,'$.status') IN ('normal','warning','critical')
            AND sample.id=(
              SELECT latest.id FROM engineering_resource_samples latest
              WHERE latest.project_id=sample.project_id
+               AND latest.observed_at_unix>=?
+               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
              ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
            )
          ORDER BY sample.project_id LIMIT 100",
     )
+    .bind(now.saturating_sub(120))
     .bind(now.saturating_sub(120))
     .fetch_all(&state.agent_db)
     .await
@@ -914,12 +918,16 @@ pub async fn get_resource_status(
     let recent_diagnoses: Vec<String> = sqlx::query_scalar(
         "SELECT sample.diagnosis_json FROM engineering_resource_samples sample
          WHERE sample.observed_at_unix>=?
+           AND json_extract(sample.diagnosis_json,'$.status') IN ('normal','warning','critical')
            AND sample.id=(
              SELECT latest.id FROM engineering_resource_samples latest
              WHERE latest.project_id=sample.project_id
+               AND latest.observed_at_unix>=?
+               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
              ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
            )",
     )
+    .bind(now.saturating_sub(120))
     .bind(now.saturating_sub(120))
     .fetch_all(&state.agent_db)
     .await
