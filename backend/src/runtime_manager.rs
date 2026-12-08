@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -120,6 +120,29 @@ pub struct RuntimeLease {
     model_id: Option<String>,
     base_url: String,
     failover_transition: Option<&'static str>,
+    _resource_admission: RuntimeResourceAdmission,
+}
+
+struct RuntimeResourceAdmission {
+    active: Arc<AtomicUsize>,
+    last_latency_ms: Arc<AtomicU64>,
+    started_at: Instant,
+}
+
+impl Drop for RuntimeResourceAdmission {
+    fn drop(&mut self) {
+        let elapsed = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        self.last_latency_ms.store(elapsed, Ordering::Release);
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct RuntimeQueueWaiter(Arc<AtomicUsize>);
+
+impl Drop for RuntimeQueueWaiter {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl RuntimeLease {
@@ -179,6 +202,12 @@ pub struct RuntimeManager {
     gate: Arc<RwLock<()>>,
     request_slots: Arc<Semaphore>,
     max_in_flight: usize,
+    adaptive_max_in_flight: AtomicUsize,
+    resource_pressure_expires_unix: AtomicU64,
+    active_admissions: Arc<AtomicUsize>,
+    queued_requests: Arc<AtomicUsize>,
+    last_request_latency_ms: Arc<AtomicU64>,
+    last_queue_wait_ms: AtomicU64,
     request_queue_timeout: Duration,
     admission_store: Option<SqlitePool>,
     admission_schema: OnceCell<()>,
@@ -613,6 +642,14 @@ impl RuntimeManager {
             max_in_flight: runtime_max_in_flight_from(
                 std::env::var("CRAI_RUNTIME_MAX_IN_FLIGHT").ok().as_deref(),
             ),
+            adaptive_max_in_flight: AtomicUsize::new(runtime_max_in_flight_from(
+                std::env::var("CRAI_RUNTIME_MAX_IN_FLIGHT").ok().as_deref(),
+            )),
+            resource_pressure_expires_unix: AtomicU64::new(0),
+            active_admissions: Arc::new(AtomicUsize::new(0)),
+            queued_requests: Arc::new(AtomicUsize::new(0)),
+            last_request_latency_ms: Arc::new(AtomicU64::new(0)),
+            last_queue_wait_ms: AtomicU64::new(0),
             request_queue_timeout: runtime_queue_timeout_from(
                 std::env::var("CRAI_RUNTIME_QUEUE_TIMEOUT_SECS")
                     .ok()
@@ -629,6 +666,63 @@ impl RuntimeManager {
             ),
             model_status_cache: Mutex::new(HashMap::new()),
             operation_timeout: Duration::from_secs(180),
+        }
+    }
+
+    fn effective_in_flight_limit(&self) -> usize {
+        let now = unix_time_seconds().unwrap_or(0).max(0) as u64;
+        let expires = self.resource_pressure_expires_unix.load(Ordering::Acquire);
+        if expires > now {
+            self.adaptive_max_in_flight.load(Ordering::Acquire).clamp(1, self.max_in_flight)
+        } else {
+            self.max_in_flight
+        }
+    }
+
+    /// Apply a short-lived resource-pressure limit. Existing requests are never
+    /// terminated; the lower limit only gates new admissions.
+    pub fn set_resource_pressure(&self, severity: &str) {
+        let limit = match severity {
+            "critical" => 1,
+            "warning" => ((self.max_in_flight + 1) / 2).max(1),
+            _ => self.max_in_flight,
+        };
+        self.adaptive_max_in_flight.store(limit, Ordering::Release);
+        let now = unix_time_seconds().unwrap_or(0).max(0) as u64;
+        self.resource_pressure_expires_unix.store(now.saturating_add(120), Ordering::Release);
+    }
+
+    async fn acquire_resource_admission(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<RuntimeResourceAdmission, String> {
+        self.queued_requests.fetch_add(1, Ordering::AcqRel);
+        let waiter = RuntimeQueueWaiter(self.queued_requests.clone());
+        loop {
+            let limit = self.effective_in_flight_limit();
+            let active = self.active_admissions.load(Ordering::Acquire);
+            if active < limit
+                && self.active_admissions.compare_exchange(
+                    active, active + 1, Ordering::AcqRel, Ordering::Acquire
+                ).is_ok()
+            {
+                if self.active_admissions.load(Ordering::Acquire) <= self.effective_in_flight_limit() {
+                    drop(waiter);
+                    return Ok(RuntimeResourceAdmission {
+                        active: self.active_admissions.clone(),
+                        last_latency_ms: self.last_request_latency_ms.clone(),
+                        started_at: Instant::now(),
+                    });
+                }
+                self.active_admissions.fetch_sub(1, Ordering::AcqRel);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "Runtime resource admission timed out after {} seconds",
+                    self.request_queue_timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -751,7 +845,12 @@ impl RuntimeManager {
             "switching_supported": !self.text_model_id.is_empty() && !self.vision_model_id.is_empty(),
             "request_admission": {
                 "max_in_flight": self.max_in_flight,
+                "adaptive_max_in_flight": self.effective_in_flight_limit(),
                 "available_slots": self.request_slots.available_permits(),
+                "active_requests": self.active_admissions.load(Ordering::Acquire),
+                "queued_requests": self.queued_requests.load(Ordering::Acquire),
+                "last_request_latency_ms": self.last_request_latency_ms.load(Ordering::Acquire),
+                "last_queue_wait_ms": self.last_queue_wait_ms.load(Ordering::Acquire),
                 "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
                 "policy": "local_semaphore_plus_shared_sqlite_priority_aging_lease",
                 "scope": if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
@@ -784,12 +883,13 @@ impl RuntimeManager {
         // Enqueue before the local semaphore so same-process requests are visible
         // to the shared priority scheduler instead of being hidden behind FIFO.
         let queue_deadline = tokio::time::Instant::now() + self.request_queue_timeout;
+        let queue_started = Instant::now();
         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
             Some(
                 acquire_distributed_admission_with_priority(
                     pool,
                     &self.admission_key,
-                    self.max_in_flight,
+                    self.effective_in_flight_limit(),
                     queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
                     priority,
                     &self.admission_schema,
@@ -799,6 +899,11 @@ impl RuntimeManager {
         } else {
             None
         };
+        let resource_admission = self.acquire_resource_admission(queue_deadline).await?;
+        self.last_queue_wait_ms.store(
+            queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            Ordering::Release,
+        );
         let request_slot =
             tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
                 .await
@@ -830,6 +935,7 @@ impl RuntimeManager {
                             .take()
                             .expect("runtime request slot must be present"),
                         _distributed_admission: distributed_admission,
+                        _resource_admission: resource_admission,
                         model_id: None,
                         base_url: self.base_url.clone(),
                         failover_transition: None,
@@ -872,6 +978,7 @@ impl RuntimeManager {
                         .take()
                         .expect("runtime request slot must be present"),
                     _distributed_admission: distributed_admission,
+                    _resource_admission: resource_admission,
                     model_id: Some(model_id),
                     base_url: self.base_url.clone(),
                     failover_transition: if recovered { Some("recovered") } else { None },
@@ -909,6 +1016,7 @@ impl RuntimeManager {
                                     .take()
                                     .expect("runtime request slot must be present"),
                                 _distributed_admission: distributed_admission,
+                                _resource_admission: resource_admission,
                                 model_id: Some(failover_model.to_string()),
                                 base_url: failover_url.to_string(),
                                 failover_transition: None,
@@ -979,6 +1087,7 @@ impl RuntimeManager {
                                 .take()
                                 .expect("runtime request slot must be present"),
                             _distributed_admission: distributed_admission,
+                            _resource_admission: resource_admission,
                             model_id: Some(failover_model.to_string()),
                             base_url: failover_url.to_string(),
                             failover_transition: if activated { Some("activated") } else { None },
