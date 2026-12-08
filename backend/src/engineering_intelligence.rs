@@ -585,7 +585,9 @@ pub async fn record_resource_sample(
             global_severity = "warning";
         }
     }
-    state.runtime_manager.set_resource_pressure(global_severity);
+    if diagnosis.get("status").and_then(Value::as_str) != Some("partial") {
+        state.runtime_manager.set_resource_pressure(global_severity);
+    }
 
     Ok(Json(json!({
         "id":id,"recorded":true,"observed_at_unix":now,
