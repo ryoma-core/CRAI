@@ -718,7 +718,10 @@ impl RuntimeManager {
         let limit = match severity {
             "critical" => 1,
             "warning" => ((self.max_in_flight + 1) / 2).max(1),
-            _ => self.max_in_flight,
+            "normal" => self.max_in_flight,
+            // Partial telemetry must not clear a known pressure state, nor
+            // extend it forever. The previous decision expires on its own.
+            _ => return,
         };
         self.adaptive_max_in_flight.store(limit, Ordering::Release);
         let now = unix_time_seconds().unwrap_or(0).max(0) as u64;
