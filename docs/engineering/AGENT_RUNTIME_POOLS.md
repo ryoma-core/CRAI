@@ -20,7 +20,7 @@ $env:CRAI_AGENT_REVIEWER_URLS = '["http://127.0.0.1:8082","http://127.0.0.1:8084
 $env:CRAI_AGENT_TESTER_URLS = '["http://127.0.0.1:8083","http://127.0.0.1:8085"]'
 ```
 
-Each candidate must expose `GET /v1/models` and `POST /v1/chat/completions`. If a role model is configured, every selected candidate must report that exact model ID. Reviewer and Tester remain fail-closed: they require a distinct isolated endpoint and verified model identity; they never silently fall back to the shared runtime.
+Each candidate must expose `GET /v1/models` and `POST /v1/chat/completions`. Endpoint admission leases expire after 120 seconds and are renewed every 30 seconds while the Agent holds the permit; abandoned leases are reclaimed on the next admission attempt. If a role model is configured, every selected candidate must report that exact model ID. Reviewer and Tester remain fail-closed: they require a distinct isolated endpoint and verified model identity; they never silently fall back to the shared runtime.
 
 ## Selection and capacity
 

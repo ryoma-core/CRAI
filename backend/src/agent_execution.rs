@@ -16318,12 +16318,11 @@ mod agent_runtime_pool_lease_tests {
         sqlite::{SqliteConnectOptions, SqlitePoolOptions},
         SqlitePool,
     };
-    use std::{str::FromStr, time::Duration};
+    use std::time::Duration;
     use uuid::Uuid;
 
     async fn open_shared_pool(path: &std::path::Path) -> SqlitePool {
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .unwrap()
+        let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5));
