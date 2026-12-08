@@ -973,10 +973,6 @@ impl RuntimeManager {
         };
         let resource_admission = self.acquire_resource_admission(queue_deadline).await?;
         drop(queue_waiter);
-        self.last_queue_wait_ms.store(
-            queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-            Ordering::Release,
-        );
         let request_slot =
             tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
                 .await
@@ -988,6 +984,7 @@ impl RuntimeManager {
                 })?
                 .map_err(|_| "Runtime request admission is unavailable".to_string())?;
         let admission_wait_ms = queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        self.last_queue_wait_ms.store(admission_wait_ms, Ordering::Release);
         let mut request_slot = Some(request_slot);
 
         loop {
