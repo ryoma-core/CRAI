@@ -89,10 +89,10 @@ Implemented:
 - Extended project resource samples additively with GPU utilization/VRAM used-total, disk throughput/queue/latency, network throughput/link utilization, selected process CPU/RAM, Agent running/queued, and LLM in-flight/queue/lease signals.
 - Windows collector now uses CIM performance providers and optional `nvidia-smi`; Linux/OCI collector uses `/proc`, `/sys`, and optional `nvidia-smi`. Active Agent dispatch count is derived server-side from the durable dispatch table.
 - Added explainable correlated bottleneck rules for CPU, host RAM, GPU VRAM/compute, disk I/O, LLM admission queue, and suspected network/remote-runtime path pressure.
-- Resource status now reports telemetry freshness, latest diagnosis, recommended actions, actual DAG/LLM admission actions, and RuntimeManager admission state.
-- Warning/critical diagnosis reduces DAG dispatch concurrency and applies a 120-second adaptive RuntimeManager LLM admission limit. In-flight requests are not terminated.
+- Added a bounded GET telemetry-history API (latest 300 samples); resource status reports telemetry freshness, current/last-known diagnosis, recommended actions, actual DAG/LLM admission actions, host pressure, and RuntimeManager admission state.
+- Warning/critical diagnosis reduces DAG dispatch concurrency and applies a 120-second adaptive RuntimeManager LLM admission limit. In-flight requests are not terminated. Partial telemetry is explicitly marked and cannot clear a known pressure state; its prior decision expires on the original 120-second window.
 - Host-wide LLM admission checks the worst fresh diagnosis across projects in the shared Agent SQLite database, so separate Backend processes cannot override another process's critical sample with a low local reading.
-- Added deterministic diagnosis tests and documented Windows/OCI acceptance in `docs/engineering/RESOURCE_INTELLIGENCE.md`.
+- Added deterministic diagnosis/shared-admission tests, Windows and Linux collectors, and a synthetic warning/critical orchestration smoke test. Acceptance is documented in `docs/engineering/RESOURCE_INTELLIGENCE.md`.
 
 Important limitations:
 
@@ -113,11 +113,12 @@ Important limitations:
 ## Next execution order
 
 1. Run backend formatting and Rust tests after runner quota is restored.
-2. Run the Resource Intelligence Windows collector and Linux/OCI collector for at least five minutes each; validate sample freshness, CPU/RAM/GPU/disk/network/process metrics, and diagnosis transitions.
-3. Apply controlled CPU and LLM queue pressure; verify DAG parallelism and adaptive RuntimeManager admission limits, then verify both recover after telemetry expiry.
-4. Run two Backend instances against the shared Agent DB and verify host-wide pressure enforcement through distributed admission.
-5. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
-6. Execute Windows Job Object memory/process/CPU tests and supervisor crash/ACL recovery on the paired workstation.
-7. Run the Self-Repair HTTP fault-injection test and then the live disposable-workspace interruption/audit-failure acceptance in `docs/engineering/SELF_REPAIR_ROLLBACK_ACCEPTANCE.md`.
-8. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
-9. Execute Self-Repair live partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
+2. In isolated staging, run `scripts/Test-CRAIResourceOrchestration.ps1` to verify synthetic warning/critical limits and restoration.
+3. Run the Resource Intelligence Windows collector and Linux/OCI collector for at least five minutes each; validate sample freshness, CPU/RAM/GPU/disk/network/process metrics, and diagnosis transitions.
+4. Apply controlled CPU and LLM queue pressure; verify DAG parallelism and adaptive RuntimeManager admission limits, then verify both recover after telemetry expiry.
+5. Run two Backend instances against the shared Agent DB and verify host-wide pressure enforcement through distributed admission.
+6. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
+7. Execute Windows Job Object memory/process/CPU tests and supervisor crash/ACL recovery on the paired workstation.
+8. Run the Self-Repair HTTP fault-injection test and then the live disposable-workspace interruption/audit-failure acceptance in `docs/engineering/SELF_REPAIR_ROLLBACK_ACCEPTANCE.md`.
+9. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
+10. Execute Self-Repair live partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
