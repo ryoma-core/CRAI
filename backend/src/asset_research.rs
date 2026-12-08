@@ -48,6 +48,14 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             FOREIGN KEY(asset_project_id) REFERENCES asset_projects(id) ON DELETE CASCADE
         );
     "#).execute(pool).await?;
+    // Additive compatibility migration for databases created by the first Research slice.
+    let source_columns=sqlx::query("PRAGMA table_info(asset_research_sources)")
+        .fetch_all(pool).await?;
+    let has_license=source_columns.iter().any(|row|row.get::<String,_>("name")=="license");
+    if !has_license {
+        sqlx::query("ALTER TABLE asset_research_sources ADD COLUMN license TEXT NOT NULL DEFAULT 'unknown'")
+            .execute(pool).await?;
+    }
     let timestamp = now();
     // Preserve interrupted work; never replay outbound requests automatically after restart.
     sqlx::query("UPDATE asset_research_jobs SET status='interrupted',error=COALESCE(error,'Backend restarted before research completed'),completed_at_unix=?,updated_at_unix=? WHERE status IN ('queued','running','cancel_requested')")
@@ -86,8 +94,10 @@ pub async fn create_job(
     if query.is_empty() || query.len()>500 || query.chars().any(char::is_control) {
         return Err(err(StatusCode::BAD_REQUEST,"Research query must contain 1 to 500 printable characters"));
     }
+    let mut tx=state.agent_db.begin_with("BEGIN IMMEDIATE").await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let active_count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_research_jobs WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')")
-        .bind(&asset_project_id).fetch_one(&state.agent_db).await
+        .bind(&asset_project_id).fetch_one(&mut *tx).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if active_count>=2 {
         return Err(err(StatusCode::TOO_MANY_REQUESTS,"At most two active Asset Research Jobs are allowed per Asset Project"));
@@ -95,7 +105,8 @@ pub async fn create_job(
     let id=Uuid::new_v4().to_string(); let timestamp=now();
     sqlx::query("INSERT INTO asset_research_jobs(id,asset_project_id,query,status,created_at_unix,updated_at_unix) VALUES(?,?,?,'queued',?,?)")
         .bind(&id).bind(&asset_project_id).bind(query).bind(timestamp).bind(timestamp)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let pool=state.agent_db.clone(); let job_id=id.clone(); let query=query.to_string();
     tokio::spawn(async move {
         if let Err(error)=run_research_job(&pool,&job_id,&query).await {
@@ -315,7 +326,7 @@ async fn search_approved_sources(query:&str)->Result<Vec<ResearchSource>,String>
     let mut errors=Vec::new();
     match wikipedia {Ok(items)=>sources.extend(items),Err(error)=>errors.push(error)}
     match wikidata {Ok(items)=>sources.extend(items),Err(error)=>errors.push(error)}
-    if sources.is_empty(){return Err(errors.join("; "));}
+    if sources.is_empty() && errors.len()==2{return Err(errors.join("; "));}
     Ok(sources)
 }
 

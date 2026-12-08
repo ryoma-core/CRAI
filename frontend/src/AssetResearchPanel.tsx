@@ -1,7 +1,7 @@
 import './AssetResearchWorkspace.css'
 import { useCallback, useEffect, useState } from 'react'
 
-type Source = { id: string; provider: string; title: string; url: string; excerpt: string; sha256: string }
+type Source = { id: string; provider: string; title: string; url: string; excerpt: string; license: string; sha256: string }
 type Brief = { id: string; content: string; status: 'draft' | 'approved'; sha256: string }
 type Job = { id: string; query: string; status: string; error: string | null; source_count: number; brief_id: string | null; brief_status: string | null }
 type Detail = { job: { id: string; query: string; status: string; error: string | null }; sources: Source[]; brief: Brief | null }
@@ -136,7 +136,7 @@ export default function AssetResearchPanel(props: { assetProjectId: string; asse
       </div>
       <div className="asset-research-sources"><h4>Sources · {detail.sources.length}</h4>
         {detail.sources.length===0?<small>검색 결과가 아직 없습니다.</small>:detail.sources.map(source=><article key={source.id}>
-          <strong>{source.title}</strong><p>{source.excerpt}</p><a href={source.url} target="_blank" rel="noreferrer">{source.url}</a><small>SHA-256 · {source.sha256}</small>
+          <strong>{source.title}</strong><p>{source.excerpt}</p><a href={source.url} target="_blank" rel="noreferrer">{source.url}</a><small>Provider · {source.provider} · License · {source.license}</small><small>SHA-256 · {source.sha256}</small>
         </article>)}
       </div>
       {detail.brief&&<div className="asset-research-brief">
