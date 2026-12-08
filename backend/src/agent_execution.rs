@@ -9244,11 +9244,13 @@ pub async fn process_chat_response(
                 )
             })?;
         let linked = sqlx::query(
-            "UPDATE agent_task_dispatches SET status='running',agent_run_id=?,updated_at_unix=?
+            "UPDATE agent_task_dispatches
+             SET status='running',agent_run_id=?,lease_expires_at_unix=?,updated_at_unix=?
              WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
         )
         .bind(&run_id)
+        .bind(now.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
         .bind(now)
         .bind(dispatch_id)
         .bind(project_id)
