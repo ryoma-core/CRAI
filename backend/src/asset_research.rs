@@ -74,6 +74,11 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             claim_text TEXT NOT NULL,
             evidence_quote TEXT NOT NULL,
             normalized_text TEXT NOT NULL,
+            subject TEXT,
+            predicate TEXT,
+            object TEXT,
+            structure_status TEXT NOT NULL DEFAULT 'unparsed'
+                CHECK(structure_status IN ('heuristic_svo_v1','unparsed')),
             polarity INTEGER NOT NULL CHECK(polarity IN (-1,1)),
             extraction_method TEXT NOT NULL,
             validation_status TEXT NOT NULL CHECK(validation_status IN (
@@ -142,6 +147,27 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
         sqlx::query("ALTER TABLE asset_research_jobs ADD COLUMN parent_job_id TEXT")
             .execute(pool)
             .await?;
+    }
+
+    let claim_columns = sqlx::query("PRAGMA table_info(asset_research_claims)")
+        .fetch_all(pool)
+        .await?;
+    for (column, definition) in [
+        ("subject", "TEXT"),
+        ("predicate", "TEXT"),
+        ("object", "TEXT"),
+        ("structure_status", "TEXT NOT NULL DEFAULT 'unparsed'"),
+    ] {
+        let exists = claim_columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == column);
+        if !exists {
+            sqlx::query(&format!(
+                "ALTER TABLE asset_research_claims ADD COLUMN {column} {definition}"
+            ))
+            .execute(pool)
+            .await?;
+        }
     }
 
     let timestamp = now();
@@ -393,7 +419,8 @@ pub async fn get_job(
 
     let claims = sqlx::query(
         "SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,
-                c.normalized_text,c.polarity,c.extraction_method,c.validation_status,
+                c.normalized_text,c.subject,c.predicate,c.object,c.structure_status,
+                c.polarity,c.extraction_method,c.validation_status,
                 c.created_at_unix,s.provider,s.title,s.source_url
          FROM asset_research_claims c
          JOIN asset_research_sources s ON s.id=c.source_id
@@ -414,6 +441,10 @@ pub async fn get_job(
                 "claim_text":row.get::<String,_>("claim_text"),
                 "evidence_quote":row.get::<String,_>("evidence_quote"),
                 "normalized_text":row.get::<String,_>("normalized_text"),
+                "subject":row.get::<Option<String>,_>("subject"),
+                "predicate":row.get::<Option<String>,_>("predicate"),
+                "object":row.get::<Option<String>,_>("object"),
+                "structure_status":row.get::<String,_>("structure_status"),
                 "polarity":row.get::<i64,_>("polarity"),
                 "extraction_method":row.get::<String,_>("extraction_method"),
                 "validation_status":row.get::<String,_>("validation_status"),
@@ -1004,8 +1035,9 @@ async fn run_research_job(
             sqlx::query(
                 "INSERT INTO asset_research_claims(
                     id,research_job_id,source_id,source_sha256,claim_text,evidence_quote,
-                    normalized_text,polarity,extraction_method,validation_status,created_at_unix
-                 ) VALUES(?,?,?,?,?,?,?,?,?,'unverified',?)",
+                    normalized_text,subject,predicate,object,structure_status,
+                    polarity,extraction_method,validation_status,created_at_unix
+                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'unverified',?)",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(job_id)
@@ -1014,6 +1046,10 @@ async fn run_research_job(
             .bind(&candidate.text)
             .bind(&candidate.evidence_quote)
             .bind(&candidate.normalized_text)
+            .bind(&candidate.subject)
+            .bind(&candidate.predicate)
+            .bind(&candidate.object)
+            .bind(candidate.structure_status)
             .bind(candidate.polarity)
             .bind("sentence_candidate_v1")
             .bind(timestamp)
@@ -1033,6 +1069,7 @@ async fn run_research_job(
                SELECT 1 FROM asset_research_claims AS other
                WHERE other.research_job_id=claim.research_job_id
                  AND other.normalized_text=claim.normalized_text
+                 AND other.source_id<>claim.source_id
                  AND other.polarity<>claim.polarity
            )",
     )
@@ -1204,7 +1241,44 @@ struct CandidateClaim {
     text: String,
     evidence_quote: String,
     normalized_text: String,
+    subject: Option<String>,
+    predicate: Option<String>,
+    object: Option<String>,
+    structure_status: &'static str,
     polarity: i64,
+}
+
+// This deliberately recognizes only a small set of explicit English relation patterns.
+// It is a structural hint, not an NLP parse or a truth/entailment judgment.
+fn extract_subject_predicate_object(text: &str) -> (Option<String>, Option<String>, Option<String>, &'static str) {
+    let lower = text.to_ascii_lowercase();
+    let relations = [
+        " is made from ", " are made from ", " consists of ", " is composed of ",
+        " contains ", " contain ", " includes ", " include ", " has ", " have ",
+        " uses ", " use ", " is ", " are ", " was ", " were ",
+    ];
+
+    for relation in relations {
+        if let Some(index) = lower.find(relation) {
+            let subject = text[..index].trim();
+            let object = text[index + relation.len()..].trim();
+            let predicate = relation.trim();
+            if !subject.is_empty()
+                && !object.is_empty()
+                && subject.chars().count() <= 160
+                && object.chars().count() <= 240
+            {
+                return (
+                    Some(subject.to_string()),
+                    Some(predicate.to_string()),
+                    Some(object.to_string()),
+                    "heuristic_svo_v1",
+                );
+            }
+        }
+    }
+
+    (None, None, None, "unparsed")
 }
 
 fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
@@ -1245,10 +1319,16 @@ fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
             continue;
         }
 
+        let (subject, predicate, object, structure_status) =
+            extract_subject_predicate_object(text);
         candidates.push(CandidateClaim {
             text: text.to_string(),
             evidence_quote: text.to_string(),
             normalized_text,
+            subject,
+            predicate,
+            object,
+            structure_status,
             polarity: if negative { -1 } else { 1 },
         });
         if candidates.len() == 20 {
@@ -1725,6 +1805,34 @@ mod tests {
         assert_eq!(claims[0].polarity, 1);
         assert_eq!(claims[1].polarity, -1);
         assert_eq!(claims[1].normalized_text, "the wheel is made from metal");
+    }
+
+    #[test]
+    fn subject_predicate_object_parser_only_emits_explicit_relation_patterns() {
+        let (subject, predicate, object, status) =
+            extract_subject_predicate_object("The wheel is made from metal.");
+        assert_eq!(subject.as_deref(), Some("The wheel"));
+        assert_eq!(predicate.as_deref(), Some("is made from"));
+        assert_eq!(object.as_deref(), Some("metal"));
+        assert_eq!(status, "heuristic_svo_v1");
+
+        let (subject, predicate, object, status) =
+            extract_subject_predicate_object("A wheel rotates quickly.");
+        assert!(subject.is_none());
+        assert!(predicate.is_none());
+        assert!(object.is_none());
+        assert_eq!(status, "unparsed");
+    }
+
+    #[test]
+    fn candidate_claim_keeps_structured_fields_separate_from_verification() {
+        let claims = extract_candidate_claims("The wheel is made from metal.");
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].subject.as_deref(), Some("The wheel"));
+        assert_eq!(claims[0].predicate.as_deref(), Some("is made from"));
+        assert_eq!(claims[0].object.as_deref(), Some("metal"));
+        assert_eq!(claims[0].structure_status, "heuristic_svo_v1");
+        // Structure extraction must never imply factual verification.
     }
 
     #[test]
