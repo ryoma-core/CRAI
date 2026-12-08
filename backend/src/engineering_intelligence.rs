@@ -3107,10 +3107,10 @@ mod resource_intelligence_tests {
     fn llm_queue_pressure_recommends_admission_control() {
         let mut input = sample();
         input.llm_queue_depth = Some(5);
-        input.llm_request_latency_ms = Some(11000.0);
+        input.llm_queue_wait_ms = Some(6000.0);
         let diagnosis = diagnose_resource_sample(&input);
         assert_eq!(diagnosis["status"], "critical");
         assert!(diagnosis["recommended_actions"].as_array().unwrap()
-            .contains(&json!("apply_llm_admission_control_and_route_to_healthy_runtime")));
+            .contains(&json!("apply_llm_admission_control")));
     }
 }
