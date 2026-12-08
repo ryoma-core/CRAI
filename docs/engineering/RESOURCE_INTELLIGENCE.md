@@ -78,6 +78,7 @@ The system does not kill processes, unload models, rewrite context length, chang
 ## API
 
 - `POST /api/projects/{project_id}/resource-samples`: authenticated telemetry ingest.
+- `GET /api/projects/{project_id}/resource-samples`: latest 300 samples in chronological order for trend inspection.
 - `GET /api/projects/{project_id}/resource-status`: latest metrics, freshness, diagnosis, recommended parallelism, actual applied actions, and RuntimeManager admission state.
 - `GET/PUT /api/projects/{project_id}/resource-policy`: project dispatch limits.
 
@@ -113,7 +114,7 @@ Use `--once` for a single sample and `--process-names crai-backend llama-server 
 
 ## Acceptance
 
-1. Start the collector and confirm fresh CPU/RAM/GPU/disk/network/process samples.
+1. Start the collector and confirm fresh CPU/RAM/GPU/disk/network/process samples; use the bounded history endpoint to inspect trends.
 2. Generate CPU pressure while Agent tasks are queued; verify `cpu_saturation` and lower DAG dispatch capacity.
 3. Generate LLM admission contention; verify queue depth/wait and lower adaptive LLM capacity. Confirm in-flight requests finish and new admissions wait.
 4. Exercise high VRAM, disk queue/latency, and network utilization with corroborating signals. Verify the classifier does not diagnose from a single unrelated counter.
