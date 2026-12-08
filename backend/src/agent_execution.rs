@@ -1456,15 +1456,21 @@ fn configured_specialist_failover(
     let Some(targets) = graph.get(role.as_str()) else {
         return Ok(None);
     };
-    targets
+    let mut resolved = targets
         .iter()
         .map(|target| {
             AgentRole::from_scheduler_name(target)
                 .map(AgentRole::as_str)
                 .ok_or_else(|| format!("Unsupported specialist failover role: {target}"))
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+        .collect::<Result<Vec<_>, _>>()?;
+    // Keep configured order as the deterministic tie-breaker, but prefer a
+    // replacement with a stronger recent terminal-outcome history.
+    resolved.sort_by_key(|target| {
+        let candidate = AgentRole::from_scheduler_name(target).unwrap_or(AgentRole::Developer);
+        Reverse(specialist_history_bonus(candidate, task_details))
+    });
+    Ok(Some(resolved))
 }
 
 fn terminal_role_recipients(
@@ -1552,14 +1558,14 @@ async fn publish_terminal_role_message(
         .map(serde_json::from_str::<Value>)
         .transpose()
         .map_err(|e| format!("Task recipient configuration is invalid JSON: {e}"))?;
-    if role == AgentRole::Developer {
-        if let Some(details) = parsed_details.as_mut() {
-            let uses_best_fit = details.get("recipient_policy").and_then(Value::as_str) == Some("best_fit")
-                && details.get("recipient_roles").is_none();
-            if uses_best_fit {
-                if let Some(history) = load_specialist_history(tx, project_id).await {
-                    details["_specialist_history"] = history;
-                }
+    if let Some(details) = parsed_details.as_mut() {
+        let uses_best_fit = role == AgentRole::Developer
+            && details.get("recipient_policy").and_then(Value::as_str) == Some("best_fit")
+            && details.get("recipient_roles").is_none();
+        let uses_failover = status == "failed" && details.get("specialist_failover").is_some();
+        if uses_best_fit || uses_failover {
+            if let Some(history) = load_specialist_history(tx, project_id).await {
+                details["_specialist_history"] = history;
             }
         }
     }
@@ -16628,6 +16634,22 @@ mod dynamic_recipient_tests {
         assert_eq!(
             configured_specialist_failover(AgentRole::Developer, Some(&details)).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn specialist_failover_prefers_the_more_reliable_recent_replacement() {
+        let details = json!({
+            "specialist_failover": {
+                "Reviewer":["Tester","Architect"]
+            },
+            "_specialist_history":{
+                "Tester":{"completed":2,"warning":0,"failed":18,"total":20}
+            }
+        });
+        assert_eq!(
+            configured_specialist_failover(AgentRole::Reviewer, Some(&details)).unwrap(),
+            Some(vec!["Architect","Tester"])
         );
     }
 
