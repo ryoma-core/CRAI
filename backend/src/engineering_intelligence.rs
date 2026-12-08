@@ -592,19 +592,14 @@ pub async fn effective_parallelism(
     let Some(policy) = policy else {
         return Ok((requested.min(4), "resource_policy_not_configured"));
     };
-    let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+    let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix,diagnosis_json FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(project_id).fetch_optional(pool).await?;
-    let sample = latest.as_ref().map(|r| {
-        (
-            r.get("cpu_percent"),
-            r.get("memory_percent"),
-            r.get("free_memory_mb"),
-            r.get("gpu_memory_percent"),
-            r.get("active_jobs"),
-        )
-    });
+    let sample = latest.as_ref().map(|r| (
+        r.get("cpu_percent"), r.get("memory_percent"), r.get("free_memory_mb"),
+        r.get("gpu_memory_percent"), r.get("active_jobs"),
+    ));
     let sample_time = latest.as_ref().map(|r| r.get("observed_at_unix"));
-    Ok(resource_capacity(
+    let (base_capacity, base_reason) = resource_capacity(
         requested,
         policy.get::<i64, _>("max_parallelism").max(1) as usize,
         sample,
@@ -616,25 +611,75 @@ pub async fn effective_parallelism(
         ),
         now,
         sample_time,
-    ))
+    );
+    let fresh = sample_time.is_some_and(|t| now.saturating_sub(t) <= 120 && t <= now + 30);
+    let diagnosis = latest.as_ref()
+        .and_then(|row| serde_json::from_str::<Value>(&row.get::<String,_>("diagnosis_json")).ok());
+    if fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("critical") {
+        return Ok((1, "critical_resource_bottleneck"));
+    }
+    if fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("warning") {
+        return Ok((base_capacity.min(((base_capacity + 1) / 2).max(1)), "resource_bottleneck_throttled"));
+    }
+    Ok((base_capacity, base_reason))
 }
 pub async fn get_resource_status(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,source,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+    let latest=sqlx::query("SELECT * FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let (capacity, reason) = effective_parallelism(&state.agent_db, &project_id, 4, now_unix())
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let sample=latest.map(|r|json!({"cpu_percent":r.get::<f64,_>("cpu_percent"),"memory_percent":r.get::<f64,_>("memory_percent"),
-        "free_memory_mb":r.get::<i64,_>("free_memory_mb"),"gpu_memory_percent":r.get::<Option<f64>,_>("gpu_memory_percent"),
-        "active_jobs":r.get::<i64,_>("active_jobs"),"source":r.get::<String,_>("source"),"observed_at_unix":r.get::<i64,_>("observed_at_unix")}));
-    Ok(Json(
-        json!({"project_id":project_id,"latest_sample":sample,"recommended_parallelism":capacity,"decision":reason,
-        "telemetry_note":"Samples are supplied by the local runtime/worker. Missing or stale telemetry never claims measured resource availability."}),
-    ))
+    let sample=latest.map(|r| {
+        let diagnosis_raw: String = r.try_get("diagnosis_json").unwrap_or_else(|_| "{}".into());
+        let diagnosis = serde_json::from_str::<Value>(&diagnosis_raw).unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+        json!({
+            "cpu_percent":r.get::<f64,_>("cpu_percent"),
+            "memory_percent":r.get::<f64,_>("memory_percent"),
+            "free_memory_mb":r.get::<i64,_>("free_memory_mb"),
+            "gpu_memory_percent":r.get::<Option<f64>,_>("gpu_memory_percent"),
+            "gpu_utilization_percent":r.try_get::<Option<f64>,_>("gpu_utilization_percent").unwrap_or(None),
+            "gpu_memory_used_mb":r.try_get::<Option<i64>,_>("gpu_memory_used_mb").unwrap_or(None),
+            "gpu_memory_total_mb":r.try_get::<Option<i64>,_>("gpu_memory_total_mb").unwrap_or(None),
+            "disk_read_mb_s":r.try_get::<Option<f64>,_>("disk_read_mb_s").unwrap_or(None),
+            "disk_write_mb_s":r.try_get::<Option<f64>,_>("disk_write_mb_s").unwrap_or(None),
+            "disk_queue_length":r.try_get::<Option<f64>,_>("disk_queue_length").unwrap_or(None),
+            "disk_latency_ms":r.try_get::<Option<f64>,_>("disk_latency_ms").unwrap_or(None),
+            "network_rx_mb_s":r.try_get::<Option<f64>,_>("network_rx_mb_s").unwrap_or(None),
+            "network_tx_mb_s":r.try_get::<Option<f64>,_>("network_tx_mb_s").unwrap_or(None),
+            "network_utilization_percent":r.try_get::<Option<f64>,_>("network_utilization_percent").unwrap_or(None),
+            "process_cpu_percent":r.try_get::<Option<f64>,_>("process_cpu_percent").unwrap_or(None),
+            "process_memory_mb":r.try_get::<Option<i64>,_>("process_memory_mb").unwrap_or(None),
+            "agent_running":r.try_get::<Option<i64>,_>("agent_running").unwrap_or(None),
+            "agent_queued":r.try_get::<Option<i64>,_>("agent_queued").unwrap_or(None),
+            "llm_in_flight":r.try_get::<Option<i64>,_>("llm_in_flight").unwrap_or(None),
+            "llm_queue_depth":r.try_get::<Option<i64>,_>("llm_queue_depth").unwrap_or(None),
+            "llm_request_latency_ms":r.try_get::<Option<f64>,_>("llm_request_latency_ms").unwrap_or(None),
+            "llm_tokens_per_second":r.try_get::<Option<f64>,_>("llm_tokens_per_second").unwrap_or(None),
+            "active_jobs":r.get::<i64,_>("active_jobs"),
+            "source":r.get::<String,_>("source"),
+            "observed_at_unix":r.get::<i64,_>("observed_at_unix"),
+            "diagnosis":diagnosis
+        })
+    });
+    let diagnosis = sample.as_ref().and_then(|v| v.get("diagnosis")).cloned().unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+    let applied_actions: Vec<&str> = if capacity < 4 { vec!["reduce_dag_dispatch_parallelism"] } else { Vec::new() };
+    Ok(Json(json!({
+        "project_id":project_id,
+        "latest_sample":sample,
+        "bottleneck_diagnosis":diagnosis,
+        "orchestration":{
+            "recommended_parallelism":capacity,
+            "decision":reason,
+            "applied_actions":applied_actions,
+            "policy":"resource-pressure-adaptive-dag-dispatch-v1",
+            "automatic_scope":"DAG dispatch concurrency only; model unload/context rewrite and process termination are not automatic"
+        },
+        "telemetry_note":"Samples are supplied by the local runtime/worker. Missing or stale telemetry never claims measured resource availability."
+    })))
 }
 
 #[derive(Deserialize)]
