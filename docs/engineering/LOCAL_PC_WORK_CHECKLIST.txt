@@ -401,3 +401,128 @@ Acceptance:
   does not certify the complete domain.
 
 Last updated: 2026-12-07
+
+
+11. KB Incremental Sync + CRAI verification session (2026-12-08 evening)
+-------------------------------------------------------------------------
+Status: PENDING / NEXT LOCAL WORK SESSION
+
+Goal:
+- Run the persistent KB Incremental Sync while progressing outstanding
+  workstation verification across the 12 CRAI technical domains.
+- Preserve existing Knowledge data and keep the previous Active Generation
+  recoverable until the replacement Generation is verified.
+- Separate implementation defects from missing verification evidence.
+
+A. Preflight and Sync Job code checks:
+[ ] Update local master from GitLab and record the exact Git HEAD.
+[ ] Review the current Sync Job implementation and checkpoint/recovery path.
+[ ] Run:
+    cargo fmt --all -- --check
+    cargo test knowledge_sync_job -- --nocapture
+    cargo check
+[ ] Resolve code/test failures before starting local Sync.
+[ ] Record the pre-Sync job status, Active Generation ID, Manifest summary,
+    document/chunk counts, Embedding Model ID, and existing Checkpoint state.
+[ ] Confirm the Embedding Runtime is healthy and its configured model matches
+    the Knowledge generation workflow.
+
+B. Run and monitor KB Sync:
+[ ] Start the persistent background Incremental Sync:
+    .\scripts\Sync-CRAIKnowledge.ps1 -NoWait
+[ ] Monitor or attach using:
+    .\scripts\Control-CRAIKnowledgeSync.ps1 -Action status
+    .\scripts\Sync-CRAIKnowledge.ps1
+[ ] Record job ID, stage transitions, timestamps, and generated, reused,
+    skipped, and failed document/chunk/embedding counts where reported.
+[ ] If interruption is necessary, request a cooperative pause and verify the
+    safe stage boundary; resume the same job instead of creating a duplicate.
+[ ] Verify checkpoint-based resume after a supported pause/restart scenario,
+    without reprocessing already committed work.
+[ ] After completion, inspect the new Manifest and Retriever state. Verify the
+    Active Generation pointer changes only after the new Generation and
+    Retriever are ready.
+[ ] Run keyword, vector, and hybrid retrieval checks against the resulting
+    Active Generation; preserve representative queries and outputs.
+[ ] Compare before/after generation summaries and confirm existing data was
+    retained or reused as expected.
+
+KB safety constraints:
+- Incremental Sync only. Do not use FullRebuild for this session.
+- Do not delete/reset Generations, Checkpoints, legacy indexes, source trees,
+  or Sync Job state to force a successful run.
+- Do not launch a second Sync for the same Knowledge domain while one is active.
+- Do not manually change the Active Generation pointer.
+- NOT_RUN, SKIPPED, PARTIAL, and NOT_MEASURED are pending, never PASS.
+- Preserve the previous Active Generation until the replacement is verified
+  and the activation outcome is understood.
+
+C. Verification while Sync is running:
+- Prefer short, read-only, unit, or low-resource checks that do not compete
+  with Embedding CPU/GPU/RAM/disk throughput.
+- Defer Runtime soak, VRAM/memory-pressure, high-concurrency inference, large
+  graph benchmarks, and other resource-intensive checks until Embedding work
+  completes or is safely paused.
+- Do not inject destructive crashes/faults into live Knowledge data.
+- For each check, record command, exact Git HEAD, exit code, timestamp, and
+  report/log path.
+
+D. 12-domain verification queue:
+[ ] 1 Knowledge Intelligence: validate graph/entity/temporal/confidence paths;
+    inspect temporal-conflict diagnostics and run graph-scale benchmarks after
+    resource-intensive Sync work.
+[ ] 2 Query & Reasoning: run retrieval/answer evaluation; inspect evidence
+    completeness, abstention, and retrieval quality with repeatable queries.
+[ ] 3 Project Engineering: run language-specific symbol/reference fixtures;
+    record precision/recall, unresolved/ambiguous references, and compiler
+    cross-check boundaries.
+[ ] 4 DAG Scheduler: validate multi-process contention, lease expiry/recovery,
+    worker interruption, idempotency, retry/backoff, and fairness in a
+    disposable test workspace.
+[ ] 5 Multi-Agent: verify distinct endpoint/model identity, capacity and circuit
+    recovery, adversarial arbitration, and cross-process behavior. Role labels
+    alone do not prove independent reasoning.
+[ ] 6 Cognitive Memory: validate persistence across restart, contradiction-safe
+    merge/retrieval, provenance, and export/delete/rebuild on disposable data.
+[ ] 7 Asset MCP: verify pairing, heartbeat, replay rejection, revocation,
+    reconnect, and desktop-session recovery on Windows.
+[ ] 8 Asset Production: run Windows AppContainer/supervisor lifecycle checks,
+    then a disposable Blender -> GLB -> Bevy E2E and exact GLB re-import.
+[ ] 9 Runtime Optimization: after Sync, measure telemetry/soak, per-device
+    VRAM, KV metadata, p50/p95/p99, throughput, and failover continuity.
+[ ] 10 Game E2E Platform: run Windows SDK/Host Runner checks and the
+    project-owned Bevy adapter conformance fixture. Real game integration is
+    a later project-level step.
+[ ] 11 Unified UI: run browser E2E for workspace workflows, trace navigation,
+    evidence playback, Asset Studio, and approval-gated actions.
+[ ] 12 Cross-System Intelligence: verify producer admission, idempotency,
+    causal links, ledger integrity, reconciliation, and projection rebuild.
+
+E. Already verified in the preceding Windows session (2026-12-08):
+- [x] Backend SQLite admission slots shared across backend instances:
+      sqlite_admission_slots_are_shared_between_backend_instances
+- [x] Runtime admission priority enforced across real OS processes:
+      runtime_admission_priority_is_enforced_across_real_os_processes
+- [x] Asset Agent Windows Job Object contained-worker termination:
+      closing_job_guard_terminates_the_contained_worker_process
+- Each command reported 1 passed, 0 failed. This is not proof that the full
+  Backend/Asset Agent suites or any entire CRAI domain are complete.
+
+F. Session closeout:
+[ ] Record final Sync status, job ID, stage, counts, Active Generation ID,
+    Manifest summary, and retrieval results.
+[ ] Record each domain gate independently as IMPLEMENTED / UNIT_TESTED /
+    WINDOWS_VERIFIED / E2E_VERIFIED / COMPLETE, with supporting evidence.
+[ ] Separate code defects requiring implementation from missing local evidence.
+[ ] Update this checklist with actual results; do not pre-mark pending checks.
+
+Execution priority:
+1. Update master and run Sync Job code checks.
+2. Capture pre-Sync Knowledge state and preservation evidence.
+3. Start and monitor persistent Incremental Sync.
+4. Run only safe low-resource checks while Embedding is active.
+5. Complete resource-intensive and Windows/E2E checks after Sync.
+6. Record evidence and update the 12-domain completion matrix only when each
+   domain's explicit exit criteria are satisfied.
+
+Last updated: 2026-12-08
