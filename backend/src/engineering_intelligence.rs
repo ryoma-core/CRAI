@@ -569,10 +569,10 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
             "throttle_indexing_and_asset_io");
     }
     if p.network_utilization_percent.is_some_and(|v| v >= 85.0)
-        && p.llm_request_latency_ms.is_some_and(|v| v >= 3000.0)
+        && p.llm_lease_duration_ms.is_some_and(|v| v >= 3000.0)
     {
-        let level = if p.network_utilization_percent.unwrap_or(0.0) >= 95.0 && p.llm_request_latency_ms.unwrap_or(0.0) >= 10000.0 { "critical" } else { "warning" };
-        add("network_saturation",level,json!({"network_utilization_percent":p.network_utilization_percent,"llm_request_latency_ms":p.llm_request_latency_ms}),
+        let level = if p.network_utilization_percent.unwrap_or(0.0) >= 95.0 && p.llm_lease_duration_ms.unwrap_or(0.0) >= 10000.0 { "critical" } else { "warning" };
+        add("network_or_remote_runtime_path_pressure_suspected",level,json!({"network_utilization_percent":p.network_utilization_percent,"llm_runtime_lease_duration_ms":p.llm_lease_duration_ms}),
             "reduce_remote_runtime_concurrency_and_apply_backoff");
     }
     if p.llm_queue_depth.unwrap_or(0) > 0
@@ -594,7 +594,8 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
             "Rule-based diagnosis is a hypothesis, not causal proof",
             "Missing metrics are unknown and are not interpreted as zero",
             "GPU and network counters may include processes unrelated to CRAI",
-            "LLM latency and queue metrics must be supplied by the runtime instrumentation"
+            "Network plus runtime lease duration is only a suspected remote-path bottleneck, not proof of network causality",
+            "LLM inference latency and tokens-per-second require runtime/provider instrumentation"
         ]
     })
 }
@@ -2848,12 +2849,12 @@ mod resource_intelligence_tests {
         input.disk_queue_length = Some(8.0);
         input.disk_latency_ms = Some(60.0);
         input.network_utilization_percent = Some(97.0);
-        input.llm_request_latency_ms = Some(12000.0);
+        input.llm_lease_duration_ms = Some(12000.0);
         let diagnosis = diagnose_resource_sample(&input);
         let components = diagnosis["bottlenecks"].as_array().unwrap().iter()
             .filter_map(|item| item["component"].as_str()).collect::<Vec<_>>();
         assert!(components.contains(&"disk_io_contention"));
-        assert!(components.contains(&"network_saturation"));
+        assert!(components.contains(&"network_or_remote_runtime_path_pressure_suspected"));
         assert!(components.contains(&"llm_queue_congestion") == false);
     }
 
