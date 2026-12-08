@@ -1146,6 +1146,13 @@ pub async fn get_resource_status(
         "warning" => ((configured_llm_limit + 1) / 2).max(1),
         _ => configured_llm_limit,
     };
+    let runtime_effective_llm_limit = runtime_admission
+        .get("adaptive_max_in_flight")
+        .and_then(Value::as_u64)
+        .unwrap_or(configured_llm_limit);
+    let recovery_verified = host_pressure_severity == "normal"
+        && host_effective_llm_limit == configured_llm_limit
+        && runtime_effective_llm_limit == configured_llm_limit;
     let configured_dag_limit: i64 = sqlx::query_scalar(
         "SELECT max_parallelism FROM engineering_resource_policies WHERE project_id=?",
     ).bind(&project_id).fetch_optional(&state.agent_db).await
@@ -1167,6 +1174,14 @@ pub async fn get_resource_status(
         "host_pressure_severity":host_pressure_severity,
         "host_effective_llm_admission_limit":host_effective_llm_limit,
         "runtime_admission":runtime_admission,
+        "recovery_verification":{
+            "status":if recovery_verified {"restored"} else if host_pressure_severity == "normal" {"restoration_pending"} else {"pressure_active"},
+            "verified":recovery_verified,
+            "configured_llm_admission_limit":configured_llm_limit,
+            "host_effective_llm_admission_limit":host_effective_llm_limit,
+            "runtime_effective_llm_admission_limit":runtime_effective_llm_limit,
+            "in_flight_requests_terminated":false
+        },
         "orchestration":{
             "recommended_parallelism":capacity,
             "decision":reason,

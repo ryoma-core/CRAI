@@ -25,7 +25,8 @@ type ResourceStatus = {
   bottleneck_diagnosis?: ResourceSample['diagnosis']
   host_pressure_severity?: string
   host_effective_llm_admission_limit?: number
-  runtime_admission?: { max_in_flight?: number; available_slots?: number; active_requests?: number; queued_requests?: number }
+  runtime_admission?: { max_in_flight?: number; adaptive_max_in_flight?: number; available_slots?: number; active_requests?: number; queued_requests?: number }
+  recovery_verification?: { status?: string; verified?: boolean; configured_llm_admission_limit?: number; runtime_effective_llm_admission_limit?: number }
   orchestration?: { recommended_parallelism?: number; decision?: string; applied_actions?: string[] }
 }
 const metric = (value: unknown, unit = '') =>
@@ -607,6 +608,8 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
                 <div className="project-management-heading">ORCHESTRATION · APPLIED STATE</div>
                 <div className="resource-detail-row"><span>Host pressure</span><strong>{resourceStatus?.host_pressure_severity || 'unknown'}</strong></div>
                 <div className="resource-detail-row"><span>LLM admission cap</span><strong>{metric(resourceStatus?.host_effective_llm_admission_limit)}</strong></div>
+                <div className="resource-detail-row"><span>Runtime adaptive cap</span><strong>{metric(resourceStatus?.runtime_admission?.adaptive_max_in_flight)}</strong></div>
+                <div className="resource-detail-row"><span>Recovery verification</span><strong>{resourceStatus?.recovery_verification?.status || 'unknown'}</strong></div>
                 <div className="resource-detail-row"><span>DAG parallelism</span><strong>{metric(resourceStatus?.orchestration?.recommended_parallelism)}</strong></div>
                 <div className="resource-detail-row"><span>Admission active</span><strong>{metric(resourceStatus?.runtime_admission?.active_requests)}</strong></div>
                 <div className="resource-detail-row"><span>Admission queued</span><strong>{metric(resourceStatus?.runtime_admission?.queued_requests)}</strong></div>
