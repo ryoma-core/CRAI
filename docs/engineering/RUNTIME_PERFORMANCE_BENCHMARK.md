@@ -122,3 +122,16 @@ The Backend records a request-level row in `engineering_llm_request_metrics` aft
 The resource status response exposes the latest LLM request and up to 100 recent request records, including role and dispatch identity. This enables per-role inference and admission analysis. It does **not** imply per-Agent OS CPU/RAM/VRAM attribution: Agents may share the Backend process and overlap in time. Accurate per-Agent CPU/RAM accounting requires explicit execution spans plus scheduler-aware attribution; VRAM requires runtime-level model/context ownership or native allocator telemetry.
 
 TTFT remains null for the current non-streaming completion path. Do not substitute request latency or prompt prefill time for TTFT. A separate streaming/SSE instrumentation change is required to timestamp the first generated token reliably.
+
+
+## Guarded runtime calibration comparison
+
+After producing one warmed baseline and one report per candidate configuration with the same model, query corpus, request count, max token count, concurrency, and GPU identity, compare them without changing the active runtime:
+
+~~~powershell
+.\\scripts\\Compare-CraiRuntimeCalibration.ps1 -BaselineReport '.\\artifacts\\baseline.json' -CandidateReports @('.\\artifacts\\candidate-a.json','.\\artifacts\\candidate-b.json') -MaxVramMiB 11000 -OutputPath '.\\artifacts\\runtime-calibration.json'
+~~~
+
+The comparator rejects non-PASS candidates, model/workload/query-corpus/GPU mismatches, error-rate regressions, candidates exceeding the caller's observed VRAM budget, and P95 regressions beyond the explicitly supplied tolerance. It selects the highest-throughput eligible candidate only when it beats baseline throughput. The output is always `ANALYSIS_ONLY`; it never edits router profiles, restarts llama.cpp, or changes context/GPU layers/MoE cache.
+
+This is the first calibration gate, not the final optimizer. The sequential benchmark cannot determine the best multi-Agent concurrency, and before/after VRAM snapshots are not a true transient peak. A future calibration runner must execute controlled candidate trials, capture full runtime configuration fingerprints, include concurrent soak results, and require explicit approval before applying a selected profile.
