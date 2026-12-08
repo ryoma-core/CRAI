@@ -70,7 +70,7 @@ CRAI now defines a reproducible source baseline in `third_party/llama.cpp.lock.j
 
 The selected release is an upstream pre-release, not a claim of stable-production support. The lock records the exact commit so subsequent upstream movement cannot silently change the source. `scripts/Initialize-CraiLlamaCpp.ps1` clones/fetches that exact commit, checks the repository origin and verifies the full SHA before optional CMake configuration/build. Source acquisition is the default; `-Build` explicitly opts into the CUDA build.
 
-The source itself is intentionally not vendored into the CRAI repository by this commit. Run the acquisition script in the Windows development environment, review the generated build and binary SHA-256, then add CRAI instrumentation as a small maintained patch series against the pinned source. The initial native patch must not infer KV bytes from context length or process VRAM.
+The source itself is intentionally not vendored into the CRAI repository. CRAI now maintains an ordered patch series under `third_party/patches/llama.cpp/` and the acquisition script applies it only after verifying the pinned upstream commit. The current patches expose standard KV allocator/cell counters, aggregate MoE cache counters, and a `/props` snapshot. Run the acquisition script in the Windows development environment, inspect the applied diff, build `llama-server`, and cross-check the emitted counters against known allocations. The initial native patch does not infer KV bytes from context length or process VRAM.
 
 ## Native llama.cpp integration gate
 
@@ -111,4 +111,4 @@ This work remains **not implemented** until the native source/build integration 
 
 The Backend now exposes a project-scoped native telemetry ingestion/history API and persists allocator/cache snapshots in the Agent SQLite database. The contract is designed for actual allocator and cache observations, not context-length estimates or process-wide VRAM guesses. See `backend/src/native_runtime_telemetry.rs`.
 
-The producer is still pending: the pinned llama.cpp `90cbf22e99562f00938dfbc679994686301a49ed` source must be instrumented at `src/llama-kv-cache.cpp` and `src/llama-moe-cache.cpp`, then exported by the server and posted to CRAI. No native counters are currently claimed as available. The Backend endpoint alone does not satisfy the native integration gate.
+The native producer patch series is now authored against pinned llama.cpp `90cbf22e99562f00938dfbc679994686301a49ed`: it instruments standard KV allocator/cell state and aggregate MoE cache counters, then exposes a snapshot through llama-server `/props`. These patches are not yet applied to a Windows source checkout or compiled, and the `/props` payload is not yet collected and posted to CRAI. Specialized memory wrappers and per-layer MoE telemetry remain gaps. The Backend endpoint and unapplied patch files do not satisfy the native integration gate.

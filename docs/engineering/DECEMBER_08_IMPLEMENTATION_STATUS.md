@@ -147,4 +147,20 @@ Implemented in CRAI Backend:
 - Input validation rejects impossible byte/cell relationships, negative counters, duplicate layer IDs, and more than 256 layer records. A unique runtime-instance/timestamp key makes retries idempotent.
 - Telemetry rows and per-layer records are committed in one SQLite transaction; history is bounded to the latest 300 samples.
 
-Important limitation: this is the Backend persistence/API contract only. The pinned llama.cpp source does not yet emit this schema. Native KV allocator and MoE cache instrumentation, server-side export, Windows CUDA build, and counter cross-check acceptance remain outstanding. Do not label native instrumentation complete until the native producer is implemented and tested.
+Native patch progress on `master`:
+
+- `0001-crai-kv-allocator-telemetry.patch` adds exact `llama_kv_cache` allocator-buffer bytes, K/V tensor bytes, and aggregate occupied/total cells.
+- `0002-crai-moe-cache-telemetry.patch` exposes aggregate MoE hits, misses, CPU fallback, eviction count, upload bytes, and GPU cache buffer capacity.
+- `0003-crai-context-telemetry-export.patch` adds a `llama_context` snapshot and exports it under `/props` as `crai_native_telemetry`.
+- `Initialize-CraiLlamaCpp.ps1` now verifies and applies the ordered patch series against the pinned commit, supports already-applied patches, and reports patch SHA-256 values.
+- Backend persistence now includes aggregate `moe_cpu_fallbacks`, including a backward-compatible SQLite column migration.
+
+Remaining limitations:
+
+- The patches are committed as patch files; they have **not yet been applied to a Windows checkout or compiled**. Their GitLab commits use `[skip ci]`, and no CI or CUDA build result is implied.
+- KV occupancy currently covers direct `llama_kv_cache` and the `llama_memory_hybrid` attention cache. Specialized ISWA/DSA memory wrappers are not yet included in the snapshot.
+- MoE counters are aggregate only. Per-layer routing/invocation/residency, resident-byte accounting, transfer duration, pinned/pageable path, and prefetch counters remain unimplemented.
+- The `/props` snapshot is exported but no runtime collector currently posts it to the CRAI Backend ingestion endpoint.
+- Native producer-to-Backend mapping, Windows CUDA build, and counter cross-check acceptance remain outstanding.
+
+Do not label native instrumentation complete until patch application, compilation, runtime collection, and counter validation succeed.
