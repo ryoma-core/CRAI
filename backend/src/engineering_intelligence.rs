@@ -649,12 +649,19 @@ pub async fn get_resource_status(
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let latest=sqlx::query("SELECT * FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let (capacity, reason) = effective_parallelism(&state.agent_db, &project_id, 4, now_unix())
+    let now = now_unix();
+    let (capacity, reason) = effective_parallelism(&state.agent_db, &project_id, 4, now)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let sample=latest.map(|r| {
         let diagnosis_raw: String = r.try_get("diagnosis_json").unwrap_or_else(|_| "{}".into());
-        let diagnosis = serde_json::from_str::<Value>(&diagnosis_raw).unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+        let last_diagnosis = serde_json::from_str::<Value>(&diagnosis_raw).unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+        let observed_at: i64 = r.get("observed_at_unix");
+        let age_seconds = now.saturating_sub(observed_at);
+        let freshness = if observed_at > now + 30 { "future_timestamp" } else if age_seconds > 120 { "stale" } else { "fresh" };
+        let diagnosis = if freshness == "fresh" { last_diagnosis.clone() } else {
+            json!({"status":"unknown","bottlenecks":[],"recommended_actions":[],"reason":"telemetry_not_fresh"})
+        };
         json!({
             "cpu_percent":r.get::<f64,_>("cpu_percent"),
             "memory_percent":r.get::<f64,_>("memory_percent"),
@@ -681,7 +688,10 @@ pub async fn get_resource_status(
             "llm_tokens_per_second":r.try_get::<Option<f64>,_>("llm_tokens_per_second").unwrap_or(None),
             "active_jobs":r.get::<i64,_>("active_jobs"),
             "source":r.get::<String,_>("source"),
-            "observed_at_unix":r.get::<i64,_>("observed_at_unix"),
+            "observed_at_unix":observed_at,
+            "age_seconds":age_seconds,
+            "freshness":freshness,
+            "last_known_diagnosis":last_diagnosis,
             "diagnosis":diagnosis
         })
     });
