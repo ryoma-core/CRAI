@@ -461,7 +461,45 @@ pub async fn record_resource_sample(
         .begin()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let previous_diagnosis_raw: Option<String> = sqlx::query_scalar(
+        "SELECT diagnosis_json FROM engineering_resource_samples
+         WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
+    )
+    .bind(&project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let previous_severity = previous_diagnosis_raw
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
     let diagnosis = diagnose_resource_sample(&p);
+    let current_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    if previous_severity.as_deref() != Some(current_severity)
+        && (current_severity != "normal" || matches!(previous_severity.as_deref(), Some("warning" | "critical")))
+    {
+        let event_severity = match current_severity {
+            "critical" => "critical",
+            "warning" => "warning",
+            _ => "info",
+        };
+        sqlx::query(
+            "INSERT INTO engineering_observability_events(
+                id,project_id,component,event_type,severity,duration_ms,details_json,created_at_unix
+             ) VALUES(?,?,'resource_intelligence','bottleneck_state_changed',?,NULL,?,?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&project_id)
+        .bind(event_severity)
+        .bind(json!({
+            "previous_severity":previous_severity,
+            "current_severity":current_severity,
+            "diagnosis":diagnosis
+        }).to_string())
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
     sqlx::query("INSERT INTO engineering_resource_samples(
         id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,
         gpu_utilization_percent,gpu_memory_used_mb,gpu_memory_total_mb,
@@ -750,10 +788,29 @@ pub async fn get_resource_status(
         })
     });
     let diagnosis = sample.as_ref().and_then(|v| v.get("diagnosis")).cloned().unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
-    let severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let recent_diagnoses: Vec<String> = sqlx::query_scalar(
+        "SELECT sample.diagnosis_json FROM engineering_resource_samples sample
+         WHERE sample.observed_at_unix>=?
+           AND sample.id=(
+             SELECT latest.id FROM engineering_resource_samples latest
+             WHERE latest.project_id=sample.project_id
+             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
+           )",
+    )
+    .bind(now.saturating_sub(120))
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut host_pressure_severity = "normal";
+    for raw in recent_diagnoses {
+        let status = serde_json::from_str::<Value>(&raw).ok()
+            .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
+        if status.as_deref() == Some("critical") { host_pressure_severity = "critical"; break; }
+        if status.as_deref() == Some("warning") { host_pressure_severity = "warning"; }
+    }
     let mut applied_actions: Vec<&str> = Vec::new();
     if capacity < 4 { applied_actions.push("reduce_dag_dispatch_parallelism"); }
-    if matches!(severity, "warning" | "critical") { applied_actions.push("reduce_llm_admission_capacity"); }
+    if matches!(host_pressure_severity, "warning" | "critical") { applied_actions.push("reduce_llm_admission_capacity"); }
     let active_profile = state.runtime_manager.active_profile().await;
     let runtime_admission = state.runtime_manager.status_json(active_profile, None)
         .get("request_admission").cloned().unwrap_or(Value::Null);
@@ -761,6 +818,7 @@ pub async fn get_resource_status(
         "project_id":project_id,
         "latest_sample":sample,
         "bottleneck_diagnosis":diagnosis,
+        "host_pressure_severity":host_pressure_severity,
         "runtime_admission":runtime_admission,
         "orchestration":{
             "recommended_parallelism":capacity,
