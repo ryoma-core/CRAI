@@ -452,9 +452,11 @@ pub async fn record_resource_sample(
     .fetch_one(&state.agent_db)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let active_jobs = p.active_jobs.unwrap_or(active_dispatches);
+    // Never trust a collector-supplied Agent count; durable dispatch state is
+    // authoritative for orchestration decisions.
+    let active_jobs = active_dispatches;
     p.active_jobs = Some(active_jobs);
-    if p.agent_running.is_none() { p.agent_running = Some(active_jobs); }
+    p.agent_running = Some(active_jobs);
 
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
