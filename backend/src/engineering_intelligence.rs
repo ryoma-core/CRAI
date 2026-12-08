@@ -668,7 +668,11 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
 
     let mut unknown_domains: Vec<&str> = Vec::new();
     if p.gpu_memory_percent.is_none() || p.gpu_utilization_percent.is_none() { unknown_domains.push("gpu"); }
-    if p.disk_queue_length.is_none() || p.disk_latency_ms.is_none() { unknown_domains.push("disk"); }
+    if p.disk_queue_length.is_none()
+        || (p.disk_queue_length.is_some_and(|queue| queue >= 4.0) && p.disk_latency_ms.is_none())
+    {
+        unknown_domains.push("disk");
+    }
     if p.network_utilization_percent.is_none() { unknown_domains.push("network"); }
     if p.llm_in_flight.is_none() || p.llm_queue_depth.is_none() || p.llm_queue_wait_ms.is_none() { unknown_domains.push("llm_admission"); }
     if p.process_cpu_percent.is_none() || p.process_memory_mb.is_none() { unknown_domains.push("process_attribution"); }
