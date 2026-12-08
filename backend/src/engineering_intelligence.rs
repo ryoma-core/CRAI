@@ -284,11 +284,19 @@ pub async fn start_agent_execution_span(
         return Err("Invalid Agent execution span identity".into());
     }
     let span_id = Uuid::new_v4().to_string();
-    sqlx::query(
+    let now = now_unix();
+    let result = sqlx::query(
         "INSERT INTO agent_execution_spans(
             span_id,project_id,task_id,dispatch_id,agent_run_id,agent_role,
             lease_owner,lease_epoch,status,started_at_unix_ms
-         ) VALUES(?,?,?,?,?,?,?,?, 'running', ?)",
+         )
+         SELECT ?,?,?,?,?,?,?,?,'running',?
+         WHERE EXISTS (
+            SELECT 1 FROM agent_task_dispatches
+            WHERE id=? AND project_id=? AND task_id=?
+              AND lease_owner=? AND lease_epoch=?
+              AND lease_expires_at_unix>=? AND status='claimed'
+         )",
     )
     .bind(&span_id)
     .bind(project_id)
@@ -299,9 +307,18 @@ pub async fn start_agent_execution_span(
     .bind(lease_owner)
     .bind(lease_epoch)
     .bind(now_unix_ms())
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(task_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(now)
     .execute(pool)
     .await
     .map_err(|error| format!("Persist Agent execution span: {error}"))?;
+    if result.rows_affected() != 1 {
+        return Err("Dispatch lease changed or expired before Agent span creation".into());
+    }
     Ok(span_id)
 }
 
@@ -323,7 +340,13 @@ pub async fn finish_agent_execution_span(
          SET status=?,ended_at_unix_ms=?,
              duration_ms=MAX(0,?-started_at_unix_ms),failure_stage=?
          WHERE span_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
-           AND status='running'",
+           AND status='running'
+           AND EXISTS (
+             SELECT 1 FROM agent_task_dispatches d
+             WHERE d.id=? AND d.lease_owner=? AND d.lease_epoch=?
+               AND d.lease_expires_at_unix>=?
+               AND d.status IN ('claimed','running')
+           )",
     )
     .bind(status)
     .bind(now)
@@ -333,6 +356,10 @@ pub async fn finish_agent_execution_span(
     .bind(dispatch_id)
     .bind(lease_owner)
     .bind(lease_epoch)
+    .bind(dispatch_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(now_unix())
     .execute(pool)
     .await
     .map_err(|error| format!("Finalize Agent execution span: {error}"))?;
@@ -3034,6 +3061,15 @@ mod tests {
                 status TEXT NOT NULL,started_at_unix_ms INTEGER NOT NULL,
                 ended_at_unix_ms INTEGER,duration_ms INTEGER,failure_stage TEXT)"
         ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                status TEXT NOT NULL,lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL)"
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches VALUES('dispatch-1','p','task-1','claimed','worker-a',7,9999999999)"
+        ).execute(&pool).await.unwrap();
         let span = start_agent_execution_span(
             &pool,"p","task-1","dispatch-1",Some("run-1"),"Developer","worker-a",7
         ).await.unwrap();
@@ -3041,6 +3077,16 @@ mod tests {
             &pool,&span,"dispatch-1","worker-a",6,"completed",None
         ).await.unwrap();
         assert!(!stale);
+        sqlx::query(
+            "UPDATE agent_task_dispatches SET lease_owner='worker-b',lease_epoch=8 WHERE id='dispatch-1'"
+        ).execute(&pool).await.unwrap();
+        let reclaimed = finish_agent_execution_span(
+            &pool,&span,"dispatch-1","worker-a",7,"completed",None
+        ).await.unwrap();
+        assert!(!reclaimed);
+        sqlx::query(
+            "UPDATE agent_task_dispatches SET lease_owner='worker-a',lease_epoch=7 WHERE id='dispatch-1'"
+        ).execute(&pool).await.unwrap();
         let row = sqlx::query("SELECT status,ended_at_unix_ms FROM agent_execution_spans WHERE span_id=?")
             .bind(&span).fetch_one(&pool).await.unwrap();
         assert_eq!(row.get::<String,_>("status"),"running");
