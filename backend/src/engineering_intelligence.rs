@@ -2898,6 +2898,9 @@ mod resource_intelligence_tests {
         let mut input = sample();
         input.cpu_percent = 98.0;
         assert_eq!(diagnose_resource_sample(&input)["status"], "normal");
+        input.active_jobs = Some(1);
+        assert_eq!(diagnose_resource_sample(&input)["status"], "critical");
+        input.active_jobs = Some(0);
         input.agent_queued = Some(2);
         let diagnosis = diagnose_resource_sample(&input);
         assert_eq!(diagnosis["status"], "critical");
