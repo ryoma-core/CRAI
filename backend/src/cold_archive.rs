@@ -27,6 +27,7 @@ enum ArchiveRecord {
         evidence_envelope_json: Option<String>, created_at: String,
     },
     QueryLink { query_execution_id: String, message_id: String },
+    RetrievalLink { retrieval_run_id: String, message_id: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -338,6 +339,20 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
                 message_id: row.try_get("message_id").map_err(|error| error.to_string())?,
             });
         }
+
+        let retrieval_link_sql = format!(
+            "SELECT id,message_id FROM retrieval_runs WHERE message_id IN ({marks}) AND status='completed'",
+        );
+        let mut retrieval_query = sqlx::query(&retrieval_link_sql);
+        for id in &message_ids {
+            retrieval_query = retrieval_query.bind(id);
+        }
+        for row in retrieval_query.fetch_all(pool).await.map_err(|error| error.to_string())? {
+            records.push(ArchiveRecord::RetrievalLink {
+                retrieval_run_id: row.try_get("id").map_err(|error| error.to_string())?,
+                message_id: row.try_get("message_id").map_err(|error| error.to_string())?,
+            });
+        }
     }
 
     let payload = encode_records(&records)?;
@@ -554,7 +569,7 @@ pub(crate) async fn search_archives(pool:&SqlitePool,root:&FsPath,query:&str,lim
 async fn restore_conversation(pool:&SqlitePool,root:&FsPath,archive_id:&str,conversation_id:&str)
     ->Result<usize,String>{
     let(payload,_)=load_archive_bytes(pool,root,archive_id).await?;
-    let mut conversation=None;let mut messages=Vec::new();let mut links=Vec::new();
+    let mut conversation=None;let mut messages=Vec::new();let mut links=Vec::new();let mut retrieval_links=Vec::new();
     for record in parse_records(&payload)? {
         match &record {
             ArchiveRecord::Conversation{id,title,created_at,updated_at,is_archived} if id==conversation_id=>{
@@ -562,6 +577,7 @@ async fn restore_conversation(pool:&SqlitePool,root:&FsPath,archive_id:&str,conv
             }
             ArchiveRecord::Message{conversation_id:owner,..} if owner==conversation_id=>messages.push(record.clone()),
             ArchiveRecord::QueryLink{..}=>links.push(record),
+            ArchiveRecord::RetrievalLink{..}=>retrieval_links.push(record),
             _=>{}
         }
     }
@@ -590,6 +606,17 @@ async fn restore_conversation(pool:&SqlitePool,root:&FsPath,archive_id:&str,conv
                 .bind(message_id).bind(query_execution_id).bind(message_id)
                 .execute(&mut *tx).await.map_err(|e|e.to_string())?;
             if linked.rows_affected()==0{return Err(format!("QueryExecution {query_execution_id} could not be safely relinked"));}
+        }
+    }
+    for record in &retrieval_links {
+        if let ArchiveRecord::RetrievalLink{retrieval_run_id,message_id}=record {
+            let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?")
+                .bind(message_id).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+            if exists==0{continue;}
+            let linked=sqlx::query("UPDATE retrieval_runs SET message_id=? WHERE id=? AND (message_id IS NULL OR message_id=?)")
+                .bind(message_id).bind(retrieval_run_id).bind(message_id)
+                .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+            if linked.rows_affected()==0{return Err(format!("RetrievalRun {retrieval_run_id} could not be safely relinked"));}
         }
     }
     let marked=sqlx::query("UPDATE cold_archive_conversations SET restored_at=CURRENT_TIMESTAMP WHERE archive_id=? AND conversation_id=? AND restored_at IS NULL")
@@ -756,6 +783,11 @@ mod tests{
                 id TEXT PRIMARY KEY, message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
                 status TEXT NOT NULL, lease_expires_at TEXT
             );
+            CREATE TABLE retrieval_runs(
+                id TEXT PRIMARY KEY, query_execution_id TEXT NOT NULL,
+                message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+                status TEXT NOT NULL
+            );
         "#).execute(&pool).await.unwrap();
         let root = std::env::temp_dir().join(format!("crai-cold-archive-{}", Uuid::new_v4()));
         initialize(&pool, &root).await.unwrap();
@@ -773,6 +805,8 @@ mod tests{
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO query_executions(id,message_id,status) VALUES('qe1','m2','answered')")
             .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO retrieval_runs(id,query_execution_id,message_id,status) VALUES('rr1','qe1','m2','completed')")
+            .execute(&pool).await.unwrap();
 
         let stats = compact_eligible(&pool, &root, 180, 10).await.unwrap();
         assert_eq!(stats.conversations_archived, 1);
@@ -785,6 +819,9 @@ mod tests{
         let link_after_archive: Option<String> = sqlx::query_scalar("SELECT message_id FROM query_executions WHERE id='qe1'")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(link_after_archive, None);
+        let retrieval_link_after_archive: Option<String> = sqlx::query_scalar("SELECT message_id FROM retrieval_runs WHERE id='rr1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(retrieval_link_after_archive, None);
 
         let hits = search_archives(&pool, &root, "Rust systems", 5).await.unwrap();
         assert_eq!(hits.len(), 1);
@@ -802,6 +839,9 @@ mod tests{
         let relinked: Option<String> = sqlx::query_scalar("SELECT message_id FROM query_executions WHERE id='qe1'")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(relinked.as_deref(), Some("m2"));
+        let retrieval_relinked: Option<String> = sqlx::query_scalar("SELECT message_id FROM retrieval_runs WHERE id='rr1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(retrieval_relinked.as_deref(), Some("m2"));
         assert!(restore_conversation(&pool, &root, archive_id, "c1").await.is_err());
 
         let _ = fs::remove_dir_all(&root);
