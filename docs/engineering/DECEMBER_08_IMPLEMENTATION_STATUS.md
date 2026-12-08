@@ -82,6 +82,27 @@ Implemented:
 
 Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
 
+## 7. Resource Intelligence: Monitoring, Diagnosis, Orchestration
+
+Implemented:
+
+- Extended project resource samples additively with GPU utilization/VRAM used-total, disk throughput/queue/latency, network throughput/link utilization, selected process CPU/RAM, Agent running/queued, and LLM in-flight/queue/lease signals.
+- Windows collector now uses CIM performance providers and optional `nvidia-smi`; active Agent dispatch count is derived server-side from the durable dispatch table.
+- Added explainable correlated bottleneck rules for CPU, host RAM, GPU VRAM/compute, disk I/O, LLM admission queue, and suspected network/remote-runtime path pressure.
+- Resource status now reports telemetry freshness, latest diagnosis, recommended actions, actual DAG/LLM admission actions, and RuntimeManager admission state.
+- Warning/critical diagnosis reduces DAG dispatch concurrency and applies a 120-second adaptive RuntimeManager LLM admission limit. In-flight requests are not terminated.
+- Host-wide LLM admission checks the worst fresh diagnosis across projects in the shared Agent SQLite database, so separate Backend processes cannot override another process's critical sample with a low local reading.
+- Added deterministic diagnosis tests and documented Windows/OCI acceptance in `docs/engineering/RESOURCE_INTELLIGENCE.md`.
+
+Important limitations:
+
+- The diagnosis is rule-based and hypothesis-oriented, not causal proof.
+- GPU counters can include unrelated processes; process attribution is aggregate by configured process names.
+- Network plus runtime lease duration is labelled suspected, not proven network causality.
+- Runtime lease duration is not pure inference latency. Provider-level inference latency and tokens/second are not yet collected by the Windows collector.
+- Automatic actions currently limit DAG dispatch and new LLM admissions only. Process termination, model unload, context rewriting, and GPU offload changes remain operator recommendations.
+- No Windows collector, pressure-injection, two-Backend shared-admission, or OCI runtime acceptance was executed during this implementation increment.
+
 ## Verification status
 
 - Changes were pushed to GitLab `master`.
