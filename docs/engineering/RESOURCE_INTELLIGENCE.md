@@ -28,7 +28,7 @@ The existing `engineering_resource_samples` table was extended additively. Exist
 
 The Windows collector uses CIM performance classes and `nvidia-smi`; the Linux/OCI collector uses `/proc`, `/sys`, and optional `nvidia-smi`. GPU values are device-wide and may include unrelated processes. Process CPU/RAM is an aggregate over the configured process names; it is not a per-Agent attribution model.
 
-The Backend derives active Agent dispatch count from its durable dispatch table when the collector omits it. LLM admission metrics come from RuntimeManager. `llm_lease_duration_ms` measures the lifetime of the runtime admission lease, not pure model inference latency. Actual provider inference latency and tokens/second remain optional metrics and are not fabricated by the collector.
+The Backend derives active Agent dispatch count from its durable dispatch table and planned-task backlog from `project_tasks` when the collector omits them. Planned tasks can include work blocked on dependencies, so this is backlog depth, not an exact count of immediately runnable tasks. LLM admission metrics come from RuntimeManager. `llm_lease_duration_ms` measures the lifetime of the runtime admission lease, not pure model inference latency. Actual provider inference latency and tokens/second remain optional metrics and are not fabricated by the collector.
 
 ## Bottleneck diagnosis rules v1
 
