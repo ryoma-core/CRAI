@@ -87,3 +87,27 @@ The script does not stop processes. PASS requires both transitions and at
 least 95% successful non-empty responses; inspect request errors and latency
 before treating the runtime as operationally resilient.
 
+
+
+## Per-process resource attribution
+
+The Windows collector now emits a separate `process_attribution` object for each observed process in `ProcessNames`. Each entry is keyed by process name and PID and can contain:
+- `cpu_percent`: sampled CPU time delta normalized against the machine's logical processor count;
+- `memory_mb`: process Working Set at the second sample;
+- `vram_mb`: NVIDIA compute-process memory when `nvidia-smi --query-compute-apps` exposes that PID.
+
+The Backend persists this separately from `agent_attribution`. These are different dimensions: process attribution identifies OS processes, while Agent attribution must identify logical CRAI Agents. Do not infer per-Agent CPU/RAM/VRAM from process-level values when several Agents share the Backend process. Missing per-process VRAM remains null when the driver does not expose the process.
+
+Collect a sample with:
+
+~~~powershell
+.\\scripts\\Collect-CRAIResourceTelemetry.ps1 -ProjectId '<project-id>' -Once
+~~~
+
+Before relying on telemetry changes, run the repository-wide PowerShell parser check in Windows PowerShell 5.1 or later:
+
+~~~powershell
+.\\scripts\\Test-CraiPowerShellSyntax.ps1
+~~~
+
+This parser check is separate from runtime acceptance. It does not prove that Windows performance counters, NVIDIA process accounting, or the Backend API are returning correct live values.
