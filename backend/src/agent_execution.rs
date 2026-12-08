@@ -5614,7 +5614,7 @@ async fn run_tool_followup_inner(
         .to_string();
     let experience_query = format!("{} {}", current_question, previous_answer);
     let experience_context =
-        build_project_experience_context(&state.agent_db, project_id, &experience_query).await;
+        build_project_experience_context(&state.agent_db, project_id, &experience_query, state.embedding_provider.as_deref()).await;
     let role_state_context = build_agent_role_state_context(
         &state.agent_db,
         project_id,
@@ -6432,6 +6432,11 @@ fn consolidate_experience_observations(
         }
     }
 
+    if let Some(provider) = embedding_provider {
+        if let Err(error) = enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provider).await {
+            eprintln!("Project Experience Memory embedding clustering unavailable; lexical fallback retained: {error}");
+        }
+    }
     let mut ranked = groups
         .into_iter()
         .map(
@@ -6465,17 +6470,118 @@ fn consolidate_experience_observations(
     ranked.into_iter().take(3).map(|(_, _, value)| value).collect()
 }
 
+
+async fn enrich_experience_groups_with_embeddings(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    groups: &mut [Value],
+    provider: &dyn EmbeddingProvider,
+) -> Result<(), String> {
+    const MAX_EMBEDDING_OBSERVATIONS: usize = 1000;
+    const EMBEDDING_BATCH_SIZE: usize = 32;
+    const COSINE_THRESHOLD: f32 = 0.82;
+
+    let rows = sqlx::query(
+        "SELECT action_type,outcome,summary FROM agent_experiences
+         WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?",
+    )
+    .bind(project_id)
+    .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("Experience embedding source query failed: {error}"))?;
+    if rows.is_empty() { return Ok(()); }
+
+    let observations = rows.into_iter().map(|row| (
+        row.get::<String, _>("action_type"),
+        row.get::<String, _>("outcome"),
+        row.get::<String, _>("summary"),
+    )).collect::<Vec<_>>();
+    let mut embeddings = Vec::with_capacity(observations.len());
+    for batch in observations.chunks(EMBEDDING_BATCH_SIZE) {
+        let inputs = batch.iter().map(|(_, _, summary)| summary.chars().take(2048).collect::<String>()).collect::<Vec<_>>();
+        if inputs.iter().any(|input| input.trim().is_empty()) {
+            return Err("Experience embedding input contains an empty summary".into());
+        }
+        let vectors = provider.embed(&inputs).await?;
+        if vectors.len() != inputs.len() {
+            return Err("Experience embedding provider returned an unexpected vector count".into());
+        }
+        embeddings.extend(vectors);
+    }
+    let dimensions = embeddings.first().map(Vec::len).unwrap_or(0);
+    if dimensions == 0 || embeddings.iter().any(|vector| vector.len() != dimensions || vector.iter().any(|value| !value.is_finite())) {
+        return Err("Experience embedding vectors have invalid or inconsistent dimensions".into());
+    }
+    fn normalize(vector: &[f32]) -> Option<Vec<f32>> {
+        let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+        (norm.is_finite() && norm > f32::EPSILON).then(|| vector.iter().map(|value| value / norm).collect())
+    }
+    fn cosine(left: &[f32], right: &[f32]) -> f32 {
+        left.iter().zip(right).map(|(a, b)| a * b).sum()
+    }
+    #[derive(Default)]
+    struct Cluster { centroid: Vec<f32>, count: usize, examples: Vec<String> }
+
+    let mut clusters = BTreeMap::<(String, String), Vec<Cluster>>::new();
+    for ((action, outcome, summary), embedding) in observations.into_iter().zip(embeddings) {
+        let Some(vector) = normalize(&embedding) else { continue };
+        let candidates = clusters.entry((action, outcome)).or_default();
+        let matching = candidates.iter().enumerate()
+            .map(|(index, cluster)| (index, cosine(&cluster.centroid, &vector)))
+            .filter(|(_, score)| *score >= COSINE_THRESHOLD)
+            .max_by(|left, right| left.1.total_cmp(&right.1)).map(|(index, _)| index);
+        let cluster = if let Some(index) = matching { &mut candidates[index] } else {
+            candidates.push(Cluster { centroid: vector.clone(), ..Cluster::default() });
+            candidates.last_mut().expect("new embedding cluster")
+        };
+        if cluster.count == 0 { cluster.centroid = vector; }
+        else {
+            let previous_count = cluster.count as f32;
+            for (center, value) in cluster.centroid.iter_mut().zip(&vector) {
+                *center = (*center * previous_count + *value) / (previous_count + 1.0);
+            }
+            if let Some(normalized) = normalize(&cluster.centroid) { cluster.centroid = normalized; }
+        }
+        cluster.count = cluster.count.saturating_add(1);
+        if cluster.examples.len() < 3 && !cluster.examples.iter().any(|item| item == &summary) {
+            cluster.examples.push(summary.chars().take(600).collect());
+        }
+    }
+    for group in groups {
+        let key = (
+            group.get("action").and_then(Value::as_str).unwrap_or_default().to_string(),
+            group.get("outcome").and_then(Value::as_str).unwrap_or_default().to_string(),
+        );
+        let Some(group_clusters) = clusters.get(&key) else { continue };
+        let values = group_clusters.iter().map(|cluster| json!({
+            "cluster_id": hex::encode(Sha256::digest(format!("{}:{}:{}:{}", provider.model_id(), key.0, key.1, cluster.count).as_bytes())),
+            "observation_count": cluster.count,
+            "similarity_method": "embedding_cosine_v1",
+            "model_id": provider.model_id(),
+            "cosine_threshold": COSINE_THRESHOLD,
+            "examples": cluster.examples
+        })).collect::<Vec<_>>();
+        if let Some(object) = group.as_object_mut() {
+            object.insert("embedding_clusters".into(), Value::Array(values));
+            object.insert("embedding_model_id".into(), json!(provider.model_id()));
+        }
+    }
+    Ok(())
+}
+
 pub async fn build_project_experience_context(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     question: &str,
+    embedding_provider: Option<&dyn EmbeddingProvider>,
 ) -> String {
     let memory_query: String = question.chars().take(2048).collect();
     let terms = query_terms(&memory_query);
     if terms.is_empty() {
         return String::new();
     }
-    let groups = match refresh_project_experience_consolidation(pool, project_id).await {
+    let mut groups = match refresh_project_experience_consolidation(pool, project_id).await {
         Ok(groups) => groups,
         Err(error) => {
             eprintln!("Project Experience Memory consolidation refresh failed: {error}");
