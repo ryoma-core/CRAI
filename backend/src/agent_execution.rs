@@ -1326,7 +1326,7 @@ fn validate_specialist_failover_graph(
             if target_role == source_role {
                 return Err(format!("Specialist failover for {source} cannot target itself"));
             }
-            if !unique.iter().any(|existing| existing == target_name) {
+            if !unique.iter().any(|existing| existing.as_str() == target_name) {
                 unique.push(target_name.to_string());
             }
         }
