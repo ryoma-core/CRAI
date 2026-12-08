@@ -7206,7 +7206,8 @@ async fn chat(
     // registered root from the Agent DB and attach bounded project metadata.
     let mut project_evidence_metadata: Option<Value> = None;
     let mut active_task_id: Option<String> = None;
-    let mut task_dispatch_binding: Option<(String, String)> = None;
+    let mut active_agent_role: Option<String> = None;
+    let mut task_dispatch_binding: Option<(String, String, String)> = None;
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
             .bind(project_id)
@@ -7270,7 +7271,7 @@ async fn chat(
                 .unwrap_or_default()
                 .as_secs() as i64;
             let dispatch = sqlx::query(
-                "SELECT status,task_id,lease_expires_at_unix FROM agent_task_dispatches
+                "SELECT status,task_id,agent_role,lease_expires_at_unix FROM agent_task_dispatches
                  WHERE id=? AND project_id=?",
             )
             .bind(&dispatch_id)
@@ -7291,6 +7292,7 @@ async fn chat(
             })?;
             let dispatch_status: String = sqlx::Row::get(&dispatch, "status");
             let dispatch_task_id: String = sqlx::Row::get(&dispatch, "task_id");
+            let dispatch_agent_role: String = sqlx::Row::get(&dispatch, "agent_role");
             let lease_expires: i64 = sqlx::Row::get(&dispatch, "lease_expires_at_unix");
             if dispatch_status != "claimed" || dispatch_task_id != task_id || lease_expires < now {
                 return Err((
@@ -7333,7 +7335,8 @@ async fn chat(
                 "reason":"Task was explicitly claimed by the durable DAG scheduler"
             });
             active_task_id = Some(task_id.clone());
-            task_dispatch_binding = Some((dispatch_id, task_id));
+            active_agent_role = Some(dispatch_agent_role.clone());
+            task_dispatch_binding = Some((dispatch_id, task_id, dispatch_agent_role));
         }
         let mut project_context = format!("\n\n[활성 프로젝트]\n프로젝트: {project_name}\n");
         project_context.push_str(
@@ -8442,6 +8445,10 @@ async fn chat(
             None,
             llm_tokens_per_second,
             completion_tokens,
+            runtime_lease.as_ref().map(|lease| lease.queue_wait_ms() as f64),
+            active_agent_role.as_deref(),
+            active_task_id.as_deref(),
+            task_dispatch_binding.as_ref().map(|(dispatch_id, _, _)| dispatch_id.as_str()),
         )
         .await
         {
@@ -8494,9 +8501,10 @@ async fn chat(
         if let Some(task_id) = active_task_id.as_ref() {
             payload["crai_active_task_id"] = json!(task_id);
         }
-        if let Some((dispatch_id, task_id)) = task_dispatch_binding.as_ref() {
+        if let Some((dispatch_id, task_id, agent_role)) = task_dispatch_binding.as_ref() {
             payload["crai_task_dispatch_id"] = json!(dispatch_id);
             payload["crai_task_id"] = json!(task_id);
+            payload["crai_agent_role"] = json!(agent_role);
         }
         payload["crai_agent_runtime_urls"] = json!({
             "architect":chat_runtime_url,
