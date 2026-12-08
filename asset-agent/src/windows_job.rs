@@ -4,6 +4,7 @@ mod platform {
     use tokio::process::Command;
 
     type Handle = *mut c_void;
+    const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: u32 = 1;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
     const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION: u32 = 15;
     const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x00000008;
@@ -50,6 +51,17 @@ mod platform {
     struct CpuRateControlInformation {
         control_flags: u32,
         cpu_rate: u32,
+    }
+    #[repr(C)]
+    struct BasicAccountingInformation {
+        total_user_time: i64,
+        total_kernel_time: i64,
+        this_period_total_user_time: i64,
+        this_period_total_kernel_time: i64,
+        total_page_fault_count: u32,
+        total_processes: u32,
+        active_processes: u32,
+        total_terminated_processes: u32,
     }
     #[repr(C)]
     struct MemoryStatusEx {
@@ -278,6 +290,13 @@ mod platform {
         }
 
         fn attach_handle(process: Handle) -> io::Result<Self> {
+            Self::attach_handle_with_active_process_limit(process, None)
+        }
+
+        fn attach_handle_with_active_process_limit(
+            process: Handle,
+            active_process_limit_override: Option<u32>,
+        ) -> io::Result<Self> {
             let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
             if handle.is_null() {
                 // Keep the child suspended. The spawn wrapper terminates it after
@@ -295,7 +314,14 @@ mod platform {
             let configured = (|| {
                 let memory_limit = memory_limit_bytes()?;
                 let cpu_rate = cpu_rate()?;
-                let active_process_limit = active_process_limit()?;
+                let active_process_limit =
+                    active_process_limit_override.map(Ok).unwrap_or_else(active_process_limit)?;
+                if !(1..=1024).contains(&active_process_limit) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Active process limit override must be between 1 and 1024",
+                    ));
+                }
                 let mut flags =
                     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
                 let mut job_memory_limit = 0usize;
@@ -556,6 +582,67 @@ mod platform {
                     }
                 }
             }
+        }
+
+        #[test]
+        fn job_object_rejects_a_child_when_active_process_limit_is_exceeded() {
+            let system_root =
+                std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
+            let command_interpreter = std::path::PathBuf::from(&system_root)
+                .join("System32")
+                .join("cmd.exe");
+            let mut command = StdCommand::new(command_interpreter);
+            command.args([
+                "/d",
+                "/c",
+                "start \"\" /b ping.exe -n 30 127.0.0.1 & timeout.exe /t 5 /nobreak > nul",
+            ]);
+            prepare_std(&mut command).expect("prepare suspended process-limit probe");
+            let mut child = command.spawn().expect("spawn suspended process-limit probe");
+            let process = unsafe {
+                OpenProcess(
+                    PROCESS_TERMINATE
+                        | PROCESS_SET_QUOTA
+                        | PROCESS_QUERY_INFORMATION
+                        | PROCESS_SUSPEND_RESUME,
+                    0,
+                    child.id(),
+                )
+            };
+            assert!(!process.is_null(), "OpenProcess failed for process-limit probe");
+            let guard = JobGuard::attach_handle_with_active_process_limit(process, Some(1));
+            unsafe { CloseHandle(process); }
+            let guard = guard.expect("attach process-limit probe to one-process Job Object");
+
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let mut accounting = BasicAccountingInformation {
+                total_user_time: 0,
+                total_kernel_time: 0,
+                this_period_total_user_time: 0,
+                this_period_total_kernel_time: 0,
+                total_page_fault_count: 0,
+                total_processes: 0,
+                active_processes: 0,
+                total_terminated_processes: 0,
+            };
+            let mut returned = 0u32;
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    guard.handle,
+                    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                    &mut accounting as *mut _ as *mut c_void,
+                    std::mem::size_of::<BasicAccountingInformation>() as u32,
+                    &mut returned,
+                )
+            };
+            assert_ne!(queried, 0, "QueryInformationJobObject(accounting) failed");
+            assert_eq!(
+                accounting.active_processes, 1,
+                "Job Object active-process ceiling did not reject the attempted child process"
+            );
+
+            guard.terminate();
+            let _ = child.wait();
         }
 
         #[test]
