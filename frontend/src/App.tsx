@@ -2928,7 +2928,7 @@ ${fileContext}`
                 <>
                   <div className="task-scheduler-summary">
                     <span>작업 스케줄러</span>
-                    <strong className={visibleDagScheduler?.enabled ? 'scheduler-enabled' : ''}>{visibleDagScheduler ? (dagScheduler.enabled ? '실행 중' : '중지됨') : '확인 중'}</strong>
+                    <strong className={visibleDagScheduler?.enabled ? 'scheduler-enabled' : ''}>{visibleDagScheduler ? (visibleDagScheduler.enabled ? '실행 중' : '중지됨') : '확인 중'}</strong>
                     <small>{visibleDagScheduler ? `${visibleDagScheduler.active_dispatches} dispatches · ${visibleDagScheduler.planned_tasks} planned · parallel ${visibleDagScheduler.max_parallelism}` : '스케줄러 상태 확인 중'}</small>
                   </div>
                   <div className="task-run-list">

@@ -213,7 +213,7 @@ async fn reconcile_orphan_archive(
     let mut message_ids = HashSet::new();
     for record in &records {
         match record {
-            ArchiveRecord::Conversation { id, title, created_at, updated_at, is_archived } => {
+            ArchiveRecord::Conversation { id, title, created_at, updated_at: _, is_archived } => {
                 if conversation.is_some() {
                     return Err("Orphan archive contains multiple conversations".into());
                 }
