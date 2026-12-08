@@ -818,8 +818,15 @@ pub async fn get_resource_status(
     let runtime_admission = state.runtime_manager.status_json(active_profile, None)
         .get("request_admission").cloned().unwrap_or(Value::Null);
     let configured_llm_limit = runtime_admission.get("max_in_flight").and_then(Value::as_u64).unwrap_or(1);
+    let configured_dag_limit: i64 = sqlx::query_scalar(
+        "SELECT max_parallelism FROM engineering_resource_policies WHERE project_id=?",
+    ).bind(&project_id).fetch_optional(&state.agent_db).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .unwrap_or(4);
     let mut applied_actions: Vec<&str> = Vec::new();
-    if matches!(reason, "critical_resource_bottleneck" | "resource_bottleneck_throttled" | "critical_resource_pressure" | "resource_pressure_throttled") {
+    if capacity < configured_dag_limit.max(1) as usize
+        && matches!(reason, "critical_resource_bottleneck" | "resource_bottleneck_throttled" | "critical_resource_pressure" | "resource_pressure_throttled")
+    {
         applied_actions.push("reduce_dag_dispatch_parallelism");
     }
     if matches!(host_pressure_severity, "warning" | "critical") && configured_llm_limit > 1 {
