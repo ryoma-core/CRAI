@@ -655,6 +655,14 @@ pub async fn resolve_claim(
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    let evidence_sha256: String = sqlx::query_scalar(
+        "SELECT source_sha256 FROM asset_research_claims WHERE id=?",
+    )
+    .bind(&claim_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     tx.commit()
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -662,10 +670,7 @@ pub async fn resolve_claim(
     Ok(Json(json!({
         "claim_id":claim_id,
         "validation_status":disposition,
-        "evidence_sha256":sqlx::query_scalar::<_, String>(
-            "SELECT source_sha256 FROM asset_research_claims WHERE id=?"
-        ).bind(&claim_id).fetch_one(&mut *tx).await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?,
+        "evidence_sha256":evidence_sha256,
         "review_id":review_id,
         "note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."
     })))
