@@ -830,6 +830,11 @@ pub async fn get_resource_status(
     let runtime_admission = state.runtime_manager.status_json(active_profile, None)
         .get("request_admission").cloned().unwrap_or(Value::Null);
     let configured_llm_limit = runtime_admission.get("max_in_flight").and_then(Value::as_u64).unwrap_or(1);
+    let host_effective_llm_limit = match host_pressure_severity {
+        "critical" => 1,
+        "warning" => ((configured_llm_limit + 1) / 2).max(1),
+        _ => configured_llm_limit,
+    };
     let configured_dag_limit: i64 = sqlx::query_scalar(
         "SELECT max_parallelism FROM engineering_resource_policies WHERE project_id=?",
     ).bind(&project_id).fetch_optional(&state.agent_db).await
@@ -841,7 +846,7 @@ pub async fn get_resource_status(
     {
         applied_actions.push("reduce_dag_dispatch_parallelism");
     }
-    if matches!(host_pressure_severity, "warning" | "critical") && configured_llm_limit > 1 {
+    if host_effective_llm_limit < configured_llm_limit {
         applied_actions.push("reduce_llm_admission_capacity");
     }
     Ok(Json(json!({
@@ -849,6 +854,7 @@ pub async fn get_resource_status(
         "latest_sample":sample,
         "bottleneck_diagnosis":diagnosis,
         "host_pressure_severity":host_pressure_severity,
+        "host_effective_llm_admission_limit":host_effective_llm_limit,
         "runtime_admission":runtime_admission,
         "orchestration":{
             "recommended_parallelism":capacity,
