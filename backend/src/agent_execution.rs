@@ -6615,10 +6615,10 @@ async fn enrich_experience_groups_with_embeddings(
                 "similarity_method": "embedding_cosine_v1",
                 "model_id": provider.model_id(),
                 "cosine_threshold": cosine_threshold,
-                "examples": cluster.examples
+                "examples": cluster.examples.clone()
             })
         }).collect::<Vec<_>>();
-        cache_entries.push(json!({"action":key.0,"outcome":key.1,"clusters":values}));
+        cache_entries.push(json!({"action":key.0.clone(),"outcome":key.1.clone(),"clusters":values}));
     }
     for group in groups {
         let action = group.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
