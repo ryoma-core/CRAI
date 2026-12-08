@@ -96,6 +96,8 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_engineering_resource_samples_latest
             ON engineering_resource_samples(project_id, observed_at_unix DESC);
+        CREATE INDEX IF NOT EXISTS idx_engineering_resource_samples_observed
+            ON engineering_resource_samples(observed_at_unix DESC);
         CREATE TABLE IF NOT EXISTS acceptance_test_links (
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
             criterion_id TEXT NOT NULL, criterion_text TEXT NOT NULL,
