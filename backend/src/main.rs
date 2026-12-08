@@ -897,6 +897,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(asset_research::retry_job),
         )
         .route(
+            "/api/asset-projects/{project_id}/research/{research_job_id}/claims/{claim_id}/review",
+            post(asset_research::resolve_claim),
+        )
+        .route(
             "/api/asset-projects/{project_id}/research/{research_job_id}/brief",
             put(asset_research::update_brief),
         )
