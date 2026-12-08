@@ -225,12 +225,6 @@ async fn reconcile_orphan_archive(
                 }
                 messages.push((id.clone(), conversation_id.clone(), role.clone(), content.clone()));
             }
-            ArchiveRecord::QueryLink { message_id, .. }
-            | ArchiveRecord::RetrievalLink { message_id, .. } => {
-                if !message_ids.contains(message_id) {
-                    // Links may precede no messages in valid archives; validate after the full scan below.
-                }
-            }
         }
     }
     let (conversation_id, title, created_at, is_archived) =
@@ -1067,6 +1061,63 @@ mod tests{
             "SELECT status FROM cold_archives WHERE id=?",
         ).bind(archive_id).fetch_one(&pool).await.unwrap();
         assert_eq!(status, "corrupt");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn startup_recovers_catalog_for_published_orphan_archive() {
+        let (pool, root) = test_pool().await;
+        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('c-orphan','Orphan recovery','2020-01-01','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m-orphan','c-orphan','user','recover this catalog','2020-01-01')")
+            .execute(&pool).await.unwrap();
+
+        let stats = compact_eligible(&pool, &root, 180, 1).await.unwrap();
+        let archive_id = stats.archives_created.first().unwrap().clone();
+        let relative: String = sqlx::query_scalar(
+            "SELECT relative_path FROM cold_archives WHERE id=?",
+        ).bind(&archive_id).fetch_one(&pool).await.unwrap();
+
+        // Simulate the database catalog transaction being lost after the archive file
+        // was durably published. The live conversation is already absent.
+        sqlx::query("DELETE FROM cold_archives WHERE id=?")
+            .bind(&archive_id).execute(&pool).await.unwrap();
+        recover_orphan_files(&pool, &root).await.unwrap();
+
+        let recovered: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cold_archives WHERE id=? AND status='ready'",
+        ).bind(&archive_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(recovered, 1);
+        let recovered_terms: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cold_archive_terms WHERE archive_id=? AND term='recover'",
+        ).bind(&archive_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(recovered_terms, 1);
+        let hits = search_archives(&pool, &root, "recover catalog", 5).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].conversation_id, "c-orphan");
+        assert_eq!(relative, archive_file_name(&archive_id));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn catalog_record_count_mismatch_marks_archive_corrupt() {
+        let (pool, root) = test_pool().await;
+        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('c-count','Record count','2020-01-01','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m-count','c-count','user','record count check','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        let stats = compact_eligible(&pool, &root, 180, 1).await.unwrap();
+        let archive_id = stats.archives_created.first().unwrap();
+
+        sqlx::query("UPDATE cold_archives SET record_count=record_count+1 WHERE id=?")
+            .bind(archive_id).execute(&pool).await.unwrap();
+        assert!(load_archive_bytes(&pool, &root, archive_id).await.is_err());
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM cold_archives WHERE id=?",
+        ).bind(archive_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(status, "corrupt");
+
         let _ = fs::remove_dir_all(&root);
     }
 
