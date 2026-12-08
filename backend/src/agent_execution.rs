@@ -1268,6 +1268,83 @@ fn specialist_suitability_score(role: AgentRole, task_text: &str) -> usize {
         .count()
 }
 
+fn specialist_history_bonus(role: AgentRole, task_details: Option<&Value>) -> usize {
+    let role_key = match role {
+        AgentRole::Reviewer => "Reviewer",
+        AgentRole::Tester => "Tester",
+        _ => return 0,
+    };
+    let Some(history) = task_details
+        .and_then(|details| details.pointer(&format!("/_specialist_history/{role_key}")))
+    else {
+        return 0;
+    };
+    let total = history.get("total").and_then(Value::as_u64).unwrap_or(0);
+    if total < 8 {
+        return 0;
+    }
+    let completed = history.get("completed").and_then(Value::as_u64).unwrap_or(0) as f64;
+    let warning = history.get("warning").and_then(Value::as_u64).unwrap_or(0) as f64;
+    let successes = completed + warning * 0.5;
+    let n = total as f64;
+    let p = (successes / n).clamp(0.0, 1.0);
+    // Wilson lower confidence bound avoids rewarding a tiny perfect sample.
+    let z = 1.96_f64;
+    let z2 = z * z;
+    let denominator = 1.0 + z2 / n;
+    let center = p + z2 / (2.0 * n);
+    let margin = z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt();
+    let lower_bound = ((center - margin) / denominator).clamp(0.0, 1.0);
+    if lower_bound >= 0.80 {
+        2
+    } else if lower_bound >= 0.65 {
+        1
+    } else {
+        0
+    }
+}
+
+async fn load_specialist_history(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    project_id: &str,
+) -> Option<Value> {
+    let cutoff = now_unix().saturating_sub(30 * 24 * 60 * 60);
+    let rows = sqlx::query(
+        "SELECT role,status FROM agent_task_role_states
+         WHERE project_id=? AND role IN ('Reviewer','Tester')
+           AND status IN ('completed','warning','failed')
+           AND updated_at_unix>=?
+         ORDER BY updated_at_unix DESC LIMIT 400",
+    )
+    .bind(project_id)
+    .bind(cutoff)
+    .fetch_all(&mut **tx)
+    .await
+    .ok()?;
+    let mut stats = BTreeMap::<String, (u64, u64, u64)>::new();
+    for row in rows {
+        let role: String = row.try_get("role").ok()?;
+        let status: String = row.try_get("status").ok()?;
+        let entry = stats.entry(role).or_insert((0, 0, 0));
+        match status.as_str() {
+            "completed" => entry.0 = entry.0.saturating_add(1),
+            "warning" => entry.1 = entry.1.saturating_add(1),
+            "failed" => entry.2 = entry.2.saturating_add(1),
+            _ => {}
+        }
+    }
+    let mut history = serde_json::Map::new();
+    for (role, (completed, warning, failed)) in stats {
+        history.insert(role, json!({
+            "completed":completed,
+            "warning":warning,
+            "failed":failed,
+            "total":completed.saturating_add(warning).saturating_add(failed)
+        }));
+    }
+    Some(Value::Object(history))
+}
+
 fn best_fit_specialist_recipients(
     role: AgentRole,
     task_details: Option<&Value>,
@@ -1285,7 +1362,11 @@ fn best_fit_specialist_recipients(
     let task_text = specialist_task_text(task_details);
     let mut ranked = candidates
         .iter()
-        .map(|candidate| (*candidate, specialist_suitability_score(*candidate, &task_text)))
+        .map(|candidate| {
+            let lexical = specialist_suitability_score(*candidate, &task_text);
+            let historical = specialist_history_bonus(*candidate, task_details);
+            (*candidate, lexical.saturating_add(historical))
+        })
         .collect::<Vec<_>>();
     ranked.sort_by(|left, right| right.1.cmp(&left.1));
 
@@ -1466,11 +1547,22 @@ async fn publish_terminal_role_message(
     .await
     .map_err(|e| e.to_string())?
     .flatten();
-    let parsed_details = task_details
+    let mut parsed_details = task_details
         .as_deref()
         .map(serde_json::from_str::<Value>)
         .transpose()
         .map_err(|e| format!("Task recipient configuration is invalid JSON: {e}"))?;
+    if role == AgentRole::Developer {
+        if let Some(details) = parsed_details.as_mut() {
+            let uses_best_fit = details.get("recipient_policy").and_then(Value::as_str) == Some("best_fit")
+                && details.get("recipient_roles").is_none();
+            if uses_best_fit {
+                if let Some(history) = load_specialist_history(tx, project_id).await {
+                    details["_specialist_history"] = history;
+                }
+            }
+        }
+    }
     let mut recipients = terminal_role_recipients(role, parsed_details.as_ref())?;
     let configured_failover = configured_specialist_failover(role, parsed_details.as_ref())?;
     if status == "failed" {
@@ -16469,6 +16561,37 @@ mod dynamic_recipient_tests {
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&cross_cutting)).unwrap(),
             vec!["Reviewer", "Tester"]
+        );
+    }
+
+    #[test]
+    fn best_fit_policy_uses_conservative_historical_specialist_reliability() {
+        let details = json!({
+            "recipient_policy":"best_fit",
+            "title":"Review this change",
+            "_specialist_history":{
+                "Reviewer":{"completed":24,"warning":0,"failed":0,"total":24},
+                "Tester":{"completed":4,"warning":2,"failed":18,"total":24}
+            }
+        });
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, Some(&details)).unwrap(),
+            vec!["Reviewer"]
+        );
+
+        // A small sample must not influence routing, even when every observed
+        // invocation completed successfully.
+        let small_sample = json!({
+            "recipient_policy":"best_fit",
+            "title":"Review this change",
+            "_specialist_history":{
+                "Reviewer":{"completed":7,"warning":0,"failed":0,"total":7},
+                "Tester":{"completed":0,"warning":0,"failed":0,"total":0}
+            }
+        });
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Developer, Some(&small_sample)).unwrap(),
+            vec!["Reviewer","Tester"]
         );
     }
 
