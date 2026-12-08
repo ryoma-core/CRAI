@@ -16,6 +16,7 @@ TOTAL=0
 PASSED=0
 FAILED=0
 SKIPPED=0
+SUMMARY_WRITTEN=0
 LOCKFILE="$ROOT_DIR/backend/Cargo.lock"
 LOCKFILE_SHA_BEFORE=""
 if command -v sha256sum >/dev/null 2>&1 && [ -f "$LOCKFILE" ]; then
@@ -160,6 +161,12 @@ PY
 finish() {
     local exit_code=$?
     trap - EXIT
+    if [ "$SUMMARY_WRITTEN" -ne 1 ]; then
+        log "[INCOMPLETE] test.sh exited before writing the final pipeline summary."
+        if [ "$exit_code" -eq 0 ]; then
+            exit_code=1
+        fi
+    fi
     log ""
     log "[EXIT] test.sh exit code: $exit_code"
     upload_latest_log
@@ -692,6 +699,7 @@ log "Passed      : $PASSED"
 log "Failed      : $FAILED"
 log "Skipped     : $SKIPPED"
 log "Local logs  : $LOG_DIR"
+SUMMARY_WRITTEN=1
 
 if [ "$FAILED" -eq 0 ]; then
     if [ "$SKIPPED" -gt 0 ]; then
