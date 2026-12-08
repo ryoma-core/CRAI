@@ -116,3 +116,7 @@ invalid, the orphan is preserved and reported rather than deleted.
 Every archive read verifies the compressed SHA-256, decompressed payload SHA-256,
 declared uncompressed size, and catalog record count. Any mismatch marks the
 catalog entry `corrupt` and prevents search or restore from consuming it.
+
+Staging files are not removed merely because another Backend instance starts.
+Only regular staging files older than 24 hours are eligible for startup cleanup,
+so a second process cannot delete a file that a live compaction worker is writing.
