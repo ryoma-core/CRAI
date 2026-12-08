@@ -660,11 +660,22 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
             "apply_llm_admission_control");
     }
 
+    let mut unknown_domains: Vec<&str> = Vec::new();
+    if p.gpu_memory_percent.is_none() || p.gpu_utilization_percent.is_none() { unknown_domains.push("gpu"); }
+    if p.disk_queue_length.is_none() || p.disk_latency_ms.is_none() { unknown_domains.push("disk"); }
+    if p.network_utilization_percent.is_none() { unknown_domains.push("network"); }
+    if p.llm_in_flight.is_none() || p.llm_queue_depth.is_none() || p.llm_queue_wait_ms.is_none() { unknown_domains.push("llm_admission"); }
+    if p.process_cpu_percent.is_none() || p.process_memory_mb.is_none() { unknown_domains.push("process_attribution"); }
+    if p.agent_running.is_none() || p.agent_queued.is_none() { unknown_domains.push("agent_backlog"); }
+    if findings.is_empty() && !unknown_domains.is_empty() {
+        severity = "partial";
+    }
     let confidence = if findings.is_empty() { 0.0 } else if findings.iter().any(|f| f["component"] == "llm_queue_congestion" || f["component"] == "disk_io_contention" || f["component"] == "network_or_remote_runtime_path_pressure_suspected") { 0.85 } else { 0.75 };
     json!({
         "status":severity,
         "bottlenecks":findings,
         "recommended_actions":actions,
+        "unknown_domains":unknown_domains,
         "confidence":confidence,
         "diagnostic_policy":"crai-resource-rules-v1",
         "limitations":[
@@ -3000,7 +3011,7 @@ mod resource_intelligence_tests {
     fn cpu_is_only_a_dispatch_bottleneck_when_work_is_waiting() {
         let mut input = sample();
         input.cpu_percent = 98.0;
-        assert_eq!(diagnose_resource_sample(&input)["status"], "normal");
+        assert_eq!(diagnose_resource_sample(&input)["status"], "partial");
         input.active_jobs = Some(1);
         assert_eq!(diagnose_resource_sample(&input)["status"], "critical");
         input.active_jobs = Some(0);
@@ -3015,7 +3026,7 @@ mod resource_intelligence_tests {
     fn process_cpu_pressure_is_correlated_with_active_agent_work() {
         let mut input = sample();
         input.process_cpu_percent = Some(92.0);
-        assert_eq!(diagnose_resource_sample(&input)["status"], "normal");
+        assert_eq!(diagnose_resource_sample(&input)["status"], "partial");
         input.active_jobs = Some(1);
         let diagnosis = diagnose_resource_sample(&input);
         assert_eq!(diagnosis["status"], "warning");
@@ -3069,7 +3080,7 @@ mod resource_intelligence_tests {
     #[test]
     fn missing_extended_metrics_are_unknown_not_zero_pressure() {
         let diagnosis = diagnose_resource_sample(&sample());
-        assert_eq!(diagnosis["status"], "normal");
+        assert_eq!(diagnosis["status"], "partial");
         assert_eq!(diagnosis["bottlenecks"].as_array().unwrap().len(), 0);
         assert!(diagnosis["limitations"].as_array().unwrap().iter()
             .any(|item| item.as_str().unwrap_or_default().contains("Missing metrics are unknown")));
