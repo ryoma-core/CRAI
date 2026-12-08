@@ -7186,6 +7186,39 @@ async fn enforce_answer_gate(
     }
 }
 
+struct StreamingAgentSpanGuard {
+    pool: sqlx::SqlitePool,
+    binding: Option<(String, String, String, i64)>,
+    finalized: bool,
+}
+impl StreamingAgentSpanGuard {
+    async fn finish(&mut self, status: &str, failure_stage: Option<&str>) {
+        if self.finalized { return; }
+        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
+            if let Err(error) = engineering_intelligence::finish_agent_execution_span(
+                &self.pool, span_id, dispatch_id, lease_owner, *lease_epoch, status, failure_stage,
+            ).await { eprintln!("Streaming Agent span finalization failed: {error}"); }
+        }
+        self.finalized = true;
+    }
+}
+impl Drop for StreamingAgentSpanGuard {
+    fn drop(&mut self) {
+        if self.finalized { return; }
+        let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.clone() else { return; };
+        let pool = self.pool.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = engineering_intelligence::finish_agent_execution_span(
+                    &pool, &span_id, &dispatch_id, &lease_owner, lease_epoch,
+                    "cancelled", Some("client_stream_cancelled"),
+                ).await;
+            });
+        }
+        self.finalized = true;
+    }
+}
+
 fn sse_chunk_has_first_content_delta(buffer: &mut Vec<u8>, chunk: &[u8]) -> bool {
     const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
     buffer.extend_from_slice(chunk);
@@ -8478,17 +8511,19 @@ async fn chat(
         let agent_role = active_agent_role.clone();
         let task_id = active_task_id.clone();
         let dispatch_id = task_dispatch_binding.as_ref().map(|(id, _, _)| id.clone());
-        let span_binding = execution_span_binding.clone();
+        let span_guard = execution_span_binding.clone().map(|binding| StreamingAgentSpanGuard {
+            pool: state.agent_db.clone(), binding: Some(binding), finalized: false,
+        });
         // Keep the admission lease alive until the client consumes or cancels
         // the upstream stream.
         let lease_guard = runtime_lease;
         let stream = futures_util::stream::unfold(
             (upstream, Vec::<u8>::new(), None::<f64>, started, db, project_id,
              model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-             span_binding, lease_guard, false),
+             span_guard, lease_guard, false),
             |(mut upstream, mut buffer, mut ttft_ms, started, db, project_id,
               model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-              span_binding, lease_guard, finished)| async move {
+              mut span_guard, lease_guard, finished)| async move {
                 if finished {
                     return None;
                 }
@@ -8502,7 +8537,7 @@ async fn chat(
                         Some((Ok::<_, std::io::Error>(chunk), (
                             upstream, buffer, ttft_ms, started, db, project_id,
                             model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-                            span_binding, lease_guard, false
+                            span_guard, lease_guard, false
                         )))
                     }
                     Some(Err(error)) => {
@@ -8516,16 +8551,13 @@ async fn chat(
                                 eprintln!("Streaming LLM telemetry persistence failed: {persist_error}");
                             }
                         }
-                        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = span_binding.as_ref() {
-                            let _ = engineering_intelligence::finish_agent_execution_span(
-                                &db, span_id, dispatch_id, lease_owner, *lease_epoch,
-                                "failed", Some("stream_transport")
-                            ).await;
+                        if let Some(guard) = span_guard.as_mut() {
+                            guard.finish("failed", Some("stream_transport")).await;
                         }
                         Some((Err(std::io::Error::other(error.to_string())), (
                             upstream, buffer, ttft_ms, started, db, project_id,
                             model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-                            span_binding, lease_guard, true
+                            span_guard, lease_guard, true
                         )))
                     }
                     None => {
@@ -8539,14 +8571,8 @@ async fn chat(
                                 eprintln!("Streaming LLM telemetry persistence failed: {error}");
                             }
                         }
-                        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = span_binding.as_ref() {
-                            let finalized = engineering_intelligence::finish_agent_execution_span(
-                                &db, span_id, dispatch_id, lease_owner, *lease_epoch,
-                                "completed", None
-                            ).await.unwrap_or(false);
-                            if !finalized {
-                                eprintln!("Streaming Agent span was not finalized because its dispatch lease identity changed");
-                            }
+                        if let Some(guard) = span_guard.as_mut() {
+                            guard.finish("completed", None).await;
                         }
                         None
                     }
