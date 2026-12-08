@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 struct NumberedItem {
     number: u32,
     label: String,
+    explicit_number: bool,
 }
 
 fn normalize_label(input: &str) -> String {
@@ -45,7 +46,36 @@ fn parse_numbered_line(line: &str) -> Option<NumberedItem> {
         return None;
     }
 
-    Some(NumberedItem { number, label })
+    Some(NumberedItem {
+        number,
+        label,
+        explicit_number: true,
+    })
+}
+
+fn parse_bulleted_line(line: &str, ordinal: u32) -> Option<NumberedItem> {
+    let text = line.trim_start();
+    let mut item = text
+        .strip_prefix("- ")
+        .or_else(|| text.strip_prefix("* "))
+        .or_else(|| text.strip_prefix("+ "))
+        .or_else(|| text.strip_prefix("• "))?;
+    item = item.trim_start();
+    if let Some(rest) = item.strip_prefix("[ ] ")
+        .or_else(|| item.strip_prefix("[x] "))
+        .or_else(|| item.strip_prefix("[X] "))
+    {
+        item = rest.trim_start();
+    }
+    let label = normalize_label(item.trim());
+    if label.is_empty() {
+        return None;
+    }
+    Some(NumberedItem {
+        number: ordinal,
+        label,
+        explicit_number: false,
+    })
 }
 
 fn extract_numbered_items(text: &str) -> Vec<NumberedItem> {
@@ -53,6 +83,16 @@ fn extract_numbered_items(text: &str) -> Vec<NumberedItem> {
 
     for line in text.lines() {
         if let Some(item) = parse_numbered_line(line) {
+            items.push(item);
+            continue;
+        }
+        let next_ordinal = items
+            .iter()
+            .map(|item| item.number)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        if let Some(item) = parse_bulleted_line(line, next_ordinal) {
             items.push(item);
         }
     }
@@ -67,7 +107,10 @@ fn label_has_word_prefix(value: &str, prefix: &str) -> bool {
 }
 
 fn item_matches(requested: &NumberedItem, candidate: &NumberedItem) -> bool {
-    if candidate.number != requested.number {
+    if requested.explicit_number
+        && candidate.explicit_number
+        && candidate.number != requested.number
+    {
         return false;
     }
 
@@ -106,9 +149,17 @@ pub fn validate_response(response: &mut Value, question: &str) {
             .find(|(index, candidate)| !consumed[*index] && item_matches(item, candidate));
         if let Some((index, _)) = candidate {
             consumed[index] = true;
-            matched.push(format!("{}. {}", item.number, item.label));
+            matched.push(if item.explicit_number {
+                format!("{}. {}", item.number, item.label)
+            } else {
+                format!("- {}", item.label)
+            });
         } else {
-            missing.push(format!("{}. {}", item.number, item.label));
+            missing.push(if item.explicit_number {
+                format!("{}. {}", item.number, item.label)
+            } else {
+                format!("- {}", item.label)
+            });
         }
     }
 
@@ -128,7 +179,7 @@ pub fn validate_response(response: &mut Value, question: &str) {
         "matched_sections": matched,
         "missing_sections": missing,
         "finish_reason": finish_reason,
-        "validation_scope": "numbered_section_headings"
+        "validation_scope": "numbered_and_bulleted_section_items"
     });
 
     let completion_tokens = response
@@ -164,6 +215,42 @@ mod tests {
         let items = extract_numbered_items("### 1. Ownership\n## 2. Borrowing");
 
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn extracts_bulleted_and_checklist_sections() {
+        let items = extract_numbered_items(
+            "- Ownership\n- [ ] Borrowing\n- [x] Lifetime",
+        );
+        assert_eq!(items.len(), 3);
+        assert!(items.iter().all(|item| !item.explicit_number));
+        assert_eq!(items[1].label, "borrowing");
+    }
+
+    #[test]
+    fn bullet_requirements_match_numbered_answer_sections_by_label() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "1. Ownership\n2. Borrowing" }
+            }]
+        });
+        validate_response(&mut response, "- Ownership\n- Borrowing");
+        assert_eq!(response["crai_completeness"]["status"], "complete");
+        assert_eq!(response["crai_completeness"]["requested_sections"], 2);
+    }
+
+    #[test]
+    fn missing_bullet_requirement_is_reported() {
+        let mut response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": "- Ownership" }
+            }]
+        });
+        validate_response(&mut response, "- Ownership\n- Borrowing");
+        assert_eq!(response["crai_completeness"]["status"], "incomplete");
+        assert_eq!(response["crai_completeness"]["missing_sections"][0], "- borrowing");
     }
 
     #[test]
