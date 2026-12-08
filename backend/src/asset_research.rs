@@ -1456,6 +1456,14 @@ mod tests {
     }
 
     #[test]
+    fn html_extraction_ignores_script_and_style_blocks() {
+        assert_eq!(
+            strip_html("<main>Visible<script>alert('ignored')</script><style>.x{}</style>Text</main>"),
+            "VisibleText"
+        );
+    }
+
+    #[test]
     fn brief_marks_excerpts_unverified() {
         let brief = build_design_brief("wooden cart", &[]);
         assert!(brief.contains("unverified"));
