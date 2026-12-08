@@ -296,53 +296,49 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
     let updated_at: String = conversation.try_get("updated_at").map_err(|error| error.to_string())?;
     let title: String = conversation.try_get("title").map_err(|error| error.to_string())?;
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    let commit_result = async {
-        sqlx::query(
-            "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,\
-             compressed_size_bytes,uncompressed_size_bytes,record_count,status) \
-             VALUES (?,?,'zstd',?,?,?,?,?,?,'ready')")
-            .bind(&archive_id).bind(FORMAT_VERSION).bind(&relative).bind(&archive_hash)
-            .bind(&payload_hash).bind(compressed.len() as i64).bind(payload.len() as i64)
-            .bind(records.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        sqlx::query(
-            "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count) \
-             VALUES (?,?,?,?,?,?)")
-            .bind(&archive_id).bind(conversation_id).bind(&title).bind(&created_at).bind(&updated_at)
-            .bind(messages.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        for row in &messages {
-            let role: String = row.try_get("role").map_err(|e| e.to_string())?;
-            if role != "user" && role != "assistant" { continue; }
-            let message_id: String = row.try_get("id").map_err(|e| e.to_string())?;
-            let content: String = row.try_get("content").map_err(|e| e.to_string())?;
-            for term in search_terms(&content) {
-                sqlx::query("INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES (?,?,?,?)")
-                    .bind(&archive_id).bind(conversation_id).bind(&message_id).bind(term)
-                    .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-            }
+    sqlx::query(
+        "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,\
+         compressed_size_bytes,uncompressed_size_bytes,record_count,status) \
+         VALUES (?,?,'zstd',?,?,?,?,?,?,'ready')")
+        .bind(&archive_id).bind(FORMAT_VERSION).bind(&relative).bind(&archive_hash)
+        .bind(&payload_hash).bind(compressed.len() as i64).bind(payload.len() as i64)
+        .bind(records.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count) \
+         VALUES (?,?,?,?,?,?)")
+        .bind(&archive_id).bind(conversation_id).bind(&title).bind(&created_at).bind(&updated_at)
+        .bind(messages.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    for row in &messages {
+        let role: String = row.try_get("role").map_err(|e| e.to_string())?;
+        if role != "user" && role != "assistant" { continue; }
+        let message_id: String = row.try_get("id").map_err(|e| e.to_string())?;
+        let content: String = row.try_get("content").map_err(|e| e.to_string())?;
+        for term in search_terms(&content) {
+            sqlx::query("INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES (?,?,?,?)")
+                .bind(&archive_id).bind(conversation_id).bind(&message_id).bind(term)
+                .execute(&mut *tx).await.map_err(|e| e.to_string())?;
         }
-        let current_updated_at: Option<String> = sqlx::query_scalar(
-            "SELECT updated_at FROM conversations WHERE id=? AND project_id IS NULL",
-        ).bind(conversation_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
-        let current_message_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM messages WHERE conversation_id=?",
-        ).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-        if current_updated_at.as_deref() != Some(original_updated_at.as_str())
-            || current_message_count != messages.len() as i64 {
-            return Err("Conversation changed while the archive was being prepared; retry later".into());
-        }
-        let deleted = sqlx::query(
-            "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?",
-        ).bind(conversation_id).bind(&original_updated_at)
-            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        if deleted.rows_affected() != 1 { return Err("Conversation ownership changed before archive commit".to_string()); }
-        tx.commit().await.map_err(|e| e.to_string())?;
-        Ok::<(),String>(())
-    }.await;
-    if let Err(error) = commit_result {
-        // Do not unlink after an ambiguous commit failure. Startup reconciliation
-        // removes the file only if the catalog transaction did not commit.
-        return Err(error);
     }
+    let current_updated_at: Option<String> = sqlx::query_scalar(
+        "SELECT updated_at FROM conversations WHERE id=? AND project_id IS NULL",
+    ).bind(conversation_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+    let current_message_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE conversation_id=?",
+    ).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if current_updated_at.as_deref() != Some(original_updated_at.as_str())
+        || current_message_count != messages.len() as i64 {
+        return Err("Conversation changed while the archive was being prepared; retry later".into());
+    }
+    let deleted = sqlx::query(
+        "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?",
+    ).bind(conversation_id).bind(&original_updated_at)
+        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    if deleted.rows_affected() != 1 {
+        return Err("Conversation ownership changed before archive commit".to_string());
+    }
+    // If commit returns an ambiguous I/O error, leave the published file in
+    // place. Startup reconciliation checks the catalog before deleting orphans.
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok((archive_id, messages.len()))
 }
 
@@ -573,6 +569,98 @@ mod tests{
         }
         assert!(safe_archive_path(&root,"archive-a.jsonl.zst").is_ok());
     }
+    async fn test_pool() -> (SqlitePool, PathBuf) {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let pool = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::query("PRAGMA foreign_keys=ON").execute(&pool).await.unwrap();
+        sqlx::raw_sql(r#"
+            CREATE TABLE conversations(
+                id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE messages(
+                id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
+                role TEXT NOT NULL, content TEXT NOT NULL, evidence_envelope_json TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
+            CREATE TABLE attachments(
+                id TEXT PRIMARY KEY, message_id TEXT NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+            CREATE TABLE query_executions(
+                id TEXT PRIMARY KEY, message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+                status TEXT NOT NULL, lease_expires_at TEXT
+            );
+        "#).execute(&pool).await.unwrap();
+        let root = std::env::temp_dir().join(format!("crai-cold-archive-{}", Uuid::new_v4()));
+        initialize(&pool, &root).await.unwrap();
+        (pool, root)
+    }
+
+    #[tokio::test]
+    async fn compaction_search_and_restore_preserve_message_and_execution_identity() {
+        let (pool, root) = test_pool().await;
+        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('c1','Old conversation','2020-01-01','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m1','c1','user','Rust systems archive retrieval','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m2','c1','assistant','Working memory evidence','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO query_executions(id,message_id,status) VALUES('qe1','m2','answered')")
+            .execute(&pool).await.unwrap();
+
+        let stats = compact_eligible(&pool, &root, 180, 10).await.unwrap();
+        assert_eq!(stats.conversations_archived, 1);
+        assert_eq!(stats.messages_archived, 2);
+        let archive_id = stats.archives_created.first().unwrap();
+
+        let live_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE id='c1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(live_count, 0);
+        let link_after_archive: Option<String> = sqlx::query_scalar("SELECT message_id FROM query_executions WHERE id='qe1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(link_after_archive, None);
+
+        let hits = search_archives(&pool, &root, "Rust systems", 5).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_id, "m1");
+        assert_eq!(hits[0].conversation_id, "c1");
+
+        assert_eq!(restore_conversation(&pool, &root, archive_id, "c1").await.unwrap(), 2);
+        let restored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE conversation_id='c1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(restored, 2);
+        let relinked: Option<String> = sqlx::query_scalar("SELECT message_id FROM query_executions WHERE id='qe1'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(relinked.as_deref(), Some("m2"));
+        assert!(restore_conversation(&pool, &root, archive_id, "c1").await.is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn compaction_excludes_attachments_and_active_executions() {
+        let (pool, root) = test_pool().await;
+        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at) VALUES('c1','Attached','2020-01-01','2020-01-01'),('c2','Active','2020-01-01','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m1','c1','user','attachment','2020-01-01'),('m2','c2','user','active','2020-01-01')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO attachments(id,message_id) VALUES('a1','m1')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO query_executions(id,message_id,status,lease_expires_at) VALUES('qe2','m2','retrieved',datetime('now','+60 seconds'))")
+            .execute(&pool).await.unwrap();
+
+        let stats = compact_eligible(&pool, &root, 180, 10).await.unwrap();
+        assert_eq!(stats.conversations_archived, 0);
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn search_terms_keep_korean_and_identifiers(){
         let terms=search_terms("Active Directory 계정 복구 CRAI-123");

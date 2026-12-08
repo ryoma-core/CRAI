@@ -7748,7 +7748,11 @@ async fn chat(
         let working_retrieval_items = chunks
             .iter()
             .map(|chunk| memory_lifecycle::RetrievalMemoryItem {
-                source_kind: "knowledge_chunk".to_string(),
+                source_kind: if chunk.source_path.starts_with("cold-archive://") {
+                    "archive_message".to_string()
+                } else {
+                    "knowledge_chunk".to_string()
+                },
                 source_id: chunk.chunk_id.clone(),
                 content: chunk.content.clone(),
                 metadata: json!({
