@@ -483,12 +483,22 @@ pub async fn record_resource_sample(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let previous_severity = previous_diagnosis_raw
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    let previous_diagnosis = previous_diagnosis_raw
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let previous_severity = previous_diagnosis.as_ref()
         .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
+    let previous_components = previous_diagnosis.as_ref()
+        .and_then(|value| value.get("bottlenecks").and_then(Value::as_array))
+        .map(|items| items.iter().filter_map(|item| item.get("component").and_then(Value::as_str).map(str::to_string)).collect::<Vec<_>>())
+        .unwrap_or_default();
     let diagnosis = diagnose_resource_sample(&p);
     let current_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
-    if previous_severity.as_deref() != Some(current_severity)
+    let current_components = diagnosis.get("bottlenecks").and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|item| item.get("component").and_then(Value::as_str).map(str::to_string)).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let diagnosis_changed = previous_severity.as_deref() != Some(current_severity)
+        || previous_components != current_components;
+    if diagnosis_changed
         && (current_severity != "normal" || matches!(previous_severity.as_deref(), Some("warning" | "critical")))
     {
         let event_severity = match current_severity {
@@ -507,6 +517,8 @@ pub async fn record_resource_sample(
         .bind(json!({
             "previous_severity":previous_severity,
             "current_severity":current_severity,
+            "previous_bottlenecks":previous_components,
+            "current_bottlenecks":current_components,
             "diagnosis":diagnosis.clone()
         }).to_string())
         .bind(now)
