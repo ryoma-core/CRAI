@@ -3848,6 +3848,16 @@ pub(crate) fn inject_patch_rollback_interruption_after(batch_id: &str, restored_
         Some((batch_id.to_string(), restored_files.max(1)));
 }
 
+#[cfg(test)]
+static PATCH_ROLLBACK_AUDIT_FAILURE: std::sync::Mutex<Option<String>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn inject_patch_rollback_audit_failure(batch_id: &str) {
+    *PATCH_ROLLBACK_AUDIT_FAILURE.lock().expect("rollback audit fault mutex poisoned") =
+        Some(batch_id.to_string());
+}
+
 /// Resumes or completes a batch rollback only when every file matches either
 /// the exact applied hash or the exact original hash from an interrupted attempt.
 /// Unknown content is never overwritten. A durable marker makes completed
@@ -4171,6 +4181,24 @@ pub async fn rollback_patch_batch(
             db_error=Some(format!("Patch batch rollback audit recording failed: {error}"));
         }
     }
+    #[cfg(test)]
+    if db_error.is_none() {
+        let should_fail = {
+            let mut fault = PATCH_ROLLBACK_AUDIT_FAILURE
+                .lock()
+                .expect("rollback audit fault mutex poisoned");
+            if fault.as_deref() == Some(batch_id.as_str()) {
+                *fault = None;
+                true
+            } else {
+                false
+            }
+        };
+        if should_fail {
+            db_error = Some("Injected rollback audit persistence failure".into());
+        }
+    }
+
     if let Some(error) = db_error {
         tx.rollback().await.ok();
         let mut compensation_errors = Vec::new();
