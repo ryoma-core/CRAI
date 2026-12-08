@@ -1,0 +1,128 @@
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 0000000..0000000 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -22,1 +22,13 @@
+ struct llama_memory_context_i;
+ 
++struct llama_crai_native_telemetry {
++    bool kv_available = false;
++    size_t kv_capacity_bytes = 0;
++    size_t kv_used_bytes = 0;
++    size_t kv_occupied_cells = 0;
++    size_t kv_total_cells = 0;
++    int32_t kv_type_k = -1;
++    int32_t kv_type_v = -1;
++    bool moe_available = false;
++    llama_moe_cache_telemetry moe;
++};
++
+@@ -61,5 +73,7 @@
+     uint32_t n_threads_batch() const;
+ 
+     llama_memory_t get_memory() const;
+ 
++    llama_crai_native_telemetry get_crai_native_telemetry() const;
++
+     // return true if the memory was updated
+     bool memory_update(bool optimize);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 0000000..0000000 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -9,6 +9,8 @@
+ #include "llama-io.h"
+ #include "llama-memory.h"
++#include "llama-memory-hybrid.h"
++#include "llama-kv-cache.h"
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+ #include "llama-moe-cache.h"
+@@ -413,3 +415,28 @@ llama_memory_t llama_context::get_memory() const {
+     return memory.get();
+ }
+ 
++llama_crai_native_telemetry llama_context::get_crai_native_telemetry() const {
++    llama_crai_native_telemetry result;
++
++    const llama_kv_cache * kv = dynamic_cast<const llama_kv_cache *>(memory.get());
++    if (kv == nullptr) {
++        if (const auto * hybrid = dynamic_cast<const llama_memory_hybrid *>(memory.get())) {
++            kv = hybrid->get_mem_attn();
++        }
++    }
++    if (kv != nullptr) {
++        result.kv_available = true;
++        result.kv_capacity_bytes = kv->get_size_bytes();
++        result.kv_used_bytes = kv->get_size_k_bytes() + kv->get_size_v_bytes();
++        result.kv_occupied_cells = kv->get_used_cells_total();
++        result.kv_total_cells = kv->get_total_cells();
++        result.kv_type_k = (int32_t) kv->type_k();
++        result.kv_type_v = (int32_t) kv->type_v();
++    }
++
++    if (moe_cache) {
++        result.moe_available = true;
++        result.moe = moe_cache->get_telemetry();
++    }
++    return result;
++}
++
+ bool llama_context::memory_update(bool optimize) {
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 0000000..0000000 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -19,6 +19,7 @@
+ #include "llama.h"
++#include "../../src/llama-context.h"
+ #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
+ #include "log.h"
+@@ -382,6 +383,25 @@
+     void reset_metrics_bucket() {
+         metrics.reset_bucket();
+     }
+ 
++    json get_crai_native_telemetry() const {
++        if (ctx_tgt == nullptr) {
++            return json::object();
++        }
++        const auto telemetry = ctx_tgt->get_crai_native_telemetry();
++        json kv = nullptr;
++        if (telemetry.kv_available) {
++            kv = {
++                {"capacity_bytes", telemetry.kv_capacity_bytes},
++                {"used_bytes", telemetry.kv_used_bytes},
++                {"occupied_cells", telemetry.kv_occupied_cells},
++                {"total_cells", telemetry.kv_total_cells},
++                {"type_k", ggml_type_name((ggml_type) telemetry.kv_type_k)},
++                {"type_v", ggml_type_name((ggml_type) telemetry.kv_type_v)}
++            };
++        }
++        json moe = nullptr;
++        if (telemetry.moe_available) {
++            moe = {
++                {"cache_capacity_bytes", telemetry.moe.capacity_bytes},
++                {"cache_hits", telemetry.moe.hits},
++                {"cache_misses", telemetry.moe.misses},
++                {"cache_evictions", telemetry.moe.evictions},
++                {"cpu_fallbacks", telemetry.moe.cpu_fallbacks},
++                {"transfer_bytes", telemetry.moe.uploaded_bytes}
++            };
++        }
++        return {{"kv", kv}, {"moe", moe}};
++    }
++
+ private:
+@@ -252,10 +252,12 @@
+         if (queue_tasks.is_sleeping()) {
+             std::unique_lock<std::mutex> lock(mutex_cache);
+             res->ok(cached_props);
+         } else {
+-            res->ok(get_res_props(*meta, params, false));
++            json props = get_res_props(*meta, params, false);
++            props["crai_native_telemetry"] = ctx_server.get_crai_native_telemetry();
++            res->ok(props);
+         }
+         return res;
+     };

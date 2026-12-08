@@ -33,6 +33,11 @@
       "path": "third_party/patches/llama.cpp/0002-crai-moe-cache-telemetry.patch",
       "purpose": "Expose observed MoE cache hit/miss, CPU fallback, eviction, upload-byte, and GPU cache-capacity counters.",
       "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
+    },
+    {
+      "path": "third_party/patches/llama.cpp/0003-crai-context-telemetry-export.patch",
+      "purpose": "Expose KV allocator and MoE cache snapshots through llama_context and llama-server /props.",
+      "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
     }
   ]
 }

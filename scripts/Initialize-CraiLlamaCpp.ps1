@@ -49,7 +49,8 @@ if ($LASTEXITCODE -ne 0 -or $ActualCommit -ne $Commit) {
 $PatchRoot = Join-Path $PSScriptRoot "..\third_party\patches\llama.cpp"
 $PatchFiles = @(
     "0001-crai-kv-allocator-telemetry.patch",
-    "0002-crai-moe-cache-telemetry.patch"
+    "0002-crai-moe-cache-telemetry.patch",
+    "0003-crai-context-telemetry-export.patch"
 )
 $PatchHashes = @()
 foreach ($PatchFile in $PatchFiles) {
