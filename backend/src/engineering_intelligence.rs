@@ -118,6 +118,26 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_engineering_llm_metrics_latest
             ON engineering_llm_request_metrics(project_id,observed_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS agent_execution_spans (
+            span_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            dispatch_id TEXT NOT NULL,
+            agent_run_id TEXT,
+            agent_role TEXT NOT NULL,
+            lease_owner TEXT NOT NULL,
+            lease_epoch INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled','interrupted')),
+            started_at_unix_ms INTEGER NOT NULL,
+            ended_at_unix_ms INTEGER,
+            duration_ms INTEGER,
+            failure_stage TEXT,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_execution_spans_dispatch
+            ON agent_execution_spans(project_id,dispatch_id,started_at_unix_ms DESC);
+        CREATE INDEX IF NOT EXISTS idx_agent_execution_spans_running
+            ON agent_execution_spans(status,started_at_unix_ms);
         CREATE TABLE IF NOT EXISTS acceptance_test_links (
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
             criterion_id TEXT NOT NULL, criterion_text TEXT NOT NULL,
@@ -234,6 +254,89 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     }
     let _ = evaluate_pending_experiences(pool, 1000).await?;
     Ok(())
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
+
+pub async fn start_agent_execution_span(
+    pool: &SqlitePool,
+    project_id: &str,
+    task_id: &str,
+    dispatch_id: &str,
+    agent_run_id: Option<&str>,
+    agent_role: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+) -> Result<String, String> {
+    if !bounded_text(project_id, 128)
+        || !bounded_text(task_id, 128)
+        || !bounded_text(dispatch_id, 128)
+        || !bounded_text(agent_role, 64)
+        || !bounded_text(lease_owner, 256)
+        || lease_epoch < 0
+    {
+        return Err("Invalid Agent execution span identity".into());
+    }
+    let span_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO agent_execution_spans(
+            span_id,project_id,task_id,dispatch_id,agent_run_id,agent_role,
+            lease_owner,lease_epoch,status,started_at_unix_ms
+         ) VALUES(?,?,?,?,?,?,?,?, 'running', ?)",
+    )
+    .bind(&span_id)
+    .bind(project_id)
+    .bind(task_id)
+    .bind(dispatch_id)
+    .bind(agent_run_id)
+    .bind(agent_role)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(now_unix_ms())
+    .execute(pool)
+    .await
+    .map_err(|error| format!("Persist Agent execution span: {error}"))?;
+    Ok(span_id)
+}
+
+pub async fn finish_agent_execution_span(
+    pool: &SqlitePool,
+    span_id: &str,
+    dispatch_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    status: &str,
+    failure_stage: Option<&str>,
+) -> Result<bool, String> {
+    if !matches!(status, "completed" | "failed" | "cancelled" | "interrupted") {
+        return Err("Invalid Agent execution span terminal status".into());
+    }
+    let now = now_unix_ms();
+    let result = sqlx::query(
+        "UPDATE agent_execution_spans
+         SET status=?,ended_at_unix_ms=?,
+             duration_ms=MAX(0,?-started_at_unix_ms),failure_stage=?
+         WHERE span_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
+           AND status='running'",
+    )
+    .bind(status)
+    .bind(now)
+    .bind(now)
+    .bind(failure_stage.map(|value| value.chars().take(128).collect::<String>()))
+    .bind(span_id)
+    .bind(dispatch_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("Finalize Agent execution span: {error}"))?;
+    Ok(result.rows_affected() == 1)
 }
 
 #[derive(Deserialize)]

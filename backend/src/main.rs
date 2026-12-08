@@ -7208,6 +7208,7 @@ async fn chat(
     let mut active_task_id: Option<String> = None;
     let mut active_agent_role: Option<String> = None;
     let mut task_dispatch_binding: Option<(String, String, String)> = None;
+    let mut execution_span_binding: Option<(String, String, String, i64)> = None;
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
             .bind(project_id)
@@ -7271,7 +7272,7 @@ async fn chat(
                 .unwrap_or_default()
                 .as_secs() as i64;
             let dispatch = sqlx::query(
-                "SELECT status,task_id,agent_role,lease_expires_at_unix FROM agent_task_dispatches
+                "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
                  WHERE id=? AND project_id=?",
             )
             .bind(&dispatch_id)
@@ -7294,6 +7295,9 @@ async fn chat(
             let dispatch_task_id: String = sqlx::Row::get(&dispatch, "task_id");
             let dispatch_agent_role: String = sqlx::Row::get(&dispatch, "agent_role");
             let lease_expires: i64 = sqlx::Row::get(&dispatch, "lease_expires_at_unix");
+            let lease_owner: String = sqlx::Row::get(&dispatch, "lease_owner");
+            let lease_epoch: i64 = sqlx::Row::get(&dispatch, "lease_epoch");
+            let agent_run_id: Option<String> = sqlx::Row::get(&dispatch, "agent_run_id");
             if dispatch_status != "claimed" || dispatch_task_id != task_id || lease_expires < now {
                 return Err((
                     StatusCode::CONFLICT,
@@ -7334,6 +7338,22 @@ async fn chat(
                 "stage":"implement","action":"execute_claimed_task",
                 "reason":"Task was explicitly claimed by the durable DAG scheduler"
             });
+            let span_id = engineering_intelligence::start_agent_execution_span(
+                &state.agent_db,
+                project_id,
+                &task_id,
+                &dispatch_id,
+                agent_run_id.as_deref(),
+                &dispatch_agent_role,
+                &lease_owner,
+                lease_epoch,
+            )
+            .await
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Failed to persist Agent execution span","details":error})),
+            ))?;
+            execution_span_binding = Some((span_id, dispatch_id.clone(), lease_owner, lease_epoch));
             active_task_id = Some(task_id.clone());
             active_agent_role = Some(dispatch_agent_role.clone());
             task_dispatch_binding = Some((dispatch_id, task_id, dispatch_agent_role));
@@ -8394,6 +8414,12 @@ async fn chat(
     })?;
 
     if !status.is_success() {
+        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
+            let _ = engineering_intelligence::finish_agent_execution_span(
+                &state.agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
+                "failed", Some("runtime_http"),
+            ).await;
+        }
         let lifecycle_event = hook_system::dispatch_engine_event(
             &hook_request_id,
             "generation_failed",
@@ -8414,6 +8440,18 @@ async fn chat(
         ));
     }
 
+    if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
+        let finalized = engineering_intelligence::finish_agent_execution_span(
+            &state.agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
+            "completed", None,
+        ).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Failed to finalize Agent execution span","details":error})),
+        ))?;
+        if !finalized {
+            eprintln!("Agent execution span was not finalized because its dispatch lease identity changed");
+        }
+    }
     let llm_request_latency_ms = llm_request_started.elapsed().as_secs_f64() * 1000.0;
     let timings = body.get("timings");
     let prompt_ms = timings.and_then(|value| value.get("prompt_ms")).and_then(Value::as_f64);
