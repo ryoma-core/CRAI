@@ -159,7 +159,7 @@ impl AdaptiveRetrievalProfile {
         let (intent, strategy, factor) = if diagnostic {
             ("diagnostic", "expanded_hybrid_candidates", 1.5)
         } else if multi_hop {
-            ("multi_hop", "dependency_aware_multi_query_hybrid_rrf", 1.4)
+            ("multi_hop", "ordered_subgoal_multi_query_hybrid_rrf", 1.4)
         } else if temporal {
             ("temporal", "temporally_expanded_hybrid_candidates", 1.2)
         } else if explicit_multi_part || comparative {
@@ -192,7 +192,7 @@ impl AdaptiveRetrievalProfile {
             "strategy": self.strategy,
             "complexity": self.complexity,
             "recommended_top_k": self.recommended_top_k,
-            "selection_scope": "candidate_budget_only; retrieval channels remain the existing hybrid BM25/ANN path"
+            "selection_scope": "candidate_budget_and_capability_routing_only; execution remains bounded by the existing hybrid retrieval channels"
         })
     }
 }
@@ -225,6 +225,8 @@ impl RetrievalRoutePlan {
         let q = question.to_lowercase();
         let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
+        let multi_hop = has_multi_hop_intent(question)
+            || extract_ordered_subgoals(question).len() >= 2;
         let graph = multi_hop || has_any(&[
             "entity",
             "entities",
@@ -259,8 +261,6 @@ impl RetrievalRoutePlan {
             "변경 이력",
             "유효 기간",
         ]);
-        let multi_hop = has_multi_hop_intent(question)
-            || extract_ordered_subgoals(question).len() >= 2;
         let symbol = has_project_context
             && (multi_hop || has_any(&[
                 "symbol",
@@ -567,7 +567,7 @@ mod tests {
         let question = "Trace the call chain from HTTP handler through runtime, then inspect the database lease.";
         let profile = AdaptiveRetrievalProfile::for_question(question, 20);
         assert_eq!(profile.intent, "multi_hop");
-        assert_eq!(profile.strategy, "dependency_aware_multi_query_hybrid_rrf");
+        assert_eq!(profile.strategy, "ordered_subgoal_multi_query_hybrid_rrf");
         let route = RetrievalRoutePlan::for_question(question, true, true, false);
         assert!(route.recommended_channels.contains(&"graph"));
         assert!(route.recommended_channels.contains(&"symbol"));
