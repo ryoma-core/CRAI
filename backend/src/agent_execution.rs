@@ -1472,8 +1472,9 @@ async fn publish_terminal_role_message(
         .transpose()
         .map_err(|e| format!("Task recipient configuration is invalid JSON: {e}"))?;
     let mut recipients = terminal_role_recipients(role, parsed_details.as_ref())?;
+    let configured_failover = configured_specialist_failover(role, parsed_details.as_ref())?;
     if status == "failed" {
-        if let Some(failover) = configured_specialist_failover(role, parsed_details.as_ref())? {
+        if let Some(failover) = configured_failover {
             recipients = failover;
         }
     }
