@@ -16,6 +16,7 @@ tower-http = { version = "0.6", features = ["cors"] }
 
 walkdir = "2"
 sha2 = "0.10"
+zstd = "0.13.3"
 hex = "0.4"
 csv = "1"
 sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "sqlite"] }
