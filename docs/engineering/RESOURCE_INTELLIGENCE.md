@@ -24,7 +24,8 @@ The existing `engineering_resource_samples` table was extended additively. Exist
 | Disk | Read/write MiB/s, queue length, average transfer latency |
 | Network | RX/TX MiB/s and estimated link utilization |
 | Agent | Active dispatches counted server-side, optional running/queued worker counts |
-| LLM | Runtime in-flight admissions, local queue waiters, queue wait duration, runtime lease duration |
+| LLM | Runtime in-flight admissions, local queue waiters, queue wait duration, runtime lease duration, TTFT, inference latency, tokens/second |
+| Agent attribution | Optional per-Agent CPU percentage, resident memory MiB, and VRAM MiB in the agent_attribution object. Missing attribution remains NULL; host/process aggregates are never copied into per-Agent fields. |
 
 The Windows collector uses CIM performance classes and `nvidia-smi`; the Linux/OCI collector uses `/proc`, `/sys`, and optional `nvidia-smi`. GPU values are device-wide and may include unrelated processes. Process CPU/RAM is an aggregate over the configured process names; it is not a per-Agent attribution model.
 
@@ -33,6 +34,12 @@ The Backend derives active Agent dispatch count from its durable dispatch table 
 ## Bottleneck diagnosis rules v1
 
 The rules produce `normal`, `partial`, `warning`, or `critical`, a list of bottleneck hypotheses, evidence values, unknown domains, and recommended actions. `partial` means no bottleneck was found in the available signals but one or more telemetry domains are unavailable. A partial sample does not clear a previous known warning/critical state; that state expires after its 120-second freshness window unless a complete normal diagnosis arrives. Partial telemetry does not refresh the previous pressure TTL, and a normal sample from an unrelated project cannot extend another project's pressure window. The emitted `confidence` is a heuristic policy score, not a calibrated probability.
+
+### Hysteresis and admission cooldown
+
+Warning/critical findings use separate release thresholds so a single borderline sample does not immediately clear an active bottleneck. The release thresholds are intentionally lower than entry thresholds (for example CPU pressure enters at 90% host / 80% selected process and remains active until below 85% / 75%; VRAM enters at 90% and releases below 85%). Missing corroborating metrics do not clear a previously known finding. The previous diagnosis is considered only while its sample is within the 120-second freshness window.
+
+RuntimeManager applies escalation immediately. De-escalation from critical to warning or warning to normal is held for 30 seconds after the last severity transition. The adaptive cap is refreshed while telemetry remains fresh and returns to the configured maximum after its 120-second TTL expires. Reapplying the same cap does not count as a policy transition.
 
 | Diagnosis | Correlated signals | Recommended response |
 |---|---|---|
@@ -81,6 +88,9 @@ The system does not kill processes, unload models, rewrite context length, chang
 - `GET /api/projects/{project_id}/resource-samples`: latest 300 samples in chronological order for trend inspection.
 - `GET /api/projects/{project_id}/resource-status`: latest metrics, freshness, diagnosis, recommended parallelism, actual applied actions, and RuntimeManager admission state.
 - `GET/PUT /api/projects/{project_id}/resource-policy`: project dispatch limits.
+- `GET /api/projects/{project_id}/resource-status` and `GET /api/projects/{project_id}/resource-samples` power the Intelligence Workspace Resource Intelligence dashboard.
+
+The sample contract accepts optional llm_ttft_ms, llm_inference_latency_ms, and agent_attribution. The latter is an object keyed by Agent identity, with optional cpu_percent, memory_mb, and vram_mb values. These fields are deliberately optional until the runtime/worker collector can measure them at their true source. The Windows/Linux host collectors currently report host and selected-process aggregates; they do not claim per-Agent attribution or model TTFT/inference timing.
 
 The sample endpoint remains protected by `CRAI_CONTROL_TOKEN` and the project `workspace.write` grant. Status requires `workspace.read`. Severity or bottleneck-component transitions are appended to `engineering_observability_events` as `resource_intelligence/bottleneck_state_changed` events.
 
