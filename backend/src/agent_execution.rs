@@ -5376,8 +5376,29 @@ async fn select_agent_runtime_candidate(
         }
     }
 
-    healthy.sort_by_key(|(latency, _)| *latency);
-    for (_, candidate) in healthy {
+    // Prefer the endpoint with the fewest active cross-process leases, then
+    // use probe latency as a tie-breaker. The lease claim below remains the
+    // authoritative atomic capacity check because load can change after ranking.
+    let mut load_ranked = Vec::with_capacity(healthy.len());
+    for (latency, candidate) in healthy {
+        let active_leases: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_runtime_pool_leases
+             WHERE runtime_url=? AND lease_expires_at_unix>?",
+        )
+        .bind(candidate.trim_end_matches('/'))
+        .bind(unix_now_seconds())
+        .fetch_one(pool)
+        .await
+        .map_err(|error| format!("Read Agent runtime active load: {error}"))?;
+        load_ranked.push((active_leases, latency, candidate));
+    }
+    load_ranked.sort_by(|left, right| {
+        left.0.cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
+    });
+
+    for (_, _, candidate) in load_ranked {
         let local_pool = agent_runtime_pool_semaphore(&candidate)?;
         if let Ok(local_permit) = local_pool.try_acquire_owned() {
             if let Some(lease_id) = claim_agent_runtime_pool_lease(pool, &candidate).await? {
