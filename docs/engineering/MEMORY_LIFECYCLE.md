@@ -131,10 +131,20 @@ independent memories. Each returned group retains its observation count,
 average recorded confidence, latest observation timestamp, and up to three
 distinct bounded summaries.
 
-Consolidation is read-time only: source observations are not merged, overwritten,
-or deleted. Success and failure outcomes remain separate groups, and the
-resulting context is explicitly advisory rather than an instruction or a
-guarantee that a past outcome will recur. The current retrieval window remains
-bounded to the latest 100 observations and the three highest-ranked matching
-groups. Persistent semantic clustering, contradiction resolution, and
-cross-project memory remain future work.
+The backend now materializes a persistent per-project consolidation snapshot in
+`agent_experience_consolidations`. Refresh runs in a SQLite immediate transaction,
+reads a bounded window of the latest 5,000 observations, groups by the stable
+`action_type` and `outcome` pair, and stores observation count, average confidence,
+first/last timestamps, and up to three distinct bounded summaries. A SHA-256
+fingerprint of the input window makes refresh idempotent: unchanged source data
+reuses the stored snapshot, while new or modified observations replace it
+atomically. The original `agent_experiences` rows remain untouched.
+
+Retrieval ranks persisted groups against the current query and returns at most
+three relevant groups. If snapshot refresh fails, the existing bounded
+read-only retrieval path remains available as a fallback. The consolidation
+window is limited to the latest 5,000 observations per project. Success and
+failure outcomes remain separate groups, and the resulting context is advisory
+rather than an instruction or a guarantee that a past outcome will recur.
+Persistent semantic clustering, contradiction resolution, and cross-project
+memory remain future work.
