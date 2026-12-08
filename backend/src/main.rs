@@ -7346,6 +7346,7 @@ async fn chat(
             &state.agent_db,
             project_id,
             user_query.as_deref().unwrap_or_default(),
+            state.embedding_provider.as_deref(),
         )
         .await;
         project_context.push_str(&experience_context);
