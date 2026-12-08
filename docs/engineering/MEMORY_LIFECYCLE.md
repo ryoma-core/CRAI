@@ -25,3 +25,29 @@ Deleting a run's row makes its SQLite pages reusable but does not guarantee imme
 ## Validation
 
 Unit tests cover QueryExecution-scoped deletion, acceptance of contexts larger than the former 512 KiB limit, and the absence of time-based expiry.
+
+
+## Query-scoped retrieval evidence
+
+Working Memory now has a child table, `working_memory_retrieval_items`, for evidence
+attached to one QueryExecution. Knowledge retrieval stores the selected chunk content
+and source metadata (generation, document, path, chunk ID, score, and source hash).
+The durable Knowledge Generation remains authoritative; the child rows are temporary
+execution context, not a second Knowledge source of truth.
+
+The composite key `(run_id, source_kind, source_id)` makes retries idempotent.
+The foreign key uses `ON DELETE CASCADE`, so releasing one QueryExecution removes
+only that execution's temporary evidence. Concurrent executions remain isolated.
+The read API supports context reassembly and diagnostics without mutating the source.
+
+Archive Retrieval will use the same run-scoped item contract with
+`source_kind = archive_message` (or another explicit archive record kind). Archive
+files and their catalog entries must remain immutable when a QueryExecution releases
+its temporary retrieval context.
+
+## Validation additions
+
+- Retrieval evidence is isolated by QueryExecution ID.
+- Repeated insertion of the same source is idempotent and updates the temporary copy.
+- Releasing one run cascades only its child evidence rows.
+- Durable Knowledge Generation and Archive files are not modified by Working Memory cleanup.

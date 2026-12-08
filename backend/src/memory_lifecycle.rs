@@ -18,6 +18,18 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_working_memory_session
             ON working_memory_entries(session_id, created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS working_memory_retrieval_items (
+            run_id TEXT NOT NULL REFERENCES working_memory_entries(run_id) ON DELETE CASCADE,
+            source_kind TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            content TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            content_bytes INTEGER NOT NULL CHECK(content_bytes >= 0),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(run_id, source_kind, source_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_working_memory_retrieval_run
+            ON working_memory_retrieval_items(run_id, created_at);
         DROP INDEX IF EXISTS idx_working_memory_expiry;
         "#,
     )
@@ -57,6 +69,96 @@ pub async fn store_context(
     .await
     .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// A retrieval result retained only for the lifetime of one QueryExecution.
+/// The durable source remains the Knowledge Generation or Archive Catalog.
+#[derive(Debug, Clone)]
+pub struct RetrievalMemoryItem {
+    pub source_kind: String,
+    pub source_id: String,
+    pub content: String,
+    pub metadata: Value,
+}
+
+/// Attach retrieved evidence to the owning Working Memory run. The composite
+/// key makes retries idempotent, while the FK guarantees release_run removes
+/// every temporary evidence row for exactly that QueryExecution.
+pub async fn store_retrieval_items(
+    pool: &SqlitePool,
+    run_id: &str,
+    items: &[RetrievalMemoryItem],
+) -> Result<usize, String> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut stored = 0usize;
+    for item in items {
+        if item.source_kind.trim().is_empty() || item.source_id.trim().is_empty() {
+            return Err("Working Memory retrieval items require source_kind and source_id".into());
+        }
+        let metadata_json =
+            serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
+        let content_bytes = i64::try_from(item.content.len()).unwrap_or(i64::MAX);
+        sqlx::query(
+            r#"INSERT INTO working_memory_retrieval_items
+               (run_id, source_kind, source_id, content, metadata_json, content_bytes)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(run_id, source_kind, source_id) DO UPDATE SET
+                 content=excluded.content,
+                 metadata_json=excluded.metadata_json,
+                 content_bytes=excluded.content_bytes"#,
+        )
+        .bind(run_id)
+        .bind(&item.source_kind)
+        .bind(&item.source_id)
+        .bind(&item.content)
+        .bind(metadata_json)
+        .bind(content_bytes)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        stored += 1;
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(stored)
+}
+
+/// Read temporary evidence for recovery, diagnostics, or context reassembly.
+/// This never mutates the durable source archive or Knowledge Generation.
+pub async fn load_retrieval_items(
+    pool: &SqlitePool,
+    run_id: &str,
+) -> Result<Vec<RetrievalMemoryItem>, String> {
+    use sqlx::Row;
+
+    let rows = sqlx::query(
+        r#"SELECT source_kind, source_id, content, metadata_json
+           FROM working_memory_retrieval_items
+           WHERE run_id = ?
+           ORDER BY created_at, source_kind, source_id"#,
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    rows.into_iter()
+        .map(|row| {
+            let metadata_json: String = row
+                .try_get("metadata_json")
+                .map_err(|error| error.to_string())?;
+            Ok(RetrievalMemoryItem {
+                source_kind: row.try_get("source_kind").map_err(|error| error.to_string())?,
+                source_id: row.try_get("source_id").map_err(|error| error.to_string())?,
+                content: row.try_get("content").map_err(|error| error.to_string())?,
+                metadata: serde_json::from_str(&metadata_json)
+                    .map_err(|error| error.to_string())?,
+            })
+        })
+        .collect()
 }
 
 pub async fn release_run(pool: &SqlitePool, run_id: &str) -> Result<u64, sqlx::Error> {
@@ -131,6 +233,68 @@ mod tests {
             .unwrap()
             .get("run_id");
         assert_eq!(run_id, "run-b");
+    }
+
+    #[tokio::test]
+    async fn retrieval_evidence_is_scoped_to_and_released_with_its_run() {
+        let pool = test_pool().await;
+        store_context(&pool, "run-a", Some("session-a"), &json!({"system_context":"a"}))
+            .await
+            .unwrap();
+        store_context(&pool, "run-b", Some("session-a"), &json!({"system_context":"b"}))
+            .await
+            .unwrap();
+
+        let items = vec![RetrievalMemoryItem {
+            source_kind: "knowledge_chunk".into(),
+            source_id: "chunk-1".into(),
+            content: "retrieved evidence".into(),
+            metadata: json!({"generation_id":"gen-1","score":0.91}),
+        }];
+        assert_eq!(store_retrieval_items(&pool, "run-a", &items).await.unwrap(), 1);
+        assert_eq!(load_retrieval_items(&pool, "run-a").await.unwrap().len(), 1);
+        assert!(load_retrieval_items(&pool, "run-b").await.unwrap().is_empty());
+
+        assert_eq!(release_run(&pool, "run-a").await.unwrap(), 1);
+        assert!(load_retrieval_items(&pool, "run-a").await.unwrap().is_empty());
+        assert_eq!(load_retrieval_items(&pool, "run-b").await.unwrap().len(), 0);
+
+        let remaining_runs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM working_memory_entries")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining_runs, 1);
+    }
+
+    #[tokio::test]
+    async fn retrieval_evidence_upsert_is_idempotent() {
+        let pool = test_pool().await;
+        store_context(&pool, "run-a", None, &json!({"context":"a"}))
+            .await
+            .unwrap();
+        let item = RetrievalMemoryItem {
+            source_kind: "archive_message".into(),
+            source_id: "message-1".into(),
+            content: "first".into(),
+            metadata: json!({"archive_id":"archive-1"}),
+        };
+        store_retrieval_items(&pool, "run-a", std::slice::from_ref(&item))
+            .await
+            .unwrap();
+        let updated = RetrievalMemoryItem {
+            content: "updated".into(),
+            metadata: json!({"archive_id":"archive-1","verified":true}),
+            ..item
+        };
+        store_retrieval_items(&pool, "run-a", std::slice::from_ref(&updated))
+            .await
+            .unwrap();
+
+        let loaded = load_retrieval_items(&pool, "run-a").await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content, "updated");
+        assert_eq!(loaded[0].metadata["verified"], true);
     }
 
     #[tokio::test]

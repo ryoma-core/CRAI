@@ -7695,6 +7695,40 @@ async fn chat(
         let (chunks, retrieval_trace) = retriever
             .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
             .await;
+
+        // Keep the exact retrieved evidence attached to this QueryExecution.
+        // The durable Knowledge Generation remains authoritative; these rows
+        // are temporary execution context and are cascade-deleted on release.
+        let working_retrieval_items = chunks
+            .iter()
+            .map(|chunk| memory_lifecycle::RetrievalMemoryItem {
+                source_kind: "knowledge_chunk".to_string(),
+                source_id: chunk.chunk_id.clone(),
+                content: chunk.content.clone(),
+                metadata: json!({
+                    "document_id": chunk.document_id,
+                    "source_path": chunk.source_path,
+                    "extension": chunk.extension,
+                    "source_size_bytes": chunk.source_size_bytes,
+                    "chunk_index": chunk.chunk_index,
+                    "score": chunk.score,
+                    "generation_id": chunk.generation_id,
+                    "source_sha256": chunk.source_sha256
+                }),
+            })
+            .collect::<Vec<_>>();
+        if let Some(run_id) = query_execution_id.as_deref() {
+            if let Err(error) = memory_lifecycle::store_retrieval_items(
+                &state.user_db,
+                run_id,
+                &working_retrieval_items,
+            )
+            .await
+            {
+                eprintln!("Working Memory retrieval evidence persistence deferred for {run_id}: {error}");
+            }
+        }
+
         let primary_vector_usable = retriever.vector_index_usable();
         let secondary_vector_usable = retriever.secondary_vector_index_usable();
         let vector_usable = primary_vector_usable || secondary_vector_usable;
