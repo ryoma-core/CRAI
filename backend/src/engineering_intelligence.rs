@@ -605,7 +605,7 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
     let host_cpu_pressure = p.cpu_percent >= 90.0;
     let crai_process_cpu_pressure = p.process_cpu_percent.is_some_and(|value| value >= 80.0);
     if (host_cpu_pressure || crai_process_cpu_pressure)
-        && (p.agent_queued.unwrap_or(0) > 0 || p.active_jobs.unwrap_or(0) > 0)
+        && (p.agent_queued.unwrap_or(0) > 0 || p.active_jobs.unwrap_or(0) > 0 || p.llm_in_flight.unwrap_or(0) > 0)
     {
         let level = if p.cpu_percent >= 97.0 || p.process_cpu_percent.is_some_and(|value| value >= 95.0) {
             "critical"
@@ -616,7 +616,8 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
             "cpu_percent":p.cpu_percent,
             "process_cpu_percent":p.process_cpu_percent,
             "agent_queued":p.agent_queued,
-            "active_jobs":p.active_jobs
+            "active_jobs":p.active_jobs,
+            "llm_in_flight":p.llm_in_flight
         }),"reduce_agent_dispatch_parallelism");
     }
     if p.memory_percent >= 92.0 || p.free_memory_mb < 1024 {
