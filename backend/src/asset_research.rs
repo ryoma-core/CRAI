@@ -946,7 +946,7 @@ async fn search_approved_sources(query: &str) -> Result<Vec<ResearchSource>, Str
     let (wikipedia, wikidata, official_docs) = tokio::join!(
         search_wikipedia(query),
         search_wikidata(query),
-        search_official_documents(query)
+        search_official_documents(query),
     );
 
     let mut sources = Vec::new();
@@ -1033,7 +1033,9 @@ fn selected_official_documents(query: &str) -> Vec<OfficialDocument> {
             license: blender_license,
         });
     }
-    if matches_any(&["asset", "gltf", "glb", "load", "texture", "image", "mesh", "model", "bevy"]) {
+    if matches_any(&[
+        "asset", "gltf", "glb", "load", "texture", "image", "mesh", "model", "bevy",
+    ]) {
         documents.push(OfficialDocument {
             host: "docs.rs",
             provider: "bevy_api_0_20_1",
@@ -1075,7 +1077,10 @@ async fn fetch_official_document(
         .map_err(|error| format!("{} request failed: {error}", document.provider))?;
 
     if response.status().is_redirection() {
-        return Err(format!("{} redirect rejected by source policy", document.provider));
+        return Err(format!(
+            "{} redirect rejected by source policy",
+            document.provider
+        ));
     }
     if !response.status().is_success() {
         return Err(format!(
@@ -1106,7 +1111,10 @@ async fn fetch_official_document(
         .map_err(|error| format!("{} response read failed: {error}", document.provider))?
     {
         if body.len().saturating_add(chunk.len()) > 1_048_576 {
-            return Err(format!("{} response exceeded 1 MiB", document.provider));
+            return Err(format!(
+                "{} response exceeded 1 MiB",
+                document.provider
+            ));
         }
         body.extend_from_slice(&chunk);
     }
@@ -1118,7 +1126,10 @@ async fn fetch_official_document(
         .join(" ");
     let excerpt = excerpt.chars().take(1200).collect::<String>();
     if excerpt.trim().is_empty() {
-        return Err(format!("{} returned no extractable text", document.provider));
+        return Err(format!(
+            "{} returned no extractable text",
+            document.provider
+        ));
     }
 
     let material = format!(
