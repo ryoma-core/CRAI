@@ -1273,7 +1273,7 @@ pub async fn get_resource_status(
     }
     let llm_telemetry_row = sqlx::query(
         "SELECT model_id,request_latency_ms,inference_latency_ms,ttft_ms,
-                tokens_per_second,completion_tokens,observed_at_unix
+                tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix
          FROM engineering_llm_request_metrics
          WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
     )
@@ -1290,10 +1290,39 @@ pub async fn get_resource_status(
             "ttft_ms":row.try_get::<Option<f64>,_>("ttft_ms").unwrap_or(None),
             "tokens_per_second":row.try_get::<Option<f64>,_>("tokens_per_second").unwrap_or(None),
             "completion_tokens":row.try_get::<Option<i64>,_>("completion_tokens").unwrap_or(None),
+            "queue_wait_ms":row.try_get::<Option<f64>,_>("queue_wait_ms").unwrap_or(None),
+            "agent_role":row.try_get::<Option<String>,_>("agent_role").unwrap_or(None),
+            "task_id":row.try_get::<Option<String>,_>("task_id").unwrap_or(None),
+            "dispatch_id":row.try_get::<Option<String>,_>("dispatch_id").unwrap_or(None),
             "observed_at_unix":observed_at,
             "age_seconds":now.saturating_sub(observed_at)
         })
     }).unwrap_or(Value::Null);
+    let recent_llm_requests = sqlx::query(
+        "SELECT model_id,request_latency_ms,inference_latency_ms,ttft_ms,
+                tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix
+         FROM engineering_llm_request_metrics
+         WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 100",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .into_iter()
+    .map(|row| json!({
+        "model_id":row.try_get::<Option<String>,_>("model_id").unwrap_or(None),
+        "request_latency_ms":row.try_get::<Option<f64>,_>("request_latency_ms").unwrap_or(None),
+        "inference_latency_ms":row.try_get::<Option<f64>,_>("inference_latency_ms").unwrap_or(None),
+        "ttft_ms":row.try_get::<Option<f64>,_>("ttft_ms").unwrap_or(None),
+        "tokens_per_second":row.try_get::<Option<f64>,_>("tokens_per_second").unwrap_or(None),
+        "completion_tokens":row.try_get::<Option<i64>,_>("completion_tokens").unwrap_or(None),
+        "queue_wait_ms":row.try_get::<Option<f64>,_>("queue_wait_ms").unwrap_or(None),
+        "agent_role":row.try_get::<Option<String>,_>("agent_role").unwrap_or(None),
+        "task_id":row.try_get::<Option<String>,_>("task_id").unwrap_or(None),
+        "dispatch_id":row.try_get::<Option<String>,_>("dispatch_id").unwrap_or(None),
+        "observed_at_unix":row.get::<i64,_>("observed_at_unix")
+    }))
+    .collect::<Vec<_>>();
     let active_profile = state.runtime_manager.active_profile().await;
     let runtime_admission = state.runtime_manager.status_json(active_profile, None)
         .get("request_admission").cloned().unwrap_or(Value::Null);
@@ -1332,6 +1361,7 @@ pub async fn get_resource_status(
         "host_effective_llm_admission_limit":host_effective_llm_limit,
         "runtime_admission":runtime_admission,
         "llm_telemetry":llm_telemetry,
+        "recent_llm_requests":recent_llm_requests,
         "recovery_verification":{
             "status":if recovery_verified {"restored"} else if host_pressure_severity == "normal" {"restoration_pending"} else {"pressure_active"},
             "verified":recovery_verified,
