@@ -2150,7 +2150,7 @@ ${fileContext}`
                 <h1>대화 보관함</h1>
                 <p>Browse, reopen, and manage conversations saved in this workspace.</p>
               </div>
-              <span className="workspace-count">{archives.length} SAVED</span>
+              <span className="workspace-count">{archives.length} ACTIVE ARCHIVES · {coldArchives.length} COLD</span>
             </div>
 
             <section className="knowledge-pipeline-panel" aria-label="Cold Archive">
@@ -2179,7 +2179,7 @@ ${fileContext}`
                       <div className="workspace-item-main">
                         <strong title={archive.id}>Zstd Archive · {archive.id.slice(0, 12)}</strong>
                         <span>
-                          {archive.conversation_count} conversations · {archive.record_count} records · {archive.compressed_size_bytes.toLocaleString()} B compressed · {archive.status}
+                          {archive.conversation_count} conversations · {archive.record_count} records · {archive.compressed_size_bytes.toLocaleString()} B compressed / {archive.uncompressed_size_bytes.toLocaleString()} B raw · {archive.status}
                         </span>
                       </div>
                       <div className="workspace-item-actions">
@@ -2242,12 +2242,17 @@ ${fileContext}`
               </div>
             )}
 
-            {archives.length === 0 ? (
+            {archives.length === 0 && coldArchives.length === 0 ? (
               <div className="workspace-empty">
                 <span className="workspace-empty-icon">▣</span>
                 <h2>보관된 대화가 없습니다</h2>
                 <p>Saved conversations will appear here. You can reopen them whenever you need to pick up where you left off.</p>
                 <button className="new-chat-button" onClick={() => setActiveView('general')}>새 대화 시작</button>
+              </div>
+            ) : archives.length === 0 ? (
+              <div className="workspace-empty compact-empty">
+                <h2>일반 대화 보관함은 비어 있습니다</h2>
+                <p>Cold Archive에 보관된 대화는 위 목록에서 검증하고 복원할 수 있습니다.</p>
               </div>
             ) : filteredArchives.length === 0 ? (
               <div className="workspace-empty compact-empty">
