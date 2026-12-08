@@ -585,7 +585,10 @@ pub async fn record_resource_sample(
             global_severity = "warning";
         }
     }
-    if diagnosis.get("status").and_then(Value::as_str) != Some("partial") {
+    // Only refresh the local pressure TTL when this sample itself is the
+    // current host-wide severity. A healthy/partial sample from another project
+    // must not keep an older project's pressure alive indefinitely.
+    if diagnosis.get("status").and_then(Value::as_str) == Some(global_severity) {
         state.runtime_manager.set_resource_pressure(global_severity);
     }
 
