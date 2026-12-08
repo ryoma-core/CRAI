@@ -63,6 +63,38 @@ type ArchiveApiResponse = {
   message_count: number
 }
 
+type ColdArchiveSummary = {
+  id: string
+  codec: 'zstd'
+  format_version: number
+  archive_sha256: string
+  payload_sha256: string
+  compressed_size_bytes: number
+  uncompressed_size_bytes: number
+  record_count: number
+  conversation_count: number
+  created_at: string
+  status: 'ready' | 'corrupt'
+}
+
+type ColdArchiveConversation = {
+  conversation_id: string
+  title: string
+  created_at: string
+  updated_at: string
+  message_count: number
+  is_archived: boolean
+  restored_at: string | null
+}
+
+type ColdArchiveCompactResult = {
+  cutoff_days: number
+  conversations_archived: number
+  messages_archived: number
+  archives_created: string[]
+  skipped_active_or_unsupported: number
+}
+
 type ConversationApiResponse = {
   conversation: {
     id: string
@@ -240,6 +272,10 @@ function describeApiError(body: unknown, fallback: string): string {
 /** Read an API response exactly once and handle JSON, empty, and proxy error bodies. */
 async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
+  if (url.startsWith(`${API_BASE}/cold-archives`)) {
+    const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
+    if (controlToken) headers.set('x-crai-control-token', controlToken)
+  }
   if (!headers.has('Accept')) headers.set('Accept', 'application/json')
   if (init?.body && !(typeof FormData !== 'undefined' && init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json; charset=utf-8')
@@ -305,6 +341,11 @@ function App() {
   const [archives, setArchives] = useState<ArchivedChat[]>([])
   const [archiveQuery, setArchiveQuery] = useState('')
   const [archiveSort, setArchiveSort] = useState<'recent' | 'oldest' | 'title'>('recent')
+  const [coldArchives, setColdArchives] = useState<ColdArchiveSummary[]>([])
+  const [coldArchiveConversations, setColdArchiveConversations] = useState<Record<string, ColdArchiveConversation[]>>({})
+  const [expandedColdArchiveId, setExpandedColdArchiveId] = useState<string | null>(null)
+  const [coldArchiveBusy, setColdArchiveBusy] = useState(false)
+  const [coldArchiveNotice, setColdArchiveNotice] = useState('')
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [activeConversationProjectId, setActiveConversationProjectId] = useState<string | null>(null)
 
@@ -351,6 +392,7 @@ function App() {
   const [knowledgePipelineBusy, setKnowledgePipelineBusy] = useState(false)
 
   const archiveRequestSequenceRef = useRef(0)
+  const coldArchiveRequestSequenceRef = useRef(0)
   const archiveOpenSequenceRef = useRef(0)
   const projectListRequestSequenceRef = useRef(0)
   const runtimeProfileQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -439,6 +481,116 @@ function App() {
     return items
   }, [fetchArchives])
 
+  const fetchColdArchives = useCallback(async (): Promise<ColdArchiveSummary[]> => {
+    if (!window.sessionStorage.getItem('crai-control-token')) {
+      setColdArchiveNotice('Cold Archive를 조회하려면 Intelligence > Security에서 CRAI_CONTROL_TOKEN을 현재 세션에 적용해 주세요.')
+      return []
+    }
+    const data = await apiRequest<ColdArchiveSummary[]>(`${API_BASE}/cold-archives`, { cache: 'no-store' })
+    if (!Array.isArray(data)) throw new Error('Backend Cold Archive 응답 형식이 배열이 아닙니다.')
+    return data
+  }, [])
+
+  const loadColdArchives = useCallback(async () => {
+    const requestSequence = ++coldArchiveRequestSequenceRef.current
+    const items = await fetchColdArchives()
+    if (requestSequence === coldArchiveRequestSequenceRef.current) setColdArchives(items)
+    return items
+  }, [fetchColdArchives])
+
+  const loadColdArchiveConversations = useCallback(async (archiveId: string) => {
+    const items = await apiRequest<ColdArchiveConversation[]>(
+      `${API_BASE}/cold-archives/${encodeURIComponent(archiveId)}/conversations`,
+      { cache: 'no-store' },
+    )
+    if (!Array.isArray(items)) throw new Error('Cold Archive conversation catalog 응답 형식이 올바르지 않습니다.')
+    setColdArchiveConversations((previous) => ({ ...previous, [archiveId]: items }))
+    setExpandedColdArchiveId(archiveId)
+    return items
+  }, [])
+
+  const verifyColdArchive = async (archiveId: string) => {
+    setColdArchiveBusy(true)
+    setColdArchiveNotice('')
+    try {
+      const result = await apiRequest<{ verified: boolean; archive_sha256: string; payload_sha256: string; record_count: number }>(
+        `${API_BASE}/cold-archives/${encodeURIComponent(archiveId)}/verify`,
+        { cache: 'no-store' },
+      )
+      if (result.verified !== true) throw new Error('Backend가 Cold Archive 무결성 검증을 확인하지 않았습니다.')
+      setColdArchiveNotice(`무결성 검증 통과 · records ${result.record_count} · archive SHA-256 ${result.archive_sha256}`)
+    } catch (err) {
+      setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive 검증에 실패했습니다.')
+    } finally {
+      setColdArchiveBusy(false)
+    }
+  }
+
+  const compactColdArchives = async () => {
+    if (!window.sessionStorage.getItem('crai-control-token')) {
+      setColdArchiveNotice('먼저 Intelligence > Security에서 CRAI_CONTROL_TOKEN을 적용해 주세요.')
+      return
+    }
+    if (!window.confirm('180일 이상 지난 개인 대화를 Zstd Cold Archive로 이동합니다. 아카이브 생성과 무결성 확인 후 원본 대화 행이 SQLite에서 제거됩니다. 계속할까요?')) return
+    setColdArchiveBusy(true)
+    setColdArchiveNotice('')
+    try {
+      const result = await apiRequest<ColdArchiveCompactResult>(`${API_BASE}/cold-archives/compact`, {
+        method: 'POST',
+        body: JSON.stringify({ older_than_days: 180, limit: 10 }),
+      })
+      await Promise.all([loadColdArchives(), loadArchives()])
+      setColdArchiveNotice(`완료 · ${result.conversations_archived} conversations · ${result.messages_archived} messages · skipped ${result.skipped_active_or_unsupported}`)
+    } catch (err) {
+      setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive compaction에 실패했습니다.')
+    } finally {
+      setColdArchiveBusy(false)
+    }
+  }
+
+  const restoreColdArchiveConversation = async (archiveId: string, conversation: ColdArchiveConversation) => {
+    if (!window.confirm(`'${conversation.title}' 대화를 원래 ID와 논리적 보관 상태로 복원할까요?`)) return
+    setColdArchiveBusy(true)
+    setColdArchiveNotice('')
+    try {
+      const result = await apiRequest<{ restored: boolean; message_count: number }>(
+        `${API_BASE}/cold-archives/${encodeURIComponent(archiveId)}/conversations/${encodeURIComponent(conversation.conversation_id)}/restore`,
+        { method: 'POST' },
+      )
+      if (result.restored !== true) throw new Error('Backend가 Cold Archive 복원을 확인하지 않았습니다.')
+      const [freshArchives] = await Promise.all([loadColdArchives(), loadArchives()])
+      void freshArchives
+      setColdArchiveNotice(`복원 완료 · ${conversation.title} · ${result.message_count} messages`)
+      const data = await apiRequest<ConversationApiResponse>(
+        `${API_BASE}/conversations/${encodeURIComponent(conversation.conversation_id)}`,
+        { cache: 'no-store' },
+      )
+      if (!data?.conversation || !Array.isArray(data.messages)) throw new Error('복원된 Conversation 응답 형식이 올바르지 않습니다.')
+      setActiveConversationId(conversation.conversation_id)
+      activeConversationProjectIdRef.current = null
+      setActiveConversationProjectId(null)
+      setMessages(data.messages
+        .filter((message): message is ConversationApiResponse['messages'][number] & { role: 'user' | 'assistant' } =>
+          message.role === 'user' || message.role === 'assistant',
+        )
+        .map((message) => ({
+          id: ++messageIdRef.current,
+          persistenceId: message.id,
+          role: message.role,
+          content: message.content,
+          evidenceEnvelope: message.evidence_envelope ?? undefined,
+          time: new Date(message.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        })))
+      setInput('')
+      setSelectedFiles([])
+      setActiveView('general')
+    } catch (err) {
+      setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive 복원에 실패했습니다.')
+    } finally {
+      setColdArchiveBusy(false)
+    }
+  }
+
   useEffect(() => {
     if (backendStatus !== 'connected') return
     let cancelled = false
@@ -451,12 +603,19 @@ function App() {
       .catch((err) => {
         if (!cancelled && requestSequence === archiveRequestSequenceRef.current) setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
       })
+    void fetchColdArchives()
+      .then((items) => {
+        if (!cancelled) setColdArchives(items)
+      })
+      .catch((err) => {
+        if (!cancelled) setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive 목록을 불러오지 못했습니다.')
+      })
 
     return () => {
       cancelled = true
       if (requestSequence === archiveRequestSequenceRef.current) archiveRequestSequenceRef.current += 1
     }
-  }, [backendStatus, fetchArchives])
+  }, [backendStatus, fetchArchives, fetchColdArchives])
   const filteredArchives = archives
     .filter((archive) => archive.title.toLowerCase().includes(archiveQuery.trim().toLowerCase()))
     .sort((a, b) => {
@@ -1739,7 +1898,9 @@ ${fileContext}`
             className={`nav-item ${activeView === 'archives' ? 'active' : ''}`}
             onClick={() => {
               setActiveView('archives')
-              void loadArchives().catch((err) => setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.'))
+              void Promise.all([loadArchives(), loadColdArchives()]).catch((err) => {
+                setColdArchiveNotice(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
+              })
             }}
           >
             <span>▣</span> 대화 보관함
@@ -1991,6 +2152,70 @@ ${fileContext}`
               </div>
               <span className="workspace-count">{archives.length} SAVED</span>
             </div>
+
+            <section className="knowledge-pipeline-panel" aria-label="Cold Archive">
+              <div className="knowledge-pipeline-heading">
+                <div>
+                  <span className="project-management-heading">COLD STORAGE · JSONL + ZSTD</span>
+                  <h2>Cold Archive</h2>
+                  <p>180일 초과 개인 대화를 압축 보관해. 복원 전 SHA-256 무결성을 확인할 수 있어.</p>
+                </div>
+                <div className="workspace-item-actions">
+                  <button className="secondary-button" onClick={() => void loadColdArchives().catch((err) => setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive 목록을 불러오지 못했습니다.'))} disabled={coldArchiveBusy}>새로고침</button>
+                  <button className="danger-action" onClick={() => void compactColdArchives()} disabled={coldArchiveBusy}>180일 초과 데이터 아카이브</button>
+                </div>
+              </div>
+              {coldArchiveNotice && <div className="project-notice">{coldArchiveNotice}</div>}
+              {coldArchives.length === 0 ? (
+                <div className="workspace-empty compact-empty">
+                  <h2>Cold Archive가 없거나 관리자 인증이 필요합니다</h2>
+                  <p>Intelligence → Security에서 CRAI_CONTROL_TOKEN을 현재 브라우저 세션에 적용한 뒤 새로고침해 주세요.</p>
+                </div>
+              ) : (
+                <div className="workspace-list">
+                  {coldArchives.map((archive) => (
+                    <article className="workspace-item" key={archive.id}>
+                      <div className="archive-item-icon">▧</div>
+                      <div className="workspace-item-main">
+                        <strong title={archive.id}>Zstd Archive · {archive.id.slice(0, 12)}</strong>
+                        <span>
+                          {archive.conversation_count} conversations · {archive.record_count} records · {archive.compressed_size_bytes.toLocaleString()} B compressed · {archive.status}
+                        </span>
+                      </div>
+                      <div className="workspace-item-actions">
+                        <button className="archive-open-button" onClick={() => void verifyColdArchive(archive.id)} disabled={coldArchiveBusy}>SHA-256 검증</button>
+                        <button className="secondary-button" onClick={() => {
+                          if (expandedColdArchiveId === archive.id) {
+                            setExpandedColdArchiveId(null)
+                          } else {
+                            void loadColdArchiveConversations(archive.id).catch((err) => setColdArchiveNotice(err instanceof Error ? err.message : 'Archive contents를 불러오지 못했습니다.'))
+                          }
+                        }} disabled={coldArchiveBusy}>
+                          {expandedColdArchiveId === archive.id ? '접기' : '대화 보기'}
+                        </button>
+                      </div>
+                      {expandedColdArchiveId === archive.id && (
+                        <div className="workspace-list">
+                          {(coldArchiveConversations[archive.id] || []).map((conversation) => (
+                            <article className="workspace-item" key={conversation.conversation_id}>
+                              <div className="workspace-item-main">
+                                <strong>{conversation.title}</strong>
+                                <span>{conversation.message_count} messages · {new Date(conversation.updated_at).toLocaleString()} · {conversation.restored_at ? '복원됨' : 'Cold'}</span>
+                              </div>
+                              <div className="workspace-item-actions">
+                                {!conversation.restored_at && (
+                                  <button className="archive-open-button" onClick={() => void restoreColdArchiveConversation(archive.id, conversation)} disabled={coldArchiveBusy}>복원 및 열기</button>
+                                )}
+                              </div>
+                            </article>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
 
             {archives.length > 0 && (
               <div className="archive-toolbar">
