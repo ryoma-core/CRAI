@@ -57,6 +57,9 @@ $baselinePeak = Get-CraiMaxObservedVramMiB $baseline
 if ($null -eq $baselinePeak) {
     throw 'Baseline has no usable GPU memory snapshots; refusing calibration without VRAM evidence.'
 }
+if ($baselinePeak -gt $MaxVramMiB) {
+    throw "Baseline observed VRAM ($baselinePeak MiB) already exceeds the supplied budget ($MaxVramMiB MiB)."
+}
 $baselineGpu = Get-CraiGpuIdentity $baseline
 if ([string]::IsNullOrWhiteSpace($baselineGpu)) {
     throw 'Baseline GPU identity is unavailable; refusing cross-hardware comparison.'
