@@ -5998,24 +5998,27 @@ fn consolidate_experience_observations(
     let mut ranked = groups
         .into_iter()
         .map(
-            |((action_type, outcome), (count, confidence_sum, last_seen, score, observations))| {
-            let average_confidence = if count == 0 {
-                0.0
-            } else {
-                confidence_sum / count as f64
-            };
-            (
-                score,
-                last_seen,
-                json!({
-                    "action": action_type,
-                    "outcome": outcome,
-                    "observation_count": count,
-                    "average_confidence": average_confidence,
-                    "last_observed_at_unix": last_seen,
-                    "observations": observations
-                }),
-            )
+            |(
+                (action_type, outcome),
+                (count, confidence_sum, last_seen, score, observations),
+            )| {
+                let average_confidence = if count == 0 {
+                    0.0
+                } else {
+                    confidence_sum / count as f64
+                };
+                (
+                    score,
+                    last_seen,
+                    json!({
+                        "action": action_type,
+                        "outcome": outcome,
+                        "observation_count": count,
+                        "average_confidence": average_confidence,
+                        "last_observed_at_unix": last_seen,
+                        "observations": observations
+                    }),
+                )
             },
         )
         .collect::<Vec<_>>();
