@@ -76,12 +76,15 @@ mod workspace_scanner;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use axum::{
+    body::Body,
     extract::{DefaultBodyLimit, State},
     http::{header, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
     Json, Router,
 };
 use reqwest::Client;
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -7183,10 +7186,45 @@ async fn enforce_answer_gate(
     }
 }
 
+fn sse_chunk_has_first_content_delta(buffer: &mut Vec<u8>, chunk: &[u8]) -> bool {
+    const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+    buffer.extend_from_slice(chunk);
+    loop {
+        let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') else {
+            if buffer.len() > MAX_SSE_LINE_BYTES {
+                buffer.clear();
+            }
+            return false;
+        };
+        let mut line = buffer.drain(..=newline).collect::<Vec<_>>();
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        if !line.starts_with(b"data:") {
+            continue;
+        }
+        let mut data = &line[5..];
+        while data.first().is_some_and(|byte| byte.is_ascii_whitespace()) {
+            data = &data[1..];
+        }
+        if data == b"[DONE]" || data.is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_slice::<Value>(data) else {
+            continue;
+        };
+        let content = event.pointer("/choices/0/delta/content");
+        if content.and_then(Value::as_str).is_some_and(|value| !value.is_empty()) {
+            return true;
+        }
+    }
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     // Extract the latest user message before modifying the payload.
     let user_query = payload
         .get("messages")
@@ -8393,6 +8431,102 @@ async fn chat(
 
     let status = response.status();
 
+    // Streaming is explicitly opt-in. The existing non-streaming response
+    // contract remains unchanged for all callers that omit stream=true.
+    if status.is_success() && payload.get("stream").and_then(Value::as_bool) == Some(true) {
+        let upstream = response.bytes_stream();
+        let started = llm_request_started;
+        let db = state.agent_db.clone();
+        let project_id = payload.get("project_id").and_then(Value::as_str).map(str::to_string);
+        let model_id = payload.get("model").and_then(Value::as_str).map(str::to_string);
+        let queue_wait_ms = runtime_lease.as_ref().map(|lease| lease.queue_wait_ms() as f64);
+        let agent_role = active_agent_role.clone();
+        let task_id = active_task_id.clone();
+        let dispatch_id = task_dispatch_binding.as_ref().map(|(id, _, _)| id.clone());
+        let span_binding = execution_span_binding.clone();
+        // Keep the admission lease alive until the client consumes or cancels
+        // the upstream stream.
+        let lease_guard = runtime_lease;
+        let stream = futures_util::stream::unfold(
+            (upstream, Vec::<u8>::new(), None::<f64>, started, db, project_id,
+             model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
+             span_binding, lease_guard, false),
+            |(mut upstream, mut buffer, mut ttft_ms, started, db, project_id,
+              model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
+              span_binding, lease_guard, finished)| async move {
+                if finished {
+                    return None;
+                }
+                match upstream.next().await {
+                    Some(Ok(chunk)) => {
+                        if ttft_ms.is_none()
+                            && sse_chunk_has_first_content_delta(&mut buffer, &chunk)
+                        {
+                            ttft_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                        }
+                        Some((Ok::<_, std::io::Error>(chunk), (
+                            upstream, buffer, ttft_ms, started, db, project_id,
+                            model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
+                            span_binding, lease_guard, false
+                        )))
+                    }
+                    Some(Err(error)) => {
+                        let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
+                        if let Some(project_id) = project_id.as_deref() {
+                            if let Err(persist_error) = engineering_intelligence::record_llm_runtime_metrics(
+                                &db, project_id, model_id.as_deref(), Some(latency_ms),
+                                None, ttft_ms, None, None, queue_wait_ms,
+                                agent_role.as_deref(), task_id.as_deref(), dispatch_id.as_deref()
+                            ).await {
+                                eprintln!("Streaming LLM telemetry persistence failed: {persist_error}");
+                            }
+                        }
+                        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = span_binding.as_ref() {
+                            let _ = engineering_intelligence::finish_agent_execution_span(
+                                &db, span_id, dispatch_id, lease_owner, *lease_epoch,
+                                "failed", Some("stream_transport")
+                            ).await;
+                        }
+                        Some((Err(std::io::Error::other(error.to_string())), (
+                            upstream, buffer, ttft_ms, started, db, project_id,
+                            model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
+                            span_binding, lease_guard, true
+                        )))
+                    }
+                    None => {
+                        let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
+                        if let Some(project_id) = project_id.as_deref() {
+                            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
+                                &db, project_id, model_id.as_deref(), Some(latency_ms),
+                                None, ttft_ms, None, None, queue_wait_ms,
+                                agent_role.as_deref(), task_id.as_deref(), dispatch_id.as_deref()
+                            ).await {
+                                eprintln!("Streaming LLM telemetry persistence failed: {error}");
+                            }
+                        }
+                        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = span_binding.as_ref() {
+                            let finalized = engineering_intelligence::finish_agent_execution_span(
+                                &db, span_id, dispatch_id, lease_owner, *lease_epoch,
+                                "completed", None
+                            ).await.unwrap_or(false);
+                            if !finalized {
+                                eprintln!("Streaming Agent span was not finalized because its dispatch lease identity changed");
+                            }
+                        }
+                        None
+                    }
+                }
+            }
+        );
+        return Ok(Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache, no-transform")
+            .header("x-accel-buffering", "no")
+            .body(Body::from_stream(stream))
+            .expect("valid streaming response"));
+    }
+
     let mut body: Value = response.json().await.map_err(|error| {
         let lifecycle_event = hook_system::dispatch_engine_event(
             &hook_request_id,
@@ -8791,7 +8925,7 @@ async fn chat(
         }
     }
 
-    Ok(Json(body))
+    Ok(Json(body).into_response())
 }
 
 // Knowledge Pipeline
