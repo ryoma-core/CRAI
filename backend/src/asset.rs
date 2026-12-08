@@ -2512,6 +2512,7 @@ pub async fn next_job(
              SELECT latest.id FROM engineering_resource_samples latest
              WHERE latest.project_id=sample.project_id
                AND latest.observed_at_unix>=?
+               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
              ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
            )
          ORDER BY sample.project_id LIMIT 100",

@@ -855,7 +855,7 @@ pub async fn record_resource_sample(
         "reason":"resource_pressure_below_indexing_pause_threshold"
     });
     if critical_indexing_pressure {
-        if sync_job_snapshot.as_ref().is_some_and(|job| job.status == "running") {
+        if sync_job_snapshot.as_ref().is_some_and(|job| job.status == "running" && !job.pause_requested) {
             match state.sync_jobs.request_pause_for_resource_pressure() {
                 Ok(job) => {
                     indexing_control = json!({
@@ -867,6 +867,11 @@ pub async fn record_resource_sample(
                 }
                 Err(error) => indexing_control = json!({"action":"not_applied","reason":error}),
             }
+        } else if sync_job_snapshot.as_ref().is_some_and(|job| job.status == "running" && job.pause_requested) {
+            indexing_control = json!({
+                "action":"pause_already_requested",
+                "reason":"existing_pause_request_preserved"
+            });
         } else {
             indexing_control = json!({
                 "action":"not_applied",
