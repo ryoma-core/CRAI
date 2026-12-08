@@ -1,0 +1,118 @@
+{
+  "schema_version": "crai-experience-embedding-golden-v1",
+  "description": "Labeled pairs for calibrating semantic similarity threshold used by Persistent Experience Memory. These labels are evaluation data, not runtime instructions.",
+  "pairs": [
+    {
+      "id": "mem-001",
+      "left": "Blender worker timed out while exporting a mesh.",
+      "right": "Mesh export timed out in the Blender worker.",
+      "same_cluster": true,
+      "category": "paraphrase"
+    },
+    {
+      "id": "mem-002",
+      "left": "The Agent dispatch lease expired before the checkpoint was saved.",
+      "right": "The scheduler lost the worker lease before checkpoint persistence.",
+      "same_cluster": true,
+      "category": "paraphrase"
+    },
+    {
+      "id": "mem-003",
+      "left": "The SQLite transaction rolled back after the process was terminated.",
+      "right": "Uncommitted database changes were discarded after the worker crashed.",
+      "same_cluster": true,
+      "category": "causal paraphrase"
+    },
+    {
+      "id": "mem-004",
+      "left": "The AppContainer ACL cleanup failed during supervisor shutdown.",
+      "right": "Supervisor termination left the AppContainer directory permissions unrestored.",
+      "same_cluster": true,
+      "category": "paraphrase"
+    },
+    {
+      "id": "mem-005",
+      "left": "The model endpoint rejected the request because the context window was exceeded.",
+      "right": "Inference failed when the prompt exceeded the configured context size.",
+      "same_cluster": true,
+      "category": "paraphrase"
+    },
+    {
+      "id": "mem-006",
+      "left": "Patch rollback refused to overwrite a file whose SHA-256 had changed.",
+      "right": "The rollback operation rejected a modified file because its digest no longer matched.",
+      "same_cluster": true,
+      "category": "paraphrase"
+    },
+    {
+      "id": "mem-007",
+      "left": "The Rust backend failed because a SQL query returned an unexpected NULL value.",
+      "right": "A database NULL decoding error caused the backend test to fail.",
+      "same_cluster": true,
+      "category": "paraphrase"
+    },
+    {
+      "id": "mem-008",
+      "left": "The specialist runtime was unavailable because its health probe timed out.",
+      "right": "The Agent selected another endpoint after the runtime health check failed.",
+      "same_cluster": true,
+      "category": "related_but_distinct"
+    },
+    {
+      "id": "mem-009",
+      "left": "Git fetch authentication was rejected by the remote server.",
+      "right": "Blender mesh export failed because the worker exceeded its memory quota.",
+      "same_cluster": false,
+      "category": "unrelated"
+    },
+    {
+      "id": "mem-010",
+      "left": "The CPU hard cap was applied to the worker Job Object.",
+      "right": "The project task dependency graph contains a cycle.",
+      "same_cluster": false,
+      "category": "unrelated"
+    },
+    {
+      "id": "mem-011",
+      "left": "The knowledge index contains 658,502 chunks.",
+      "right": "The Agent Run resumed from its persisted action checkpoint.",
+      "same_cluster": false,
+      "category": "unrelated"
+    },
+    {
+      "id": "mem-012",
+      "left": "The memory cache evicted an old conversation summary.",
+      "right": "The patch rollback refused a file with an unexpected content hash.",
+      "same_cluster": false,
+      "category": "unrelated"
+    },
+    {
+      "id": "mem-013",
+      "left": "The runtime returned HTTP 503 during model inference.",
+      "right": "The embedding provider returned HTTP 503 during vector generation.",
+      "same_cluster": false,
+      "category": "same_surface_different_component"
+    },
+    {
+      "id": "mem-014",
+      "left": "The Windows worker exceeded its active process limit.",
+      "right": "The Windows worker exceeded its Job Object memory limit.",
+      "same_cluster": false,
+      "category": "same_component_different_failure"
+    },
+    {
+      "id": "mem-015",
+      "left": "A Specialist failed to produce a valid evidence reference.",
+      "right": "The Asset Research model returned malformed NLI JSON.",
+      "same_cluster": false,
+      "category": "different_failure"
+    },
+    {
+      "id": "mem-016",
+      "left": "The DAG scheduler reclaimed a dispatch after lease expiry.",
+      "right": "A stale worker checkpoint was rejected by the lease fencing token.",
+      "same_cluster": true,
+      "category": "related_failure_sequence"
+    }
+  ]
+}
