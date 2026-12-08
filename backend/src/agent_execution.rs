@@ -6508,17 +6508,18 @@ async fn enrich_experience_groups_with_embeddings(
             let entries = serde_json::from_str::<Vec<Value>>(&cached)
                 .map_err(|error| format!("Experience embedding cache is invalid JSON: {error}"))?;
             for group in groups {
-                let action = group.get("action").and_then(Value::as_str).unwrap_or_default();
-                let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default();
+                let action = group.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
+                let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default().to_string();
+                let is_failure = is_failure_experience_outcome(&outcome);
                 if let Some(entry) = entries.iter().find(|entry| {
-                    entry.get("action").and_then(Value::as_str) == Some(action)
-                        && entry.get("outcome").and_then(Value::as_str) == Some(outcome)
+                    entry.get("action").and_then(Value::as_str) == Some(action.as_str())
+                        && entry.get("outcome").and_then(Value::as_str) == Some(outcome.as_str())
                 }) {
                     if let Some(object) = group.as_object_mut() {
                         let cached_clusters = entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new()));
                         object.insert("embedding_clusters".into(), cached_clusters.clone());
                         object.insert("embedding_model_id".into(), json!(provider.model_id()));
-                        if is_failure_experience_outcome(outcome) {
+                        if is_failure {
                             let repeated = cached_clusters.as_array().into_iter().flatten()
                                 .filter(|cluster| cluster.get("observation_count").and_then(Value::as_u64).unwrap_or(0) >= 2)
                                 .cloned().collect::<Vec<_>>();
@@ -6620,17 +6621,18 @@ async fn enrich_experience_groups_with_embeddings(
         cache_entries.push(json!({"action":key.0,"outcome":key.1,"clusters":values}));
     }
     for group in groups {
-        let action = group.get("action").and_then(Value::as_str).unwrap_or_default();
-        let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default();
+        let action = group.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
+        let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default().to_string();
+        let is_failure = is_failure_experience_outcome(&outcome);
         if let Some(entry) = cache_entries.iter().find(|entry| {
-            entry.get("action").and_then(Value::as_str) == Some(action)
-                && entry.get("outcome").and_then(Value::as_str) == Some(outcome)
+            entry.get("action").and_then(Value::as_str) == Some(action.as_str())
+                && entry.get("outcome").and_then(Value::as_str) == Some(outcome.as_str())
         }) {
             if let Some(object) = group.as_object_mut() {
                 let computed_clusters = entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new()));
                 object.insert("embedding_clusters".into(), computed_clusters.clone());
                 object.insert("embedding_model_id".into(), json!(provider.model_id()));
-                if is_failure_experience_outcome(outcome) {
+                if is_failure {
                     let repeated = computed_clusters.as_array().into_iter().flatten()
                         .filter(|cluster| cluster.get("observation_count").and_then(Value::as_u64).unwrap_or(0) >= 2)
                         .cloned().collect::<Vec<_>>();
