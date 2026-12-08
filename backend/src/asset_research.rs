@@ -883,7 +883,10 @@ struct ResearchSource {
 }
 
 async fn pinned_provider_client(host: &str) -> Result<reqwest::Client, String> {
-    if !matches!(host, "en.wikipedia.org" | "www.wikidata.org") {
+    if !matches!(
+        host,
+        "en.wikipedia.org" | "www.wikidata.org" | "docs.blender.org" | "docs.rs"
+    ) {
         return Err("Research provider is not in the fixed host allowlist".into());
     }
 
@@ -936,9 +939,10 @@ async fn bounded_json_response(
 }
 
 async fn search_approved_sources(query: &str) -> Result<Vec<ResearchSource>, String> {
-    let (wikipedia, wikidata) = tokio::join!(
+    let (wikipedia, wikidata, official_docs) = tokio::join!(
         search_wikipedia(query),
-        search_wikidata(query)
+        search_wikidata(query),
+        search_official_documents(query)
     );
 
     let mut sources = Vec::new();
@@ -952,8 +956,189 @@ async fn search_approved_sources(query: &str) -> Result<Vec<ResearchSource>, Str
         Ok(items) => sources.extend(items),
         Err(error) => errors.push(error),
     }
+    match official_docs {
+        Ok(items) => sources.extend(items),
+        Err(error) => errors.push(error),
+    }
 
-    if sources.is_empty() && errors.len() == 2 {
+    if sources.is_empty() && errors.len() == 3 {
+        return Err(errors.join("; "));
+    }
+
+    Ok(sources)
+}
+
+#[derive(Clone, Copy)]
+struct OfficialDocument {
+    host: &'static str,
+    provider: &'static str,
+    title: &'static str,
+    url: &'static str,
+    license: &'static str,
+}
+
+fn selected_official_documents(query: &str) -> Vec<OfficialDocument> {
+    let query = query.to_ascii_lowercase();
+    let mut documents = Vec::new();
+
+    let blender_license =
+        "CC BY-SA 4.0; preserve attribution and verify page-specific notices";
+    let bevy_license =
+        "MIT OR Apache-2.0 project license; verify page-specific and third-party notices";
+
+    let matches_any = |terms: &[&str]| terms.iter().any(|term| query.contains(term));
+
+    if matches_any(&["mesh", "model", "geometry", "topology", "prop"]) {
+        documents.push(OfficialDocument {
+            host: "docs.blender.org",
+            provider: "blender_manual_5_0",
+            title: "Blender 5.0 Manual: Mesh Modeling Introduction",
+            url: "https://docs.blender.org/manual/en/5.0/modeling/meshes/introduction.html",
+            license: blender_license,
+        });
+    }
+    if matches_any(&["material", "texture", "shader", "surface", "pbr"]) {
+        documents.push(OfficialDocument {
+            host: "docs.blender.org",
+            provider: "blender_manual_5_0",
+            title: "Blender 5.0 Manual: Materials Introduction",
+            url: "https://docs.blender.org/manual/en/5.0/render/materials/introduction.html",
+            license: blender_license,
+        });
+    }
+    if matches_any(&["rig", "bone", "character", "skin", "animation", "skeleton"]) {
+        documents.push(OfficialDocument {
+            host: "docs.blender.org",
+            provider: "blender_manual_5_0",
+            title: "Blender 5.0 Manual: Armatures Introduction",
+            url: "https://docs.blender.org/manual/en/5.0/animation/armatures/introduction.html",
+            license: blender_license,
+        });
+    }
+    if matches_any(&["gltf", "glb", "export", "import"]) {
+        documents.push(OfficialDocument {
+            host: "docs.blender.org",
+            provider: "blender_manual_5_0",
+            title: "Blender 5.0 Manual: glTF 2.0 Import and Export",
+            url: "https://docs.blender.org/manual/en/5.0/addons/import_export/scene_gltf2.html",
+            license: blender_license,
+        });
+    }
+    if matches_any(&["asset", "gltf", "glb", "load", "texture", "image", "mesh", "model", "bevy"]) {
+        documents.push(OfficialDocument {
+            host: "docs.rs",
+            provider: "bevy_api_0_20_1",
+            title: "Bevy 0.20.1 API: Asset Module",
+            url: "https://docs.rs/bevy/0.20.1/bevy/asset/index.html",
+            license: bevy_license,
+        });
+    }
+    if matches_any(&["scene", "spawn", "entity", "hierarchy", "world", "bevy"]) {
+        documents.push(OfficialDocument {
+            host: "docs.rs",
+            provider: "bevy_api_0_20_1",
+            title: "Bevy 0.20.1 API: Scene Module",
+            url: "https://docs.rs/bevy/0.20.1/bevy/scene/index.html",
+            license: bevy_license,
+        });
+    }
+    if matches_any(&["animation", "clip", "rig", "skeleton", "bevy"]) {
+        documents.push(OfficialDocument {
+            host: "docs.rs",
+            provider: "bevy_api_0_20_1",
+            title: "Bevy 0.20.1 API: Animation Module",
+            url: "https://docs.rs/bevy/0.20.1/bevy/animation/index.html",
+            license: bevy_license,
+        });
+    }
+
+    documents
+}
+
+async fn fetch_official_document(
+    document: OfficialDocument,
+) -> Result<ResearchSource, String> {
+    let client = pinned_provider_client(document.host).await?;
+    let response = client
+        .get(document.url)
+        .send()
+        .await
+        .map_err(|error| format!("{} request failed: {error}", document.provider))?;
+
+    if response.status().is_redirection() {
+        return Err(format!("{} redirect rejected by source policy", document.provider));
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "{} returned HTTP {}",
+            document.provider,
+            response.status()
+        ));
+    }
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !content_type.contains("text/html") && !content_type.contains("application/xhtml+xml") {
+        return Err(format!(
+            "{} returned an unsupported content type",
+            document.provider
+        ));
+    }
+
+    let mut body = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("{} response read failed: {error}", document.provider))?
+    {
+        if body.len().saturating_add(chunk.len()) > 1_048_576 {
+            return Err(format!("{} response exceeded 1 MiB", document.provider));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    let html = String::from_utf8_lossy(&body);
+    let excerpt = strip_html(&html)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let excerpt = excerpt.chars().take(1200).collect::<String>();
+    if excerpt.trim().is_empty() {
+        return Err(format!("{} returned no extractable text", document.provider));
+    }
+
+    let material = format!(
+        "{}\n{}\n{}\n{}",
+        document.title, document.url, document.license, excerpt
+    );
+    Ok(ResearchSource {
+        provider: document.provider.into(),
+        title: document.title.into(),
+        url: document.url.into(),
+        excerpt,
+        license: document.license.into(),
+        sha256: hex::encode(Sha256::digest(material.as_bytes())),
+    })
+}
+
+async fn search_official_documents(query: &str) -> Result<Vec<ResearchSource>, String> {
+    let documents = selected_official_documents(query);
+    let mut sources = Vec::new();
+    let mut errors = Vec::new();
+
+    for document in documents {
+        match fetch_official_document(document).await {
+            Ok(source) => sources.push(source),
+            Err(error) => errors.push(error),
+        }
+    }
+
+    if sources.is_empty() && !errors.is_empty() {
         return Err(errors.join("; "));
     }
 
@@ -1175,6 +1360,41 @@ fn truncate_utf8_bytes(mut value: String, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_document_selection_uses_only_version_pinned_allowlisted_pages() {
+        let mesh = selected_official_documents("low-poly mesh prop");
+        assert!(mesh.iter().any(|document| {
+            document.host == "docs.blender.org"
+                && document.url.contains("/en/5.0/modeling/meshes/")
+        }));
+        assert!(mesh.iter().any(|document| {
+            document.host == "docs.rs"
+                && document.url.contains("/bevy/0.20.1/")
+        }));
+
+        let character = selected_official_documents("character rig animation");
+        assert!(character.iter().any(|document| {
+            document.provider == "blender_manual_5_0"
+                && document.url.contains("/animation/armatures/")
+        }));
+        assert!(character.iter().any(|document| {
+            document.provider == "bevy_api_0_20_1"
+                && document.url.contains("/bevy/animation/")
+        }));
+
+        let export = selected_official_documents("GLB export");
+        assert!(export.iter().any(|document| document.url.contains("scene_gltf2.html")));
+        assert!(selected_official_documents("wooden cart").is_empty());
+    }
+
+    #[test]
+    fn official_document_hosts_are_not_user_controlled() {
+        for document in selected_official_documents("bevy asset glb") {
+            assert!(matches!(document.host, "docs.blender.org" | "docs.rs"));
+            assert!(document.url.starts_with("https://"));
+        }
+    }
 
     #[test]
     fn public_ipv4_filter_rejects_private_and_special_ranges() {
