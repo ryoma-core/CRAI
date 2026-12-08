@@ -1,3 +1,4 @@
+import './AssetResearchWorkspace.css'
 import { useCallback, useEffect, useState } from 'react'
 
 type Source = { id: string; provider: string; title: string; url: string; excerpt: string; sha256: string }
