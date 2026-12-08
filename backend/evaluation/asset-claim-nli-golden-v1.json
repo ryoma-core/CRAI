@@ -111,7 +111,7 @@
       "id": "nli-015",
       "left": "The pump operates at 12 volts.",
       "right": "The pump requires at least 12 volts.",
-      "expected": "right_entails_left",
+      "expected": "neutral",
       "category": "modal_direction"
     },
     {
