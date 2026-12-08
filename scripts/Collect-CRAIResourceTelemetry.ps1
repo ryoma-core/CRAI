@@ -23,18 +23,20 @@ function Get-CraiProcessTelemetry {
     Start-Sleep -Milliseconds 500
     $after = @(Get-Process -Name $Names -ErrorAction SilentlyContinue)
     $cpuDelta = 0.0
+    $comparableCount = 0
     foreach ($process in $after) {
         if ($cpuById.ContainsKey($process.Id) -and $null -ne $process.CPU) {
             $cpuDelta += [Math]::Max(0.0,([double]$process.CPU-$cpuById[$process.Id]))
+            $comparableCount++
         }
     }
     $workingSet = ($after | Measure-Object -Property WorkingSet64 -Sum).Sum
-    if ($null -eq $workingSet) { $workingSet = 0 }
     $cores = [Math]::Max(1,[Environment]::ProcessorCount)
-    $cpu = [Math]::Max(0,(($cpuDelta/0.5/$cores)*100))
+    $cpu = if ($comparableCount -gt 0) { [Math]::Round([Math]::Max(0,(($cpuDelta/0.5/$cores)*100)),2) } else { $null }
+    $memoryMb = if ($after.Count -gt 0 -and $null -ne $workingSet) { [int][Math]::Floor($workingSet/1MB) } else { $null }
     return @{
-        process_cpu_percent=[Math]::Round($cpu,2)
-        process_memory_mb=[int][Math]::Floor($workingSet/1MB)
+        process_cpu_percent=$cpu
+        process_memory_mb=$memoryMb
         process_count=$after.Count
     }
 }
