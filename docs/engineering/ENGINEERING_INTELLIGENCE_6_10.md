@@ -2,48 +2,34 @@
 
 Status: implementation foundation committed; local compilation and runtime verification are still required.
 
-## 6. Resource-Aware Runtime Scheduler
+## 6. Resource Intelligence: Monitoring, Diagnosis, Orchestration
 
-The durable DAG claim path now consults a per-project resource policy before calculating dispatch capacity.
+The existing project resource policy and telemetry ingest have been expanded into a three-layer Resource Intelligence loop.
 
-- Policy bounds: 1-4 concurrent Agent tasks, CPU/memory/GPU thresholds, and minimum free memory.
-- Samples are explicitly ingested from a local runtime/worker. The backend does not pretend to read host CPU/GPU telemetry by itself.
-- Samples older than 120 seconds (or more than 30 seconds in the future) are treated as stale.
-- Sample retention is bounded to seven days and 1,000 samples per project.
-- Scheduler observability records the actual dispatch capacity after accounting for already-active tasks.
-- Critical pressure serializes dispatch to one task. Ordinary threshold pressure halves the configured capacity, rounded up.
-- Missing/stale telemetry uses the configured policy cap and is reported in the decision metadata.
+- **Monitoring:** host CPU/RAM, GPU utilization and VRAM, disk throughput/queue/latency, network throughput/link utilization, selected CRAI/LLM process CPU/RAM, active Agent dispatches, and LLM admission queue/in-flight metrics.
+- **Bottleneck Detection:** correlated rule-based hypotheses for CPU saturation, host memory pressure, GPU VRAM/compute pressure, disk I/O contention, LLM queue congestion, and suspected network/remote-runtime path pressure. Missing metrics remain unknown; a single unrelated utilization spike is not treated as causal proof.
+- **Resource Orchestration:** warning/critical pressure reduces DAG dispatch capacity and applies a short-lived adaptive LLM admission limit. Existing in-flight LLM requests are not terminated.
+- Resource pressure is host-wide for LLM admission. When Backend instances share the Agent SQLite admission store, each instance reads the worst fresh diagnosis across projects before claiming a distributed runtime lease.
+- Samples older than 120 seconds (or more than 30 seconds in the future) are stale. Sample retention remains bounded to seven days and 1,000 samples per project.
+- The Windows collector reads CIM performance counters and optional NVIDIA data via `nvidia-smi`. Agent running count is derived server-side from durable dispatch rows.
+- Runtime lease duration is not misrepresented as pure inference latency. Actual inference latency and tokens/second remain optional provider metrics.
+- Automatic actions are limited to admission/concurrency. Process termination, model unload, context rewriting, and GPU offload changes remain operator recommendations.
 
 Endpoints:
-- GET/PUT \`/api/projects/{project_id}/resource-policy\`
-- POST \`/api/projects/{project_id}/resource-samples\`
-- GET \`/api/projects/{project_id}/resource-status\`
-
-A Windows PowerShell collector is included. It reads host CPU and RAM telemetry, optionally reads NVIDIA GPU memory through `nvidia-smi`, and authenticates each submission with the server's shared `CRAI_CONTROL_TOKEN` while relying on a reusable project-scoped `workspace.write` grant for project authorization. It does not store the token on disk.
+- GET/PUT `/api/projects/{project_id}/resource-policy`
+- POST `/api/projects/{project_id}/resource-samples`
+- GET `/api/projects/{project_id}/resource-status`
 
 Windows PowerShell:
 
 ```powershell
 $env:CRAI_CONTROL_TOKEN = "<32-256-character-control-token>"
-.\scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId "<project-id>" -IntervalSeconds 15
+.\scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId "<project-id>" -ApiBaseUrl "http://127.0.0.1:8080" -IntervalSeconds 15
 ```
 
-Use `-Once` for a one-shot sample. GPU telemetry is `null` when `nvidia-smi` is unavailable. The collector intentionally omits active-job count because the scheduler obtains active dispatch count from its own durable database query.
+Use `-Once` for one sample. Use `-ProcessNames @('CRAI-Backend','llama-server')` to tune process attribution. Unsupported metrics are submitted as NULL, never as fabricated zeroes.
 
-Sample payload:
-
-\`\`\`json
-{
-  "cpu_percent": 42.5,
-  "memory_percent": 68.0,
-  "free_memory_mb": 12288,
-  "gpu_memory_percent": 71.0,
-  "active_jobs": 1,
-  "source": "local-runtime"
-}
-\`\`\`
-
-The scheduler response includes \`resource_parallelism\` and \`resource_decision\`. The scheduler also emits a structured observability event for each dispatch-capacity decision.
+The status response includes the latest telemetry, freshness, bottleneck diagnosis, recommended actions, actually applied DAG/LLM admission actions, and RuntimeManager admission state. See `docs/engineering/RESOURCE_INTELLIGENCE.md` for diagnosis thresholds and Windows/OCI acceptance steps.
 
 ## 7. Acceptance-to-Test Traceability
 
