@@ -6166,11 +6166,25 @@ struct ExperienceAggregate {
     observations: Vec<String>,
 }
 
+fn is_failure_experience_outcome(outcome: &str) -> bool {
+    matches!(
+        outcome.to_ascii_lowercase().as_str(),
+        "failed" | "failure" | "error" | "timeout" | "expired" | "interrupted" | "cancelled"
+    )
+}
+
 fn consolidate_experience_snapshot(
     rows: Vec<(String, String, String, f64, i64)>,
 ) -> Vec<Value> {
     let mut groups = BTreeMap::<(String, String), ExperienceAggregate>::new();
+    let mut action_totals = BTreeMap::<String, (usize, usize)>::new();
     for (action_type, outcome, summary, confidence, created_at) in rows {
+        let totals = action_totals.entry(action_type.clone()).or_insert((0, 0));
+        totals.0 = totals.0.saturating_add(1);
+        if is_failure_experience_outcome(&outcome) {
+            totals.1 = totals.1.saturating_add(1);
+        }
+
         let group = groups
             .entry((action_type, outcome))
             .or_insert_with(|| ExperienceAggregate {
@@ -6192,6 +6206,8 @@ fn consolidate_experience_snapshot(
     groups
         .into_iter()
         .map(|((action_type, outcome), group)| {
+            let (action_count, action_failures) =
+                action_totals.get(&action_type).copied().unwrap_or_default();
             json!({
                 "action": action_type,
                 "outcome": outcome,
@@ -6200,6 +6216,13 @@ fn consolidate_experience_snapshot(
                     0.0
                 } else {
                     group.confidence_sum / group.count as f64
+                },
+                "action_observation_count": action_count,
+                "action_failure_count": action_failures,
+                "action_failure_ratio": if action_count == 0 {
+                    0.0
+                } else {
+                    action_failures as f64 / action_count as f64
                 },
                 "first_observed_at_unix": group.first_seen,
                 "last_observed_at_unix": group.last_seen,
@@ -11748,6 +11771,9 @@ mod tests {
         assert_eq!(completed["first_observed_at_unix"], 10);
         assert_eq!(completed["last_observed_at_unix"], 20);
         assert_eq!(completed["average_confidence"], 0.7);
+        assert_eq!(completed["action_observation_count"], 3);
+        assert_eq!(completed["action_failure_count"], 1);
+        assert!((completed["action_failure_ratio"].as_f64().unwrap() - (1.0 / 3.0)).abs() < 0.0001);
         assert!(groups.iter().any(|group| group["outcome"] == "failed"));
     }
 
