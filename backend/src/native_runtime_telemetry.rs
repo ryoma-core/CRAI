@@ -403,6 +403,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_duplicate_layer_indices() {
+        let mut input = sample();
+        let mut duplicate = NativeMoeLayerInput {
+            layer_index: 2,
+            expert_count: 8,
+            resident_expert_count: 4,
+            invocation_count: 1,
+            cache_hit_count: 1,
+            cache_miss_count: 0,
+            eviction_count: 0,
+            transfer_bytes: 0,
+            transfer_duration_us: 0,
+            cpu_fallback_count: 0,
+        };
+        duplicate.layer_index = input.layers[0].layer_index;
+        input.layers.push(duplicate);
+        assert!(!validate(&input));
+    }
+
+    #[test]
     fn rejects_unbounded_layer_payload() {
         let mut input = sample();
         input.layers = (0..257).map(|index| NativeMoeLayerInput {
