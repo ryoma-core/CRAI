@@ -36,7 +36,7 @@ All changes in this record were committed directly to `master`. Commit messages 
 
 ## Verification status
 
-- GitLab master head after this work: `4a05dc6d5c0162124c3a57696889182b5a89c1ad`.
+- GitLab master head after this work: `56c58d9d8a30202a153ed5e51c8e8ccefb15bc07`.
 - A manually requested GitLab pipeline (pipeline IID 4486) was created for commit `8dab2f0a`, but GitLab rejected all three jobs immediately with `failure_reason=ci_quota_exceeded`. No formatter, compiler, or test command ran in that pipeline.
 - The commits after `8dab2f0a` are not covered by that pipeline.
 - No Windows Job Object test, supervisor lifecycle test, OCI process-kill test, or live Research Job flow has been executed in this session.
