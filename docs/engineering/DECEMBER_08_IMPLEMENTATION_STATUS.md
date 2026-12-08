@@ -134,3 +134,17 @@ The implementation changes include focused unit tests. They have **not** been ex
 8. Run the Self-Repair HTTP fault-injection test and then the live disposable-workspace interruption/audit-failure acceptance in `docs/engineering/SELF_REPAIR_ROLLBACK_ACCEPTANCE.md`.
 9. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
 10. Execute Self-Repair live partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
+
+
+## 8. Native llama.cpp telemetry ingestion contract
+
+Implemented in CRAI Backend:
+
+- Added `native_runtime_telemetry` and `native_moe_layer_telemetry` tables in the Agent SQLite database.
+- Added project-scoped `POST /api/projects/{project_id}/runtime/native-telemetry` and `GET /api/projects/{project_id}/runtime/native-telemetry` endpoints.
+- Writes require the CRAI control token and a project `workspace.write` grant; reads require `workspace.read`.
+- The ingestion contract accepts actual KV allocator capacity/usage/cell counts and K/V types, plus MoE cache capacity/residency/hit/miss/eviction/transfer/prefetch counters and bounded per-layer aggregates.
+- Input validation rejects impossible byte/cell relationships, negative counters, duplicate layer IDs, and more than 256 layer records. A unique runtime-instance/timestamp key makes retries idempotent.
+- Telemetry rows and per-layer records are committed in one SQLite transaction; history is bounded to the latest 300 samples.
+
+Important limitation: this is the Backend persistence/API contract only. The pinned llama.cpp source does not yet emit this schema. Native KV allocator and MoE cache instrumentation, server-side export, Windows CUDA build, and counter cross-check acceptance remain outstanding. Do not label native instrumentation complete until the native producer is implemented and tested.

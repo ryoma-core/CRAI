@@ -105,3 +105,10 @@ The native work is gated on introducing a reproducible llama.cpp source/build de
 - No default enablement until the candidate improves the target bottleneck without increasing error rate or violating the VRAM budget.
 
 This work remains **not implemented** until the native source/build integration and these measurements exist. The current HTTP-level telemetry and calibration comparator are prerequisites, not substitutes.
+
+
+## CRAI Native telemetry ingestion contract
+
+The Backend now exposes a project-scoped native telemetry ingestion/history API and persists allocator/cache snapshots in the Agent SQLite database. The contract is designed for actual allocator and cache observations, not context-length estimates or process-wide VRAM guesses. See `backend/src/native_runtime_telemetry.rs`.
+
+The producer is still pending: the pinned llama.cpp `90cbf22e99562f00938dfbc679994686301a49ed` source must be instrumented at `src/llama-kv-cache.cpp` and `src/llama-moe-cache.cpp`, then exported by the server and posted to CRAI. No native counters are currently claimed as available. The Backend endpoint alone does not satisfy the native integration gate.
