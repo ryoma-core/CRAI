@@ -475,23 +475,31 @@ pub async fn record_resource_sample(
         .begin()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let previous_diagnosis_raw: Option<String> = sqlx::query_scalar(
-        "SELECT diagnosis_json FROM engineering_resource_samples
+    let previous_sample = sqlx::query(
+        "SELECT diagnosis_json,observed_at_unix FROM engineering_resource_samples
          WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
     )
     .bind(&project_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let previous_diagnosis = previous_diagnosis_raw
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let previous_diagnosis = previous_sample.as_ref().and_then(|row| {
+        let observed_at: i64 = row.get("observed_at_unix");
+        (now.saturating_sub(observed_at) <= 120)
+            .then(|| row.get::<String, _>("diagnosis_json"))
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    });
     let previous_severity = previous_diagnosis.as_ref()
         .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
     let previous_components = previous_diagnosis.as_ref()
         .and_then(|value| value.get("bottlenecks").and_then(Value::as_array))
         .map(|items| items.iter().filter_map(|item| item.get("component").and_then(Value::as_str).map(str::to_string)).collect::<Vec<_>>())
         .unwrap_or_default();
-    let diagnosis = diagnose_resource_sample(&p);
+    let diagnosis = apply_resource_hysteresis(
+        previous_diagnosis.as_ref(),
+        &p,
+        diagnose_resource_sample(&p),
+    );
     let current_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
     let current_components = diagnosis.get("bottlenecks").and_then(Value::as_array)
         .map(|items| items.iter().filter_map(|item| item.get("component").and_then(Value::as_str).map(str::to_string)).collect::<Vec<_>>())
@@ -598,6 +606,103 @@ pub async fn record_resource_sample(
         "retention":{"max_age_days":7,"max_samples_per_project":1000}
     })))
 }
+/// Keep an existing pressure decision until the corresponding signal falls
+/// below a lower release threshold. Missing corroborating metrics fail closed.
+fn resource_component_below_release(component: &str, p: &ResourceSampleInput) -> bool {
+    let workload_active = p.active_jobs.unwrap_or(0) > 0
+        || p.agent_queued.unwrap_or(0) > 0
+        || p.llm_in_flight.unwrap_or(0) > 0
+        || p.llm_queue_depth.unwrap_or(0) > 0;
+    match component {
+        "cpu_saturation" => {
+            workload_active
+                && (p.cpu_percent >= 85.0
+                    || p.process_cpu_percent.is_some_and(|value| value >= 75.0))
+        }
+        "host_memory_pressure" => p.memory_percent >= 88.0 || p.free_memory_mb < 1280,
+        "gpu_vram_pressure" => p.gpu_memory_percent.map_or(true, |value| value >= 85.0),
+        "gpu_compute_saturation" => {
+            workload_active && p.gpu_utilization_percent.map_or(true, |value| value >= 90.0)
+        }
+        "disk_io_contention" => {
+            p.disk_queue_length.map_or(true, |value| value >= 3.0)
+                && p.disk_latency_ms.map_or(true, |value| value >= 18.0)
+        }
+        "network_or_remote_runtime_path_pressure_suspected" => {
+            p.network_utilization_percent.map_or(true, |value| value >= 75.0)
+                && p.llm_lease_duration_ms.map_or(true, |value| value >= 2400.0)
+        }
+        "llm_queue_congestion" => {
+            p.llm_queue_depth.map_or(true, |value| value > 0)
+                && p.llm_queue_wait_ms.map_or(true, |value| value >= 750.0)
+        }
+        _ => false,
+    }
+}
+
+fn apply_resource_hysteresis(
+    previous: Option<&Value>,
+    sample: &ResourceSampleInput,
+    mut current: Value,
+) -> Value {
+    let Some(previous) = previous else { return current };
+    let previous_status = previous.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    if !matches!(previous_status, "warning" | "critical") {
+        return current;
+    }
+    let current_status = current.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let previous_findings = previous.get("bottlenecks").and_then(Value::as_array);
+    let current_findings = current.get("bottlenecks").and_then(Value::as_array)
+        .cloned().unwrap_or_default();
+    let mut retained = Vec::new();
+    for finding in previous_findings.into_iter().flatten() {
+        let component = finding.get("component").and_then(Value::as_str).unwrap_or_default();
+        if resource_component_below_release(component, sample)
+            && !current_findings.iter().any(|item| item.get("component").and_then(Value::as_str) == Some(component))
+        {
+            retained.push(finding.clone());
+        }
+    }
+    if retained.is_empty() {
+        return current;
+    }
+    let mut merged = current_findings;
+    let mut actions = current.get("recommended_actions").and_then(Value::as_array)
+        .cloned().unwrap_or_default();
+    for finding in retained {
+        let component = finding.get("component").and_then(Value::as_str).unwrap_or_default();
+        let action = match component {
+            "cpu_saturation" => Some("reduce_agent_dispatch_parallelism"),
+            "host_memory_pressure" => Some("defer_memory_intensive_agents_and_reduce_batch_sizes"),
+            "gpu_vram_pressure" => Some("serialize_gpu_work_and_consider_smaller_context_or_offload"),
+            "gpu_compute_saturation" => Some("limit_llm_in_flight_requests"),
+            "disk_io_contention" => Some("throttle_indexing_and_asset_io"),
+            "network_or_remote_runtime_path_pressure_suspected" => Some("reduce_remote_runtime_concurrency_and_apply_backoff"),
+            "llm_queue_congestion" => Some("apply_llm_admission_control"),
+            _ => None,
+        };
+        if let Some(action) = action {
+            if !actions.iter().any(|value| value.as_str() == Some(action)) {
+                actions.push(json!(action));
+            }
+        }
+        merged.push(finding);
+    }
+    current["status"] = json!(if previous_status == "critical" || current_status == "critical" {
+        "critical"
+    } else {
+        "warning"
+    });
+    current["bottlenecks"] = Value::Array(merged);
+    current["recommended_actions"] = Value::Array(actions);
+    current["hysteresis"] = json!({
+        "active":true,
+        "reason":"pressure_retained_until_release_threshold",
+        "previous_status":previous_status
+    });
+    current
+}
+
 /// Conservative rule-based diagnosis. Missing metrics remain unknown and
 /// never count as healthy. A suspected bottleneck requires corroborating signals.
 fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
@@ -3118,6 +3223,34 @@ mod resource_intelligence_tests {
         input.llm_queue_wait_ms = Some(6000.0);
         let critical = diagnose_resource_sample(&input);
         assert_eq!(critical["status"], "critical");
+    }
+
+    #[test]
+    fn resource_hysteresis_holds_warning_until_release_threshold() {
+        let mut input = sample();
+        input.cpu_percent = 88.0;
+        input.active_jobs = Some(1);
+        let previous = json!({
+            "status":"warning",
+            "bottlenecks":[{
+                "component":"cpu_saturation",
+                "severity":"warning",
+                "evidence":{"cpu_percent":93.0}
+            }],
+            "recommended_actions":["reduce_agent_dispatch_parallelism"]
+        });
+        let current = diagnose_resource_sample(&input);
+        let held = apply_resource_hysteresis(Some(&previous), &input, current);
+        assert_eq!(held["status"], "warning");
+        assert_eq!(held["hysteresis"]["active"], true);
+
+        input.cpu_percent = 80.0;
+        let released = apply_resource_hysteresis(
+            Some(&previous),
+            &input,
+            diagnose_resource_sample(&input),
+        );
+        assert_ne!(released["status"], "warning");
     }
 
     #[test]

@@ -28,6 +28,7 @@ const RUNTIME_ADMISSION_RENEW_INTERVAL_SECS: u64 = 60;
 const RUNTIME_ADMISSION_POLL_INTERVAL_MS: u64 = 100;
 const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
 const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
+const RESOURCE_PRESSURE_DEESCALATION_COOLDOWN_SECS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeAdmissionPriority {
@@ -203,6 +204,8 @@ pub struct RuntimeManager {
     request_slots: Arc<Semaphore>,
     max_in_flight: usize,
     adaptive_max_in_flight: AtomicUsize,
+    resource_pressure_severity: AtomicUsize,
+    resource_pressure_changed_unix: AtomicU64,
     resource_pressure_expires_unix: AtomicU64,
     active_admissions: Arc<AtomicUsize>,
     queued_requests: Arc<AtomicUsize>,
@@ -682,6 +685,8 @@ impl RuntimeManager {
             adaptive_max_in_flight: AtomicUsize::new(runtime_max_in_flight_from(
                 std::env::var("CRAI_RUNTIME_MAX_IN_FLIGHT").ok().as_deref(),
             )),
+            resource_pressure_severity: AtomicUsize::new(0),
+            resource_pressure_changed_unix: AtomicU64::new(0),
             resource_pressure_expires_unix: AtomicU64::new(0),
             active_admissions: Arc::new(AtomicUsize::new(0)),
             queued_requests: Arc::new(AtomicUsize::new(0)),
@@ -719,16 +724,33 @@ impl RuntimeManager {
     /// Apply a short-lived resource-pressure limit. Existing requests are never
     /// terminated; the lower limit only gates new admissions.
     pub fn set_resource_pressure(&self, severity: &str) {
-        let limit = match severity {
-            "critical" => 1,
-            "warning" => ((self.max_in_flight + 1) / 2).max(1),
-            "normal" => self.max_in_flight,
+        let (severity_rank, limit) = match severity {
+            "critical" => (2, 1),
+            "warning" => (1, ((self.max_in_flight + 1) / 2).max(1)),
+            "normal" => (0, self.max_in_flight),
             // Partial telemetry must not clear a known pressure state, nor
             // extend it forever. The previous decision expires on its own.
             _ => return,
         };
-        self.adaptive_max_in_flight.store(limit, Ordering::Release);
         let now = unix_time_seconds().unwrap_or(0).max(0) as u64;
+        let expires = self.resource_pressure_expires_unix.load(Ordering::Acquire);
+        let current_rank = if expires > now {
+            self.resource_pressure_severity.load(Ordering::Acquire)
+        } else {
+            0
+        };
+        let changed_at = self.resource_pressure_changed_unix.load(Ordering::Acquire);
+        let deescalating = severity_rank < current_rank;
+        if deescalating
+            && now.saturating_sub(changed_at) < RESOURCE_PRESSURE_DEESCALATION_COOLDOWN_SECS
+        {
+            return;
+        }
+        if severity_rank != current_rank {
+            self.resource_pressure_severity.store(severity_rank, Ordering::Release);
+            self.resource_pressure_changed_unix.store(now, Ordering::Release);
+            self.adaptive_max_in_flight.store(limit, Ordering::Release);
+        }
         self.resource_pressure_expires_unix.store(now.saturating_add(120), Ordering::Release);
     }
 
@@ -2724,6 +2746,9 @@ mod resource_admission_tests {
         assert_eq!(manager.effective_in_flight_limit(), 1);
         manager.set_resource_pressure("warning");
         assert_eq!(manager.effective_in_flight_limit(), ((maximum + 1) / 2).max(1));
+        manager.set_resource_pressure("normal");
+        assert_eq!(manager.effective_in_flight_limit(), 1, "de-escalation is held during cooldown");
+        manager.resource_pressure_changed_unix.store(1, Ordering::Release);
         manager.set_resource_pressure("normal");
         assert_eq!(manager.effective_in_flight_limit(), maximum);
         manager.resource_pressure_expires_unix.store(1, Ordering::Release);
