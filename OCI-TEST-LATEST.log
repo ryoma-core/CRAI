@@ -1,6 +1,6 @@
 ==================================================
 CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
-Started (UTC): 20261208_021235_UTC
+Started (UTC): 20261208_045533_UTC
 Project: /home/ubuntu/CRAI
 ==================================================
 
@@ -8,7 +8,7 @@ Project: /home/ubuntu/CRAI
 [INFO] Host: rust-server
 [INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 [INFO] Git branch: master
-[INFO] Git commit: 374b1e030c68a68df7131f40c7657fd7ec57e2b4
+[INFO] Git commit: efd4029b2e871fa0925464b81487a76b8bed0609
 [INFO] Git status:
 ?? asset-agent/Cargo.lock
 ?? game-e2e-sdk/Cargo.lock
@@ -25,19 +25,13 @@ ID_LIKE=debian
 HOME_URL="https://www.ubuntu.com/"
 [INFO] CPU cores: 2
                total        used        free      shared  buff/cache   available
-Mem:           952Mi       409Mi       125Mi       4.2Mi       573Mi       542Mi
-Swap:          4.0Gi       174Mi       3.8Gi
+Mem:           952Mi       391Mi       156Mi       4.2Mi       546Mi       560Mi
+Swap:          4.0Gi       178Mi       3.8Gi
 Filesystem      Size  Used Avail Use% Mounted on
-/dev/sda1        45G   31G   14G  70% /
+/dev/sda1        45G   34G   11G  76% /
 [OK] cargo: /home/ubuntu/.cargo/bin/cargo
 [OK] rustc: /home/ubuntu/.cargo/bin/rustc
-[INFO] Cargo: info: syncing channel updates for 1.100.0-x86_64-unknown-linux-gnu
-info: latest update on 2026-11-12 for version 1.100.0 (0ef1bc386 2026-11-09)
-info: downloading 5 components
-warn: the missing active toolchain `1.100.0-x86_64-unknown-linux-gnu` has been auto-installed
-warn: this might cause rustup commands to take longer time to finish than expected
-info: you may opt out with `RUSTUP_AUTO_INSTALL=0` or `rustup set auto-install disable`
-cargo 1.100.0 (3acc79c0c 2026-11-05)
+[INFO] Cargo: cargo 1.100.0 (3acc79c0c 2026-11-05)
 [INFO] Rustc: rustc 1.100.0 (0ef1bc386 2026-11-09)
 [INFO] Docker: Docker version 29.10.0, build fdd4b8e
 [INFO] Test mode: full
@@ -67,280 +61,103 @@ cargo 1.100.0 (3acc79c0c 2026-11-05)
 
 ========== Backend Cargo Check (automatic lockfile diagnosis and reproducible check) ==========
 [INFO] First, verify the committed dependency lockfile.
-    Updating crates.io index
-error: cannot update the lock file /home/ubuntu/CRAI/backend/Cargo.lock because --locked was passed to prevent this
-help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.
-[WARN] Cargo.lock is stale. Starting automatic lockfile diagnosis and resolution.
-[INFO] Lockfile backup: /home/ubuntu/CRAI/test-logs/20261208_021235_UTC/Cargo.lock.before-resolution
-[INFO] Running cargo check without --locked to resolve dependencies and update Cargo.lock.
-     Locking 1 package to highest compatible version
-      Adding jobserver v0.1.35
- Downloading crates ...
-  Downloaded jobserver v0.1.35
-  Downloaded zstd v0.13.3
-  Downloaded zstd-safe v7.2.4
-  Downloaded zstd-sys v2.0.16+zstd.1.5.7
-   Compiling quote v1.0.47
-   Compiling proc-macro2 v1.0.107
-   Compiling unicode-ident v1.0.27
-   Compiling libc v0.2.191
-   Compiling syn v3.0.9
-   Compiling jobserver v0.1.35
-   Compiling shlex v2.0.1
-   Compiling find-msvc-tools v0.1.15
-   Compiling cc v1.11.1
-   Compiling synstructure v0.14.0
-   Compiling zerofrom-derive v0.1.8
-   Compiling syn v2.0.119
-   Compiling yoke-derive v0.8.4
-   Compiling zerovec-derive v0.11.7
-    Checking cfg-if v1.0.5
-   Compiling displaydoc v0.2.7
-   Compiling pkg-config v0.3.34
-    Checking memchr v2.8.3
-   Compiling version_check v0.9.5
-   Compiling serde v1.0.229
-   Compiling serde_derive v1.0.229
-    Checking bytes v1.12.1
-    Checking log v0.4.35
-   Compiling vcpkg v0.2.15
-    Checking futures-core v0.3.34
-    Checking pin-project-lite v0.2.17
-   Compiling serde_core v1.0.229
-    Checking once_cell v1.21.4
-   Compiling tree-sitter-language v0.1.9
-   Compiling icu_normalizer_data v2.4.0
-   Compiling icu_properties_data v2.4.0
-   Compiling generic-array v0.14.7
-   Compiling tracing-attributes v0.1.31
-    Checking zerofrom v0.1.8
-    Checking smallvec v1.16.5
-    Checking itoa v1.0.18
-   Compiling stable_deref_trait v1.2.1
-    Checking yoke v0.8.4
-   Compiling zmij v1.0.23
-   Compiling autocfg v1.5.1
-    Checking equivalent v1.0.3
-    Checking futures-sink v0.3.34
-   Compiling zerovec v0.11.9
-    Checking socket2 v0.6.5
-    Checking mio v1.2.4
-   Compiling ring v0.17.14
-   Compiling tokio-macros v2.7.2
-   Compiling parking_lot_core v0.9.12
-    Checking tokio v1.54.1
-    Checking hashbrown v0.17.1
-    Checking indexmap v2.14.2
-    Checking tracing-core v0.1.36
-   Compiling crossbeam-utils v0.8.23
-    Checking slab v0.4.12
-   Compiling thiserror v2.0.21
-    Checking tracing v0.1.44
-    Checking tinystr v0.8.5
-   Compiling thiserror-impl v2.0.21
-    Checking litemap v0.8.3
-    Checking writeable v0.6.4
-   Compiling utf_types v1.0.0
-    Checking bitflags v2.13.2
-   Compiling icu_locale_core v2.4.0
-    Checking utf8_iter v1.1.0
-    Checking potential_utf v0.1.6
-   Compiling zerotrie v0.2.5
-    Checking futures-io v0.3.34
-    Checking futures-task v0.3.34
-    Checking percent-encoding v2.3.2
-    Checking scopeguard v1.2.0
-    Checking futures-util v0.3.34
-    Checking icu_provider v2.4.0
-   Compiling icu_collections v2.4.0
-    Checking http v1.5.0
-   Compiling typenum v1.20.1
-   Compiling rustls v0.23.46
-   Compiling zeroize v1.9.1
-   Compiling serde_json v1.0.154
-   Compiling libm v0.2.16
-   Compiling lock_api v0.4.14
-   Compiling rustls-pki-types v1.15.1
-   Compiling num-traits v0.2.19
-   Compiling openssl-sys v0.9.118
-    Checking aho-corasick v1.1.5
-   Compiling foldhash v0.2.0
-    Checking regex-syntax v0.8.11
-    Checking regex-automata v0.4.18
-   Compiling icu_properties v2.4.0
-   Compiling icu_normalizer v2.4.0
-    Checking http-body v1.1.0
-    Checking form_urlencoded v1.2.2
-   Compiling getrandom v0.2.17
-   Compiling crossbeam-epoch v0.9.21
-   Compiling cfg_aliases v0.2.2
-   Compiling untrusted v0.9.0
-   Compiling zerocopy v0.8.63
-    Checking idna_adapter v1.2.2
-   Compiling crypto-common v0.1.7
-   Compiling block-buffer v0.10.4
-    Checking futures-channel v0.3.34
-   Compiling zerocopy-derive v0.8.63
-   Compiling foldhash v0.1.5
-   Compiling heck v0.5.0
-   Compiling crossbeam-deque v0.8.8
-    Checking tower-service v0.3.3
-   Compiling httparse v1.10.1
-   Compiling allocator-api2 v0.2.21
-   Compiling hashbrown v0.15.5
-   Compiling parking_lot v0.12.5
-   Compiling digest v0.10.7
-   Compiling idna v1.1.0
-   Compiling rustls-webpki v0.103.16
-   Compiling webpki-roots v1.0.12
-    Checking either v1.19.0
-    Checking tokio-util v0.7.20
-   Compiling libsqlite3-sys v0.30.1
-   Compiling parking v2.2.1
-   Compiling openssl v0.10.82
-    Checking try-lock v0.2.5
-   Compiling cpufeatures v0.2.17
-   Compiling rustversion v1.0.23
-   Compiling crc-catalog v2.5.0
-    Checking foreign-types-shared v0.1.1
-   Compiling subtle v2.6.1
-    Checking ryu v1.0.23
-    Checking fnv v1.0.7
-    Checking atomic-waker v1.1.2
-    Checking h2 v0.4.20
-    Checking foreign-types v0.3.2
-   Compiling crc v3.4.0
-   Compiling sha2 v0.10.9
-    Checking want v0.3.2
-   Compiling event-listener v5.4.2
-   Compiling webpki-roots v0.26.11
-   Compiling crossbeam-queue v0.3.14
-    Checking url v2.5.8
-   Compiling futures-intrusive v0.5.0
-   Compiling tokio-stream v0.1.19
-   Compiling hashlink v0.10.0
-    Checking regex v1.13.1
-   Compiling spin v0.9.9
-    Checking sync_wrapper v1.0.2
-   Compiling ahash v0.8.15
-   Compiling zstd-sys v2.0.16+zstd.1.5.7
-   Compiling openssl-macros v0.1.1
-   Compiling rayon-core v1.13.0
-    Checking tower-layer v0.3.3
-   Compiling base64 v0.22.1
-    Checking httpdate v1.0.3
-    Checking utf8parse v0.2.2
-    Checking rand_core v0.10.1
-   Compiling native-tls v0.2.18
-    Checking same-file v1.0.6
-   Compiling getrandom v0.4.3
-   Compiling thiserror v1.0.69
-    Checking walkdir v2.5.0
-    Checking anstyle-parse v1.0.0
-    Checking hyper v1.12.0
-   Compiling sqlx-core v0.8.6
-   Compiling serde_urlencoded v0.7.1
-   Compiling flume v0.11.1
-   Compiling atoi v2.0.0
-   Compiling futures-executor v0.3.34
-   Compiling nix v0.30.1
-    Checking http-body-util v0.1.5
-   Compiling thiserror-impl v1.0.69
-    Checking base64 v0.23.1
-    Checking anstyle v1.0.14
-   Compiling anyhow v1.0.105
-    Checking jiff-core v1.0.2
-    Checking anstyle-query v1.1.5
-    Checking colorchoice v1.0.5
-    Checking ipnet v2.12.2
-    Checking openssl-probe v0.2.2
-    Checking is_terminal_polyfill v1.70.2
-    Checking anstream v1.0.0
-    Checking hyper-util v0.1.21
-    Checking jiff v1.0.3
-   Compiling sqlx-sqlite v0.8.6
-   Compiling encoding_rs v0.8.44
-    Checking tower v0.5.3
-    Checking env_filter v2.1.0
-   Compiling enum-as-inner v0.6.1
-    Checking byteorder v1.5.0
-    Checking mime v0.3.18
-   Compiling hex v0.4.3
-    Checking cpufeatures v0.3.1
-   Compiling dotenvy v0.15.7
-   Compiling zstd-safe v7.2.4
-   Compiling sqlx-macros-core v0.8.6
-    Checking chacha20 v0.10.2
-    Checking sysctl v0.6.0
-    Checking env_logger v0.11.12
-    Checking rayon v1.12.0
-    Checking hashbrown v0.14.5
-    Checking tokio-native-tls v0.3.1
-   Compiling naga v27.0.3
-   Compiling tree-sitter v0.25.10
-    Checking serde_spanned v0.6.9
-    Checking toml_datetime v0.6.11
-    Checking combine v4.6.9
-    Checking bstr v1.13.1
-    Checking num_cpus v1.17.0
-    Checking cpu-time v1.0.0
-   Compiling tree-sitter-yaml v0.7.2
-   Compiling tree-sitter-hlsl v0.2.0
-   Compiling tree-sitter-c v0.24.2
-   Compiling tree-sitter-cpp v0.23.4
-   Compiling tree-sitter-glsl v0.2.0
-   Compiling tree-sitter-xml v0.7.0
-   Compiling tree-sitter-python v0.23.6
-   Compiling tree-sitter-typescript v0.23.2
-    Checking unicode-width v0.2.3
-    Checking core_detect v1.0.0
-    Checking simdutf8 v0.1.5
-    Checking bit-vec v0.8.0
-    Checking winnow v0.7.15
-    Checking lazy_static v1.5.1
-    Checking toml_write v0.1.2
-   Compiling multiversion_no_op v1.0.0
-    Checking toml_edit v0.22.27
-    Checking anndists v0.1.5
-    Checking hashbrown v0.16.1
-    Checking bit-set v0.8.0
-    Checking codespan-reporting v0.12.0
-    Checking globset v0.4.21
-    Checking mmap-rs v0.7.0
-    Checking hyper-tls v0.6.0
-    Checking hashlink v0.9.1
-    Checking rand v0.10.4
-   Compiling sqlx-macros v0.8.6
-    Checking axum-core v0.5.6
-    Checking tower-http v0.6.11
-    Checking half v2.7.1
-    Checking serde_path_to_error v0.1.20
-    Checking csv-core v0.1.13
-    Checking arrayvec v0.7.8
-    Checking rustc-hash v1.1.0
-    Checking fallible-iterator v0.3.0
-    Checking fallible-streaming-iterator v0.1.9
-    Checking streaming-iterator v0.1.9
-    Checking hexf-parse v0.2.1
-    Checking matchit v0.8.4
-    Checking axum v0.8.9
-    Checking rusqlite v0.32.1
-    Checking csv v1.4.0
-    Checking reqwest v0.12.28
-    Checking sqlx v0.8.6
-    Checking hnsw_rs v0.3.5
-    Checking zstd v0.13.3
-    Checking ignore v0.4.34
-    Checking toml v0.8.23
-    Checking uuid v1.26.1
     Checking crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
+error[E0425]: cannot find value `embedding_provider` in this scope
+    --> src/agent_execution.rs:6483:29
+     |
+6483 |     if let Some(provider) = embedding_provider {
+     |                             ^^^^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `pool` in this scope
+    --> src/agent_execution.rs:6485:54
+     |
+6485 | ...   enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provider)...
+     |                                                ^^^^ not found in this scope
+
+error[E0425]: cannot find value `project_id` in this scope
+    --> src/agent_execution.rs:6485:60
+     |
+6485 | ...ps_with_embeddings(pool, project_id, &mut groups, provider).await
+     |                             ^^^^^^^^^^ not found in this scope
+
+error[E0728]: `await` is only allowed inside `async` functions and blocks
+    --> src/agent_execution.rs:6485:95
+     |
+6459 | / fn consolidate_experience_observations(
+6460 | |     rows: Vec<(String, String, String, f64, i64)>,
+6461 | |     terms: &[String],
+6462 | | ) -> Vec<Value> {
+     | |_______________- this is not `async`
+...
+6485 |               enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provider).await
+     |                                                                                                 ^^^^^ only allowed inside `async` functions and blocks
+
+error[E0308]: `?` operator has incompatible types
+    --> src/agent_execution.rs:5614:45
+     |
+5614 |   ...   _runtime_pool_permit = Some(failover_pool.try_acquire_owned().map_err(|_| {
+     |  ___________________________________^
+5615 | | ...       "Runtime failover endpoint is at Agent pool capacity".to_string()
+5616 | | ...   })?);
+     | |_________^ expected `AgentRuntimePoolPermit`, found `OwnedSemaphorePermit`
+     |
+     = note: `?` operator cannot convert from `OwnedSemaphorePermit` to `AgentRuntimePoolPermit`
+
+warning: variable does not need to be mutable
+    --> src/agent_execution.rs:6806:9
+     |
+6806 |     let mut groups = match refresh_project_experience_consolidation(pool, project_id).a...
+     |         ----^^^^^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+error[E0282]: type annotations needed for `&_`
+    --> src/agent_execution.rs:1376:23
+     |
+1376 |                 .any(|existing| existing.as_str() == target_name)
+     |                       ^^^^^^^^  -------- type must be known at this point
+     |
+help: consider giving this closure parameter an explicit type, where the type for type parameter `T` is specified
+     |
+1376 |                 .any(|existing: &T| existing.as_str() == target_name)
+     |                               ++++
+
+error[E0308]: mismatched types
+    --> src/agent_execution.rs:6485:72
+     |
+6485 | ...     enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provide...
+     |         ----------------------------------------                   ^^^^^^^^^^^ expected `&mut [Value]`, found `&mut BTreeMap<(String, String), _>`
+     |         |
+     |         arguments to this function are incorrect
+     |
+     = note: expected mutable reference `&mut [JsonValue]`
+                found mutable reference `&mut BTreeM...ing>)>`
+note: function defined here
+    --> src/agent_execution.rs:6522:10
+     |
+6522 | async fn enrich_experience_groups_with_embeddings(
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6525 |     groups: &mut [Value],
+     |     --------------------
+     = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/31f76c56adf057c0/out/crai_backend-31f76c56adf057c0.long-type-4402038980050569723.txt'
+     = note: consider using `--verbose` to print the full type name to the console
+
+warning: unused variable: `embedding_provider`
+    --> src/agent_execution.rs:6799:5
+     |
+6799 |     embedding_provider: Option<&dyn EmbeddingProvider>,
+     |     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_embedding_provider`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
 warning: unused variable: `updated_at`
    --> src/cold_archive.rs:292:17
     |
 292 |                 updated_at,
     |                 ^^^^^^^^^^ help: try ignoring the field: `updated_at: _`
-    |
-    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `pid`
    --> src/pipeline.rs:941:39
@@ -348,771 +165,173 @@ warning: unused variable: `pid`
 941 | fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
     |                                       ^^^ help: if this is intentional, prefix it with an underscore: `_pid`
 
-warning: field `consecutive_failures` is never read
-    --> src/agent_execution.rs:4748:5
-     |
-4747 | struct RuntimeProbeHealth {
-     |        ------------------ field in this struct
-4748 |     consecutive_failures: u8,
-     |     ^^^^^^^^^^^^^^^^^^^^
-     |
-     = note: `RuntimeProbeHealth` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
-     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
-warning: function `runtime_probe_next_health` is never used
-    --> src/agent_execution.rs:4758:4
-     |
-4758 | fn runtime_probe_next_health(
-     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `sandbox_prepare_error` is never used
-   --> src/compiler_check.rs:702:4
-    |
-702 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
-    |    ^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `projection_pool` is never used
-    --> src/cross_system_ledger.rs:1186:14
-     |
-1186 |     async fn projection_pool() -> SqlitePool {
-     |              ^^^^^^^^^^^^^^^
-
-warning: function `append_test_event` is never used
-    --> src/cross_system_ledger.rs:1203:14
-     |
-1203 |     async fn append_test_event(
-     |              ^^^^^^^^^^^^^^^^^
-
-warning: method `is_empty` is never used
-   --> src/embedding.rs:328:12
-    |
-208 | impl EmbeddingStore {
-    | ------------------- method in this implementation
-...
-328 |     pub fn is_empty(&self) -> bool {
-    |            ^^^^^^^^
-
-warning: function `candidate_score` is never used
-   --> src/knowledge_search.rs:269:4
-    |
-269 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
-    |    ^^^^^^^^^^^^^^^
-
-warning: function `load_retrieval_items` is never used
-   --> src/memory_lifecycle.rs:131:14
-    |
-131 | pub async fn load_retrieval_items(
-    |              ^^^^^^^^^^^^^^^^^^^^
-
-warning: function `query_terms` is never used
-   --> src/project_evidence.rs:104:4
-    |
-104 | fn query_terms(question: &str) -> Vec<String> {
-    |    ^^^^^^^^^^^
-
-warning: associated functions `load_latest_with_provider` and `load_generation` are never used
-   --> src/retriever.rs:153:12
-    |
-121 | impl Retriever {
-    | -------------- associated functions in this implementation
-...
-153 |     pub fn load_latest_with_provider(
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
-...
-209 |     pub fn load_generation(
-    |            ^^^^^^^^^^^^^^^
-
-warning: constant `RUNTIME_ADMISSION_AGING_INTERVAL_SECS` is never used
-  --> src/runtime_manager.rs:29:7
-   |
-29 | const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: constant `RUNTIME_ADMISSION_MAX_PRIORITY` is never used
-  --> src/runtime_manager.rs:30:7
-   |
-30 | const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `effective_runtime_admission_priority` is never used
-  --> src/runtime_manager.rs:68:4
-   |
-68 | fn effective_runtime_admission_priority(
-   |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: method `release` is never used
-   --> src/runtime_manager.rs:202:14
-    |
-199 | impl DistributedAdmissionLease {
-    | ------------------------------ method in this implementation
-...
-202 |     async fn release(&mut self) -> Result<(), String> {
-    |              ^^^^^^^
-
-warning: function `acquire_distributed_admission` is never used
-   --> src/runtime_manager.rs:256:10
-    |
-256 | async fn acquire_distributed_admission(
-    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: associated items `new`, `lease`, and `model_status` are never used
-    --> src/runtime_manager.rs:547:12
-     |
- 546 | impl RuntimeManager {
-     | ------------------- associated items in this implementation
- 547 |     pub fn new(
-     |            ^^^
-...
- 762 |     pub async fn lease(
-     |                  ^^^^^
-...
-1066 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
-     |              ^^^^^^^^^^^^
-
-warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
-  --> src/runtime_budget.rs:24:12
-   |
-23 | impl RuntimeBudget {
-   | ------------------ associated functions in this implementation
-24 |     pub fn from_environment() -> Self {
-   |            ^^^^^^^^^^^^^^^^
-...
-28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
-   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: `crai-backend` (bin "crai-backend") generated 19 warnings (run `cargo fix --bin "crai-backend" -p crai-backend` to apply 2 suggestions)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 20m 27s
-[INFO] Cargo.lock diff after dependency resolution:
---- /home/ubuntu/CRAI/test-logs/20261208_021235_UTC/Cargo.lock.before-resolution	2026-12-08 02:13:58.593141038 +0000
-+++ /home/ubuntu/CRAI/backend/Cargo.lock	2026-12-08 02:13:58.892296184 +0000
-@@ -268,6 +268,8 @@
- checksum = "4ff2a8126fff0f8c839080d619675a585e61720bb12d2baceae45769fd66f155"
- dependencies = [
-  "find-msvc-tools",
-+ "jobserver",
-+ "libc",
-  "shlex",
- ]
- 
-@@ -1305,6 +1307,16 @@
- ]
- 
- [[package]]
-+name = "jobserver"
-+version = "0.1.35"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
-+dependencies = [
-+ "getrandom 0.4.3",
-+ "libc",
-+]
-+
-+[[package]]
- name = "js-sys"
- version = "0.3.107"
- source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -3393,35 +3405,6 @@
-  "synstructure",
- ]
- 
--
--[[package]]
--name = "zstd"
--version = "0.13.3"
--source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
--dependencies = [
-- "zstd-safe",
--]
--
--[[package]]
--name = "zstd-safe"
--version = "7.2.4"
--source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
--dependencies = [
-- "zstd-sys",
--]
--
--[[package]]
--name = "zstd-sys"
--version = "2.0.16+zstd.1.5.7"
--source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
--dependencies = [
-- "cc",
-- "pkg-config",
--]
--
- [[package]]
- name = "zerocopy"
- version = "0.8.63"
-@@ -3507,3 +3490,31 @@
- version = "1.0.23"
- source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-+
-+[[package]]
-+name = "zstd"
-+version = "0.13.3"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
-+dependencies = [
-+ "zstd-safe",
-+]
-+
-+[[package]]
-+name = "zstd-safe"
-+version = "7.2.4"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
-+dependencies = [
-+ "zstd-sys",
-+]
-+
-+[[package]]
-+name = "zstd-sys"
-+version = "2.0.16+zstd.1.5.7"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
-+dependencies = [
-+ "cc",
-+ "pkg-config",
-+]
-[INFO] Git status after lockfile resolution:
- M backend/Cargo.lock
- M backend/src/cold_archive.rs
- M backend/src/knowledge_sync_job.rs
- M backend/src/main.rs
- M backend/src/memory_lifecycle.rs
- M game-e2e-sdk/src/lib.rs
- M game-e2e-sdk/tests/host_runner.rs
-?? asset-agent/Cargo.lock
-?? game-e2e-sdk/Cargo.lock
-?? test-background.log
-?? test.pid
-?? update.sh
-[INFO] Git diff -- backend/Cargo.lock:
-diff --git a/backend/Cargo.lock b/backend/Cargo.lock
-index fe3ef2a4..4428a4e6 100644
---- a/backend/Cargo.lock
-+++ b/backend/Cargo.lock
-@@ -268,6 +268,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "4ff2a8126fff0f8c839080d619675a585e61720bb12d2baceae45769fd66f155"
- dependencies = [
-  "find-msvc-tools",
-+ "jobserver",
-+ "libc",
-  "shlex",
- ]
- 
-@@ -1304,6 +1306,16 @@ dependencies = [
-  "syn 3.0.9",
- ]
- 
-+[[package]]
-+name = "jobserver"
-+version = "0.1.35"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
-+dependencies = [
-+ "getrandom 0.4.3",
-+ "libc",
-+]
-+
- [[package]]
- name = "js-sys"
- version = "0.3.107"
-@@ -3393,35 +3405,6 @@ dependencies = [
-  "synstructure",
- ]
- 
--
--[[package]]
--name = "zstd"
--version = "0.13.3"
--source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
--dependencies = [
-- "zstd-safe",
--]
--
--[[package]]
--name = "zstd-safe"
--version = "7.2.4"
--source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
--dependencies = [
-- "zstd-sys",
--]
--
--[[package]]
--name = "zstd-sys"
--version = "2.0.16+zstd.1.5.7"
--source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
--dependencies = [
-- "cc",
-- "pkg-config",
--]
--
- [[package]]
- name = "zerocopy"
- version = "0.8.63"
-@@ -3507,3 +3490,31 @@ name = "zmij"
- version = "1.0.23"
- source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-+
-+[[package]]
-+name = "zstd"
-+version = "0.13.3"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
-+dependencies = [
-+ "zstd-safe",
-+]
-+
-+[[package]]
-+name = "zstd-safe"
-+version = "7.2.4"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
-+dependencies = [
-+ "zstd-sys",
-+]
-+
-+[[package]]
-+name = "zstd-sys"
-+version = "2.0.16+zstd.1.5.7"
-+source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
-+dependencies = [
-+ "cc",
-+ "pkg-config",
-+]
-[INFO] Rechecking reproducibility with --locked.
-warning: unused variable: `updated_at`
-   --> src/cold_archive.rs:292:17
-    |
-292 |                 updated_at,
-    |                 ^^^^^^^^^^ help: try ignoring the field: `updated_at: _`
-    |
-    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
-
-warning: unused variable: `pid`
-   --> src/pipeline.rs:941:39
-    |
-941 | fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
-    |                                       ^^^ help: if this is intentional, prefix it with an underscore: `_pid`
-
-warning: field `consecutive_failures` is never read
-    --> src/agent_execution.rs:4748:5
-     |
-4747 | struct RuntimeProbeHealth {
-     |        ------------------ field in this struct
-4748 |     consecutive_failures: u8,
-     |     ^^^^^^^^^^^^^^^^^^^^
-     |
-     = note: `RuntimeProbeHealth` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
-     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
-warning: function `runtime_probe_next_health` is never used
-    --> src/agent_execution.rs:4758:4
-     |
-4758 | fn runtime_probe_next_health(
-     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `sandbox_prepare_error` is never used
-   --> src/compiler_check.rs:702:4
-    |
-702 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
-    |    ^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `projection_pool` is never used
-    --> src/cross_system_ledger.rs:1186:14
-     |
-1186 |     async fn projection_pool() -> SqlitePool {
-     |              ^^^^^^^^^^^^^^^
-
-warning: function `append_test_event` is never used
-    --> src/cross_system_ledger.rs:1203:14
-     |
-1203 |     async fn append_test_event(
-     |              ^^^^^^^^^^^^^^^^^
-
-warning: method `is_empty` is never used
-   --> src/embedding.rs:328:12
-    |
-208 | impl EmbeddingStore {
-    | ------------------- method in this implementation
-...
-328 |     pub fn is_empty(&self) -> bool {
-    |            ^^^^^^^^
-
-warning: function `candidate_score` is never used
-   --> src/knowledge_search.rs:269:4
-    |
-269 | fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
-    |    ^^^^^^^^^^^^^^^
-
-warning: function `load_retrieval_items` is never used
-   --> src/memory_lifecycle.rs:131:14
-    |
-131 | pub async fn load_retrieval_items(
-    |              ^^^^^^^^^^^^^^^^^^^^
-
-warning: function `query_terms` is never used
-   --> src/project_evidence.rs:104:4
-    |
-104 | fn query_terms(question: &str) -> Vec<String> {
-    |    ^^^^^^^^^^^
-
-warning: associated functions `load_latest_with_provider` and `load_generation` are never used
-   --> src/retriever.rs:153:12
-    |
-121 | impl Retriever {
-    | -------------- associated functions in this implementation
-...
-153 |     pub fn load_latest_with_provider(
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
-...
-209 |     pub fn load_generation(
-    |            ^^^^^^^^^^^^^^^
-
-warning: constant `RUNTIME_ADMISSION_AGING_INTERVAL_SECS` is never used
-  --> src/runtime_manager.rs:29:7
-   |
-29 | const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: constant `RUNTIME_ADMISSION_MAX_PRIORITY` is never used
-  --> src/runtime_manager.rs:30:7
-   |
-30 | const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `effective_runtime_admission_priority` is never used
-  --> src/runtime_manager.rs:68:4
-   |
-68 | fn effective_runtime_admission_priority(
-   |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: method `release` is never used
-   --> src/runtime_manager.rs:202:14
-    |
-199 | impl DistributedAdmissionLease {
-    | ------------------------------ method in this implementation
-...
-202 |     async fn release(&mut self) -> Result<(), String> {
-    |              ^^^^^^^
-
-warning: function `acquire_distributed_admission` is never used
-   --> src/runtime_manager.rs:256:10
-    |
-256 | async fn acquire_distributed_admission(
-    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: associated items `new`, `lease`, and `model_status` are never used
-    --> src/runtime_manager.rs:547:12
-     |
- 546 | impl RuntimeManager {
-     | ------------------- associated items in this implementation
- 547 |     pub fn new(
-     |            ^^^
-...
- 762 |     pub async fn lease(
-     |                  ^^^^^
-...
-1066 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
-     |              ^^^^^^^^^^^^
-
-warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
-  --> src/runtime_budget.rs:24:12
-   |
-23 | impl RuntimeBudget {
-   | ------------------ associated functions in this implementation
-24 |     pub fn from_environment() -> Self {
-   |            ^^^^^^^^^^^^^^^^
-...
-28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
-   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: `crai-backend` (bin "crai-backend") generated 19 warnings (run `cargo fix --bin "crai-backend" -p crai-backend` to apply 2 suggestions)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.18s
-[OK] Dependency lockfile resolved and cargo check --locked passed.
-[METRIC] elapsed_seconds=1235 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=0 (shell function)
-[PASS] Backend Cargo Check (automatic lockfile diagnosis and reproducible check)
+Some errors have detailed explanations: E0282, E0308, E0425, E0728.
+For more information about an error, try `rustc --explain E0282`.
+warning: `crai-backend` (bin "crai-backend") generated 4 warnings
+error: could not compile `crai-backend` (bin "crai-backend") due to 7 previous errors; 4 warnings emitted
+[ERROR] cargo check --locked failed for a reason other than a lockfile update.
+[METRIC] elapsed_seconds=461 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=101 (shell function)
+[FAIL] Backend Cargo Check (automatic lockfile diagnosis and reproducible check) (exit=101)
 
 ========== Backend Rust Formatting ==========
-[METRIC] elapsed_seconds=6.751 user_seconds=5.792 system_seconds=0.380 peak_rss_kb=112680 exit_code=0
+[METRIC] elapsed_seconds=7.717 user_seconds=6.272 system_seconds=0.423 peak_rss_kb=114824 exit_code=0
 [PASS] Backend Rust Formatting
 [INFO] Cargo test debug info: 0
 [INFO] Cargo test codegen units: 16
 [INFO] Rust test threads: 1
 
 ========== Backend Cargo Test (all targets, full suite, locked) ==========
-   Compiling quote v1.0.47
-   Compiling proc-macro2 v1.0.107
-   Compiling unicode-ident v1.0.27
-   Compiling libc v0.2.191
-   Compiling syn v3.0.9
-   Compiling jobserver v0.1.35
-   Compiling shlex v2.0.1
-   Compiling find-msvc-tools v0.1.15
-   Compiling cc v1.11.1
-   Compiling synstructure v0.14.0
-   Compiling zerofrom-derive v0.1.8
-   Compiling syn v2.0.119
-   Compiling yoke-derive v0.8.4
-   Compiling zerovec-derive v0.11.7
-   Compiling cfg-if v1.0.5
-   Compiling displaydoc v0.2.7
-   Compiling pkg-config v0.3.34
-   Compiling memchr v2.8.3
-   Compiling version_check v0.9.5
-   Compiling serde v1.0.229
-   Compiling serde_derive v1.0.229
-   Compiling bytes v1.12.1
-   Compiling vcpkg v0.2.15
-   Compiling log v0.4.35
-   Compiling futures-core v0.3.34
-   Compiling pin-project-lite v0.2.17
-   Compiling serde_core v1.0.229
-   Compiling once_cell v1.21.4
-   Compiling icu_normalizer_data v2.4.0
-   Compiling tree-sitter-language v0.1.9
-   Compiling icu_properties_data v2.4.0
-   Compiling generic-array v0.14.7
-   Compiling tracing-attributes v0.1.31
-   Compiling zerofrom v0.1.8
-   Compiling smallvec v1.16.5
-   Compiling stable_deref_trait v1.2.1
-   Compiling itoa v1.0.18
-   Compiling yoke v0.8.4
-   Compiling zmij v1.0.23
-   Compiling autocfg v1.5.1
-   Compiling equivalent v1.0.3
-   Compiling futures-sink v0.3.34
-   Compiling zerovec v0.11.9
-   Compiling socket2 v0.6.5
-   Compiling mio v1.2.4
-   Compiling ring v0.17.14
-   Compiling tokio-macros v2.7.2
-   Compiling parking_lot_core v0.9.12
-   Compiling tokio v1.54.1
-   Compiling hashbrown v0.17.1
-   Compiling indexmap v2.14.2
-   Compiling tracing-core v0.1.36
-   Compiling crossbeam-utils v0.8.23
-   Compiling thiserror v2.0.21
-   Compiling slab v0.4.12
-   Compiling tracing v0.1.44
-   Compiling tinystr v0.8.5
-   Compiling thiserror-impl v2.0.21
-   Compiling litemap v0.8.3
-   Compiling writeable v0.6.4
-   Compiling utf_types v1.0.0
-   Compiling bitflags v2.13.2
-   Compiling icu_locale_core v2.4.0
-   Compiling utf8_iter v1.1.0
-   Compiling potential_utf v0.1.6
-   Compiling zerotrie v0.2.5
-   Compiling percent-encoding v2.3.2
-   Compiling scopeguard v1.2.0
-   Compiling futures-task v0.3.34
-   Compiling futures-io v0.3.34
-   Compiling futures-util v0.3.34
-   Compiling icu_provider v2.4.0
-   Compiling icu_collections v2.4.0
-   Compiling http v1.5.0
-   Compiling libm v0.2.16
-   Compiling typenum v1.20.1
-   Compiling zeroize v1.9.1
-   Compiling serde_json v1.0.154
-   Compiling rustls v0.23.46
-   Compiling rustls-pki-types v1.15.1
-   Compiling lock_api v0.4.14
-   Compiling num-traits v0.2.19
-   Compiling openssl-sys v0.9.118
-   Compiling aho-corasick v1.1.5
-   Compiling regex-syntax v0.8.11
-   Compiling foldhash v0.2.0
-   Compiling regex-automata v0.4.18
-   Compiling icu_properties v2.4.0
-   Compiling icu_normalizer v2.4.0
-   Compiling http-body v1.1.0
-   Compiling form_urlencoded v1.2.2
-   Compiling getrandom v0.2.17
-   Compiling cfg_aliases v0.2.2
-   Compiling zerocopy v0.8.63
-   Compiling untrusted v0.9.0
-   Compiling crossbeam-epoch v0.9.21
-   Compiling idna_adapter v1.2.2
-   Compiling block-buffer v0.10.4
-   Compiling crypto-common v0.1.7
-   Compiling futures-channel v0.3.34
-   Compiling zerocopy-derive v0.8.63
-   Compiling tower-service v0.3.3
-   Compiling httparse v1.10.1
-   Compiling allocator-api2 v0.2.21
-   Compiling heck v0.5.0
-   Compiling crossbeam-deque v0.8.8
-   Compiling foldhash v0.1.5
-   Compiling hashbrown v0.15.5
-   Compiling parking_lot v0.12.5
-   Compiling digest v0.10.7
-   Compiling idna v1.1.0
-   Compiling rustls-webpki v0.103.16
-   Compiling webpki-roots v1.0.12
-   Compiling either v1.19.0
-   Compiling tokio-util v0.7.20
-   Compiling libsqlite3-sys v0.30.1
-   Compiling crc-catalog v2.5.0
-   Compiling fnv v1.0.7
-   Compiling cpufeatures v0.2.17
-   Compiling foreign-types-shared v0.1.1
-   Compiling parking v2.2.1
-   Compiling ryu v1.0.23
-   Compiling atomic-waker v1.1.2
-   Compiling try-lock v0.2.5
-   Compiling openssl v0.10.82
-   Compiling subtle v2.6.1
-   Compiling rustversion v1.0.23
-   Compiling want v0.3.2
-   Compiling h2 v0.4.20
-   Compiling event-listener v5.4.2
-   Compiling foreign-types v0.3.2
-   Compiling sha2 v0.10.9
-   Compiling crc v3.4.0
-   Compiling webpki-roots v0.26.11
-   Compiling crossbeam-queue v0.3.14
-   Compiling url v2.5.8
-   Compiling futures-intrusive v0.5.0
-   Compiling tokio-stream v0.1.19
-   Compiling hashlink v0.10.0
-   Compiling regex v1.13.1
-   Compiling spin v0.9.9
-   Compiling sync_wrapper v1.0.2
-   Compiling ahash v0.8.15
-   Compiling zstd-sys v2.0.16+zstd.1.5.7
-   Compiling openssl-macros v0.1.1
-   Compiling utf8parse v0.2.2
-   Compiling tower-layer v0.3.3
-   Compiling httpdate v1.0.3
-   Compiling rand_core v0.10.1
-   Compiling native-tls v0.2.18
-   Compiling same-file v1.0.6
-   Compiling getrandom v0.4.3
-   Compiling thiserror v1.0.69
-   Compiling rayon-core v1.13.0
-   Compiling base64 v0.22.1
-   Compiling sqlx-core v0.8.6
-   Compiling walkdir v2.5.0
-   Compiling hyper v1.12.0
-   Compiling serde_urlencoded v0.7.1
-   Compiling anstyle-parse v1.0.0
-   Compiling flume v0.11.1
-   Compiling atoi v2.0.0
-   Compiling futures-executor v0.3.34
-   Compiling nix v0.30.1
-   Compiling http-body-util v0.1.5
-   Compiling thiserror-impl v1.0.69
-   Compiling openssl-probe v0.2.2
-   Compiling is_terminal_polyfill v1.70.2
-   Compiling anstyle v1.0.14
-   Compiling base64 v0.23.1
-   Compiling anyhow v1.0.105
-   Compiling jiff-core v1.0.2
-   Compiling anstyle-query v1.1.5
-   Compiling colorchoice v1.0.5
-   Compiling ipnet v2.12.2
-   Compiling hyper-util v0.1.21
-   Compiling anstream v1.0.0
-   Compiling jiff v1.0.3
-   Compiling sqlx-sqlite v0.8.6
-   Compiling encoding_rs v0.8.44
-   Compiling tower v0.5.3
-   Compiling env_filter v2.1.0
-   Compiling enum-as-inner v0.6.1
-   Compiling byteorder v1.5.0
-   Compiling cpufeatures v0.3.1
-   Compiling mime v0.3.18
-   Compiling zstd-safe v7.2.4
-   Compiling hex v0.4.3
-   Compiling dotenvy v0.15.7
-   Compiling sqlx-macros-core v0.8.6
-   Compiling chacha20 v0.10.2
-   Compiling sysctl v0.6.0
-   Compiling env_logger v0.11.12
-   Compiling rayon v1.12.0
-   Compiling hashbrown v0.14.5
-   Compiling tokio-native-tls v0.3.1
-   Compiling naga v27.0.3
-   Compiling tree-sitter v0.25.10
-   Compiling serde_spanned v0.6.9
-   Compiling toml_datetime v0.6.11
-   Compiling combine v4.6.9
-   Compiling bstr v1.13.1
-   Compiling num_cpus v1.17.0
-   Compiling cpu-time v1.0.0
-   Compiling tree-sitter-hlsl v0.2.0
-   Compiling tree-sitter-python v0.23.6
-   Compiling tree-sitter-typescript v0.23.2
-   Compiling tree-sitter-c v0.24.2
-   Compiling tree-sitter-cpp v0.23.4
-   Compiling tree-sitter-glsl v0.2.0
-   Compiling tree-sitter-xml v0.7.0
-   Compiling tree-sitter-yaml v0.7.2
-   Compiling core_detect v1.0.0
-   Compiling simdutf8 v0.1.5
-   Compiling bit-vec v0.8.0
-   Compiling lazy_static v1.5.1
-   Compiling multiversion_no_op v1.0.0
-   Compiling winnow v0.7.15
-   Compiling unicode-width v0.2.3
-   Compiling toml_write v0.1.2
-   Compiling toml_edit v0.22.27
-   Compiling codespan-reporting v0.12.0
-   Compiling anndists v0.1.5
-   Compiling hashbrown v0.16.1
-   Compiling bit-set v0.8.0
-   Compiling globset v0.4.21
-   Compiling mmap-rs v0.7.0
-   Compiling hyper-tls v0.6.0
-   Compiling hashlink v0.9.1
-   Compiling rand v0.10.4
-   Compiling sqlx-macros v0.8.6
-   Compiling axum-core v0.5.6
-   Compiling tower-http v0.6.11
-   Compiling half v2.7.1
-   Compiling serde_path_to_error v0.1.20
-   Compiling csv-core v0.1.13
-   Compiling rustc-hash v1.1.0
-   Compiling fallible-iterator v0.3.0
-   Compiling fallible-streaming-iterator v0.1.9
-   Compiling streaming-iterator v0.1.9
-   Compiling hexf-parse v0.2.1
-   Compiling matchit v0.8.4
-   Compiling arrayvec v0.7.8
-   Compiling axum v0.8.9
-   Compiling rusqlite v0.32.1
-   Compiling csv v1.4.0
-   Compiling reqwest v0.12.28
-   Compiling sqlx v0.8.6
-   Compiling hnsw_rs v0.3.5
-   Compiling zstd v0.13.3
-   Compiling ignore v0.4.34
-   Compiling toml v0.8.23
-   Compiling uuid v1.26.1
    Compiling crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
+error[E0425]: cannot find value `embedding_provider` in this scope
+    --> src/agent_execution.rs:6483:29
+     |
+6483 |     if let Some(provider) = embedding_provider {
+     |                             ^^^^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `pool` in this scope
+    --> src/agent_execution.rs:6485:54
+     |
+6485 | ...   enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provider)...
+     |                                                ^^^^ not found in this scope
+
+error[E0425]: cannot find value `project_id` in this scope
+    --> src/agent_execution.rs:6485:60
+     |
+6485 | ...ps_with_embeddings(pool, project_id, &mut groups, provider).await
+     |                             ^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `batch_rollback_preflight_state` in this scope
+    --> src/workspace.rs:2538:13
+     |
+2538 |             batch_rollback_preflight_state(
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+     |
+note: similarly named function `batch_rollback_preflight_matches` defined here
+    --> src/workspace.rs:876:1
+     |
+ 876 | / fn batch_rollback_preflight_matches(
+ 877 | |     current: &[u8],
+ 878 | |     applied_hash: &str,
+ 879 | |     original: &str,
+...    |
+ 892 | |     .is_some()
+ 893 | | }
+     | |_^
+help: a function with a similar name exists
+     |
+2538 -             batch_rollback_preflight_state(
+2538 +             batch_rollback_preflight_matches(
+     |
+help: consider importing this function
+     |
+2312 +     use crate::workspace::batch_rollback_preflight_state;
+     |
+
+error[E0425]: cannot find function `batch_rollback_preflight_state` in this scope
+    --> src/workspace.rs:2550:13
+     |
+2550 |             batch_rollback_preflight_state(
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+     |
+note: similarly named function `batch_rollback_preflight_matches` defined here
+    --> src/workspace.rs:876:1
+     |
+ 876 | / fn batch_rollback_preflight_matches(
+ 877 | |     current: &[u8],
+ 878 | |     applied_hash: &str,
+ 879 | |     original: &str,
+...    |
+ 892 | |     .is_some()
+ 893 | | }
+     | |_^
+help: a function with a similar name exists
+     |
+2550 -             batch_rollback_preflight_state(
+2550 +             batch_rollback_preflight_matches(
+     |
+help: consider importing this function
+     |
+2312 +     use crate::workspace::batch_rollback_preflight_state;
+     |
+
+error[E0728]: `await` is only allowed inside `async` functions and blocks
+    --> src/agent_execution.rs:6485:95
+     |
+6459 | / fn consolidate_experience_observations(
+6460 | |     rows: Vec<(String, String, String, f64, i64)>,
+6461 | |     terms: &[String],
+6462 | | ) -> Vec<Value> {
+     | |_______________- this is not `async`
+...
+6485 |               enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provider).await
+     |                                                                                                 ^^^^^ only allowed inside `async` functions and blocks
+
+error[E0308]: `?` operator has incompatible types
+    --> src/agent_execution.rs:5614:45
+     |
+5614 |   ...   _runtime_pool_permit = Some(failover_pool.try_acquire_owned().map_err(|_| {
+     |  ___________________________________^
+5615 | | ...       "Runtime failover endpoint is at Agent pool capacity".to_string()
+5616 | | ...   })?);
+     | |_________^ expected `AgentRuntimePoolPermit`, found `OwnedSemaphorePermit`
+     |
+     = note: `?` operator cannot convert from `OwnedSemaphorePermit` to `AgentRuntimePoolPermit`
+
+warning: variable does not need to be mutable
+    --> src/agent_execution.rs:6806:9
+     |
+6806 |     let mut groups = match refresh_project_experience_consolidation(pool, project_id).a...
+     |         ----^^^^^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+error[E0282]: type annotations needed for `&_`
+    --> src/agent_execution.rs:1376:23
+     |
+1376 |                 .any(|existing| existing.as_str() == target_name)
+     |                       ^^^^^^^^  -------- type must be known at this point
+     |
+help: consider giving this closure parameter an explicit type, where the type for type parameter `T` is specified
+     |
+1376 |                 .any(|existing: &T| existing.as_str() == target_name)
+     |                               ++++
+
+error[E0308]: mismatched types
+    --> src/agent_execution.rs:6485:72
+     |
+6485 | ...     enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provide...
+     |         ----------------------------------------                   ^^^^^^^^^^^ expected `&mut [Value]`, found `&mut BTreeMap<(String, String), _>`
+     |         |
+     |         arguments to this function are incorrect
+     |
+     = note: expected mutable reference `&mut [JsonValue]`
+                found mutable reference `&mut std::c...ing>)>`
+note: function defined here
+    --> src/agent_execution.rs:6522:10
+     |
+6522 | async fn enrich_experience_groups_with_embeddings(
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6525 |     groups: &mut [Value],
+     |     --------------------
+     = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/9d121d25ecfc1599/out/crai_backend-9d121d25ecfc1599.long-type-4137787368408438400.txt'
+     = note: consider using `--verbose` to print the full type name to the console
+
+warning: unused variable: `embedding_provider`
+    --> src/agent_execution.rs:6799:5
+     |
+6799 |     embedding_provider: Option<&dyn EmbeddingProvider>,
+     |     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_embedding_provider`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
 warning: unused variable: `updated_at`
    --> src/cold_archive.rs:292:17
     |
 292 |                 updated_at,
     |                 ^^^^^^^^^^ help: try ignoring the field: `updated_at: _`
-    |
-    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `pid`
    --> src/pipeline.rs:941:39
@@ -1120,45 +339,404 @@ warning: unused variable: `pid`
 941 | fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
     |                                       ^^^ help: if this is intentional, prefix it with an underscore: `_pid`
 
-warning: function `sandbox_prepare_error` is never used
-   --> src/compiler_check.rs:702:4
-    |
-702 | fn sandbox_prepare_error(command: &Command) -> Option<String> {
-    |    ^^^^^^^^^^^^^^^^^^^^^
-    |
-    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+Some errors have detailed explanations: E0282, E0308, E0425, E0728.
+For more information about an error, try `rustc --explain E0282`.
+warning: `crai-backend` (bin "crai-backend" test) generated 4 warnings
+error: could not compile `crai-backend` (bin "crai-backend" test) due to 9 previous errors; 4 warnings emitted
+[METRIC] elapsed_seconds=612.133 user_seconds=89.303 system_seconds=38.515 peak_rss_kb=558920 exit_code=101
+[FAIL] Backend Cargo Test (all targets, full suite, locked) (exit=101)
 
-warning: associated functions `load_latest_with_provider` and `load_generation` are never used
-   --> src/retriever.rs:153:12
-    |
-121 | impl Retriever {
-    | -------------- associated functions in this implementation
-...
-153 |     pub fn load_latest_with_provider(
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^
-...
-209 |     pub fn load_generation(
-    |            ^^^^^^^^^^^^^^^
+========== Asset Agent Rust Formatting ==========
+[METRIC] elapsed_seconds=0.988 user_seconds=0.346 system_seconds=0.193 peak_rss_kb=45416 exit_code=0
+[PASS] Asset Agent Rust Formatting
 
-warning: method `model_status` is never used
-    --> src/runtime_manager.rs:1066:14
+========== Asset Agent Cargo Test (all targets, locked) ==========
+ Downloading crates ...
+  Downloaded hyper v1.13.1
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling syn v3.0.10
+   Compiling libc v0.2.191
+   Compiling synstructure v0.14.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling yoke v0.8.4
+   Compiling zerovec-derive v0.11.7
+   Compiling zerovec v0.11.9
+   Compiling displaydoc v0.2.7
+   Compiling bytes v1.12.2
+   Compiling pin-project-lite v0.2.19
+   Compiling cfg-if v1.0.5
+   Compiling shlex v2.0.1
+   Compiling itoa v1.0.19
+   Compiling futures-core v0.3.34
+   Compiling find-msvc-tools v0.1.17
+   Compiling cc v1.13.0
+   Compiling tinystr v0.8.5
+   Compiling errno v0.3.15
+   Compiling utf_types v1.0.0
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling smallvec v1.16.6
+   Compiling icu_locale_core v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling signal-hook-registry v1.4.9
+   Compiling ring v0.17.14
+   Compiling zerotrie v0.2.5
+   Compiling potential_utf v0.1.6
+   Compiling mio v1.2.5
+   Compiling socket2 v0.6.5
+   Compiling tokio-macros v2.7.2
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling tokio v1.54.1
+   Compiling icu_collections v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling http v1.6.0
+   Compiling zeroize v1.9.2
+   Compiling percent-encoding v2.3.2
+   Compiling version_check v0.9.5
+   Compiling once_cell v1.21.4
+   Compiling generic-array v0.14.7
+   Compiling rustls-pki-types v1.16.0
+   Compiling http-body v1.1.0
+   Compiling getrandom v0.2.17
+   Compiling futures-task v0.3.34
+   Compiling slab v0.4.12
+   Compiling serde_core v1.0.229
+   Compiling untrusted v0.9.0
+   Compiling httparse v1.10.1
+   Compiling futures-util v0.3.34
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling rustls v0.23.48
+   Compiling try-lock v0.2.5
+   Compiling typenum v1.20.1
+   Compiling tower-service v0.3.3
+   Compiling want v0.3.2
+   Compiling idna_adapter v1.2.2
+   Compiling rustls-webpki v0.103.17
+   Compiling tracing-core v0.1.36
+   Compiling form_urlencoded v1.2.3
+   Compiling atomic-waker v1.1.2
+   Compiling subtle v2.6.1
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling hyper v1.13.1
+   Compiling tracing v0.1.44
+   Compiling idna v1.1.0
+   Compiling sync_wrapper v1.0.3
+   Compiling futures-channel v0.3.34
+   Compiling serde_derive v1.0.229
+   Compiling getrandom v0.4.4
+   Compiling serde_json v1.0.157
+   Compiling base64 v0.23.1
+   Compiling tower-layer v0.3.3
+   Compiling ipnet v2.12.3
+   Compiling hyper-util v0.1.21
+   Compiling tower v0.5.3
+   Compiling url v2.5.9
+   Compiling tokio-rustls v0.26.6
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling webpki-roots v1.0.12
+   Compiling bitflags v2.13.2
+   Compiling memchr v2.8.4
+   Compiling option-ext v0.2.0
+   Compiling ryu v1.0.23
+   Compiling serde_urlencoded v0.7.1
+   Compiling dirs-sys v0.5.0
+   Compiling tower-http v0.6.11
+   Compiling hyper-rustls v0.27.10
+   Compiling digest v0.10.7
+   Compiling http-body-util v0.1.5
+   Compiling log v0.4.35
+   Compiling cpufeatures v0.2.17
+   Compiling base64 v0.22.1
+   Compiling reqwest v0.12.28
+   Compiling sha2 v0.10.9
+   Compiling uuid v1.29.3
+   Compiling dirs v6.0.0
+   Compiling hex v0.4.3
+   Compiling crai-asset-agent v0.1.0 (/home/ubuntu/CRAI/asset-agent)
+warning: variable does not need to be mutable
+    --> src/windows_job.rs:1153:14
      |
- 546 | impl RuntimeManager {
-     | ------------------- method in this implementation
-...
-1066 |     async fn model_status(&self, model_id: &str) -> Result<String, String> {
-     |              ^^^^^^^^^^^^
+1153 |         Some(mut guard) => guard.preserve_process().map_err(|error| error.to_string()),
+     |              ----^^^^^
+     |              |
+     |              help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
-warning: associated functions `from_environment` and `from_environment_with_live_vram` are never used
-  --> src/runtime_budget.rs:24:12
+warning: constant `APPCONTAINER_SUPERVISOR_SCRIPT` is never used
+  --> src/main.rs:83:7
    |
-23 | impl RuntimeBudget {
-   | ------------------ associated functions in this implementation
-24 |     pub fn from_environment() -> Self {
-   |            ^^^^^^^^^^^^^^^^
-...
-28 |     pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
-   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+83 | const APPCONTAINER_SUPERVISOR_SCRIPT: &str =
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `spawn_sandboxed_supervisor_async` is never used
+   --> src/main.rs:189:10
+    |
+189 | async fn spawn_sandboxed_supervisor_async(
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `prepare_supervisor_async` is never used
+    --> src/windows_job.rs:1125:8
+     |
+1125 | pub fn prepare_supervisor_async(_command: &mut tokio::process::Command) -> Result<(), S...
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `crai-asset-agent` (bin "crai-asset-agent" test) generated 4 warnings (run `cargo fix --bin "crai-asset-agent" -p crai-asset-agent --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized] target(s) in 4m 28s
+     Running unittests src/main.rs (asset-agent/target/debug/build/crai-asset-agent/457ec527008de297/out/crai_asset_agent-457ec527008de297)
+
+running 22 tests
+test agent_authentication_tests::revoked_or_unauthorized_agent_credentials_are_terminal ... ok
+test credential_protection_platform_tests::credential_persistence_fails_closed_without_windows_dpapi ... ok
+test toolchain_policy_tests::blender_bevy_pipeline_accepts_only_supported_generation_stages ... ok
+test toolchain_policy_tests::concurrent_content_addressed_publication_never_exposes_partial_files ... ok
+test toolchain_policy_tests::content_addressed_glb_store_rejects_untrusted_digest_paths ... ok
+test toolchain_policy_tests::content_addressed_glb_store_reuses_existing_digest ... ok
+test toolchain_policy_tests::data_uri_base64_requires_canonical_padding_bits ... ok
+test toolchain_policy_tests::game_e2e_harness_discovery_rejects_oversized_sources ... ok
+test toolchain_policy_tests::game_e2e_harness_ignores_comments_strings_and_ignored_tests ... ok
+test toolchain_policy_tests::game_e2e_harness_rejects_missing_runtime_coverage ... ok
+test toolchain_policy_tests::game_e2e_harness_requires_startup_scene_input_and_interaction_tests ... ok
+test toolchain_policy_tests::game_e2e_rejects_constant_and_self_comparison_assertions ... ok
+test toolchain_policy_tests::game_e2e_visual_qa_requires_capture_and_image_assertions ... ok
+test toolchain_policy_tests::glb_validator_accepts_valid_v2_json_container_and_rejects_length_mismatch ... ok
+test toolchain_policy_tests::glb_validator_rejects_ambiguous_image_sources ... ok
+test toolchain_policy_tests::glb_validator_rejects_invalid_binary_chunk_padding ... ok
+test toolchain_policy_tests::glb_validator_rejects_malformed_or_length_mismatched_data_uris ... ok
+test toolchain_policy_tests::glb_validator_rejects_missing_buffer_view_index_and_bad_alignment ... ok
+test toolchain_policy_tests::glb_validator_rejects_orphan_binary_chunk ... ok
+test toolchain_policy_tests::glb_validator_rejects_truncated_and_unaligned_chunks ... ok
+test toolchain_policy_tests::glb_validator_rejects_unbundled_texture_and_dangling_material_texture ... ok
+test toolchain_policy_tests::toolchain_dispatch_is_an_explicit_allowlist ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+[METRIC] elapsed_seconds=269.583 user_seconds=192.100 system_seconds=42.503 peak_rss_kb=430212 exit_code=0
+[PASS] Asset Agent Cargo Test (all targets, locked)
+
+========== Game E2E SDK Rust Formatting ==========
+[METRIC] elapsed_seconds=0.521 user_seconds=0.133 system_seconds=0.154 peak_rss_kb=39352 exit_code=0
+[PASS] Game E2E SDK Rust Formatting
+
+========== Game E2E SDK Cargo Test (all targets, locked) ==========
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling typenum v1.20.1
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.229
+   Compiling zmij v1.0.23
+   Compiling syn v3.0.10
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling serde_json v1.0.157
+   Compiling serde v1.0.229
+   Compiling digest v0.10.7
+   Compiling serde_derive v1.0.229
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
+   Compiling cpufeatures v0.2.17
+   Compiling cfg-if v1.0.5
+   Compiling sha2 v0.10.9
+   Compiling crai-game-e2e-sdk v0.1.0 (/home/ubuntu/CRAI/game-e2e-sdk)
+    Finished `test` profile [unoptimized] target(s) in 44.70s
+     Running unittests src/lib.rs (game-e2e-sdk/target/debug/build/crai-game-e2e-sdk/82a04a60e16af3c6/out/crai_game_e2e_sdk-82a04a60e16af3c6)
+
+running 12 tests
+test tests::accepts_complete_current_run_evidence ... ok
+test tests::host_runner_preserves_normal_exit_code ... ok
+test tests::host_runner_rejects_zero_timeout_before_process_creation ... ok
+test tests::host_runner_terminates_and_reaps_cancelled_process ... ok
+test tests::host_runner_terminates_and_reaps_timed_out_process ... ok
+test tests::rejects_failed_assertions_and_missing_categories ... ok
+test tests::rejects_malformed_or_incomplete_evidence_json ... ok
+test tests::rejects_non_deterministic_replay_and_malformed_hashes ... ok
+test tests::rejects_path_traversal_absolute_paths_and_drive_paths ... ok
+test tests::rejects_stale_run_or_revision_evidence ... ok
+test tests::sha256_helper_matches_known_empty_digest ... ok
+test tests::timeout_must_be_positive ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running unittests src/bin/conformance_fixture.rs (game-e2e-sdk/target/debug/build/crai-game-e2e-sdk/19c24440e33dd313/out/conformance_fixture-19c24440e33dd313)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/host_runner.rs (game-e2e-sdk/target/debug/build/crai-game-e2e-sdk/d3a6e8fbd723d017/out/host_runner-d3a6e8fbd723d017)
+
+running 5 tests
+test host_runner_kills_and_reaps_cancelled_child ... ok
+test host_runner_kills_and_reaps_timed_out_child ... ok
+test host_runner_preserves_nonzero_exit_code ... ok
+test host_runner_rejects_zero_timeout_without_spawning ... ok
+test host_runner_reports_normal_exit_and_exit_code ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+[METRIC] elapsed_seconds=45.120 user_seconds=35.242 system_seconds=8.169 peak_rss_kb=264400 exit_code=0
+[PASS] Game E2E SDK Cargo Test (all targets, locked)
+
+========== Asset Agent Python QA Unit Tests ==========
+..................
+----------------------------------------------------------------------
+Ran 18 tests in 0.001s
+
+OK
+[METRIC] elapsed_seconds=0.724 user_seconds=0.325 system_seconds=0.083 peak_rss_kb=15216 exit_code=0
+[PASS] Asset Agent Python QA Unit Tests
+[OK] backend/Cargo.lock unchanged.
+
+========== OCI Docker Compose Configuration ==========
+[METRIC] elapsed_seconds=2.795 user_seconds=0.320 system_seconds=0.330 peak_rss_kb=31624 exit_code=0
+[PASS] OCI Docker Compose Configuration
+
+========== OCI Frontend Docker Image Build ==========
+ Image crai-frontend-ui:local Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 530B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile:
+#2 transferring dockerfile: 1.08kB 0.8s done
+#2 DONE 1.6s
+
+#3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
+#3 DONE 4.4s
+
+#4 [internal] load metadata for docker.io/library/node:22-bookworm-slim
+#4 DONE 4.4s
+
+#5 [internal] load .dockerignore
+#5 transferring context: 131B 0.1s done
+#5 DONE 0.2s
+
+#6 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#6 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#6 ...
+
+#7 [internal] load build context
+#7 transferring context: 199.54kB 0.3s done
+#7 DONE 0.5s
+
+#8 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.9s done
+#8 DONE 1.0s
+
+#6 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#6 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.9s done
+#6 DONE 1.0s
+
+#9 [frontend-build 2/6] WORKDIR /app
+#9 CACHED
+
+#10 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
+#10 CACHED
+
+#11 [frontend-build 4/6] RUN npm ci
+#11 CACHED
+
+#12 [frontend-build 5/6] COPY frontend/ ./
+#12 DONE 0.6s
+
+#13 [frontend-build 6/6] RUN npm run lint && npm run build
+#13 5.875 
+#13 5.875 > frontend@0.0.0 lint
+#13 5.875 > eslint .
+#13 5.875 
+#13 106.4 
+#13 106.4 /app/src/App.tsx
+#13 106.4   612:10  error  Error: Calling setState synchronously within an effect can trigger cascading renders
+#13 106.4 
+#13 106.4 Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+#13 106.4 * Update external systems with the latest state from React.
+#13 106.4 * Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+#13 106.4 
+#13 106.4 Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+#13 106.4 
+#13 106.4 /app/src/App.tsx:612:10
+#13 106.4   610 |         if (!cancelled && requestSequence === archiveRequestSequenceRef.current) setError(err instanceof Error ? err.message : 'Archive 목록을 불러오지 못했습니다.')
+#13 106.4   611 |       })
+#13 106.4 > 612 |     void fetchColdArchives()
+#13 106.4       |          ^^^^^^^^^^^^^^^^^ Avoid calling setState() directly within an effect
+#13 106.4   613 |       .then((items) => {
+#13 106.4   614 |         if (!cancelled) setColdArchives(items)
+#13 106.4   615 |       })  react-hooks/set-state-in-effect
+#13 106.4 
+#13 106.4 ✖ 1 problem (1 error, 0 warnings)
+#13 106.4 
+#13 107.7 npm notice
+#13 107.7 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+#13 107.7 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+#13 107.7 npm notice To update run: npm install -g npm@12.2.3
+#13 107.7 npm notice
+#13 ERROR: process "/bin/sh -c npm run lint && npm run build" did not complete successfully: exit code: 1
+------
+ > [frontend-build 6/6] RUN npm run lint && npm run build:
+106.4   614 |         if (!cancelled) setColdArchives(items)
+106.4   615 |       })  react-hooks/set-state-in-effect
+106.4 
+106.4 ✖ 1 problem (1 error, 0 warnings)
+106.4 
+107.7 npm notice
+107.7 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+107.7 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+107.7 npm notice To update run: npm install -g npm@12.2.3
+107.7 npm notice
+------
+Dockerfile:6
+
+--------------------
+
+   4 |     RUN npm ci
+
+   5 |     COPY frontend/ ./
+
+   6 | >>> RUN npm run lint && npm run build
+
+   7 |     
+
+   8 |     FROM nginx:1.27-alpine AS frontend-runtime
+
+--------------------
+
+failed to solve: process "/bin/sh -c npm run lint && npm run build" did not complete successfully: exit code: 1
+
+[METRIC] elapsed_seconds=141.792 user_seconds=1.510 system_seconds=1.999 peak_rss_kb=60960 exit_code=1
+[FAIL] OCI Frontend Docker Image Build (exit=1)
 
 
-[EXIT] test.sh exit code: 0
+========== Bash Script Syntax Validation ==========
+[METRIC] elapsed_seconds=12 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=0 (shell function)
+[PASS] Bash Script Syntax Validation
+[SKIP] PowerShell Script Syntax Validation: pwsh is unavailable on this OCI host; run the Windows acceptance runner on Windows
+
+========== Git Diff Whitespace Validation ==========
+[METRIC] elapsed_seconds=0.108 user_seconds=0.033 system_seconds=0.019 peak_rss_kb=11424 exit_code=0
+[PASS] Git Diff Whitespace Validation
+==================================================
+CRAI PIPELINE SUMMARY
+==================================================
+Total steps : 13
+Passed      : 9
+Failed      : 4
+Skipped     : 1
+Local logs  : /home/ubuntu/CRAI/test-logs/20261208_045533_UTC
+[FAILED] CRAI PIPELINE
+
+[EXIT] test.sh exit code: 1
