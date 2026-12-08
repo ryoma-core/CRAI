@@ -112,6 +112,18 @@ python3 scripts/Collect-CRAIResourceTelemetry-Linux.py --project-id '<project-id
 
 Use `--once` for a single sample and `--process-names crai-backend llama-server blender` to adjust process attribution. It uses only Python's standard library. When run inside a container, `/proc` and `/sys` reflect that container unless the host namespaces/filesystems are deliberately exposed. Do not grant broad host access to a telemetry container merely for convenience.
 
+## Synthetic orchestration smoke test
+
+The control-plane rules can be tested without creating real CPU/GPU load. This writes synthetic samples and temporarily changes host-wide LLM admission limits, so run it only against an isolated development/staging Backend:
+
+```powershell
+$env:CRAI_CONTROL_TOKEN = '<control-token>'
+$env:CRAI_RESOURCE_FAULT_TEST_ACK = 'I_UNDERSTAND_SYNTHETIC_RESOURCE_PRESSURE_WILL_CHANGE_ADMISSION_LIMITS'
+.\scripts\Test-CRAIResourceOrchestration.ps1 -ProjectId '<project-id>' -ApiBaseUrl 'http://127.0.0.1:8080'
+```
+
+The script refuses to run if another project already has known host pressure. It injects a synthetic VRAM warning, then critical pressure, checks DAG and LLM admission caps, and submits a complete normal sample in a `finally` block. This verifies policy wiring only; it does not prove that real hardware counters or model throughput are accurate.
+
 ## Acceptance
 
 1. Start the collector and confirm fresh CPU/RAM/GPU/disk/network/process samples; use the bounded history endpoint to inspect trends.
