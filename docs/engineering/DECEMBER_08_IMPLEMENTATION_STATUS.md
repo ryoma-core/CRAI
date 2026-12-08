@@ -28,7 +28,7 @@ Implemented:
 - Up to three examples are retained per cluster.
 - Embedding clusters are persisted in `agent_experience_embedding_consolidations`, keyed by project, source digest, and model ID. A changed source snapshot or model ID invalidates the cache.
 - Repeated failure clusters with at least two observations are surfaced as failure-pattern candidates. These are recurrence signals, not causal diagnoses.
-- Added a labeled embedding-pair fixture and a PowerShell calibration harness.
+- Added a labeled embedding-pair fixture and a PowerShell calibration harness. The threshold can be tuned with `CRAI_EXPERIENCE_CLUSTER_COSINE_THRESHOLD`.
 
 Important limitation: clustering is similarity grouping, not causal failure diagnosis. The threshold and benchmark need calibration against real CRAI experience records.
 
@@ -53,7 +53,7 @@ Existing implementation verified in source:
 - Recovery renews the new lease while the resumed run is active and re-checks approval gates.
 - Existing tests cover independent-pool single-winner recovery claims and process termination during an uncommitted SQLite transaction.
 
-Outstanding acceptance: terminate the actual OCI Backend during a persisted running DAG dispatch, force/await lease expiry, and verify exactly one new lease owner resumes the same Agent Run and checkpoints without duplicate task execution.
+Added `backend/evaluation/test-dag-dispatch-recovery.py`, a destructive OCI staging harness that kills the Backend container, expires a selected dispatch lease, advances its retry time, and verifies the replacement owner resumes the same Agent Run with preserved checkpoints and at most one active owner. Outstanding acceptance: execute this harness against a disposable OCI staging task and inspect the Agent Run event history for duplicate external side effects.
 
 ## 5. Windows Infrastructure: Job Object and Supervisor
 
@@ -79,7 +79,7 @@ Implemented:
 - Added a targeted test-only interruption hook scoped to one Patch Batch.
 - Extended the HTTP lifecycle test to interrupt rollback after the first file restore, verify that no completion marker was committed, retry the rollback, and verify both original file hashes and the final idempotent rollback marker.
 
-Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
+Added a test-only, batch-scoped interruption hook and extended the HTTP lifecycle test to interrupt after the first file restore, confirm no completion marker exists, then resume and verify the original files and idempotent marker. Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
 
 ## Verification status
 
@@ -92,6 +92,6 @@ Outstanding acceptance: execute the HTTP fault-injection test, then repeat again
 
 1. Run backend formatting and Rust tests after runner quota is restored.
 2. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
-3. Execute Windows Job Object memory/process tests and supervisor crash/ACL recovery on the paired workstation; add CPU saturation acceptance.
+3. Execute Windows Job Object memory/process/CPU tests and supervisor crash/ACL recovery on the paired workstation.
 4. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
 5. Execute Self-Repair partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
