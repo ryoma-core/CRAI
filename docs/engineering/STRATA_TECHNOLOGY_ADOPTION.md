@@ -26,7 +26,7 @@ Strata의 Expert Cache, Expert Profile Learning, Pinned Host Memory, CPU Worker 
 - MaxParallel / MaxLoadedModels
 - mmap/lazy-loading 사용 여부
 - llama.cpp `--help`에서 확인된 기능 capability
-- startup 상태와 /models에서 확인한 image modality metadata
+- Router health 준비 상태, model autoload 비활성화 및 모델 load 상태 구분, /models에서 확인한 image modality metadata
 
 이 정보는 진단 및 benchmark 재현성을 위한 metadata다. 런타임 옵션이나 GPU/RAM 사용량을 자동 변경하지 않는다.
 

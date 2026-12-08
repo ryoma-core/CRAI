@@ -179,6 +179,8 @@ try {
         preset_sha256 = (Get-FileHash -LiteralPath $presetPath -Algorithm SHA256).Hash.ToLowerInvariant()
         started_at_utc = $process.StartTime.ToUniversalTime().ToString("o")
         startup_status = "starting"
+        model_autoload_enabled = $false
+        model_load_state = "not_loaded_by_router_startup"
         runtime_tuning = [ordered]@{
             model_id = $textModelCanonicalId
             model_weights_bytes = $textModelBytes
@@ -365,7 +367,7 @@ try {
 
     # Persist the effective model identity and capability-detected tuning profile.
     # This is diagnostic metadata only; it does not alter llama.cpp runtime behavior.
-    $routerMetadata.startup_status = "ready"
+    $routerMetadata.startup_status = "router_ready"
     $routerMetadata.runtime_tuning.model_id = [string]$textEntry.id
     $routerMetadata.runtime_tuning.image_input_metadata_available = [bool]$hasModalityMetadata
     $routerMetadata.runtime_tuning.image_input_modalities = @($visionModalities)
