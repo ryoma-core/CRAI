@@ -76,7 +76,9 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             normalized_text TEXT NOT NULL,
             polarity INTEGER NOT NULL CHECK(polarity IN (-1,1)),
             extraction_method TEXT NOT NULL,
-            validation_status TEXT NOT NULL CHECK(validation_status IN ('unverified','potential_conflict')),
+            validation_status TEXT NOT NULL CHECK(validation_status IN (
+                'unverified','potential_conflict','supported','contradicted','dismissed'
+            )),
             created_at_unix INTEGER NOT NULL,
             FOREIGN KEY(research_job_id) REFERENCES asset_research_jobs(id) ON DELETE CASCADE,
             FOREIGN KEY(source_id) REFERENCES asset_research_sources(id) ON DELETE CASCADE
@@ -85,6 +87,17 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             ON asset_research_claims(research_job_id,validation_status,created_at_unix,id);
         CREATE INDEX IF NOT EXISTS idx_asset_research_claims_conflict
             ON asset_research_claims(research_job_id,normalized_text,polarity);
+        CREATE TABLE IF NOT EXISTS asset_research_claim_reviews (
+            id TEXT PRIMARY KEY,
+            claim_id TEXT NOT NULL,
+            reviewer TEXT NOT NULL,
+            disposition TEXT NOT NULL CHECK(disposition IN ('supported','contradicted','dismissed')),
+            rationale TEXT NOT NULL,
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(claim_id) REFERENCES asset_research_claims(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_research_claim_reviews_claim
+            ON asset_research_claim_reviews(claim_id,created_at_unix,id);
         CREATE TABLE IF NOT EXISTS asset_design_briefs (
             id TEXT PRIMARY KEY,
             research_job_id TEXT NOT NULL UNIQUE,
@@ -156,6 +169,12 @@ pub struct CreateResearchRequest {
 #[derive(Deserialize)]
 pub struct UpdateBriefRequest {
     content: String,
+}
+
+#[derive(Deserialize)]
+pub struct ResolveClaimRequest {
+    disposition: String,
+    rationale: String,
 }
 
 #[derive(Deserialize)]
@@ -408,6 +427,31 @@ pub async fn get_job(
         })
         .collect();
 
+    let claim_reviews = sqlx::query(
+        "SELECT r.id,r.claim_id,r.reviewer,r.disposition,r.rationale,r.created_at_unix
+         FROM asset_research_claim_reviews r
+         JOIN asset_research_claims c ON c.id=r.claim_id
+         WHERE c.research_job_id=?
+         ORDER BY r.created_at_unix,r.id",
+    )
+    .bind(&research_job_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let claim_review_values: Vec<Value> = claim_reviews
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "claim_id":row.get::<String,_>("claim_id"),
+                "reviewer":row.get::<String,_>("reviewer"),
+                "disposition":row.get::<String,_>("disposition"),
+                "rationale":row.get::<String,_>("rationale"),
+                "created_at_unix":row.get::<i64,_>("created_at_unix")
+            })
+        })
+        .collect();
+
     let brief = sqlx::query(
         "SELECT id,content,status,content_sha256,created_at_unix,
                 updated_at_unix,approved_at_unix
@@ -442,7 +486,89 @@ pub async fn get_job(
         },
         "sources":source_values,
         "claims":claim_values,
+        "claim_reviews":claim_review_values,
         "brief":brief
+    })))
+}
+
+pub async fn resolve_claim(
+    State(state): State<Arc<AppState>>,
+    Path((asset_project_id, research_job_id, claim_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<ResolveClaimRequest>,
+) -> ApiResult {
+    authorize_project(&state, &headers, &asset_project_id, true).await?;
+
+    let disposition = input.disposition.trim();
+    if !matches!(disposition, "supported" | "contradicted" | "dismissed") {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "disposition must be supported, contradicted, or dismissed",
+        ));
+    }
+    let rationale = input.rationale.trim();
+    if rationale.is_empty() || rationale.len() > 4096 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "rationale must contain 1 to 4096 bytes",
+        ));
+    }
+
+    let mut tx = state
+        .agent_db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let updated = sqlx::query(
+        "UPDATE asset_research_claims
+         SET validation_status=?
+         WHERE id=? AND research_job_id=?
+           AND research_job_id IN (
+               SELECT id FROM asset_research_jobs WHERE id=? AND asset_project_id=?
+           )
+           AND validation_status IN ('unverified','potential_conflict')",
+    )
+    .bind(disposition)
+    .bind(&claim_id)
+    .bind(&research_job_id)
+    .bind(&research_job_id)
+    .bind(&asset_project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    if updated.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Claim was not found in this Research Job or has already been reviewed",
+        ));
+    }
+
+    let review_id = Uuid::new_v4().to_string();
+    let timestamp = now();
+    sqlx::query(
+        "INSERT INTO asset_research_claim_reviews(
+            id,claim_id,reviewer,disposition,rationale,created_at_unix
+         ) VALUES(?,?,'operator',?,?,?)",
+    )
+    .bind(&review_id)
+    .bind(&claim_id)
+    .bind(disposition)
+    .bind(rationale)
+    .bind(timestamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    Ok(Json(json!({
+        "claim_id":claim_id,
+        "validation_status":disposition,
+        "review_id":review_id,
+        "note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."
     })))
 }
 
@@ -1100,8 +1226,8 @@ fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
         let negative = normalized_tokens.iter().any(|token| {
             matches!(
                 token.as_str(),
-                "not" | "no" | "never" | "without" | "cannot" | "isnt" | "aren't"
-                    | "isn't" | "doesnt" | "doesn't" | "wont" | "won't"
+                "not" | "no" | "never" | "without" | "cannot" | "isn" | "aren"
+                    | "doesn" | "won" | "cant" | "can't"
             )
         });
         let normalized_text = normalized_tokens
@@ -1109,8 +1235,8 @@ fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
             .filter(|token| {
                 !matches!(
                     token.as_str(),
-                    "not" | "no" | "never" | "without" | "cannot" | "isnt" | "aren't"
-                        | "isn't" | "doesnt" | "doesn't" | "wont" | "won't"
+                    "not" | "no" | "never" | "without" | "cannot" | "isn" | "aren"
+                        | "doesn" | "won" | "cant" | "can't"
                 )
             })
             .collect::<Vec<_>>()
