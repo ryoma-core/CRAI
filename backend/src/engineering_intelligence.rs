@@ -733,7 +733,9 @@ pub async fn effective_parallelism(
         return Ok((1, "critical_resource_bottleneck"));
     }
     if fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("warning") {
-        return Ok((base_capacity.min(((base_capacity + 1) / 2).max(1)), "resource_bottleneck_throttled"));
+        let policy_limit = requested.min(policy.get::<i64,_>("max_parallelism").max(1) as usize).min(4);
+        let diagnosis_limit = ((policy_limit + 1) / 2).max(1);
+        return Ok((base_capacity.min(diagnosis_limit), "resource_bottleneck_throttled"));
     }
     Ok((base_capacity, base_reason))
 }
