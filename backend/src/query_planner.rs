@@ -107,28 +107,18 @@ impl AdaptiveRetrievalProfile {
         ]
         .iter()
         .any(|term| q.contains(term));
-        let temporal = [
-            "timeline",
-            "historical",
-            "history",
-            "as of",
-            "valid from",
-            "valid to",
-            "before",
-            "after",
-            "since",
-            "until",
-            "언제",
-            "시점",
-            "기간",
-            "이전",
-            "이후",
-            "과거",
-            "변경 이력",
-            "유효 기간",
+        let multi_hop = has_multi_hop_intent(question)
+            || extract_ordered_subgoals(question).len() >= 2;
+        let temporal_scope = [
+            "timeline", "historical", "history", "as of", "valid from", "valid to",
+            "since", "until", "언제", "시점", "기간", "과거", "변경 이력", "유효 기간",
         ]
         .iter()
         .any(|term| q.contains(term));
+        let temporal_relation = ["before", "after", "이전", "이후"]
+            .iter()
+            .any(|term| q.contains(term));
+        let temporal = temporal_scope || (temporal_relation && !multi_hop);
         let comparative = ["compare", "versus", " vs ", "차이", "비교", "trade-off"]
             .iter()
             .any(|term| q.contains(term));
@@ -145,8 +135,6 @@ impl AdaptiveRetrievalProfile {
         .iter()
         .any(|term| q.contains(term));
         let explicit_multi_part = QueryPlan::from_question(question).decomposed;
-        let multi_hop = has_multi_hop_intent(question)
-            || extract_ordered_subgoals(question).len() >= 2;
         let long = question.chars().count() > 420;
         let complexity = (diagnostic as u8)
             + (comparative as u8)
