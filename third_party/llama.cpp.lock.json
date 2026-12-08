@@ -38,6 +38,11 @@
       "path": "third_party/patches/llama.cpp/0003-crai-context-telemetry-export.patch",
       "purpose": "Expose KV allocator and MoE cache snapshots through llama_context and llama-server /props.",
       "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
+    },
+    {
+      "path": "third_party/patches/llama.cpp/0004-crai-moe-telemetry-synchronization.patch",
+      "purpose": "Synchronize MoE cache counter and LRU eviction snapshots against concurrent inference callbacks.",
+      "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
     }
   ]
 }
