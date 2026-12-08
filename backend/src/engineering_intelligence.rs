@@ -814,14 +814,17 @@ pub async fn get_resource_status(
         if status.as_deref() == Some("critical") { host_pressure_severity = "critical"; break; }
         if status.as_deref() == Some("warning") { host_pressure_severity = "warning"; }
     }
+    let active_profile = state.runtime_manager.active_profile().await;
+    let runtime_admission = state.runtime_manager.status_json(active_profile, None)
+        .get("request_admission").cloned().unwrap_or(Value::Null);
+    let configured_llm_limit = runtime_admission.get("max_in_flight").and_then(Value::as_u64).unwrap_or(1);
     let mut applied_actions: Vec<&str> = Vec::new();
     if matches!(reason, "critical_resource_bottleneck" | "resource_bottleneck_throttled" | "critical_resource_pressure" | "resource_pressure_throttled") {
         applied_actions.push("reduce_dag_dispatch_parallelism");
     }
-    if matches!(host_pressure_severity, "warning" | "critical") { applied_actions.push("reduce_llm_admission_capacity"); }
-    let active_profile = state.runtime_manager.active_profile().await;
-    let runtime_admission = state.runtime_manager.status_json(active_profile, None)
-        .get("request_admission").cloned().unwrap_or(Value::Null);
+    if matches!(host_pressure_severity, "warning" | "critical") && configured_llm_limit > 1 {
+        applied_actions.push("reduce_llm_admission_capacity");
+    }
     Ok(Json(json!({
         "project_id":project_id,
         "latest_sample":sample,
