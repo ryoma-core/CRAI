@@ -2741,7 +2741,7 @@ mod resource_intelligence_tests {
     #[test]
     fn cpu_is_only_a_dispatch_bottleneck_when_work_is_waiting() {
         let mut input = sample();
-        input.cpu_percent = 96.0;
+        input.cpu_percent = 98.0;
         assert_eq!(diagnose_resource_sample(&input)["status"], "normal");
         input.agent_queued = Some(2);
         let diagnosis = diagnose_resource_sample(&input);
