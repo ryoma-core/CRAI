@@ -1366,34 +1366,70 @@ mod reconciliation_tests {
 
     #[test]
     fn reconciliation_requires_bounded_unique_producer_ids() {
-        let (source, ids) = validate_reconciliation_request(EventReconciliationRequest {
+        let (source, expected) = validate_reconciliation_request(EventReconciliationRequest {
             source: " Blender ".into(),
             expected_external_event_ids: vec!["export-1".into(), "export-2".into()],
+            expected_events: Vec::new(),
         })
         .unwrap();
         assert_eq!(source, "blender");
-        assert_eq!(ids, vec!["export-1".to_string(), "export-2".to_string()]);
+        assert_eq!(expected.len(), 2);
+        assert_eq!(expected[0].external_event_id, "export-1");
+        assert_eq!(expected[1].external_event_id, "export-2");
 
         assert!(validate_reconciliation_request(EventReconciliationRequest {
             source: "unknown".into(),
             expected_external_event_ids: vec!["event-1".into()],
+            expected_events: Vec::new(),
         })
         .is_err());
         assert!(validate_reconciliation_request(EventReconciliationRequest {
             source: "game".into(),
             expected_external_event_ids: vec!["event-1".into(), "event-1".into()],
+            expected_events: Vec::new(),
         })
         .is_err());
         assert!(validate_reconciliation_request(EventReconciliationRequest {
             source: "game".into(),
             expected_external_event_ids: vec![" ".into()],
+            expected_events: Vec::new(),
         })
         .is_err());
         assert!(validate_reconciliation_request(EventReconciliationRequest {
             source: "game".into(),
             expected_external_event_ids: (0..501).map(|index| format!("event-{index}")).collect(),
+            expected_events: Vec::new(),
         })
         .is_err());
+    }
+
+    #[test]
+    fn reconciliation_accepts_optional_event_type_and_payload_fingerprint() {
+        let digest = "a".repeat(64);
+        let (source, expected) = validate_reconciliation_request(EventReconciliationRequest {
+            source: "runtime".into(),
+            expected_external_event_ids: Vec::new(),
+            expected_events: vec![ExpectedProducerEvent {
+                external_event_id: "request-17".into(),
+                event_type: Some("inference.completed".into()),
+                payload_sha256: Some(digest.clone()),
+            }],
+        })
+        .unwrap();
+        assert_eq!(source, "runtime");
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].event_type.as_deref(), Some("inference.completed"));
+        assert_eq!(expected[0].payload_sha256.as_deref(), Some(digest.as_str()));
+
+        assert!(validate_reconciliation_request(EventReconciliationRequest {
+            source: "runtime".into(),
+            expected_external_event_ids: Vec::new(),
+            expected_events: vec![ExpectedProducerEvent {
+                external_event_id: "request-17".into(),
+                event_type: None,
+                payload_sha256: Some("not-a-digest".into()),
+            }],
+        }).is_err());
     }
 }
 
