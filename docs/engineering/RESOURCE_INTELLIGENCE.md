@@ -81,7 +81,7 @@ The system does not kill processes, unload models, rewrite context length, chang
 - `GET /api/projects/{project_id}/resource-status`: latest metrics, freshness, diagnosis, recommended parallelism, actual applied actions, and RuntimeManager admission state.
 - `GET/PUT /api/projects/{project_id}/resource-policy`: project dispatch limits.
 
-The sample endpoint remains protected by `CRAI_CONTROL_TOKEN` and the project `workspace.write` grant. Status requires `workspace.read`. Changes between normal/warning/critical diagnosis states are appended to `engineering_observability_events` as `resource_intelligence/bottleneck_state_changed` events.
+The sample endpoint remains protected by `CRAI_CONTROL_TOKEN` and the project `workspace.write` grant. Status requires `workspace.read`. Severity or bottleneck-component transitions are appended to `engineering_observability_events` as `resource_intelligence/bottleneck_state_changed` events.
 
 ## Windows collector
 
@@ -98,11 +98,11 @@ Use `-Once` for one sample. `-ProcessNames` can override the default process lis
 .\scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId '<project-id>' -ProcessNames @('CRAI-Backend','llama-server') -Once
 ```
 
-The collector requires the Windows CIM performance providers and optionally `nvidia-smi.exe`. Unsupported metrics are submitted as NULL. Do not commit the control token or write it to logs.
+The Windows collector requires the CIM performance providers and optionally `nvidia-smi.exe`. Unsupported metrics are submitted as NULL. Do not commit the control token or write it to logs.
 
 ## Linux / OCI collector
 
-Run on the OCI host where possible, so the sample represents host resources rather than a container's restricted view:
+Requires Python 3.10+. Run on the OCI host where possible, so the sample represents host resources rather than a container's restricted view:
 
 ```bash
 export CRAI_CONTROL_TOKEN='<control-token>'
