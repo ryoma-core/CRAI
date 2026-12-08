@@ -225,6 +225,8 @@ impl RetrievalRoutePlan {
         let q = question.to_lowercase();
         let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
+        let multi_hop = has_multi_hop_intent(question)
+            || extract_ordered_subgoals(question).len() >= 2;
         let graph = multi_hop || has_any(&[
             "entity",
             "entities",
@@ -238,8 +240,6 @@ impl RetrievalRoutePlan {
             "개체",
             "연결",
         ]);
-        let multi_hop = has_multi_hop_intent(question)
-            || extract_ordered_subgoals(question).len() >= 2;
         let temporal_scope = has_any(&[
             "temporal", "historical", "history", "timeline", "when", "since", "until",
             "as of", "version history", "시점", "기간", "언제", "과거", "변경 이력", "유효 기간",
