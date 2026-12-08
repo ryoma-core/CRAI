@@ -1390,10 +1390,12 @@ fn terminal_role_recipients(
     role: AgentRole,
     task_details: Option<&Value>,
 ) -> Result<Vec<&'static str>, String> {
-    if let Some(policy) = task_details
-        .and_then(|details| details.get("recipient_policy"))
-        .and_then(Value::as_str)
+    if let Some(policy_value) =
+        task_details.and_then(|details| details.get("recipient_policy"))
     {
+        let policy = policy_value
+            .as_str()
+            .ok_or("Task recipient_policy must be a string")?;
         if !matches!(policy, "default" | "best_fit") {
             return Err(format!("Unsupported recipient_policy: {policy}"));
         }
@@ -16015,7 +16017,7 @@ mod inter_agent_dispatch_fence_tests {
 
 #[cfg(test)]
 mod dynamic_recipient_tests {
-    use super::{terminal_role_recipients, AgentRole};
+    use super::{configured_specialist_failover, terminal_role_recipients, AgentRole};
     use serde_json::json;
 
     #[test]
