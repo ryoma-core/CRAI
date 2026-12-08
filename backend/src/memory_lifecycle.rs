@@ -151,9 +151,15 @@ pub async fn load_retrieval_items(
                 .try_get("metadata_json")
                 .map_err(|error| error.to_string())?;
             Ok(RetrievalMemoryItem {
-                source_kind: row.try_get("source_kind").map_err(|error| error.to_string())?,
-                source_id: row.try_get("source_id").map_err(|error| error.to_string())?,
-                content: row.try_get("content").map_err(|error| error.to_string())?,
+                source_kind: row
+                    .try_get("source_kind")
+                    .map_err(|error| error.to_string())?,
+                source_id: row
+                    .try_get("source_id")
+                    .map_err(|error| error.to_string())?,
+                content: row
+                    .try_get("content")
+                    .map_err(|error| error.to_string())?,
                 metadata: serde_json::from_str(&metadata_json)
                     .map_err(|error| error.to_string())?,
             })
@@ -242,11 +248,21 @@ mod tests {
     #[tokio::test]
     async fn retrieval_evidence_is_scoped_to_and_released_with_its_run() {
         let pool = test_pool().await;
-        store_context(&pool, "run-a", Some("session-a"), &json!({"system_context":"a"}))
-            .await
+        store_context(
+            &pool,
+            "run-a",
+            Some("session-a"),
+            &json!({"system_context":"a"}),
+        )
+        .await
             .unwrap();
-        store_context(&pool, "run-b", Some("session-a"), &json!({"system_context":"b"}))
-            .await
+        store_context(
+            &pool,
+            "run-b",
+            Some("session-a"),
+            &json!({"system_context":"b"}),
+        )
+        .await
             .unwrap();
 
         let items = vec![RetrievalMemoryItem {
@@ -255,7 +271,10 @@ mod tests {
             content: "retrieved evidence".into(),
             metadata: json!({"generation_id":"gen-1","score":0.91}),
         }];
-        assert_eq!(store_retrieval_items(&pool, "run-a", &items).await.unwrap(), 1);
+        assert_eq!(
+            store_retrieval_items(&pool, "run-a", &items).await.unwrap(),
+            1
+        );
         assert_eq!(load_retrieval_items(&pool, "run-a").await.unwrap().len(), 1);
         assert!(load_retrieval_items(&pool, "run-b").await.unwrap().is_empty());
 
