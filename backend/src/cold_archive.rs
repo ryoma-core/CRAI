@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 const FORMAT_VERSION: i64 = 1;
 const RETENTION_DAYS: i64 = 180;
-const MAX_COMPRESSED_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_UNCOMPRESSED_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_COMPRESSED_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_UNCOMPRESSED_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SEARCH_ARCHIVES: usize = 32;
 const MAX_SEARCH_HITS: usize = 12;
 
@@ -72,7 +72,12 @@ fn safe_archive_path(root: &FsPath, relative: &str) -> Result<PathBuf, String> {
 fn encode_records(records: &[ArchiveRecord]) -> Result<Vec<u8>, String> {
     let mut payload = Vec::new();
     for record in records {
-        serde_json::to_writer(&mut payload, record).map_err(|error| error.to_string())?;
+        let line = serde_json::to_vec(record).map_err(|error| error.to_string())?;
+        let next_size = payload.len().saturating_add(line.len()).saturating_add(1);
+        if next_size as u64 > MAX_UNCOMPRESSED_ARCHIVE_BYTES {
+            return Err("Conversation exceeds the 64 MiB Cold Archive payload limit".into());
+        }
+        payload.extend_from_slice(&line);
         payload.push(b'\n');
     }
     Ok(payload)
@@ -104,14 +109,14 @@ fn search_terms(value: &str) -> Vec<String> {
         if character.is_alphanumeric() || character == '_' || character == '-' {
             current.extend(character.to_lowercase());
         } else if !current.is_empty() {
-            if current.chars().count() >= 2 { terms.insert(std::mem::take(&mut current)); }
+            if (2..=128).contains(&current.chars().count()) { terms.insert(std::mem::take(&mut current)); }
             else { current.clear(); }
         }
     }
-    if current.chars().count() >= 2 { terms.insert(current); }
+    if (2..=128).contains(&current.chars().count()) { terms.insert(current); }
     let mut terms = terms.into_iter().collect::<Vec<_>>();
     terms.sort();
-    terms.truncate(16);
+    terms.truncate(128);
     terms
 }
 
@@ -227,6 +232,12 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
     let project_id: Option<String> = conversation.try_get("project_id").map_err(|error| error.to_string())?;
     if project_id.is_some() { return Err("Project-owned conversations are not eligible".into()); }
     let original_updated_at: String = conversation.try_get("updated_at").map_err(|error| error.to_string())?;
+    let content_bytes: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?",
+    ).bind(conversation_id).fetch_one(pool).await.map_err(|error| error.to_string())?;
+    if content_bytes < 0 || content_bytes as u64 > MAX_UNCOMPRESSED_ARCHIVE_BYTES {
+        return Err("Conversation exceeds the 64 MiB Cold Archive payload limit".into());
+    }
 
     let messages = sqlx::query(
         "SELECT id,conversation_id,role,content,evidence_envelope_json,created_at \

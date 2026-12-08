@@ -247,7 +247,9 @@ fn data_root_dir() -> PathBuf {
     configured_root("CRAI_DATA_DIR", "Data")
 }
 fn cold_archive_root_dir() -> PathBuf {
-    configured_root("CRAI_COLD_ARCHIVE_DIR", "Archives").join("Cold")
+    env::var_os("CRAI_COLD_ARCHIVE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_root_dir().join("Archives").join("Cold"))
 }
 fn config_root_dir() -> PathBuf {
     configured_root("CRAI_CONFIG_DIR", "Config")
