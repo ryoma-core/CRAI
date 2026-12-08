@@ -10010,7 +10010,7 @@ mod workspace_patch_batch_http_tests {
 
         // Inject an audit persistence failure after file restoration. The rollback
         // transaction must abort and compensate the file back to the applied content.
-        std::fs::write(project_root.join("src/fourth.rs"), "fourth-original\\n").unwrap();
+        std::fs::write(project_root.join("src/fourth.rs"), "fourth-original\n").unwrap();
         let (status, audit_batch) = send_json(
             &app,
             "POST",
@@ -10018,7 +10018,7 @@ mod workspace_patch_batch_http_tests {
             Some(json!({
                 "title": "Rollback audit failure fixture",
                 "task_id": null,
-                "files": [{"path": "src/fourth.rs", "proposed_content": "fourth-updated\\n"}]
+                "files": [{"path": "src/fourth.rs", "proposed_content": "fourth-updated\n"}]
             })),
         ).await;
         assert_eq!(status, StatusCode::OK);
@@ -10038,7 +10038,7 @@ mod workspace_patch_batch_http_tests {
         ).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(failed_audit_rollback["error"].as_str().unwrap_or_default().contains("Injected rollback audit persistence failure"));
-        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-updated\\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-updated\n");
         let audit_rollback_marker_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_patch_batch_rollbacks WHERE batch_id=?",
         ).bind(&audit_batch_id).fetch_one(&state.agent_db).await.unwrap();
@@ -10052,7 +10052,7 @@ mod workspace_patch_batch_http_tests {
         ).await;
         assert_eq!(status, StatusCode::OK, "retry after audit failure: {retried_audit_rollback}");
         assert_eq!(retried_audit_rollback["status"], "rolled_back");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-original\\n");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-original\n");
 
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id = 'contract-project'",
