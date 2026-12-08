@@ -109,6 +109,8 @@ with connect() as db:
     if not enabled or enabled[0] != 1:
         raise SystemExit("Project DAG scheduler is not enabled.")
 
+restart_policy = docker("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", container).stdout.strip() or "no"
+
 report = {
     "schema_version": "crai-dag-dispatch-recovery-acceptance-v1",
     "container": container,
@@ -123,6 +125,9 @@ report = {
 }
 
 try:
+    # Disable automatic restart temporarily so the SQLite lease can be aged
+    # while the Backend process is definitely stopped.
+    docker("update", "--restart=no", container)
     docker("kill", "--signal", "KILL", container)
     wait_for(
         lambda: docker("inspect", "-f", "{{.State.Running}}", container).stdout.strip() == "false",
@@ -225,5 +230,6 @@ finally:
         running = docker("inspect", "-f", "{{.State.Running}}", container, check=False)
         if running.returncode == 0 and running.stdout.strip() == "false":
             docker("start", container)
+        docker("update", "--restart", restart_policy, container)
     except Exception as restart_error:
-        print(f"CRITICAL: could not ensure Backend restart: {restart_error}", file=sys.stderr)
+        print(f"CRITICAL: could not ensure Backend restart/policy restoration: {restart_error}", file=sys.stderr)
