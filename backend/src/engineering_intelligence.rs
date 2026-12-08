@@ -462,8 +462,6 @@ pub async fn record_resource_sample(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let diagnosis = diagnose_resource_sample(&p);
-    let diagnosis_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
-    state.runtime_manager.set_resource_pressure(diagnosis_severity);
     sqlx::query("INSERT INTO engineering_resource_samples(
         id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,
         gpu_utilization_percent,gpu_memory_used_mb,gpu_memory_total_mb,
@@ -489,6 +487,32 @@ pub async fn record_resource_sample(
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    // Runtime admission is host-wide. Use the worst fresh diagnosis across
+    // projects so a low-pressure sample from another project cannot clear a
+    // critical host-level limit.
+    let recent_diagnoses: Vec<String> = sqlx::query_scalar(
+        "SELECT diagnosis_json FROM engineering_resource_samples
+         WHERE observed_at_unix>=? ORDER BY observed_at_unix DESC LIMIT 100",
+    )
+    .bind(now.saturating_sub(120))
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut global_severity = "normal";
+    for raw in recent_diagnoses {
+        let status = serde_json::from_str::<Value>(&raw).ok()
+            .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
+        if status.as_deref() == Some("critical") {
+            global_severity = "critical";
+            break;
+        }
+        if status.as_deref() == Some("warning") {
+            global_severity = "warning";
+        }
+    }
+    state.runtime_manager.set_resource_pressure(global_severity);
+
     Ok(Json(json!({
         "id":id,"recorded":true,"observed_at_unix":now,
         "diagnosis":diagnosis,
@@ -550,7 +574,7 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
     {
         let level = if p.llm_queue_depth.unwrap_or(0) >= 4 && p.llm_queue_wait_ms.unwrap_or(0.0) >= 5000.0 { "critical" } else { "warning" };
         add("llm_queue_congestion",level,json!({"llm_queue_depth":p.llm_queue_depth,"llm_queue_wait_ms":p.llm_queue_wait_ms,"llm_request_latency_ms":p.llm_request_latency_ms,"llm_tokens_per_second":p.llm_tokens_per_second}),
-            "apply_llm_admission_control_and_route_to_healthy_runtime");
+            "apply_llm_admission_control");
     }
 
     let confidence = if findings.is_empty() { 0.0 } else if findings.iter().any(|f| f["component"] == "llm_queue_congestion" || f["component"] == "disk_io_contention" || f["component"] == "network_saturation") { 0.85 } else { 0.75 };
@@ -719,17 +743,24 @@ pub async fn get_resource_status(
         })
     });
     let diagnosis = sample.as_ref().and_then(|v| v.get("diagnosis")).cloned().unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
-    let applied_actions: Vec<&str> = if capacity < 4 { vec!["reduce_dag_dispatch_parallelism"] } else { Vec::new() };
+    let severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let mut applied_actions: Vec<&str> = Vec::new();
+    if capacity < 4 { applied_actions.push("reduce_dag_dispatch_parallelism"); }
+    if matches!(severity, "warning" | "critical") { applied_actions.push("reduce_llm_admission_capacity"); }
+    let active_profile = state.runtime_manager.active_profile().await;
+    let runtime_admission = state.runtime_manager.status_json(active_profile, None)
+        .get("request_admission").cloned().unwrap_or(Value::Null);
     Ok(Json(json!({
         "project_id":project_id,
         "latest_sample":sample,
         "bottleneck_diagnosis":diagnosis,
+        "runtime_admission":runtime_admission,
         "orchestration":{
             "recommended_parallelism":capacity,
             "decision":reason,
             "applied_actions":applied_actions,
-            "policy":"resource-pressure-adaptive-dag-dispatch-v1",
-            "automatic_scope":"DAG dispatch concurrency only; model unload/context rewrite and process termination are not automatic"
+            "policy":"resource-pressure-adaptive-dag-and-llm-admission-v1",
+            "automatic_scope":"DAG dispatch and new LLM request admission; in-flight requests are not terminated, model unload/context rewrite and process termination are not automatic"
         },
         "telemetry_note":"Samples are supplied by the local runtime/worker. Missing or stale telemetry never claims measured resource availability."
     })))
