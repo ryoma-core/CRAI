@@ -434,6 +434,20 @@ pub async fn record_resource_sample(
             "Invalid resource telemetry sample",
         ));
     }
+    let active_dispatches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE project_id=? AND status IN ('claimed','running')
+           AND lease_expires_at_unix>=?",
+    )
+    .bind(&project_id)
+    .bind(now_unix())
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let active_jobs = p.active_jobs.unwrap_or(active_dispatches);
+    p.active_jobs = Some(active_jobs);
+    if p.agent_running.is_none() { p.agent_running = Some(active_jobs); }
+
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
     let mut tx = state
@@ -486,9 +500,9 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
         if !actions.contains(&action) { actions.push(action); }
     };
 
-    if p.cpu_percent >= 90.0 && p.agent_queued.unwrap_or(0) > 0 {
+    if p.cpu_percent >= 90.0 && (p.agent_queued.unwrap_or(0) > 0 || p.active_jobs.unwrap_or(0) > 0) {
         let level = if p.cpu_percent >= 97.0 { "critical" } else { "warning" };
-        add("cpu_saturation",level,json!({"cpu_percent":p.cpu_percent,"agent_queued":p.agent_queued}),
+        add("cpu_saturation",level,json!({"cpu_percent":p.cpu_percent,"agent_queued":p.agent_queued,"active_jobs":p.active_jobs}),
             "reduce_agent_dispatch_parallelism");
     }
     if p.memory_percent >= 92.0 || p.free_memory_mb < 1024 {
