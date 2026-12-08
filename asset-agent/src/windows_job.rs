@@ -4,6 +4,7 @@ mod platform {
     use tokio::process::Command;
 
     type Handle = *mut c_void;
+    #[cfg(test)]
     const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: u32 = 1;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
     const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION: u32 = 15;
@@ -52,6 +53,7 @@ mod platform {
         control_flags: u32,
         cpu_rate: u32,
     }
+    #[cfg(test)]
     #[repr(C)]
     struct BasicAccountingInformation {
         total_user_time: i64,
@@ -86,6 +88,7 @@ mod platform {
             info: *const c_void,
             length: u32,
         ) -> i32;
+        #[cfg(test)]
         fn QueryInformationJobObject(
             job: Handle,
             class: u32,
@@ -323,12 +326,22 @@ mod platform {
             let configured = (|| {
                 let memory_limit = match memory_limit_override {
                     Some(limit) if limit > 0 => Some(limit),
-                    Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Memory limit override must be positive")),
+                    Some(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Memory limit override must be positive",
+                        ))
+                    }
                     None => memory_limit_bytes()?,
                 };
                 let cpu_rate = match cpu_rate_override {
                     Some(rate) if (1..=10_000).contains(&rate) => Some(rate),
-                    Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "CPU rate override must be between 1 and 10000")),
+                    Some(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "CPU rate override must be between 1 and 10000",
+                        ))
+                    }
                     None => cpu_rate()?,
                 };
                 let active_process_limit = match active_process_limit_override {
@@ -620,7 +633,9 @@ mod platform {
                 "try { [void][Diagnostics.Process]::Start('ping.exe','-n 30 127.0.0.1') } catch { }; Start-Sleep -Seconds 5",
             ]);
             prepare_std(&mut command).expect("prepare suspended process-limit probe");
-            let mut child = command.spawn().expect("spawn suspended process-limit probe");
+            let mut child = command
+                .spawn()
+                .expect("spawn suspended process-limit probe");
             let process = unsafe {
                 OpenProcess(
                     PROCESS_TERMINATE
@@ -631,9 +646,14 @@ mod platform {
                     child.id(),
                 )
             };
-            assert!(!process.is_null(), "OpenProcess failed for process-limit probe");
+            assert!(
+                !process.is_null(),
+                "OpenProcess failed for process-limit probe"
+            );
             let guard = JobGuard::attach_handle_with_active_process_limit(process, Some(1));
-            unsafe { CloseHandle(process); }
+            unsafe {
+                CloseHandle(process);
+            }
             let guard = guard.expect("attach process-limit probe to one-process Job Object");
 
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -657,7 +677,10 @@ mod platform {
                     &mut returned,
                 )
             };
-            assert_ne!(queried, 0, "QueryInformationJobObject(accounting) failed");
+            assert_ne!(
+                queried, 0,
+                "QueryInformationJobObject(accounting) failed"
+            );
             assert_eq!(
                 accounting.active_processes, 1,
                 "Job Object active-process ceiling did not reject the attempted child process"
@@ -695,14 +718,19 @@ mod platform {
                     child.id(),
                 )
             };
-            assert!(!process.is_null(), "OpenProcess failed for CPU quota probe");
+            assert!(
+                !process.is_null(),
+                "OpenProcess failed for CPU quota probe"
+            );
             let guard = JobGuard::attach_handle_with_limits(
                 process,
                 Some(4),
                 Some(512usize * 1024 * 1024),
                 Some(1000),
             );
-            unsafe { CloseHandle(process); }
+            unsafe {
+                CloseHandle(process);
+            }
             let guard = guard.expect("attach CPU quota probe to 10-percent Job Object");
             assert_eq!(guard.cpu_rate, Some(1000));
 
@@ -731,7 +759,10 @@ mod platform {
                     &mut returned,
                 )
             };
-            assert_ne!(queried, 0, "QueryInformationJobObject(CPU accounting) failed");
+            assert_ne!(
+                queried, 0,
+                "QueryInformationJobObject(CPU accounting) failed"
+            );
             let cpu_seconds =
                 (accounting.total_user_time + accounting.total_kernel_time) as f64 / 10_000_000.0;
             let processor_count = std::thread::available_parallelism()
@@ -776,11 +807,16 @@ mod platform {
                     child.id(),
                 )
             };
-            assert!(!process.is_null(), "OpenProcess failed for memory-limit probe");
+            assert!(
+                !process.is_null(),
+                "OpenProcess failed for memory-limit probe"
+            );
             let limit = 256usize * 1024 * 1024;
             let guard =
                 JobGuard::attach_handle_with_limits(process, Some(4), Some(limit), Some(8500));
-            unsafe { CloseHandle(process); }
+            unsafe {
+                CloseHandle(process);
+            }
             let guard = guard.expect("attach memory-limit probe to bounded Job Object");
             assert_eq!(guard.memory_limit, Some(limit));
 
