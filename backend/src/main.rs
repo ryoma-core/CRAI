@@ -59,6 +59,7 @@ mod response_planner;
 mod response_prompt;
 mod retriever;
 mod runtime_manager;
+mod native_runtime_telemetry;
 mod scanner;
 mod semantic_analysis;
 mod semantic_repair_lineage;
@@ -319,6 +320,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     engineering_intelligence::initialize(&databases.agent).await?;
+    native_runtime_telemetry::initialize(&databases.agent).await?;
     asset_research::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
@@ -532,6 +534,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/knowledge/extract/status", get(extract_status))
         .route("/api/knowledge/extract/cancel", post(cancel_extract))
         .route("/api/runtime/status", get(runtime_status))
+        .route(
+            "/api/projects/{project_id}/runtime/native-telemetry",
+            get(native_runtime_telemetry::history).post(native_runtime_telemetry::record),
+        )
         .route(
             "/api/runtime/locks/analyze",
             post(lock_order::analyze_lock_trace),

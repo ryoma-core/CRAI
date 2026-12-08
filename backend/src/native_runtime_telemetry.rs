@@ -1,0 +1,418 @@
+use crate::{agent_control, AppState};
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+use std::sync::Arc;
+use uuid::Uuid;
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": message.to_string() })))
+}
+
+fn bounded_text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NativeTelemetryInput {
+    pub runtime_instance_id: String,
+    pub model_fingerprint: String,
+    pub process_id: i64,
+    pub observed_at_unix_ms: i64,
+    pub kv_capacity_bytes: Option<i64>,
+    pub kv_used_bytes: Option<i64>,
+    pub kv_occupied_cells: Option<i64>,
+    pub kv_total_cells: Option<i64>,
+    pub kv_type_k: Option<String>,
+    pub kv_type_v: Option<String>,
+    pub moe_cache_capacity_bytes: Option<i64>,
+    pub moe_cache_resident_bytes: Option<i64>,
+    pub moe_cache_hits: Option<i64>,
+    pub moe_cache_misses: Option<i64>,
+    pub moe_cache_evictions: Option<i64>,
+    pub moe_transfer_bytes: Option<i64>,
+    pub moe_transfer_duration_us: Option<i64>,
+    pub moe_prefetch_hits: Option<i64>,
+    pub moe_prefetch_misses: Option<i64>,
+    #[serde(default)]
+    pub layers: Vec<NativeMoeLayerInput>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NativeMoeLayerInput {
+    pub layer_index: i64,
+    pub expert_count: i64,
+    pub resident_expert_count: i64,
+    pub invocation_count: i64,
+    pub cache_hit_count: i64,
+    pub cache_miss_count: i64,
+    pub eviction_count: i64,
+    pub transfer_bytes: i64,
+    pub transfer_duration_us: i64,
+    pub cpu_fallback_count: i64,
+}
+
+fn valid_nonnegative(values: &[Option<i64>]) -> bool {
+    values.iter().flatten().all(|value| *value >= 0)
+}
+
+fn validate(input: &NativeTelemetryInput) -> bool {
+    bounded_text(&input.runtime_instance_id, 128)
+        && bounded_text(&input.model_fingerprint, 128)
+        && input.process_id > 0
+        && input.observed_at_unix_ms > 0
+        && valid_nonnegative(&[
+            input.kv_capacity_bytes,
+            input.kv_used_bytes,
+            input.kv_occupied_cells,
+            input.kv_total_cells,
+            input.moe_cache_capacity_bytes,
+            input.moe_cache_resident_bytes,
+            input.moe_cache_hits,
+            input.moe_cache_misses,
+            input.moe_cache_evictions,
+            input.moe_transfer_bytes,
+            input.moe_transfer_duration_us,
+            input.moe_prefetch_hits,
+            input.moe_prefetch_misses,
+        ])
+        && input.kv_used_bytes.zip(input.kv_capacity_bytes).is_none_or(|(used, capacity)| used <= capacity)
+        && input.kv_occupied_cells.zip(input.kv_total_cells).is_none_or(|(used, total)| used <= total)
+        && input.moe_cache_resident_bytes.zip(input.moe_cache_capacity_bytes).is_none_or(|(used, capacity)| used <= capacity)
+        && input.kv_type_k.as_ref().is_none_or(|value| bounded_text(value, 32))
+        && input.kv_type_v.as_ref().is_none_or(|value| bounded_text(value, 32))
+        && input.layers.len() <= 256
+        && input.layers.iter().all(|layer| {
+            layer.layer_index >= 0
+                && layer.expert_count >= 0
+                && layer.resident_expert_count >= 0
+                && layer.resident_expert_count <= layer.expert_count
+                && layer.invocation_count >= 0
+                && layer.cache_hit_count >= 0
+                && layer.cache_miss_count >= 0
+                && layer.eviction_count >= 0
+                && layer.transfer_bytes >= 0
+                && layer.transfer_duration_us >= 0
+                && layer.cpu_fallback_count >= 0
+        })
+}
+
+pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS native_runtime_telemetry (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            runtime_instance_id TEXT NOT NULL,
+            model_fingerprint TEXT NOT NULL,
+            process_id INTEGER NOT NULL CHECK(process_id > 0),
+            observed_at_unix_ms INTEGER NOT NULL CHECK(observed_at_unix_ms > 0),
+            kv_capacity_bytes INTEGER,
+            kv_used_bytes INTEGER,
+            kv_occupied_cells INTEGER,
+            kv_total_cells INTEGER,
+            kv_type_k TEXT,
+            kv_type_v TEXT,
+            moe_cache_capacity_bytes INTEGER,
+            moe_cache_resident_bytes INTEGER,
+            moe_cache_hits INTEGER,
+            moe_cache_misses INTEGER,
+            moe_cache_evictions INTEGER,
+            moe_transfer_bytes INTEGER,
+            moe_transfer_duration_us INTEGER,
+            moe_prefetch_hits INTEGER,
+            moe_prefetch_misses INTEGER,
+            layer_count INTEGER NOT NULL DEFAULT 0,
+            created_at_unix INTEGER NOT NULL,
+            UNIQUE(project_id, runtime_instance_id, observed_at_unix_ms)
+        )"#,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS native_moe_layer_telemetry (
+            telemetry_id TEXT NOT NULL REFERENCES native_runtime_telemetry(id) ON DELETE CASCADE,
+            layer_index INTEGER NOT NULL CHECK(layer_index >= 0),
+            expert_count INTEGER NOT NULL CHECK(expert_count >= 0),
+            resident_expert_count INTEGER NOT NULL CHECK(resident_expert_count BETWEEN 0 AND expert_count),
+            invocation_count INTEGER NOT NULL CHECK(invocation_count >= 0),
+            cache_hit_count INTEGER NOT NULL CHECK(cache_hit_count >= 0),
+            cache_miss_count INTEGER NOT NULL CHECK(cache_miss_count >= 0),
+            eviction_count INTEGER NOT NULL CHECK(eviction_count >= 0),
+            transfer_bytes INTEGER NOT NULL CHECK(transfer_bytes >= 0),
+            transfer_duration_us INTEGER NOT NULL CHECK(transfer_duration_us >= 0),
+            cpu_fallback_count INTEGER NOT NULL CHECK(cpu_fallback_count >= 0),
+            PRIMARY KEY(telemetry_id, layer_index)
+        )"#,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_native_runtime_telemetry_history ON native_runtime_telemetry(project_id, observed_at_unix_ms DESC)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn record(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<NativeTelemetryInput>,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if !validate(&input) {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid native runtime telemetry payload"));
+    }
+
+    let telemetry_id = Uuid::new_v4().to_string();
+    let now = chrono_unix();
+    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    sqlx::query(
+        r#"INSERT INTO native_runtime_telemetry (
+            id, project_id, runtime_instance_id, model_fingerprint, process_id,
+            observed_at_unix_ms, kv_capacity_bytes, kv_used_bytes, kv_occupied_cells,
+            kv_total_cells, kv_type_k, kv_type_v, moe_cache_capacity_bytes,
+            moe_cache_resident_bytes, moe_cache_hits, moe_cache_misses, moe_cache_evictions,
+            moe_transfer_bytes, moe_transfer_duration_us, moe_prefetch_hits,
+            moe_prefetch_misses, layer_count, created_at_unix
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(project_id, runtime_instance_id, observed_at_unix_ms) DO NOTHING"#,
+    )
+    .bind(&telemetry_id)
+    .bind(&project_id)
+    .bind(&input.runtime_instance_id)
+    .bind(&input.model_fingerprint)
+    .bind(input.process_id)
+    .bind(input.observed_at_unix_ms)
+    .bind(input.kv_capacity_bytes)
+    .bind(input.kv_used_bytes)
+    .bind(input.kv_occupied_cells)
+    .bind(input.kv_total_cells)
+    .bind(&input.kv_type_k)
+    .bind(&input.kv_type_v)
+    .bind(input.moe_cache_capacity_bytes)
+    .bind(input.moe_cache_resident_bytes)
+    .bind(input.moe_cache_hits)
+    .bind(input.moe_cache_misses)
+    .bind(input.moe_cache_evictions)
+    .bind(input.moe_transfer_bytes)
+    .bind(input.moe_transfer_duration_us)
+    .bind(input.moe_prefetch_hits)
+    .bind(input.moe_prefetch_misses)
+    .bind(input.layers.len() as i64)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let inserted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_runtime_telemetry WHERE id=?")
+        .bind(&telemetry_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if inserted == 0 {
+        tx.rollback().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(Json(json!({
+            "success": true,
+            "duplicate": true,
+            "runtime_instance_id": input.runtime_instance_id,
+            "observed_at_unix_ms": input.observed_at_unix_ms
+        })));
+    }
+
+    for layer in &input.layers {
+        sqlx::query(
+            r#"INSERT INTO native_moe_layer_telemetry (
+                telemetry_id, layer_index, expert_count, resident_expert_count,
+                invocation_count, cache_hit_count, cache_miss_count, eviction_count,
+                transfer_bytes, transfer_duration_us, cpu_fallback_count
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)"#,
+        )
+        .bind(&telemetry_id)
+        .bind(layer.layer_index)
+        .bind(layer.expert_count)
+        .bind(layer.resident_expert_count)
+        .bind(layer.invocation_count)
+        .bind(layer.cache_hit_count)
+        .bind(layer.cache_miss_count)
+        .bind(layer.eviction_count)
+        .bind(layer.transfer_bytes)
+        .bind(layer.transfer_duration_us)
+        .bind(layer.cpu_fallback_count)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(json!({
+        "success": true,
+        "duplicate": false,
+        "telemetry_id": telemetry_id,
+        "layer_count": input.layers.len()
+    })))
+}
+
+pub async fn history(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let rows = sqlx::query(
+        r#"SELECT * FROM (
+            SELECT * FROM native_runtime_telemetry
+            WHERE project_id=?
+            ORDER BY observed_at_unix_ms DESC, id DESC LIMIT 300
+        ) ORDER BY observed_at_unix_ms ASC, id ASC"#,
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let mut samples = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.get("id");
+        let layers = sqlx::query(
+            "SELECT * FROM native_moe_layer_telemetry WHERE telemetry_id=? ORDER BY layer_index",
+        )
+        .bind(&id)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        samples.push(json!({
+            "id": id,
+            "runtime_instance_id": row.get::<String,_>("runtime_instance_id"),
+            "model_fingerprint": row.get::<String,_>("model_fingerprint"),
+            "process_id": row.get::<i64,_>("process_id"),
+            "observed_at_unix_ms": row.get::<i64,_>("observed_at_unix_ms"),
+            "kv": {
+                "capacity_bytes": row.try_get::<Option<i64>,_>("kv_capacity_bytes").unwrap_or(None),
+                "used_bytes": row.try_get::<Option<i64>,_>("kv_used_bytes").unwrap_or(None),
+                "occupied_cells": row.try_get::<Option<i64>,_>("kv_occupied_cells").unwrap_or(None),
+                "total_cells": row.try_get::<Option<i64>,_>("kv_total_cells").unwrap_or(None),
+                "type_k": row.try_get::<Option<String>,_>("kv_type_k").unwrap_or(None),
+                "type_v": row.try_get::<Option<String>,_>("kv_type_v").unwrap_or(None)
+            },
+            "moe": {
+                "cache_capacity_bytes": row.try_get::<Option<i64>,_>("moe_cache_capacity_bytes").unwrap_or(None),
+                "cache_resident_bytes": row.try_get::<Option<i64>,_>("moe_cache_resident_bytes").unwrap_or(None),
+                "cache_hits": row.try_get::<Option<i64>,_>("moe_cache_hits").unwrap_or(None),
+                "cache_misses": row.try_get::<Option<i64>,_>("moe_cache_misses").unwrap_or(None),
+                "cache_evictions": row.try_get::<Option<i64>,_>("moe_cache_evictions").unwrap_or(None),
+                "transfer_bytes": row.try_get::<Option<i64>,_>("moe_transfer_bytes").unwrap_or(None),
+                "transfer_duration_us": row.try_get::<Option<i64>,_>("moe_transfer_duration_us").unwrap_or(None),
+                "prefetch_hits": row.try_get::<Option<i64>,_>("moe_prefetch_hits").unwrap_or(None),
+                "prefetch_misses": row.try_get::<Option<i64>,_>("moe_prefetch_misses").unwrap_or(None)
+            },
+            "layers": layers.into_iter().map(|layer| json!({
+                "layer_index": layer.get::<i64,_>("layer_index"),
+                "expert_count": layer.get::<i64,_>("expert_count"),
+                "resident_expert_count": layer.get::<i64,_>("resident_expert_count"),
+                "invocation_count": layer.get::<i64,_>("invocation_count"),
+                "cache_hit_count": layer.get::<i64,_>("cache_hit_count"),
+                "cache_miss_count": layer.get::<i64,_>("cache_miss_count"),
+                "eviction_count": layer.get::<i64,_>("eviction_count"),
+                "transfer_bytes": layer.get::<i64,_>("transfer_bytes"),
+                "transfer_duration_us": layer.get::<i64,_>("transfer_duration_us"),
+                "cpu_fallback_count": layer.get::<i64,_>("cpu_fallback_count")
+            })).collect::<Vec<_>>()
+        }));
+    }
+    Ok(Json(json!({ "samples": samples, "count": samples.len() })))
+}
+
+fn chrono_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> NativeTelemetryInput {
+        NativeTelemetryInput {
+            runtime_instance_id: "runtime-1".into(),
+            model_fingerprint: "sha256:abc".into(),
+            process_id: 1234,
+            observed_at_unix_ms: 1_800_000_000_000,
+            kv_capacity_bytes: Some(1024),
+            kv_used_bytes: Some(512),
+            kv_occupied_cells: Some(10),
+            kv_total_cells: Some(20),
+            kv_type_k: Some("f16".into()),
+            kv_type_v: Some("q8_0".into()),
+            moe_cache_capacity_bytes: Some(4096),
+            moe_cache_resident_bytes: Some(2048),
+            moe_cache_hits: Some(5),
+            moe_cache_misses: Some(2),
+            moe_cache_evictions: Some(1),
+            moe_transfer_bytes: Some(8192),
+            moe_transfer_duration_us: Some(400),
+            moe_prefetch_hits: Some(3),
+            moe_prefetch_misses: Some(1),
+            layers: vec![NativeMoeLayerInput {
+                layer_index: 2,
+                expert_count: 8,
+                resident_expert_count: 4,
+                invocation_count: 100,
+                cache_hit_count: 50,
+                cache_miss_count: 10,
+                eviction_count: 2,
+                transfer_bytes: 1024,
+                transfer_duration_us: 80,
+                cpu_fallback_count: 5,
+            }],
+        }
+    }
+
+    #[test]
+    fn accepts_consistent_native_snapshot() {
+        assert!(validate(&sample()));
+    }
+
+    #[test]
+    fn rejects_kv_usage_above_allocator_capacity() {
+        let mut input = sample();
+        input.kv_used_bytes = Some(1025);
+        assert!(!validate(&input));
+    }
+
+    #[test]
+    fn rejects_invalid_expert_residency_and_negative_counters() {
+        let mut input = sample();
+        input.layers[0].resident_expert_count = 9;
+        assert!(!validate(&input));
+        let mut input = sample();
+        input.moe_cache_hits = Some(-1);
+        assert!(!validate(&input));
+    }
+
+    #[test]
+    fn rejects_unbounded_layer_payload() {
+        let mut input = sample();
+        input.layers = (0..257).map(|index| NativeMoeLayerInput {
+            layer_index: index,
+            expert_count: 0,
+            resident_expert_count: 0,
+            invocation_count: 0,
+            cache_hit_count: 0,
+            cache_miss_count: 0,
+            eviction_count: 0,
+            transfer_bytes: 0,
+            transfer_duration_us: 0,
+            cpu_fallback_count: 0,
+        }).collect();
+        assert!(!validate(&input));
+    }
+}
