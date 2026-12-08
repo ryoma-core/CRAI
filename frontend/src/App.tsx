@@ -232,6 +232,26 @@ type KnowledgeArtifactEntry = {
   claimCount: number
 }
 
+type AgentRunEntry = {
+  run_id: string
+  status: string
+  request: string
+  started_at_unix: number
+  updated_at_unix: number
+  finished_at_unix: number | null
+  checkpoint_count: number
+  round_count: number
+  execution_stage: string | null
+  execution_round: number | null
+  execution_action_index: number | null
+}
+type DagSchedulerStatus = {
+  enabled: boolean
+  max_parallelism: number
+  active_dispatches: number
+  planned_tasks: number
+  worker_id: string
+}
 type KnowledgePipelineStatus = {
   active_generation: string | null
   manifest_exists: boolean
@@ -393,6 +413,49 @@ function App() {
   const [chatKnowledgeGapNotice, setChatKnowledgeGapNotice] = useState('')
   const [knowledgePipeline, setKnowledgePipeline] = useState<KnowledgePipelineStatus | null>(null)
   const [knowledgePipelineBusy, setKnowledgePipelineBusy] = useState(false)
+  const [agentRuns, setAgentRuns] = useState<AgentRunEntry[]>([])
+  const [dagScheduler, setDagScheduler] = useState<DagSchedulerStatus | null>(null)
+  const [taskMonitorError, setTaskMonitorError] = useState('')
+
+  useEffect(() => {
+    if (backendStatus !== 'connected' || !selectedProjectId) {
+      setAgentRuns([])
+      setDagScheduler(null)
+      setTaskMonitorError('')
+      return
+    }
+    let cancelled = false
+    let inFlight = false
+    const refreshTaskMonitor = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') return
+      inFlight = true
+      try {
+        const [runs, scheduler] = await Promise.all([
+          apiRequest<{ items?: AgentRunEntry[] }>(`${API_BASE}/projects/${encodeURIComponent(selectedProjectId)}/agent-runs`, { cache: 'no-store' }),
+          apiRequest<DagSchedulerStatus>(`${API_BASE}/projects/${encodeURIComponent(selectedProjectId)}/agent-task-scheduler`, { cache: 'no-store' }),
+        ])
+        if (cancelled) return
+        setAgentRuns(Array.isArray(runs.items) ? runs.items : [])
+        setDagScheduler(scheduler)
+        setTaskMonitorError('')
+      } catch (err) {
+        if (!cancelled) setTaskMonitorError(err instanceof Error ? err.message : 'Agent 작업 상태를 불러오지 못했습니다.')
+      } finally {
+        inFlight = false
+      }
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshTaskMonitor()
+    }
+    void refreshTaskMonitor()
+    const interval = window.setInterval(() => void refreshTaskMonitor(), 5000)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [backendStatus, selectedProjectId])
 
   const archiveRequestSequenceRef = useRef(0)
   const coldArchiveRequestSequenceRef = useRef(0)
@@ -2840,18 +2903,44 @@ ${fileContext}`
             <span className="section-title">TASK MONITOR</span>
             <span className={activeOperation ? 'task-live is-running' : 'task-live'}>{activeOperation ? 'LIVE' : 'STANDBY'}</span>
           </div>
-          {activeOperation ? (
+          {activeOperation && (
             <div className="task-monitor-active">
               <span className="task-phase">{activeOperation.phase}</span>
               <strong>{activeOperation.title}</strong>
               <p>{activeOperation.detail}</p>
               <div className="task-activity-track"><span /></div>
-              <small>실제 UI 작업 상태 · 진행률은 아직 측정하지 않음</small>
+              <small>UI 작업 상태 · 실제 완료율은 측정하지 않음</small>
+            </div>
+          )}
+          {selectedProjectId ? (
+            <div className="task-monitor-backend">
+              {taskMonitorError ? (
+                <p className="task-monitor-error">{taskMonitorError}</p>
+              ) : (
+                <>
+                  <div className="task-scheduler-summary">
+                    <span>DAG SCHEDULER</span>
+                    <strong className={dagScheduler?.enabled ? 'scheduler-enabled' : ''}>{dagScheduler ? (dagScheduler.enabled ? 'ACTIVE' : 'STOPPED') : 'SYNCING'}</strong>
+                    <small>{dagScheduler ? `${dagScheduler.active_dispatches} dispatches · ${dagScheduler.planned_tasks} planned · parallel ${dagScheduler.max_parallelism}` : '스케줄러 상태 조회 중'}</small>
+                  </div>
+                  <div className="task-run-list">
+                    <div className="task-run-list-heading">AGENT RUNS · {agentRuns.length}</div>
+                    {agentRuns.slice(0, 5).map((run) => (
+                      <article className="task-run-item" key={run.run_id}>
+                        <span className={`task-run-status status-${run.status.toLowerCase()}`}>{run.status.toUpperCase()}</span>
+                        <strong title={run.request}>{run.request || 'Agent task'}</strong>
+                        <small>{run.execution_stage || 'Stage not reported'}{run.execution_round != null ? ` · round ${run.execution_round}` : ''} · {run.checkpoint_count} checkpoints</small>
+                      </article>
+                    ))}
+                    {agentRuns.length === 0 && <p className="task-monitor-idle">최근 Agent Run이 없습니다.</p>}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <div className="task-monitor-idle">
-              <strong>대기 중인 작업 없음</strong>
-              <p>새 요청을 보내면 실행 상태가 여기에 표시돼.</p>
+              <strong>프로젝트 선택 필요</strong>
+              <p>프로젝트를 선택하면 실제 DAG Scheduler와 Agent Run 상태를 조회해.</p>
             </div>
           )}
         </section>
