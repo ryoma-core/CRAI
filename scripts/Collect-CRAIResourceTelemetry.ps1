@@ -16,16 +16,22 @@ $headers = @{ 'x-crai-control-token'=$token }
 function Get-CraiProcessTelemetry {
     param([string[]]$Names)
     $before = @(Get-Process -Name $Names -ErrorAction SilentlyContinue)
-    $cpuBefore = ($before | Measure-Object -Property CPU -Sum).Sum
-    if ($null -eq $cpuBefore) { $cpuBefore = 0.0 }
+    $cpuById = @{}
+    foreach ($process in $before) {
+        if ($null -ne $process.CPU) { $cpuById[$process.Id] = [double]$process.CPU }
+    }
     Start-Sleep -Milliseconds 500
     $after = @(Get-Process -Name $Names -ErrorAction SilentlyContinue)
-    $cpuAfter = ($after | Measure-Object -Property CPU -Sum).Sum
-    if ($null -eq $cpuAfter) { $cpuAfter = $cpuBefore }
+    $cpuDelta = 0.0
+    foreach ($process in $after) {
+        if ($cpuById.ContainsKey($process.Id) -and $null -ne $process.CPU) {
+            $cpuDelta += [Math]::Max(0.0,([double]$process.CPU-$cpuById[$process.Id]))
+        }
+    }
     $workingSet = ($after | Measure-Object -Property WorkingSet64 -Sum).Sum
     if ($null -eq $workingSet) { $workingSet = 0 }
     $cores = [Math]::Max(1,[Environment]::ProcessorCount)
-    $cpu = [Math]::Max(0,(($cpuAfter-$cpuBefore)/0.5/$cores)*100)
+    $cpu = [Math]::Max(0,(($cpuDelta/0.5/$cores)*100))
     return @{
         process_cpu_percent=[Math]::Round($cpu,2)
         process_memory_mb=[int][Math]::Floor($workingSet/1MB)
