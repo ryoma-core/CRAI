@@ -16641,15 +16641,15 @@ mod dynamic_recipient_tests {
     fn specialist_failover_prefers_the_more_reliable_recent_replacement() {
         let details = json!({
             "specialist_failover": {
-                "Reviewer":["Tester","Architect"]
+                "Reviewer":["Architect","Tester"]
             },
             "_specialist_history":{
-                "Tester":{"completed":2,"warning":0,"failed":18,"total":20}
+                "Tester":{"completed":24,"warning":0,"failed":0,"total":24}
             }
         });
         assert_eq!(
             configured_specialist_failover(AgentRole::Reviewer, Some(&details)).unwrap(),
-            Some(vec!["Architect","Tester"])
+            Some(vec!["Tester","Architect"])
         );
     }
 
