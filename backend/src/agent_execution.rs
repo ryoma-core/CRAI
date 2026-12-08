@@ -5971,10 +5971,8 @@ fn consolidate_experience_observations(
     rows: Vec<(String, String, String, f64, i64)>,
     terms: &[String],
 ) -> Vec<Value> {
-    let mut groups = BTreeMap::<
-        (String, String),
-        (usize, f64, i64, usize, Vec<String>),
-    >::new();
+    let mut groups =
+        BTreeMap::<(String, String), (usize, f64, i64, usize, Vec<String>)>::new();
 
     for (action_type, outcome, summary, confidence, created_at) in rows {
         let score = lexical_score(
@@ -5999,7 +5997,8 @@ fn consolidate_experience_observations(
 
     let mut ranked = groups
         .into_iter()
-        .map(|((action_type, outcome), (count, confidence_sum, last_seen, score, observations))| {
+        .map(
+            |((action_type, outcome), (count, confidence_sum, last_seen, score, observations))| {
             let average_confidence = if count == 0 {
                 0.0
             } else {
@@ -6017,7 +6016,8 @@ fn consolidate_experience_observations(
                     "observations": observations
                 }),
             )
-        })
+            },
+        )
         .collect::<Vec<_>>();
     ranked.sort_by(|left, right| {
         right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1))
@@ -11258,10 +11258,34 @@ mod tests {
         let terms = vec!["asset".to_string(), "job".to_string()];
         let consolidated = consolidate_experience_observations(
             vec![
-                ("request_asset_job".into(), "completed".into(), "asset job completed".into(), 0.8, 10),
-                ("request_asset_job".into(), "completed".into(), "asset job completed after retry".into(), 0.6, 20),
-                ("request_asset_job".into(), "failed".into(), "asset job failed on timeout".into(), 0.9, 15),
-                ("inspect_project_file".into(), "completed".into(), "read unrelated manifest".into(), 0.7, 30),
+                (
+                    "request_asset_job".into(),
+                    "completed".into(),
+                    "asset job completed".into(),
+                    0.8,
+                    10,
+                ),
+                (
+                    "request_asset_job".into(),
+                    "completed".into(),
+                    "asset job completed after retry".into(),
+                    0.6,
+                    20,
+                ),
+                (
+                    "request_asset_job".into(),
+                    "failed".into(),
+                    "asset job failed on timeout".into(),
+                    0.9,
+                    15,
+                ),
+                (
+                    "inspect_project_file".into(),
+                    "completed".into(),
+                    "read unrelated manifest".into(),
+                    0.7,
+                    30,
+                ),
             ],
             &terms,
         );
