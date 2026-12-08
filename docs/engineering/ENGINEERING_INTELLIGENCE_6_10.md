@@ -17,7 +17,7 @@ The existing project resource policy and telemetry ingest have been expanded int
 
 Endpoints:
 - GET/PUT `/api/projects/{project_id}/resource-policy`
-- POST `/api/projects/{project_id}/resource-samples`
+- GET/POST `/api/projects/{project_id}/resource-samples` (latest 300 history samples / authenticated ingest)
 - GET `/api/projects/{project_id}/resource-status`
 
 Windows PowerShell:
