@@ -2,61 +2,76 @@
 
 ## Current implementation boundary
 
-The Backend validates Task Dispatch identity before an Agent chat request and persists request-level LLM metrics with agent_role, task_id, dispatch_id, and admission queue wait. OS telemetry is collected at process granularity. These are related records, but they are not yet a complete Agent execution-span system.
+The Backend now persists two lease-fenced span kinds:
 
-A shared Backend or llama-server process may serve multiple overlapping Agents. Process CPU, Working Set, and process VRAM must therefore remain process-scoped unless the runtime supplies a trustworthy per-request/per-sequence attribution signal. Never divide shared process counters evenly among active Agents and label the result as measured usage.
+- `agent_llm_invocation`: the dispatch-bound upstream LLM request, including streaming lifetime.
+- `agent_orchestration`: the Agent Run's action/review/tool orchestration after its initial model response.
 
-## 1. Execution span contract
+Both carry project, task, dispatch, Agent Run, role, lease owner, and lease epoch. Span creation and finalization are conditional on the live dispatch row still matching the same owner and epoch. Terminal dispatch states are accepted for finalization only when the same fencing identity remains. Retries create new spans; they do not overwrite prior attempts. A dropped orchestration future attempts to mark its span interrupted; a dropped SSE client attempts to mark its LLM span cancelled.
 
-The next Backend implementation should persist one span per dispatch execution attempt, with these required identities:
+OS CPU, Working Set, and process VRAM remain process-scoped. The system does not divide shared process counters among overlapping Agents. Exact per-Agent CPU/RAM/VRAM attribution still requires isolated processes or trustworthy runtime-level request/sequence attribution.
 
-- span_id: unique immutable execution span identifier.
-- project_id, task_id, dispatch_id, agent_run_id, agent_role.
-- lease_owner, lease_epoch, and attempt: copied from the verified dispatch lease.
-- backend_instance_id, runtime_instance_id, runtime_model_id, runtime_process_id.
-- started_at_unix_ms, ended_at_unix_ms, status, and failure_stage.
+## 1. Execution span contract and current API
 
-A span is opened only after the dispatch lease has been verified. Finalization must use the same dispatch ID, lease owner, and lease epoch so an expired worker cannot close a successor's span. Retries create new spans; they do not overwrite prior attempts.
+The Resource Status response includes the latest 100 spans with span kind, task/dispatch/run identity, lease epoch, timestamps, duration, status, and failure stage. The backing table is `agent_execution_spans`.
 
-Resource observations attach to a span only when the collector can establish an unambiguous owner. Otherwise record scope as process, runtime, or host, and keep agent_span_id null. Concurrent overlapping spans are an explicit ambiguity, not a reason to fabricate attribution.
+A span is created only after a matching Dispatch lease has been checked. Both INSERT and terminal UPDATE verify the live dispatch row, lease owner, epoch, expiry, and eligible state. A stale worker cannot close a successor's span.
 
-## 2. Streaming LLM TTFT contract
+Resource observations are not automatically attached to a span merely because timestamps overlap. Process-level observations remain process-scoped until an unambiguous process/runtime identity is available.
 
-ttft_ms means elapsed time from the Backend beginning the upstream streaming request to receiving the first non-empty choices[].delta.content payload. It is not total request latency, prompt prefill duration, or the first SSE comment/heartbeat.
+## 2. Streaming LLM TTFT
 
-The initial validation harness is scripts/Measure-CraiSseTtft.ps1. It talks directly to an OpenAI-compatible /v1/chat/completions endpoint with stream=true and records client-observed first-content-delta latency. This validates the upstream runtime's SSE behavior; it does not claim that the CRAI Backend route has been converted to streaming.
+`ttft_ms` is measured from the Backend starting the upstream request until it receives the first non-empty `choices[0].delta.content` SSE payload. It excludes comments, keepalives, empty deltas, reasoning-only deltas, and `[DONE]`.
 
-Backend integration requirements:
+The existing `/api/chat` endpoint now supports explicit `stream: true`. Callers that omit the field retain the non-streaming JSON contract. The Backend streams upstream bytes to the caller and persists request latency plus TTFT when the stream completes or fails. The Runtime admission lease remains held for the stream lifetime. Client cancellation attempts to close the associated span.
 
-1. Preserve the existing non-streaming route and response contract.
-2. Add an explicit streaming route or opt-in request mode.
-3. Use a bounded SSE parser that handles chunk boundaries, CRLF, comments, [DONE], malformed frames, cancellation, and upstream errors.
-4. Capture TTFT at the first non-empty content delta; do not wait for the complete body.
-5. Persist the metric exactly once when the stream completes or fails, including partial-stream status.
-6. Keep ttft_ms null when no content delta was observed.
+Current limitations:
 
-## 3. Adaptive Resource Controller policy matrix
+- Streaming mode returns the upstream SSE stream directly. It does not append the non-streaming post-response CRAI enrichment, citation validation, or answer-gate metadata.
+- Streaming metrics currently leave inference latency, completion token count, and tokens/sec unknown. They are not inferred from total latency.
+- A client disconnect closes the span through a cancellation guard, but does not yet persist a partial LLM metrics row.
+- The PowerShell probe `scripts/Measure-CraiSseTtft.ps1` remains useful for measuring the upstream llama.cpp endpoint independently.
 
-The controller must use fresh, validated telemetry and apply independent limits by workload class. Missing metrics never mean zero pressure.
+SSE parser behavior is bounded and handles split lines/chunks, CRLF, comments, malformed/non-JSON frames, and a maximum partial-line buffer. TTFT is recorded only for the first non-empty text content delta.
 
-| Pressure signal | DAG dispatch | LLM admission | Knowledge indexing | Asset jobs |
-|---|---|---|---|---|
-| CPU saturation | Reduce new dispatch slots | Reduce in-flight admission | Pause CPU-heavy extraction/chunking | Reduce Blender/geometry workers |
-| Host RAM pressure | Reduce dispatch slots | Prefer lower concurrency; do not kill active requests | Pause memory-heavy batches | Reduce worker count and batch size |
-| VRAM pressure | Avoid dispatching GPU-heavy Agent work | Serialize generation/admission when critical | Continue only CPU-safe stages | Defer GPU-backed asset stages |
-| GPU compute saturation | Reduce GPU-bound tasks | Bound concurrent generation | Keep CPU-only indexing eligible | Reduce GPU-backed jobs |
-| Disk contention | Reduce I/O-heavy DAG work | Avoid unnecessary model reloads | Reduce read/write batch concurrency | Defer large asset imports/exports |
+## 3. Adaptive Resource Controller
+
+The controller now gates new work across all four requested workload classes:
+
+| Workload | Current control | Recovery behavior |
+|---|---|---|
+| DAG dispatch | Existing telemetry-aware `effective_parallelism` reduces new dispatch capacity | Fresh telemetry returns capacity toward policy limits |
+| LLM | RuntimeManager pressure state reduces new request admission | TTL and existing hysteresis permit de-escalation; active requests are not killed |
+| Knowledge indexing | Critical CPU/RAM pressure requests a pause at the next durable stage boundary | After recovery, the job remains paused and requires explicit resume |
+| Asset jobs | Backend defers new Asset Job leases when fresh host diagnosis is critical for CPU, RAM, VRAM, or GPU compute | New leases resume on a later poll after critical pressure clears |
+
+Knowledge indexing pause thresholds are deliberately conservative: critical diagnosis plus CPU at least 98%, host memory at least 95%, or free RAM below 512 MiB. The pause reason is persisted as `resource_pressure`; operator pause reasons are kept separate. Resume is intentionally not automatic, preventing a background restart without an operator's awareness.
+
+Asset admission returns `job: null`, `deferred: true`, and a 15-second retry hint during critical pressure. It never terminates an already-running Blender job. Asset Agent currently executes one job at a time per worker process; the Backend gate controls new leases, not the concurrency of already-running jobs across multiple paired devices.
 
 Safety invariants:
 
 - Admission control affects new work; it does not terminate in-flight requests.
-- Every resource class has a configured minimum and maximum concurrency.
-- Pressure escalation is immediate; recovery requires fresh samples below lower release thresholds for a sustained interval.
-- Stale telemetry returns to conservative configured caps, never an assumed healthy maximum.
-- Resource policy decisions include the signal, sample age, old/new capacity, and reason.
-- Indexing and Asset workers must expose explicit pause/resume or concurrency controls before the controller may claim to control them.
+- Missing or stale telemetry is not interpreted as zero pressure.
+- Recovery is explicit for paused Knowledge Sync jobs.
+- Resource decisions do not claim per-Agent process attribution.
 
 ## 4. Native llama.cpp integration gate
+
+The source baseline is now pinned in `third_party/llama.cpp.lock.json` to upstream release tag `b13046`, exact commit `90cbf22e99562f00938dfbc679994686301a49ed`. `scripts/Initialize-CraiLlamaCpp.ps1` verifies the exact source commit before optional Windows x64 CUDA configuration/build.
+
+The source is not yet vendored into CRAI and no native instrumentation patch has been applied. The pinned source inspection confirms useful internal instrumentation points:
+
+- `src/llama-kv-cache.h/.cpp`: KV cache size, K/V types, per-stream cell structures, and `cells.get_used()` / `get_size()`.
+- `src/llama-context.cpp`: context memory breakdown and the owned memory/MoE cache objects.
+- `tools/server/server-context.cpp`: server `/props` route and live context access.
+- `include/llama.h`: public context and model APIs, which do not expose all allocator internals.
+
+The first native patch should expose allocator capacity bytes and occupied KV cells separately, with K/V cache types and per-backend buffer breakdown. The next patch should add bounded MoE expert routing/residency/cache counters and transfer/prefetch instrumentation. Do not infer occupied KV from context length, token count, or process VRAM.
+
+Build target is Windows x64, Visual Studio 2022, Release, CUDA enabled, with `llama-server` enabled. The selected upstream tag is a pre-release; this is a pinned engineering baseline, not a stable-support claim.
+
+
 
 The repository currently uses an external llama.cpp-compatible HTTP runtime and does not contain a pinned llama.cpp source tree. Native KV allocator and Expert execution instrumentation cannot be implemented honestly against an unspecified external binary.
 
