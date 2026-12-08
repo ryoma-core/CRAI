@@ -416,14 +416,10 @@ function App() {
   const [agentRuns, setAgentRuns] = useState<AgentRunEntry[]>([])
   const [dagScheduler, setDagScheduler] = useState<DagSchedulerStatus | null>(null)
   const [taskMonitorError, setTaskMonitorError] = useState('')
+  const [taskMonitorProjectId, setTaskMonitorProjectId] = useState<string | null>(null)
 
   useEffect(() => {
-    if (backendStatus !== 'connected' || !selectedProjectId) {
-      setAgentRuns([])
-      setDagScheduler(null)
-      setTaskMonitorError('')
-      return
-    }
+    if (backendStatus !== 'connected' || !selectedProjectId) return
     let cancelled = false
     let inFlight = false
     const refreshTaskMonitor = async () => {
@@ -435,11 +431,15 @@ function App() {
           apiRequest<DagSchedulerStatus>(`${API_BASE}/projects/${encodeURIComponent(selectedProjectId)}/agent-task-scheduler`, { cache: 'no-store' }),
         ])
         if (cancelled) return
+        setTaskMonitorProjectId(selectedProjectId)
         setAgentRuns(Array.isArray(runs.items) ? runs.items : [])
         setDagScheduler(scheduler)
         setTaskMonitorError('')
       } catch (err) {
-        if (!cancelled) setTaskMonitorError(err instanceof Error ? err.message : '에이전트 작업 상태를 불러오지 못했습니다.')
+        if (!cancelled) {
+          setTaskMonitorProjectId(selectedProjectId)
+          setTaskMonitorError(err instanceof Error ? err.message : '에이전트 작업 상태를 불러오지 못했습니다.')
+        }
       } finally {
         inFlight = false
       }
@@ -456,6 +456,14 @@ function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [backendStatus, selectedProjectId])
+
+  const taskMonitorIsCurrent =
+    backendStatus === 'connected' &&
+    Boolean(selectedProjectId) &&
+    taskMonitorProjectId === selectedProjectId
+  const visibleAgentRuns = taskMonitorIsCurrent ? agentRuns : []
+  const visibleDagScheduler = taskMonitorIsCurrent ? dagScheduler : null
+  const visibleTaskMonitorError = taskMonitorIsCurrent ? taskMonitorError : ''
 
   const archiveRequestSequenceRef = useRef(0)
   const coldArchiveRequestSequenceRef = useRef(0)
@@ -2914,25 +2922,25 @@ ${fileContext}`
           )}
           {selectedProjectId ? (
             <div className="task-monitor-backend">
-              {taskMonitorError ? (
-                <p className="task-monitor-error">{taskMonitorError}</p>
+              {visibleTaskMonitorError ? (
+                <p className="task-monitor-error">{visibleTaskMonitorError}</p>
               ) : (
                 <>
                   <div className="task-scheduler-summary">
                     <span>작업 스케줄러</span>
-                    <strong className={dagScheduler?.enabled ? 'scheduler-enabled' : ''}>{dagScheduler ? (dagScheduler.enabled ? '실행 중' : '중지됨') : '확인 중'}</strong>
-                    <small>{dagScheduler ? `${dagScheduler.active_dispatches} dispatches · ${dagScheduler.planned_tasks} planned · parallel ${dagScheduler.max_parallelism}` : '스케줄러 상태 확인 중'}</small>
+                    <strong className={visibleDagScheduler?.enabled ? 'scheduler-enabled' : ''}>{visibleDagScheduler ? (dagScheduler.enabled ? '실행 중' : '중지됨') : '확인 중'}</strong>
+                    <small>{visibleDagScheduler ? `${visibleDagScheduler.active_dispatches} dispatches · ${visibleDagScheduler.planned_tasks} planned · parallel ${visibleDagScheduler.max_parallelism}` : '스케줄러 상태 확인 중'}</small>
                   </div>
                   <div className="task-run-list">
-                    <div className="task-run-list-heading">에이전트 실행 · {agentRuns.length}</div>
-                    {agentRuns.slice(0, 5).map((run) => (
+                    <div className="task-run-list-heading">에이전트 실행 · {visibleAgentRuns.length}</div>
+                    {visibleAgentRuns.slice(0, 5).map((run) => (
                       <article className="task-run-item" key={run.run_id}>
                         <span className={`task-run-status status-${run.status.toLowerCase()}`}>{({ running: '실행 중', claimed: '할당됨', completed: '완료', succeeded: '성공', failed: '실패', cancelled: '취소됨', queued: '대기열' } as Record<string, string>)[run.status.toLowerCase()] || run.status}</span>
                         <strong title={run.request}>{run.request || 'Agent task'}</strong>
                         <small>{run.execution_stage || '단계 정보 없음'}{run.execution_round != null ? ` · round ${run.execution_round}` : ''} · {run.checkpoint_count} checkpoints</small>
                       </article>
                     ))}
-                    {agentRuns.length === 0 && <p className="task-monitor-idle">최근 Agent Run이 없습니다.</p>}
+                    {visibleAgentRuns.length === 0 && <p className="task-monitor-idle">최근 Agent Run이 없습니다.</p>}
                   </div>
                 </>
               )}

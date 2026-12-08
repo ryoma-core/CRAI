@@ -3699,6 +3699,7 @@ mod resource_intelligence_tests {
             llm_ttft_ms: None,
             llm_inference_latency_ms: None,
             agent_attribution: None,
+            process_attribution: None,
             llm_queue_wait_ms: None,
             llm_lease_duration_ms: None,
             llm_tokens_per_second: None,

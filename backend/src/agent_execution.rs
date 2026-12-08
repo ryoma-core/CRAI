@@ -9318,7 +9318,7 @@ pub async fn process_chat_response(
             eprintln!("No unlinked LLM invocation span matched Agent Run {run_id} and its dispatch lease");
         }
     }
-    let orchestration_span = if let Some(dispatch_id) = request_payload
+    let mut orchestration_span = if let Some(dispatch_id) = request_payload
         .get("crai_task_dispatch_id").and_then(Value::as_str)
     {
         let task_id = request_payload.get("crai_task_id").and_then(Value::as_str)
