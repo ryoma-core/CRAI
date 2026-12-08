@@ -185,3 +185,15 @@ default. Project conversations, conversations with attachments, and active or
 unknown QueryExecution states remain in SQLite. QueryExecution and retrieval audit
 rows remain in SQLite; the archive preserves the message-to-execution links so
 restore can reconnect them.
+
+
+The manual archive endpoint returns \`deferred_by_limit\` separately from
+\`skipped_active_or_unsupported\`. The first count represents eligible conversations
+left for a later batch because the request limit was reached. The second represents
+old personal conversations excluded by attachment, active-execution, project, or
+archive-state constraints, plus items that failed a per-conversation archive attempt.
+
+The UI uses the same session-only \`crai-control-token\` configured in
+Intelligence → Security. It never persists the control token beyond the browser
+session. The archive search endpoint uses exact lexical terms from its bounded
+catalog index; it is not a semantic/vector search.

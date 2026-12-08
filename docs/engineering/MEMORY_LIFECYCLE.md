@@ -79,3 +79,24 @@ then relinks QueryExecution message references. It refuses to overwrite a
 conversation already present in the live database. Archive files remain available
 after restoration, and the catalog marks the conversation as restored so archive
 search does not return a duplicate.
+
+
+### Retention boundaries and retrieval limits
+
+- Hot (<30 days) and Warm (30-180 days) remain in the User SQLite database.
+  Warm is currently a policy band, not a separate physical storage engine.
+- Cold (>180 days) is compacted one personal conversation per immutable
+  JSONL+Zstandard file.
+- Each archive is bounded to 64 MiB uncompressed/compressed and 8 MiB per
+  individual message. Oversized conversations remain in SQLite.
+- Attachments and project-owned conversations remain in SQLite.
+- QueryExecution and RetrievalRun audit rows remain in SQLite. Their nullable
+  message references are recorded in the archive and re-linked on restore.
+- Archive lexical retrieval runs only when active Knowledge retrieval returns
+  fewer than two chunks. It searches a bounded token index, verifies the archive
+  SHA-256 and payload SHA-256 before decompression, and contributes at most five
+  message excerpts of 12,000 characters each to the current QueryExecution.
+- Archive lexical overlap is not an RRF/vector score. The context and retrieval
+  trace label the score type separately.
+- Working Memory stores only the bounded excerpt and archive provenance. The
+  immutable archive retains the full message for later restoration.
