@@ -1426,6 +1426,31 @@ pub async fn get_resource_status(
         "observed_at_unix":row.get::<i64,_>("observed_at_unix")
     }))
     .collect::<Vec<_>>();
+    let recent_agent_spans = sqlx::query(
+        "SELECT span_id,task_id,dispatch_id,agent_run_id,agent_role,lease_epoch,status,
+                started_at_unix_ms,ended_at_unix_ms,duration_ms,failure_stage
+         FROM agent_execution_spans
+         WHERE project_id=? ORDER BY started_at_unix_ms DESC LIMIT 100",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .into_iter()
+    .map(|row| json!({
+        "span_id":row.get::<String,_>("span_id"),
+        "task_id":row.get::<String,_>("task_id"),
+        "dispatch_id":row.get::<String,_>("dispatch_id"),
+        "agent_run_id":row.try_get::<Option<String>,_>("agent_run_id").unwrap_or(None),
+        "agent_role":row.get::<String,_>("agent_role"),
+        "lease_epoch":row.get::<i64,_>("lease_epoch"),
+        "status":row.get::<String,_>("status"),
+        "started_at_unix_ms":row.get::<i64,_>("started_at_unix_ms"),
+        "ended_at_unix_ms":row.try_get::<Option<i64>,_>("ended_at_unix_ms").unwrap_or(None),
+        "duration_ms":row.try_get::<Option<i64>,_>("duration_ms").unwrap_or(None),
+        "failure_stage":row.try_get::<Option<String>,_>("failure_stage").unwrap_or(None)
+    }))
+    .collect::<Vec<_>>();
     let active_profile = state.runtime_manager.active_profile().await;
     let runtime_admission = state.runtime_manager.status_json(active_profile, None)
         .get("request_admission").cloned().unwrap_or(Value::Null);
@@ -1465,6 +1490,7 @@ pub async fn get_resource_status(
         "runtime_admission":runtime_admission,
         "llm_telemetry":llm_telemetry,
         "recent_llm_requests":recent_llm_requests,
+        "recent_agent_execution_spans":recent_agent_spans,
         "recovery_verification":{
             "status":if recovery_verified {"restored"} else if host_pressure_severity == "normal" {"restoration_pending"} else {"pressure_active"},
             "verified":recovery_verified,
@@ -2949,6 +2975,42 @@ mod tests {
             .unwrap();
         assert_eq!(capacity, 4);
         assert_eq!(reason, "resource_policy_not_configured");
+    }
+
+    #[tokio::test]
+    async fn agent_execution_span_finalization_is_fenced_by_dispatch_lease_epoch() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_execution_spans(
+                span_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                dispatch_id TEXT NOT NULL,agent_run_id TEXT,agent_role TEXT NOT NULL,
+                lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                status TEXT NOT NULL,started_at_unix_ms INTEGER NOT NULL,
+                ended_at_unix_ms INTEGER,duration_ms INTEGER,failure_stage TEXT)"
+        ).execute(&pool).await.unwrap();
+        let span = start_agent_execution_span(
+            &pool,"p","task-1","dispatch-1",Some("run-1"),"Developer","worker-a",7
+        ).await.unwrap();
+        let stale = finish_agent_execution_span(
+            &pool,&span,"dispatch-1","worker-a",6,"completed",None
+        ).await.unwrap();
+        assert!(!stale);
+        let row = sqlx::query("SELECT status,ended_at_unix_ms FROM agent_execution_spans WHERE span_id=?")
+            .bind(&span).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.get::<String,_>("status"),"running");
+        assert_eq!(row.get::<Option<i64>,_>("ended_at_unix_ms"),None);
+        let current = finish_agent_execution_span(
+            &pool,&span,"dispatch-1","worker-a",7,"completed",None
+        ).await.unwrap();
+        assert!(current);
+        let row = sqlx::query("SELECT status,duration_ms FROM agent_execution_spans WHERE span_id=?")
+            .bind(&span).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.get::<String,_>("status"),"completed");
+        assert!(row.get::<i64,_>("duration_ms") >= 0);
     }
 
     #[test]
