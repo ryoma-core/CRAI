@@ -109,6 +109,10 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ttft_ms REAL CHECK(ttft_ms >= 0),
             tokens_per_second REAL CHECK(tokens_per_second >= 0),
             completion_tokens INTEGER CHECK(completion_tokens >= 0),
+            queue_wait_ms REAL CHECK(queue_wait_ms >= 0),
+            agent_role TEXT,
+            task_id TEXT,
+            dispatch_id TEXT,
             observed_at_unix INTEGER NOT NULL,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
@@ -212,6 +216,20 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             sqlx::query(&format!("ALTER TABLE engineering_resource_samples ADD COLUMN {name} {definition}"))
                 .execute(pool)
                 .await?;
+        }
+    }
+    // Additive request-level telemetry migration; older records remain NULL.
+    let llm_columns = sqlx::query("PRAGMA table_info(engineering_llm_request_metrics)")
+        .fetch_all(pool).await?;
+    for (name, definition) in [
+        ("queue_wait_ms", "REAL"),
+        ("agent_role", "TEXT"),
+        ("task_id", "TEXT"),
+        ("dispatch_id", "TEXT"),
+    ] {
+        if !llm_columns.iter().any(|row| row.get::<String, _>("name") == name) {
+            sqlx::query(&format!("ALTER TABLE engineering_llm_request_metrics ADD COLUMN {name} {definition}"))
+                .execute(pool).await?;
         }
     }
     let _ = evaluate_pending_experiences(pool, 1000).await?;
@@ -1092,12 +1110,17 @@ pub async fn record_llm_runtime_metrics(
     ttft_ms: Option<f64>,
     tokens_per_second: Option<f64>,
     completion_tokens: Option<i64>,
+    queue_wait_ms: Option<f64>,
+    agent_role: Option<&str>,
+    task_id: Option<&str>,
+    dispatch_id: Option<&str>,
 ) -> Result<(), String> {
     let metrics = [
         request_latency_ms,
         inference_latency_ms,
         ttft_ms,
         tokens_per_second,
+        queue_wait_ms,
     ];
     if metrics.into_iter().flatten().any(|value| !value.is_finite() || value < 0.0)
         || completion_tokens.is_some_and(|value| value < 0)
@@ -1108,8 +1131,8 @@ pub async fn record_llm_runtime_metrics(
     sqlx::query(
         "INSERT INTO engineering_llm_request_metrics(
             id,project_id,model_id,request_latency_ms,inference_latency_ms,
-            ttft_ms,tokens_per_second,completion_tokens,observed_at_unix
-         ) VALUES(?,?,?,?,?,?,?,?,?)",
+            ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(Uuid::new_v4().to_string())
     .bind(project_id)
@@ -1119,6 +1142,10 @@ pub async fn record_llm_runtime_metrics(
     .bind(ttft_ms)
     .bind(tokens_per_second)
     .bind(completion_tokens)
+    .bind(queue_wait_ms)
+    .bind(agent_role.map(|value| value.chars().take(64).collect::<String>()))
+    .bind(task_id.map(|value| value.chars().take(128).collect::<String>()))
+    .bind(dispatch_id.map(|value| value.chars().take(128).collect::<String>()))
     .bind(now)
     .execute(pool)
     .await
