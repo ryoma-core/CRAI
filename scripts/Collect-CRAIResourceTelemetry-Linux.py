@@ -51,8 +51,8 @@ def memory_snapshot() -> tuple[float, int]:
     return round(max(0.0, min(100.0, used_percent)), 2), available_kib // 1024
 
 
-def process_snapshot(names: set[str]) -> tuple[int, int, int]:
-    ticks = 0
+def process_snapshot(names: set[str]) -> tuple[dict[int, int], int, int]:
+    ticks_by_pid: dict[int, int] = {}
     rss_kib = 0
     count = 0
     for stat_path in PROC.glob("[0-9]*/stat"):
@@ -66,7 +66,8 @@ def process_snapshot(names: set[str]) -> tuple[int, int, int]:
                 continue
             fields = raw[closing + 1 :].split()
             # The tail starts at stat field 3 (state); utime/stime are fields 14/15.
-            ticks += int(fields[11]) + int(fields[12])
+            pid = int(stat_path.parent.name)
+            ticks_by_pid[pid] = int(fields[11]) + int(fields[12])
             status = stat_path.with_name("status").read_text(encoding="ascii")
             for line in status.splitlines():
                 if line.startswith("VmRSS:"):
@@ -75,7 +76,7 @@ def process_snapshot(names: set[str]) -> tuple[int, int, int]:
             count += 1
         except (OSError, ValueError, IndexError):
             continue
-    return ticks, rss_kib, count
+    return ticks_by_pid, rss_kib, count
 
 
 def disk_snapshot() -> tuple[int, int, int, int, int, int] | None:
@@ -216,7 +217,11 @@ def collect_sample(process_names: set[str], api_base_url: str, token: str) -> di
 
     memory_used, free_memory_mb = memory_snapshot()
     gpu_util, gpu_used, gpu_total = gpu_snapshot()
-    process_ticks = max(0, process_after[0] - process_before[0])
+    process_ticks = sum(
+        max(0, ticks - process_before[0][pid])
+        for pid, ticks in process_after[0].items()
+        if pid in process_before[0]
+    )
     ticks_per_second = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
     process_cpu = round(
         process_ticks / ticks_per_second / elapsed / max(1, os.cpu_count() or 1) * 100.0,
