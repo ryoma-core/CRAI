@@ -7768,6 +7768,9 @@ async fn chat(
                     "archive_sha256": archive_fallback_hits.iter()
                         .find(|hit| chunk.chunk_id == format!("cold-archive:{}:{}", hit.archive_id, hit.message_id))
                         .map(|hit| hit.archive_sha256.clone()),
+                    "archive_content_truncated": archive_fallback_hits.iter()
+                        .find(|hit| chunk.chunk_id == format!("cold-archive:{}:{}", hit.archive_id, hit.message_id))
+                        .map(|hit| hit.content_truncated),
                     "source_path": chunk.source_path,
                     "extension": chunk.extension,
                     "source_size_bytes": chunk.source_size_bytes,

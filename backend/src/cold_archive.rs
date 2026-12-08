@@ -117,9 +117,9 @@ fn bounded_excerpt(content: &str, terms: &[String], max_chars: usize) -> (String
     let start = match_character.saturating_sub(max_chars / 4);
     let end = (start + max_chars).min(characters.len());
     let mut excerpt = String::new();
-    if start > 0 { excerpt.push_str("[... earlier content omitted ...]\\n"); }
+    if start > 0 { excerpt.push_str("[... earlier content omitted ...]\n"); }
     excerpt.extend(characters[start..end].iter());
-    if end < characters.len() { excerpt.push_str("\\n[... later content omitted ...]"); }
+    if end < characters.len() { excerpt.push_str("\n[... later content omitted ...]"); }
     (excerpt, true)
 }
 
