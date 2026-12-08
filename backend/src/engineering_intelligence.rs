@@ -3324,6 +3324,20 @@ mod resource_intelligence_tests {
     }
 
     #[test]
+    fn agent_attribution_requires_bounded_numeric_per_agent_metrics() {
+        assert!(valid_agent_attribution(&json!({
+            "developer":{"cpu_percent":42.5,"memory_mb":512,"vram_mb":0}
+        })));
+        assert!(!valid_agent_attribution(&json!({
+            "developer":{"cpu_percent":140.0}
+        })));
+        assert!(!valid_agent_attribution(&json!({
+            "developer":{"cpu_percent":"high"}
+        })));
+        assert!(!valid_agent_attribution(&json!({})));
+    }
+
+    #[test]
     fn missing_extended_metrics_are_unknown_not_zero_pressure() {
         let diagnosis = diagnose_resource_sample(&sample());
         assert_eq!(diagnosis["status"], "partial");
