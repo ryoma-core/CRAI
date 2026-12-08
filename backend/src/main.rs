@@ -10008,6 +10008,52 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(resumed_detail["rollback_status"], "rolled_back");
 
+        // Inject an audit persistence failure after file restoration. The rollback
+        // transaction must abort and compensate the file back to the applied content.
+        std::fs::write(project_root.join("src/fourth.rs"), "fourth-original\\n").unwrap();
+        let (status, audit_batch) = send_json(
+            &app,
+            "POST",
+            "/api/projects/contract-project/patch-batches",
+            Some(json!({
+                "title": "Rollback audit failure fixture",
+                "task_id": null,
+                "files": [{"path": "src/fourth.rs", "proposed_content": "fourth-updated\\n"}]
+            })),
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        let audit_batch_id = audit_batch["batch_id"].as_str().unwrap().to_string();
+        let audit_detail_uri = format!("/api/projects/contract-project/patch-batches/{audit_batch_id}");
+        let (status, _) = send_json(&app, "POST", &format!("{audit_detail_uri}/approve"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send_json(&app, "POST", &format!("{audit_detail_uri}/apply"), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        workspace::inject_patch_rollback_audit_failure(&audit_batch_id);
+        let (status, failed_audit_rollback) = send_json(
+            &app,
+            "POST",
+            &format!("{audit_detail_uri}/rollback"),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(failed_audit_rollback["error"].as_str().unwrap_or_default().contains("Injected rollback audit persistence failure"));
+        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-updated\\n");
+        let audit_rollback_marker_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_patch_batch_rollbacks WHERE batch_id=?",
+        ).bind(&audit_batch_id).fetch_one(&state.agent_db).await.unwrap();
+        assert_eq!(audit_rollback_marker_count, 0, "failed audit must not commit rollback metadata");
+
+        let (status, retried_audit_rollback) = send_json(
+            &app,
+            "POST",
+            &format!("{audit_detail_uri}/rollback"),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::OK, "retry after audit failure: {retried_audit_rollback}");
+        assert_eq!(retried_audit_rollback["status"], "rolled_back");
+        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-original\\n");
+
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id = 'contract-project'",
         )
