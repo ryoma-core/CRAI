@@ -686,8 +686,16 @@ function Restore-Journal([string]$journalFile, [switch]$FromStartup) {
         }
     
         $packageSid = $null
-        if ($record.schema_version -eq 2 -and $record.appcontainer_sid) {
+        if ($record.schema_version -eq 2) {
+            if ([string]::IsNullOrWhiteSpace([string]$record.appcontainer_sid)) {
+                throw "Schema-2 ACL recovery journal is missing its AppContainer SID: $journalFile"
+            }
             $packageSid = [System.Security.Principal.SecurityIdentifier]::new([string]$record.appcontainer_sid)
+            $expectedSidText = [CraiNativeAppContainer]::GetSidString([string]$record.profile_name)
+            $expectedSid = [System.Security.Principal.SecurityIdentifier]::new($expectedSidText)
+            if (-not $packageSid.Equals($expectedSid)) {
+                throw "ACL recovery journal AppContainer SID does not match its profile name: $journalFile"
+            }
         } elseif ($record.schema_version -eq 1) {
             # Legacy journals contain the profile name and a full-DACL snapshot.
             # Derive the unique SID and remove only that ACE; replaying the snapshot
