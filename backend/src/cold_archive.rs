@@ -49,6 +49,7 @@ pub struct ArchiveSearchHit {
 pub struct CompactStats {
     pub cutoff_days: i64, pub conversations_archived: usize, pub messages_archived: usize,
     pub archives_created: Vec<String>, pub skipped_active_or_unsupported: usize,
+    pub deferred_by_limit: usize,
 }
 #[derive(Debug, Deserialize)]
 pub struct ArchiveSearchQuery { pub q: String }
@@ -455,6 +456,26 @@ async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: us
     -> Result<CompactStats,String> {
     if !(180..=36500).contains(&days) { return Err("older_than_days must be between 180 and 36500".into()); }
     let limit = limit.clamp(1,100);
+    let old_personal_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM conversations c WHERE c.project_id IS NULL \
+         AND c.updated_at <= datetime('now','-' || ? || ' days')",
+    ).bind(days).fetch_one(pool).await.map_err(|e| e.to_string())?;
+    let eligible_count: i64 = sqlx::query_scalar(r#"
+        SELECT COUNT(*) FROM conversations c
+        WHERE c.project_id IS NULL
+          AND c.updated_at <= datetime('now','-' || ? || ' days')
+          AND NOT EXISTS (
+            SELECT 1 FROM attachments a JOIN messages m ON m.id=a.message_id
+            WHERE m.conversation_id=c.id)
+          AND NOT EXISTS (
+            SELECT 1 FROM messages m JOIN query_executions q ON q.message_id=m.id
+            WHERE m.conversation_id=c.id AND q.status NOT IN ('answered','failed','interrupted'))
+          AND NOT EXISTS (
+            SELECT 1 FROM query_executions q
+            WHERE q.status IN ('planned','retrieved') AND q.lease_expires_at>CURRENT_TIMESTAMP)
+          AND NOT EXISTS (
+            SELECT 1 FROM cold_archive_conversations ca WHERE ca.conversation_id=c.id)
+    "#).bind(days).fetch_one(pool).await.map_err(|e| e.to_string())?;
     let ids = sqlx::query_scalar::<_,String>(r#"
         SELECT c.id FROM conversations c
         WHERE c.project_id IS NULL
@@ -473,8 +494,14 @@ async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: us
         ORDER BY c.updated_at ASC,c.id ASC LIMIT ?
     "#).bind(days).bind(limit as i64).fetch_all(pool).await.map_err(|e| e.to_string())?;
 
-    let mut stats = CompactStats { cutoff_days:days, conversations_archived:0, messages_archived:0,
-        archives_created:Vec::new(), skipped_active_or_unsupported:0 };
+    let mut stats = CompactStats {
+        cutoff_days: days,
+        conversations_archived: 0,
+        messages_archived: 0,
+        archives_created: Vec::new(),
+        skipped_active_or_unsupported: old_personal_count.saturating_sub(eligible_count).max(0) as usize,
+        deferred_by_limit: eligible_count.saturating_sub(ids.len() as i64).max(0) as usize,
+    };
     for id in ids {
         match archive_one_conversation(pool,root,&id).await {
             Ok((archive_id,count)) => { stats.conversations_archived+=1; stats.messages_archived+=count; stats.archives_created.push(archive_id); }

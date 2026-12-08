@@ -93,6 +93,7 @@ type ColdArchiveCompactResult = {
   messages_archived: number
   archives_created: string[]
   skipped_active_or_unsupported: number
+  deferred_by_limit: number
 }
 
 type ConversationApiResponse = {
@@ -541,7 +542,7 @@ function App() {
         body: JSON.stringify({ older_than_days: 180, limit: 10 }),
       })
       await Promise.all([loadColdArchives(), loadArchives()])
-      setColdArchiveNotice(`완료 · ${result.conversations_archived} conversations · ${result.messages_archived} messages · skipped ${result.skipped_active_or_unsupported}`)
+      setColdArchiveNotice(`완료 · ${result.conversations_archived} conversations · ${result.messages_archived} messages · skipped ${result.skipped_active_or_unsupported} · deferred ${result.deferred_by_limit}`)
     } catch (err) {
       setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive compaction에 실패했습니다.')
     } finally {
