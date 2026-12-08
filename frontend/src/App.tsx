@@ -439,7 +439,7 @@ function App() {
         setDagScheduler(scheduler)
         setTaskMonitorError('')
       } catch (err) {
-        if (!cancelled) setTaskMonitorError(err instanceof Error ? err.message : 'Agent 작업 상태를 불러오지 못했습니다.')
+        if (!cancelled) setTaskMonitorError(err instanceof Error ? err.message : '에이전트 작업 상태를 불러오지 못했습니다.')
       } finally {
         inFlight = false
       }
@@ -699,7 +699,7 @@ function App() {
       return archiveSort === 'recent' ? difference : -difference
     })
 
-  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'assets' ? 'Asset Studio' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? 'System Intelligence' : 'Command Center'
+  const view제목순 = activeView === 'archives' ? '대화 보관함' : activeView === 'projects' ? '프로젝트' : activeView === 'assets' ? '에셋 스튜디오' : activeView === 'knowledge' ? '지식 베이스' : activeView === 'evaluation' ? '평가' : activeView === 'intelligence' ? '시스템 인텔리전스' : '통합 관제실'
 
   const activeOperation = loading
     ? { title: '응답 생성', detail: 'LLM 추론 및 응답 스트리밍', phase: 'INFERENCE' }
@@ -2007,7 +2007,7 @@ ${fileContext}`
             className={`nav-item ${activeView === 'intelligence' ? 'active' : ''}`}
             onClick={() => setActiveView('intelligence')}
           >
-            <span>⌘</span> System Intelligence
+            <span>⌘</span> 시스템 인텔리전스
           </button>
 
           <button
@@ -2052,7 +2052,7 @@ ${fileContext}`
           <RavenCompanion state={companionState} activity={activeOperation} />
 
           <div className="version-label">
-            CRAI PREVIEW <span>0.1.0</span>
+            CRAI 미리보기 <span>0.1.0</span>
           </div>
         </div>
       </aside>
@@ -2450,7 +2450,7 @@ ${fileContext}`
                           <div className="project-management-heading">WORKSPACE OPERATIONS</div>
                           <div className="project-card-actions">
                             <button onClick={() => void scanProject(project)} disabled={projectBusy}>프로젝트 검색</button>
-                            <button onClick={() => { selectedProjectIdRef.current = project.id; setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>관리 permissions</button>
+                            <button onClick={() => { selectedProjectIdRef.current = project.id; setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>관리 및 권한</button>
                             <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>스냅샷 생성</button>
                             <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>검색 결과 비교</button>
                           </div>
@@ -2900,12 +2900,12 @@ ${fileContext}`
       <aside className="context-panel">
         <section className="task-monitor" aria-live="polite">
           <div className="task-monitor-heading">
-            <span className="section-title">TASK MONITOR</span>
-            <span className={activeOperation ? 'task-live is-running' : 'task-live'}>{activeOperation ? 'LIVE' : 'STANDBY'}</span>
+            <span className="section-title">작업 모니터</span>
+            <span className={activeOperation ? 'task-live is-running' : 'task-live'}>{activeOperation ? '실시간' : '대기 중'}</span>
           </div>
           {activeOperation && (
             <div className="task-monitor-active">
-              <span className="task-phase">{activeOperation.phase}</span>
+              <span className="task-phase">{({ INFERENCE: '응답 생성', KNOWLEDGE: '지식 처리', RESEARCH: '자료 조사', PROJECT: '프로젝트 작업', ARCHIVE: '대화 보관', ANALYSIS: '분석', REVIEW: '검토', VERIFICATION: '검증' } as Record<string, string>)[activeOperation.phase] || activeOperation.phase}</span>
               <strong>{activeOperation.title}</strong>
               <p>{activeOperation.detail}</p>
               <div className="task-activity-track"><span /></div>
@@ -2919,17 +2919,17 @@ ${fileContext}`
               ) : (
                 <>
                   <div className="task-scheduler-summary">
-                    <span>DAG SCHEDULER</span>
-                    <strong className={dagScheduler?.enabled ? 'scheduler-enabled' : ''}>{dagScheduler ? (dagScheduler.enabled ? 'ACTIVE' : 'STOPPED') : 'SYNCING'}</strong>
-                    <small>{dagScheduler ? `${dagScheduler.active_dispatches} dispatches · ${dagScheduler.planned_tasks} planned · parallel ${dagScheduler.max_parallelism}` : '스케줄러 상태 조회 중'}</small>
+                    <span>작업 스케줄러</span>
+                    <strong className={dagScheduler?.enabled ? 'scheduler-enabled' : ''}>{dagScheduler ? (dagScheduler.enabled ? '실행 중' : '중지됨') : '확인 중'}</strong>
+                    <small>{dagScheduler ? `${dagScheduler.active_dispatches} dispatches · ${dagScheduler.planned_tasks} planned · parallel ${dagScheduler.max_parallelism}` : '스케줄러 상태 확인 중'}</small>
                   </div>
                   <div className="task-run-list">
-                    <div className="task-run-list-heading">AGENT RUNS · {agentRuns.length}</div>
+                    <div className="task-run-list-heading">에이전트 실행 · {agentRuns.length}</div>
                     {agentRuns.slice(0, 5).map((run) => (
                       <article className="task-run-item" key={run.run_id}>
-                        <span className={`task-run-status status-${run.status.toLowerCase()}`}>{run.status.toUpperCase()}</span>
+                        <span className={`task-run-status status-${run.status.toLowerCase()}`}>{({ running: '실행 중', claimed: '할당됨', completed: '완료', succeeded: '성공', failed: '실패', cancelled: '취소됨', queued: '대기열' } as Record<string, string>)[run.status.toLowerCase()] || run.status}</span>
                         <strong title={run.request}>{run.request || 'Agent task'}</strong>
-                        <small>{run.execution_stage || 'Stage not reported'}{run.execution_round != null ? ` · round ${run.execution_round}` : ''} · {run.checkpoint_count} checkpoints</small>
+                        <small>{run.execution_stage || '단계 정보 없음'}{run.execution_round != null ? ` · round ${run.execution_round}` : ''} · {run.checkpoint_count} checkpoints</small>
                       </article>
                     ))}
                     {agentRuns.length === 0 && <p className="task-monitor-idle">최근 Agent Run이 없습니다.</p>}

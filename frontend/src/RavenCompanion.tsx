@@ -9,10 +9,10 @@ type Props = {
 }
 
 const dialogue: Record<CompanionState, string> = {
-  idle: '다음 도전은 뭐지?',
-  working: '작업 중이야. 흐름은 내가 보고 있어.',
-  thinking: '잠깐만. 연산에 집중하는 중.',
-  error: '잠깐, 문제가 생겼어. 오른쪽 상태를 확인해 봐.',
+  idle: '다음 도전 과제는 뭐야?',
+  working: '작업 중이야. 진행 상황을 살피고 있어.',
+  thinking: '잠깐만. 계산에 집중하고 있어.',
+  error: '문제가 발생했어. 작업 상태를 확인해 줘.',
 }
 
 function CrowMark() {
@@ -42,7 +42,7 @@ export default function RavenCompanion({ state, activity }: Props): ReactNode {
       <div className="raven-copy">
         <div className="raven-name-row">
           <strong>RAVEN-01</strong>
-          <span>THE LITTLE ENGINEER</span>
+          <span>작은 엔지니어</span>
         </div>
         <p>{dialogue[state]}</p>
         {activity && <small>{activity.phase} · {activity.title}</small>}
