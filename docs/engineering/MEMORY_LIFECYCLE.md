@@ -125,10 +125,10 @@ so a second process cannot delete a file that a live compaction worker is writin
 ## Project Experience Memory retrieval consolidation
 
 The project Experience Memory keeps its original action-level observations in
-`agent_experiences`. Retrieval now consolidates matching observations by the
+`agent_experiences`. Retrieval consolidates matching observations by the
 stable `action_type` and `outcome` pair instead of presenting repeated rows as
 independent memories. Each returned group retains its observation count,
-average recorded confidence, latest observation timestamp, and up to three
+average recorded confidence, first/last observation timestamps, and up to three
 distinct bounded summaries.
 
 The backend now materializes a persistent per-project consolidation snapshot in
