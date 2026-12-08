@@ -6019,6 +6019,11 @@ fn consolidate_experience_snapshot(
         .collect()
 }
 
+fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
+    hasher.update((value.len() as u64).to_le_bytes());
+    hasher.update(value);
+}
+
 async fn refresh_project_experience_consolidation(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -6044,13 +6049,10 @@ async fn refresh_project_experience_consolidation(
         let confidence: f64 = row.get("confidence");
         let created_at: i64 = row.get("created_at_unix");
 
-        source_hasher.update(id.as_bytes());
-        source_hasher.update([0]);
-        source_hasher.update(action_type.as_bytes());
-        source_hasher.update([0]);
-        source_hasher.update(outcome.as_bytes());
-        source_hasher.update([0]);
-        source_hasher.update(summary.as_bytes());
+        update_experience_digest_field(&mut source_hasher, id.as_bytes());
+        update_experience_digest_field(&mut source_hasher, action_type.as_bytes());
+        update_experience_digest_field(&mut source_hasher, outcome.as_bytes());
+        update_experience_digest_field(&mut source_hasher, summary.as_bytes());
         source_hasher.update(confidence.to_bits().to_le_bytes());
         source_hasher.update(created_at.to_le_bytes());
 
@@ -11432,6 +11434,94 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn persistent_experience_refresh_is_idempotent_and_updates_changed_sources() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_experiences(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,action_type TEXT NOT NULL,
+                outcome TEXT NOT NULL,summary TEXT NOT NULL,confidence REAL NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_experience_consolidations(
+                project_id TEXT PRIMARY KEY,source_count INTEGER NOT NULL,
+                source_digest TEXT NOT NULL,consolidated_json TEXT NOT NULL,
+                consolidated_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, outcome, summary, created_at) in [
+            ("exp-1", "completed", "first success", 10_i64),
+            ("exp-2", "completed", "second success", 20_i64),
+            ("exp-3", "failed", "timeout failure", 15_i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO agent_experiences
+                 (id,project_id,action_type,outcome,summary,confidence,created_at_unix)
+                 VALUES(?, 'project-1','build_asset',?,?,0.8,?)",
+            )
+            .bind(id)
+            .bind(outcome)
+            .bind(summary)
+            .bind(created_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let first = refresh_project_experience_consolidation(&pool, "project-1")
+            .await
+            .unwrap();
+        let first_digest: String = sqlx::query_scalar(
+            "SELECT source_digest FROM agent_experience_consolidations WHERE project_id='project-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let second = refresh_project_experience_consolidation(&pool, "project-1")
+            .await
+            .unwrap();
+        let second_digest: String = sqlx::query_scalar(
+            "SELECT source_digest FROM agent_experience_consolidations WHERE project_id='project-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first_digest, second_digest);
+        assert_eq!(first.len(), 2);
+
+        sqlx::query("UPDATE agent_experiences SET summary='updated failure evidence' WHERE id='exp-3'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let refreshed = refresh_project_experience_consolidation(&pool, "project-1")
+            .await
+            .unwrap();
+        let refreshed_digest: String = sqlx::query_scalar(
+            "SELECT source_digest FROM agent_experience_consolidations WHERE project_id='project-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_ne!(second_digest, refreshed_digest);
+        assert!(refreshed.iter().any(|group| {
+            group["outcome"] == "failed"
+                && group["observations"][0] == "updated failure evidence"
+        }));
+    }
 
     #[test]
     fn persistent_experience_snapshot_groups_all_outcomes_and_retains_time_bounds() {
