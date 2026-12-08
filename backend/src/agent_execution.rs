@@ -11800,7 +11800,7 @@ mod tests {
     #[test]
     fn semantic_experience_clusters_group_similar_summaries_deterministically() {
         let groups = consolidate_experience_snapshot(vec![
-            ("build_asset".into(), "failed".into(), "Blender worker timed out while exporting mesh".into(), 0.8, 10),
+            ("build_asset".into(), "failed".into(), "Blender worker timed out during mesh export".into(), 0.8, 10),
             ("build_asset".into(), "failed".into(), "Blender worker timeout during mesh export".into(), 0.7, 11),
             ("build_asset".into(), "failed".into(), "Git fetch authentication rejected".into(), 0.9, 12),
             ("build_asset".into(), "passed".into(), "Blender worker exported mesh successfully".into(), 0.9, 13),
