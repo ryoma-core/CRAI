@@ -36,7 +36,7 @@ The rules produce `normal`, `warning`, or `critical`, a list of bottleneck hypot
 
 | Diagnosis | Correlated signals | Recommended response |
 |---|---|---|
-| CPU saturation | Host CPU >= 90% or selected CRAI process CPU >= 80%, with Agent dispatches or queued work present (critical at host >= 97% or process >= 95%) | Reduce DAG dispatch concurrency |
+| CPU saturation | Host CPU >= 90% or selected CRAI process CPU >= 80%, with Agent dispatches, planned-task backlog, or LLM requests in flight (critical at host >= 97% or process >= 95%) | Reduce DAG dispatch concurrency |
 | Host memory pressure | RAM >= 92% or free RAM < 1 GiB; critical at >= 97% or < 512 MiB | Defer memory-intensive work and reduce batch sizes |
 | GPU VRAM pressure | VRAM >= 90%; critical at >= 97% | Serialize GPU work; operator may reduce context or offload |
 | GPU compute saturation | GPU utilization >= 95% while LLM work is in flight/queued | Reduce new LLM admissions |
