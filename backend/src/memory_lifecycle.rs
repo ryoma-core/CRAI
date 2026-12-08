@@ -175,15 +175,38 @@ pub async fn release_run(pool: &SqlitePool, run_id: &str) -> Result<u64, sqlx::E
     Ok(result.rows_affected())
 }
 
+/// Reclaim only Working Memory whose authoritative QueryExecution is terminal.
+/// Live executions and rows without a matching QueryExecution are preserved:
+/// this is state-based crash recovery, not a time-based TTL policy.
+pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        r#"DELETE FROM working_memory_entries
+           WHERE EXISTS (
+               SELECT 1 FROM query_executions execution
+               WHERE execution.id = working_memory_entries.run_id
+                 AND execution.status IN ('answered', 'interrupted', 'failed')
+           )"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 pub fn spawn_cleanup_worker(pool: SqlitePool) {
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            // This worker only checkpoints SQLite WAL. It never expires or deletes
-            // Working Memory; each run is removed by release_run after its answer
-            // has been persisted successfully.
+            match reconcile_terminal_runs(&pool).await {
+                Ok(reclaimed) if reclaimed > 0 => {
+                    eprintln!("Working Memory recovery reclaimed {reclaimed} terminal run(s).");
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("Working Memory recovery deferred: {error}");
+                }
+            }
             if let Err(error) = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
                 .fetch_one(&pool)
                 .await
@@ -217,6 +240,12 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query(
+            "CREATE TABLE query_executions (id TEXT PRIMARY KEY, status TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         initialize(&pool).await.unwrap();
         pool
     }
@@ -318,6 +347,48 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].content, "updated");
         assert_eq!(loaded[0].metadata["verified"], true);
+    }
+
+    #[tokio::test]
+    async fn terminal_execution_reconciliation_preserves_live_and_unmatched_runs() {
+        let pool = test_pool().await;
+        for run_id in ["answered-run", "interrupted-run", "failed-run", "planned-run", "retrieved-run", "unmatched-run"] {
+            store_context(&pool, run_id, None, &json!({"run":run_id}))
+                .await
+                .unwrap();
+        }
+        for (run_id, status) in [
+            ("answered-run", "answered"),
+            ("interrupted-run", "interrupted"),
+            ("failed-run", "failed"),
+            ("planned-run", "planned"),
+            ("retrieved-run", "retrieved"),
+        ] {
+            sqlx::query("INSERT INTO query_executions(id,status) VALUES(?,?)")
+                .bind(run_id)
+                .bind(status)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(reconcile_terminal_runs(&pool).await.unwrap(), 3);
+        assert_eq!(reconcile_terminal_runs(&pool).await.unwrap(), 0);
+
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT run_id FROM working_memory_entries ORDER BY run_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            remaining,
+            vec![
+                "planned-run".to_string(),
+                "retrieved-run".to_string(),
+                "unmatched-run".to_string()
+            ]
+        );
     }
 
     #[tokio::test]
