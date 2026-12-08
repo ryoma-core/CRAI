@@ -2680,15 +2680,15 @@ mod resource_admission_tests {
              )",
         ).execute(&pool).await.unwrap();
         let now = unix_time_seconds().unwrap();
-        sqlx::query("INSERT INTO engineering_resource_samples VALUES('a','project-a',?,'{"status":"warning"}')")
+        sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('a','project-a',?,'{"status":"warning"}')"#)
             .bind(now).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO engineering_resource_samples VALUES('b','project-b',?,'{"status":"critical"}')")
+        sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('b','project-b',?,'{"status":"critical"}')"#)
             .bind(now).execute(&pool).await.unwrap();
         assert_eq!(shared_resource_admission_limit(&pool, 4).await, 1);
 
-        sqlx::query("INSERT INTO engineering_resource_samples VALUES('a2','project-a',?,'{"status":"normal"}')")
+        sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('a2','project-a',?,'{"status":"normal"}')"#)
             .bind(now + 1).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO engineering_resource_samples VALUES('b2','project-b',?,'{"status":"warning"}')")
+        sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('b2','project-b',?,'{"status":"warning"}')"#)
             .bind(now + 1).execute(&pool).await.unwrap();
         assert_eq!(shared_resource_admission_limit(&pool, 4).await, 2);
 
