@@ -417,6 +417,9 @@ mod tests {
         let mut input = sample();
         input.moe_cache_hits = Some(-1);
         assert!(!validate(&input));
+        let mut input = sample();
+        input.moe_cpu_fallbacks = Some(-1);
+        assert!(!validate(&input));
     }
 
     #[test]
