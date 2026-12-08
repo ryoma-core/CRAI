@@ -877,6 +877,17 @@ pub async fn get_resource_status(
     let (capacity, reason) = effective_parallelism(&state.agent_db, &project_id, 4, now)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let last_known_row = sqlx::query(
+        "SELECT diagnosis_json FROM engineering_resource_samples
+         WHERE project_id=?
+           AND observed_at_unix>=?
+           AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
+         ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
+    ).bind(&project_id).bind(now.saturating_sub(120))
+        .fetch_optional(&state.agent_db).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let last_known_diagnosis = last_known_row
+        .and_then(|row| serde_json::from_str::<Value>(&row.get::<String,_>("diagnosis_json")).ok());
     let sample=latest.map(|r| {
         let diagnosis_raw: String = r.try_get("diagnosis_json").unwrap_or_else(|_| "{}".into());
         let last_diagnosis = serde_json::from_str::<Value>(&diagnosis_raw).unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
@@ -916,11 +927,17 @@ pub async fn get_resource_status(
             "observed_at_unix":observed_at,
             "age_seconds":age_seconds,
             "freshness":freshness,
-            "last_known_diagnosis":last_diagnosis,
+            "last_known_diagnosis":last_known_diagnosis.clone(),
             "diagnosis":diagnosis
         })
     });
-    let diagnosis = sample.as_ref().and_then(|v| v.get("diagnosis")).cloned().unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+    let current_sample_diagnosis = sample.as_ref().and_then(|v| v.get("diagnosis")).cloned()
+        .unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+    let diagnosis = if current_sample_diagnosis.get("status").and_then(Value::as_str) == Some("partial") {
+        last_known_diagnosis.clone().unwrap_or(current_sample_diagnosis)
+    } else {
+        current_sample_diagnosis
+    };
     let recent_diagnoses: Vec<String> = sqlx::query_scalar(
         "SELECT sample.diagnosis_json FROM engineering_resource_samples sample
          WHERE sample.observed_at_unix>=?
