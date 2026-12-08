@@ -225,8 +225,6 @@ impl RetrievalRoutePlan {
         let q = question.to_lowercase();
         let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
-        let multi_hop = has_multi_hop_intent(question)
-            || extract_ordered_subgoals(question).len() >= 2;
         let graph = multi_hop || has_any(&[
             "entity",
             "entities",
@@ -240,27 +238,17 @@ impl RetrievalRoutePlan {
             "개체",
             "연결",
         ]);
-        let temporal = has_any(&[
-            "temporal",
-            "historical",
-            "history",
-            "timeline",
-            "when",
-            "before",
-            "after",
-            "since",
-            "until",
-            "as of",
-            "version history",
-            "시점",
-            "기간",
-            "언제",
-            "이전",
-            "이후",
-            "과거",
-            "변경 이력",
-            "유효 기간",
+        let multi_hop = has_multi_hop_intent(question)
+            || extract_ordered_subgoals(question).len() >= 2;
+        let temporal_scope = has_any(&[
+            "temporal", "historical", "history", "timeline", "when", "since", "until",
+            "as of", "version history", "시점", "기간", "언제", "과거", "변경 이력", "유효 기간",
         ]);
+        let temporal_relation = has_any(&["before", "after", "이전", "이후"]);
+        // "after that" / "이후" can be an execution-order connector, not a
+        // historical-time request. Prefer the explicit multi-hop interpretation
+        // unless the question also contains a temporal-scope signal.
+        let temporal = temporal_scope || (temporal_relation && !multi_hop);
         let symbol = has_project_context
             && (multi_hop || has_any(&[
                 "symbol",
@@ -573,6 +561,7 @@ mod tests {
         assert!(route.recommended_channels.contains(&"symbol"));
         assert!(route.reasons.contains(&"multi_hop_dependency_path_intent"));
         assert!(route.reasons.contains(&"multi_hop_project_path_intent"));
+        assert!(!route.recommended_channels.contains(&"temporal"));
     }
 
     #[test]
