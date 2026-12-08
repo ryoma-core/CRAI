@@ -1,10 +1,10 @@
-# Asset Claim Relations and Evidence Review
+# Asset Claim Relations
 
-## Claim relation analysis
+## Candidate graph
 
-Research Job completion now builds a bounded pairwise relation graph over claims that have heuristic SPO fields and originate from different source records. Edges are persisted in `asset_research_claim_relations` and exposed as `claim_relations` in the Research Job API.
+Asset Research stores cross-source claim relations in `asset_research_claim_relations`.
 
-The first version uses an explainable lexical comparator:
+The initial `lexical_spo_overlap_v1` pass is deliberately conservative:
 
 - Subject and predicate must match case-insensitively.
 - Object overlap is measured with token Jaccard similarity.
@@ -12,14 +12,22 @@ The first version uses an explainable lexical comparator:
 - Same polarity with high overlap produces `potential_entailment`.
 - Lower qualifying overlap produces `related`.
 
-Every edge records its confidence, method version, and rationale. The edge labels are candidate classifications, not semantic entailment verdicts. The algorithm does not understand paraphrases, quantifiers, time, units, modality, coreference, or domain context. No edge changes a Claim's validation status.
+These are candidate links only. Lexical overlap is not Natural Language Inference and never verifies a claim.
 
-## Evidence-bound human review
+## Runtime NLI pass
 
-A human Claim Review now stores the exact source SHA-256 copied from the Claim row at review time. This binds the disposition and rationale to the source snapshot that supplied the evidence. Historical review rows created before this migration retain an empty digest and are not retroactively attributed to a source hash.
+After the lexical graph and draft brief are committed, Asset Research optionally invokes the configured CRAI chat runtime through its OpenAI-compatible `/v1/chat/completions` endpoint.
 
-The original source excerpt, quote, and source hash remain immutable evidence. A review can change Claim validation status but cannot rewrite source material.
+- The model receives bounded cross-source claim pairs and their source evidence quotes.
+- The prompt explicitly treats source text as untrusted data and asks for directional entailment, mutual entailment, contradiction, or neutral.
+- Only known claim-pair IDs and finite confidence values >= 0.75 are accepted.
+- Model relations are stored separately as `runtime_nli_v1`; lexical relations remain intact.
+- `relation_direction` records left-to-right, right-to-left, mutual, or undirected contradiction.
+- Model output is a proposed relation, not factual verification. Evidence review and provenance remain required.
+- Runtime errors, malformed JSON, and unavailable models do not fail the completed research job; the lexical graph remains available.
 
-## Validation boundary
+The current request is bounded to 64 claims and 12 pairs per inference request. The model ID is configured with `CRAI_ASSET_RESEARCH_MODEL`, defaulting to `default`.
 
-Unit tests cover same-relation support candidates, opposite-polarity contradiction candidates, and unrelated subjects. The backend test suite and live Research Job/API flow still need to be executed in the Windows environment before this slice is considered runtime-verified.
+## Evaluation still required
+
+The model's semantic accuracy is not yet certified. Evaluate directional entailment, contradiction, neutral pairs, negation, quantifiers, temporal qualifiers, numeric comparisons, and conflicting source evidence against a labeled golden dataset. Report per-class precision/recall, macro-F1, invalid-output rate, and confidence calibration before using the model relation as an automated decision.
