@@ -70,6 +70,25 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             free_memory_mb INTEGER NOT NULL CHECK(free_memory_mb >= 0),
             gpu_memory_percent REAL CHECK(gpu_memory_percent BETWEEN 0 AND 100),
             active_jobs INTEGER NOT NULL DEFAULT 0 CHECK(active_jobs >= 0),
+            gpu_utilization_percent REAL CHECK(gpu_utilization_percent BETWEEN 0 AND 100),
+            gpu_memory_used_mb INTEGER CHECK(gpu_memory_used_mb >= 0),
+            gpu_memory_total_mb INTEGER CHECK(gpu_memory_total_mb >= 0),
+            disk_read_mb_s REAL CHECK(disk_read_mb_s >= 0),
+            disk_write_mb_s REAL CHECK(disk_write_mb_s >= 0),
+            disk_queue_length REAL CHECK(disk_queue_length >= 0),
+            disk_latency_ms REAL CHECK(disk_latency_ms >= 0),
+            network_rx_mb_s REAL CHECK(network_rx_mb_s >= 0),
+            network_tx_mb_s REAL CHECK(network_tx_mb_s >= 0),
+            network_utilization_percent REAL CHECK(network_utilization_percent BETWEEN 0 AND 100),
+            process_cpu_percent REAL CHECK(process_cpu_percent >= 0),
+            process_memory_mb INTEGER CHECK(process_memory_mb >= 0),
+            agent_running INTEGER CHECK(agent_running >= 0),
+            agent_queued INTEGER CHECK(agent_queued >= 0),
+            llm_in_flight INTEGER CHECK(llm_in_flight >= 0),
+            llm_queue_depth INTEGER CHECK(llm_queue_depth >= 0),
+            llm_request_latency_ms REAL CHECK(llm_request_latency_ms >= 0),
+            llm_tokens_per_second REAL CHECK(llm_tokens_per_second >= 0),
+            diagnosis_json TEXT NOT NULL DEFAULT '{}',
             source TEXT NOT NULL, observed_at_unix INTEGER NOT NULL,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
@@ -137,6 +156,38 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON engineering_fault_injection_runs(project_id,created_at_unix DESC);
         "#
     ).execute(pool).await?;
+    // Additive resource telemetry migration. Older samples remain valid and
+    // unknown extended metrics stay NULL rather than being fabricated as zero.
+    let resource_columns = sqlx::query("PRAGMA table_info(engineering_resource_samples)")
+        .fetch_all(pool)
+        .await?;
+    for (name, definition) in [
+        ("gpu_utilization_percent", "REAL"),
+        ("gpu_memory_used_mb", "INTEGER"),
+        ("gpu_memory_total_mb", "INTEGER"),
+        ("disk_read_mb_s", "REAL"),
+        ("disk_write_mb_s", "REAL"),
+        ("disk_queue_length", "REAL"),
+        ("disk_latency_ms", "REAL"),
+        ("network_rx_mb_s", "REAL"),
+        ("network_tx_mb_s", "REAL"),
+        ("network_utilization_percent", "REAL"),
+        ("process_cpu_percent", "REAL"),
+        ("process_memory_mb", "INTEGER"),
+        ("agent_running", "INTEGER"),
+        ("agent_queued", "INTEGER"),
+        ("llm_in_flight", "INTEGER"),
+        ("llm_queue_depth", "INTEGER"),
+        ("llm_request_latency_ms", "REAL"),
+        ("llm_tokens_per_second", "REAL"),
+        ("diagnosis_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ] {
+        if !resource_columns.iter().any(|row| row.get::<String, _>("name") == name) {
+            sqlx::query(&format!("ALTER TABLE engineering_resource_samples ADD COLUMN {name} {definition}"))
+                .execute(pool)
+                .await?;
+        }
+    }
     let _ = evaluate_pending_experiences(pool, 1000).await?;
     Ok(())
 }
@@ -332,6 +383,24 @@ pub struct ResourceSampleInput {
     free_memory_mb: i64,
     gpu_memory_percent: Option<f64>,
     active_jobs: Option<i64>,
+    #[serde(default)] gpu_utilization_percent: Option<f64>,
+    #[serde(default)] gpu_memory_used_mb: Option<i64>,
+    #[serde(default)] gpu_memory_total_mb: Option<i64>,
+    #[serde(default)] disk_read_mb_s: Option<f64>,
+    #[serde(default)] disk_write_mb_s: Option<f64>,
+    #[serde(default)] disk_queue_length: Option<f64>,
+    #[serde(default)] disk_latency_ms: Option<f64>,
+    #[serde(default)] network_rx_mb_s: Option<f64>,
+    #[serde(default)] network_tx_mb_s: Option<f64>,
+    #[serde(default)] network_utilization_percent: Option<f64>,
+    #[serde(default)] process_cpu_percent: Option<f64>,
+    #[serde(default)] process_memory_mb: Option<i64>,
+    #[serde(default)] agent_running: Option<i64>,
+    #[serde(default)] agent_queued: Option<i64>,
+    #[serde(default)] llm_in_flight: Option<i64>,
+    #[serde(default)] llm_queue_depth: Option<i64>,
+    #[serde(default)] llm_request_latency_ms: Option<f64>,
+    #[serde(default)] llm_tokens_per_second: Option<f64>,
     source: String,
 }
 pub async fn record_resource_sample(
@@ -350,6 +419,14 @@ pub async fn record_resource_sample(
         || p.gpu_memory_percent
             .is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
         || p.active_jobs.unwrap_or(0) < 0
+        || p.gpu_utilization_percent.is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
+        || p.gpu_memory_used_mb.is_some_and(|v| v < 0)
+        || p.gpu_memory_total_mb.is_some_and(|v| v < 0)
+        || p.gpu_memory_used_mb.zip(p.gpu_memory_total_mb).is_some_and(|(used,total)| used > total || total == 0)
+        || [p.disk_read_mb_s,p.disk_write_mb_s,p.disk_queue_length,p.disk_latency_ms,p.network_rx_mb_s,p.network_tx_mb_s,p.process_cpu_percent,p.llm_request_latency_ms,p.llm_tokens_per_second]
+            .into_iter().flatten().any(|v| !v.is_finite() || v < 0.0)
+        || p.network_utilization_percent.is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
+        || [p.process_memory_mb,p.agent_running,p.agent_queued,p.llm_in_flight,p.llm_queue_depth].into_iter().flatten().any(|v| v < 0)
         || !bounded_text(&p.source, 64)
     {
         return Err(err(
@@ -364,9 +441,24 @@ pub async fn record_resource_sample(
         .begin()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    sqlx::query("INSERT INTO engineering_resource_samples(id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,source,observed_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
+    let diagnosis = diagnose_resource_sample(&p);
+    sqlx::query("INSERT INTO engineering_resource_samples(
+        id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,
+        gpu_utilization_percent,gpu_memory_used_mb,gpu_memory_total_mb,
+        disk_read_mb_s,disk_write_mb_s,disk_queue_length,disk_latency_ms,
+        network_rx_mb_s,network_tx_mb_s,network_utilization_percent,
+        process_cpu_percent,process_memory_mb,agent_running,agent_queued,
+        llm_in_flight,llm_queue_depth,llm_request_latency_ms,llm_tokens_per_second,
+        diagnosis_json,source,observed_at_unix
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&project_id).bind(p.cpu_percent).bind(p.memory_percent).bind(p.free_memory_mb)
-        .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0)).bind(p.source.trim()).bind(now)
+        .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0))
+        .bind(p.gpu_utilization_percent).bind(p.gpu_memory_used_mb).bind(p.gpu_memory_total_mb)
+        .bind(p.disk_read_mb_s).bind(p.disk_write_mb_s).bind(p.disk_queue_length).bind(p.disk_latency_ms)
+        .bind(p.network_rx_mb_s).bind(p.network_tx_mb_s).bind(p.network_utilization_percent)
+        .bind(p.process_cpu_percent).bind(p.process_memory_mb).bind(p.agent_running).bind(p.agent_queued)
+        .bind(p.llm_in_flight).bind(p.llm_queue_depth).bind(p.llm_request_latency_ms).bind(p.llm_tokens_per_second)
+        .bind(diagnosis.to_string()).bind(p.source.trim()).bind(now)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     // Keep a bounded seven-day window and at most 1,000 samples per project.
     sqlx::query("DELETE FROM engineering_resource_samples WHERE project_id=? AND (observed_at_unix<? OR id NOT IN (SELECT id FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
@@ -375,10 +467,86 @@ pub async fn record_resource_sample(
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(
-        json!({"id":id,"recorded":true,"observed_at_unix":now,"retention":{"max_age_days":7,"max_samples_per_project":1000}}),
-    ))
+    Ok(Json(json!({
+        "id":id,"recorded":true,"observed_at_unix":now,
+        "diagnosis":diagnosis,
+        "retention":{"max_age_days":7,"max_samples_per_project":1000}
+    })))
 }
+/// Conservative rule-based diagnosis. Missing metrics remain unknown and
+/// never count as healthy. A suspected bottleneck requires corroborating signals.
+fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
+    let mut findings: Vec<Value> = Vec::new();
+    let mut severity = "normal";
+    let mut actions: Vec<&str> = Vec::new();
+    let mut add = |name: &str, level: &str, evidence: Value, action: &'static str| {
+        if level == "critical" { severity = "critical"; }
+        else if level == "warning" && severity != "critical" { severity = "warning"; }
+        findings.push(json!({"component":name,"severity":level,"evidence":evidence}));
+        if !actions.contains(&action) { actions.push(action); }
+    };
+
+    if p.cpu_percent >= 90.0 && p.agent_queued.unwrap_or(0) > 0 {
+        let level = if p.cpu_percent >= 97.0 { "critical" } else { "warning" };
+        add("cpu_saturation",level,json!({"cpu_percent":p.cpu_percent,"agent_queued":p.agent_queued}),
+            "reduce_agent_dispatch_parallelism");
+    }
+    if p.memory_percent >= 92.0 || p.free_memory_mb < 1024 {
+        let level = if p.memory_percent >= 97.0 || p.free_memory_mb < 512 { "critical" } else { "warning" };
+        add("host_memory_pressure",level,json!({"memory_percent":p.memory_percent,"free_memory_mb":p.free_memory_mb}),
+            "defer_memory_intensive_agents_and_reduce_batch_sizes");
+    }
+    if p.gpu_memory_percent.is_some_and(|v| v >= 90.0) {
+        let used = p.gpu_memory_used_mb;
+        let total = p.gpu_memory_total_mb;
+        let level = if p.gpu_memory_percent.unwrap_or(0.0) >= 97.0 { "critical" } else { "warning" };
+        add("gpu_vram_pressure",level,json!({"gpu_memory_percent":p.gpu_memory_percent,"gpu_memory_used_mb":used,"gpu_memory_total_mb":total}),
+            "serialize_gpu_work_and_consider_smaller_context_or_offload");
+    }
+    if p.gpu_utilization_percent.is_some_and(|v| v >= 95.0)
+        && (p.llm_in_flight.unwrap_or(0) > 0 || p.llm_queue_depth.unwrap_or(0) > 0)
+    {
+        add("gpu_compute_saturation","warning",json!({"gpu_utilization_percent":p.gpu_utilization_percent,"llm_in_flight":p.llm_in_flight,"llm_queue_depth":p.llm_queue_depth}),
+            "limit_llm_in_flight_requests");
+    }
+    if p.disk_queue_length.is_some_and(|v| v >= 4.0)
+        && p.disk_latency_ms.is_some_and(|v| v >= 25.0)
+    {
+        let level = if p.disk_queue_length.unwrap_or(0.0) >= 8.0 && p.disk_latency_ms.unwrap_or(0.0) >= 50.0 { "critical" } else { "warning" };
+        add("disk_io_contention",level,json!({"disk_queue_length":p.disk_queue_length,"disk_latency_ms":p.disk_latency_ms,"disk_read_mb_s":p.disk_read_mb_s,"disk_write_mb_s":p.disk_write_mb_s}),
+            "throttle_indexing_and_asset_io");
+    }
+    if p.network_utilization_percent.is_some_and(|v| v >= 85.0)
+        && p.llm_request_latency_ms.is_some_and(|v| v >= 3000.0)
+    {
+        let level = if p.network_utilization_percent.unwrap_or(0.0) >= 95.0 && p.llm_request_latency_ms.unwrap_or(0.0) >= 10000.0 { "critical" } else { "warning" };
+        add("network_saturation",level,json!({"network_utilization_percent":p.network_utilization_percent,"llm_request_latency_ms":p.llm_request_latency_ms}),
+            "reduce_remote_runtime_concurrency_and_apply_backoff");
+    }
+    if p.llm_queue_depth.unwrap_or(0) > 0
+        && p.llm_request_latency_ms.is_some_and(|v| v >= 3000.0)
+    {
+        let level = if p.llm_queue_depth.unwrap_or(0) >= 4 && p.llm_request_latency_ms.unwrap_or(0.0) >= 10000.0 { "critical" } else { "warning" };
+        add("llm_queue_congestion",level,json!({"llm_queue_depth":p.llm_queue_depth,"llm_request_latency_ms":p.llm_request_latency_ms,"llm_tokens_per_second":p.llm_tokens_per_second}),
+            "apply_llm_admission_control_and_route_to_healthy_runtime");
+    }
+
+    let confidence = if findings.is_empty() { 0.0 } else if findings.iter().any(|f| f["component"] == "llm_queue_congestion" || f["component"] == "disk_io_contention" || f["component"] == "network_saturation") { 0.85 } else { 0.75 };
+    json!({
+        "status":severity,
+        "bottlenecks":findings,
+        "recommended_actions":actions,
+        "confidence":confidence,
+        "diagnostic_policy":"crai-resource-rules-v1",
+        "limitations":[
+            "Rule-based diagnosis is a hypothesis, not causal proof",
+            "Missing metrics are unknown and are not interpreted as zero",
+            "GPU and network counters may include processes unrelated to CRAI",
+            "LLM latency and queue metrics must be supplied by the runtime instrumentation"
+        ]
+    })
+}
+
 fn resource_capacity(
     requested: usize,
     policy_max: usize,
