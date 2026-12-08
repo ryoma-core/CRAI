@@ -73,10 +73,19 @@ Build target is Windows x64, Visual Studio 2022, Release, CUDA enabled, with `ll
 
 
 
-## Acceptance gates
+## Verification status and remaining acceptance gates
 
-- Span lifecycle tests cover success, error, cancellation, retry, expired lease, and stale lease-epoch finalization.
-- Concurrent Agent tests prove process counters are not misattributed to individual spans.
-- SSE tests cover split frames, empty deltas, comments, malformed frames, [DONE], early close, and cancellation.
-- Controller tests cover each resource dimension independently, simultaneous pressure, stale telemetry, hysteresis, and recovery.
-- Native runtime tests use the pinned binary and compare allocator counters against controlled allocations.
+Tests added to the repository but not executed in this session:
+
+- Span fencing test covers stale epoch, reclaimed owner, and completion after the dispatch enters a terminal state.
+- SSE parser tests cover split frames, empty deltas, comments, reasoning-only deltas, and first non-empty content.
+- Asset admission tests cover critical versus non-critical resource diagnosis.
+- Knowledge Sync test covers persisted resource-pause reason and explicit resume state.
+
+Still required before production acceptance:
+
+- Run `cargo fmt --all -- --check`, targeted Rust tests, and `cargo check --locked` locally.
+- Exercise the opt-in SSE path against the pinned llama-server and verify real TTFT persistence, upstream error handling, and client-disconnect behavior.
+- Add Agent Run retry/expiry/recovery tests and concurrent multi-Agent tests proving process counters remain unattributed when ownership is ambiguous.
+- Add controller tests for combined pressure, stale telemetry, de-escalation, and recovery across all workload classes.
+- Acquire/build the pinned llama.cpp source on Windows, then implement and test actual KV allocator and MoE instrumentation patches.
