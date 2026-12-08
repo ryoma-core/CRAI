@@ -73,19 +73,6 @@ Build target is Windows x64, Visual Studio 2022, Release, CUDA enabled, with `ll
 
 
 
-The repository currently uses an external llama.cpp-compatible HTTP runtime and does not contain a pinned llama.cpp source tree. Native KV allocator and Expert execution instrumentation cannot be implemented honestly against an unspecified external binary.
-
-Before native changes:
-
-1. Pin an upstream llama.cpp commit and record Windows build options/toolchain.
-2. Build a reproducible local runtime artifact and record its SHA-256.
-3. Add a versioned CRAI runtime adapter for KV cache capacity/occupancy and K/V cache types.
-4. Add MoE expert routing/residency/cache hit/miss/eviction counters only where the pinned source exposes the real execution path.
-5. Add transfer bytes/duration, pinned/pageable memory path, prefetch hit/miss, and synchronization stall metrics.
-6. Keep unavailable counters null and expose source/version metadata with every sample.
-
-No synthetic KV usage may be inferred from context length, token count, or process VRAM.
-
 ## Acceptance gates
 
 - Span lifecycle tests cover success, error, cancellation, retry, expired lease, and stale lease-epoch finalization.
