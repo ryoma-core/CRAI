@@ -288,7 +288,7 @@ pub async fn start_agent_execution_span(
         || !bounded_text(span_kind, 64)
         || !bounded_text(agent_role, 64)
         || !bounded_text(lease_owner, 256)
-        || lease_epoch < 0
+        || lease_epoch <= 0
     {
         return Err("Invalid Agent execution span identity".into());
     }
