@@ -33,17 +33,17 @@ if (Test-Path -LiteralPath $Destination) {
     & $Git.Source clone --filter=blob:none --no-checkout $Repository $Destination
     if ($LASTEXITCODE -ne 0) { throw "Failed to clone pinned llama.cpp repository." }
 }
-& $Git.Source -C $Destination fetch --depth 1 origin $Commit
-if ($LASTEXITCODE -ne 0) { throw "Failed to fetch pinned llama.cpp commit $Commit." }
+& $Git.Source -C $Destination fetch --depth 1 origin "refs/tags/$Tag:refs/tags/$Tag"
+if ($LASTEXITCODE -ne 0) { throw "Failed to fetch pinned llama.cpp release tag $Tag." }
+$TagCommit = (& $Git.Source -C $Destination rev-list -n 1 $Tag).Trim()
+if ($LASTEXITCODE -ne 0 -or $TagCommit -ne $Commit) {
+    throw "Release tag $Tag does not resolve to locked commit $Commit (actual: $TagCommit)."
+}
 & $Git.Source -C $Destination checkout --detach $Commit
 if ($LASTEXITCODE -ne 0) { throw "Failed to checkout pinned llama.cpp commit." }
 $ActualCommit = (& $Git.Source -C $Destination rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $ActualCommit -ne $Commit) {
     throw "Pinned source verification failed. Expected $Commit, got $ActualCommit."
-}
-$TagCommit = (& $Git.Source -C $Destination rev-list -n 1 $Tag 2>$null).Trim()
-if ($LASTEXITCODE -eq 0 -and $TagCommit -ne $Commit) {
-    throw "Release tag $Tag does not resolve to the locked commit."
 }
 
 Write-Host "Verified llama.cpp source: $ActualCommit ($Tag)" -ForegroundColor Green
