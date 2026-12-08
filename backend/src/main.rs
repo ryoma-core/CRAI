@@ -7444,6 +7444,32 @@ async fn chat(
                 "stage":"implement","action":"execute_claimed_task",
                 "reason":"Task was explicitly claimed by the durable DAG scheduler"
             });
+            let lease_extended = sqlx::query(
+                "UPDATE agent_task_dispatches
+                 SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
+                 WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
+                   AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+            )
+            .bind(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300))
+            .bind(now)
+            .bind(&dispatch_id)
+            .bind(project_id)
+            .bind(&task_id)
+            .bind(&lease_owner)
+            .bind(lease_epoch)
+            .bind(now)
+            .execute(&state.agent_db)
+            .await
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Failed to extend Agent dispatch lease","details":error.to_string()})),
+            ))?;
+            if lease_extended.rows_affected() != 1 {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({"error":"Task dispatch lease changed before LLM invocation"})),
+                ));
+            }
             let span_id = engineering_intelligence::start_agent_execution_span(
                 &state.agent_db,
                 project_id,
