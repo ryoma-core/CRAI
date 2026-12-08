@@ -2,7 +2,7 @@ diff --git a/src/llama-context.h b/src/llama-context.h
 index 0000000..0000000 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -28,1 +28,13 @@
+@@ -28,2 +28,14 @@
  struct llama_memory_context_i;
  
 +struct llama_crai_native_telemetry {
@@ -17,7 +17,7 @@ index 0000000..0000000 100644
 +    llama_moe_cache_telemetry moe;
 +};
 +
-@@ -75,5 +87,7 @@
+@@ -75,6 +87,8 @@
      uint32_t n_threads_batch() const;
  
      llama_memory_t get_memory() const;
@@ -75,7 +75,7 @@ index 0000000..0000000 100644
  #include "llama.h"
 +#include "../../src/llama-context.h"
  #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
-@@ -1102,5 +1102,34 @@
+@@ -1102,5 +1103,34 @@
      void reset_metrics_bucket() {
          metrics.reset_bucket();
      }
@@ -111,7 +111,7 @@ index 0000000..0000000 100644
 +    }
 +
  private:
-@@ -5892,8 +592,10 @@
+@@ -5892,8 +5922,10 @@
          if (queue_tasks.is_sleeping()) {
              std::unique_lock<std::mutex> lock(mutex_cache);
              res->ok(cached_props);
