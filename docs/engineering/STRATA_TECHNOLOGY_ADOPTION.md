@@ -57,3 +57,38 @@ Tokio async worker와 llama.cpp inference worker의 스레드 소유권은 다�
 5. failover continuity와 memory-pressure acceptance를 별도로 통과해야 안정성 개선으로 판정한다.
 
 성능 개선율은 같은 조건의 측정 결과가 확보되기 전까지 추정치로만 취급한다.
+
+
+## Native llama.cpp integration gate
+
+The CRAI repository currently contains the launcher, HTTP Backend integration, and measurement scripts, but no vendored llama.cpp source tree. Therefore Expert Profile Learning, true Expert residency control, CUDA pinned staging, asynchronous Expert prefetch, and allocator-level KV accounting cannot be completed by adding Rust Backend code alone.
+
+The native work is gated on introducing a reproducible llama.cpp source/build dependency (pinned upstream commit and build options) and keeping the Windows production runtime on that exact build. Do not patch an unspecified locally installed `llama-server.exe`.
+
+### Required native instrumentation before optimization
+
+1. Expose per-layer MoE routing observations with model/layer/expert identity, invocation count, and bounded sampling. Do not log prompt content.
+2. Expose Expert residency state and cache hit/miss/eviction counters, with explicit device and host memory budgets.
+3. Expose actual KV allocator capacity, occupied cells/blocks, and bytes by K/V cache type. Context token capacity is not allocator usage.
+4. Expose transfer bytes, transfer duration, pinned/pageable path, prefetch hit/miss, and synchronization stalls.
+5. Correlate all native counters with a stable runtime instance ID, model fingerprint, context configuration, and process ID.
+
+### Native optimization sequence
+
+- **Profile first:** instrument the existing llama.cpp CPU MoE and cache path. Establish whether Expert reload/transfer is a material bottleneck.
+- **Expert Profile Learning:** persist bounded routing-frequency statistics keyed by model fingerprint and layer. Include decay/aging so stale workloads do not dominate.
+- **Adaptive Expert Cache:** add a budgeted residency policy only after hit/miss and eviction counters exist. Use conservative admission, bounded residency, and a deterministic fallback to the upstream path.
+- **Pinned Host Memory:** add only inside the native allocator/transfer owner. Require allocation failure fallback, registration lifetime tests, and no pinning of arbitrary Backend memory.
+- **Async Prefetch:** start with one-layer lookahead and bounded in-flight transfers. Cancel stale prefetches and fall back to synchronous load when prediction misses.
+- **CPU Worker Scheduling:** tune llama.cpp inference threads independently from Tokio and DAG workers. Windows Processor Group/NUMA behavior must be measured before affinity is enabled.
+
+### Acceptance gates
+
+- Upstream-compatible build and a documented patch set; no silent local binary replacement.
+- CPU-only fallback and CUDA path tests.
+- Cache hit/miss, eviction, prefetch accuracy, transfer latency, and KV allocator counters cross-checked against known allocations.
+- OOM and allocation-failure fallback without process corruption.
+- Same model fingerprint, context, prompt corpus, driver, and machine load for baseline/candidate comparisons.
+- No default enablement until the candidate improves the target bottleneck without increasing error rate or violating the VRAM budget.
+
+This work remains **not implemented** until the native source/build integration and these measurements exist. The current HTTP-level telemetry and calibration comparator are prerequisites, not substitutes.
