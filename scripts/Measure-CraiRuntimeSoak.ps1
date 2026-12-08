@@ -57,6 +57,54 @@ function Get-Percentile([double[]]$Values,[double]$Percentile) {
     $rank = [Math]::Max(1,[Math]::Ceiling($Percentile * $sorted.Count))
     return [Math]::Round([double]$sorted[$rank - 1],2)
 }
+function Get-CraiHostSnapshot {
+    $cpu = $null
+    $memoryPercent = $null
+    $freeMemoryMiB = $null
+    $diskQueue = $null
+    $diskLatencyMs = $null
+
+    try {
+        $processor = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+        if ($processor) { $cpu = [Math]::Round([double]$processor.PercentProcessorTime,2) }
+    } catch {}
+
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        $totalMiB = [double]$os.TotalVisibleMemorySize / 1024
+        $freeMemoryMiB = [Math]::Round(([double]$os.FreePhysicalMemory / 1024),1)
+        if ($totalMiB -gt 0) {
+            $memoryPercent = [Math]::Round((($totalMiB - $freeMemoryMiB) / $totalMiB) * 100,2)
+        }
+    } catch {}
+
+    try {
+        $disk = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction Stop |
+            Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
+        if ($disk) {
+            $diskQueue = [Math]::Round([double]$disk.CurrentDiskQueueLength,3)
+            $diskLatencyMs = [Math]::Round(([double]$disk.AvgDisksecPerTransfer * 1000),3)
+        }
+    } catch {}
+
+    $runtimeWorkingSetMiB = $null
+    if ($RuntimeProcessId -gt 0) {
+        try {
+            $runtimeProcess = Get-Process -Id $RuntimeProcessId -ErrorAction Stop
+            $runtimeWorkingSetMiB = [Math]::Round($runtimeProcess.WorkingSet64 / 1MB,1)
+        } catch {}
+    }
+
+    return [pscustomobject]@{
+        sampled_at_utc=(Get-Date).ToUniversalTime().ToString('o')
+        cpu_percent=$cpu
+        memory_percent=$memoryPercent
+        free_memory_mib=$freeMemoryMiB
+        disk_queue_length=$diskQueue
+        disk_latency_ms=$diskLatencyMs
+        runtime_process_working_set_mib=$runtimeWorkingSetMiB
+    }
+}
 
 $models = Invoke-RestMethod -Method Get -Uri $modelsUri -TimeoutSec 15
 $modelIds = @($models.data | ForEach-Object {
@@ -72,6 +120,7 @@ if ($ApiKey) { $client.DefaultRequestHeaders.Authorization = [System.Net.Http.He
 
 $results = [System.Collections.Concurrent.ConcurrentBag[object]]::new()
 $gpuSamples = [Collections.Generic.List[object]]::new()
+$hostSamples = [Collections.Generic.List[object]]::new()
 $pool = [RunspaceFactory]::CreateRunspacePool(1,$Concurrency)
 $pool.Open()
 $workerScript = {
@@ -137,11 +186,16 @@ try {
     }
 
     $nextGpuSample = [DateTime]::UtcNow
+    $nextHostSample = [DateTime]::UtcNow
     while (@($workers | Where-Object { -not $_.handle.IsCompleted }).Count -gt 0) {
         if ([DateTime]::UtcNow -ge $nextGpuSample) {
             $snapshot = Get-CraiGpuSnapshot
             if ($snapshot) { $gpuSamples.Add($snapshot) }
             $nextGpuSample = [DateTime]::UtcNow.AddSeconds(1)
+        }
+        if ([DateTime]::UtcNow -ge $nextHostSample) {
+            $hostSamples.Add((Get-CraiHostSnapshot))
+            $nextHostSample = [DateTime]::UtcNow.AddSeconds(2)
         }
         Start-Sleep -Milliseconds 200
     }
@@ -160,6 +214,19 @@ try {
 $gpuAfter = Get-CraiGpuSnapshot
 $processAfter = if ($RuntimeProcessId -gt 0) { Get-Process -Id $RuntimeProcessId -ErrorAction SilentlyContinue } else { $null }
 $resultArray = @($results.ToArray())
+$hostArray = @($hostSamples.ToArray())
+$knownCpuSamples = @($hostArray | Where-Object { $null -ne $_.cpu_percent })
+$knownMemorySamples = @($hostArray | Where-Object { $null -ne $_.memory_percent })
+$knownFreeMemorySamples = @($hostArray | Where-Object { $null -ne $_.free_memory_mib })
+$knownDiskQueueSamples = @($hostArray | Where-Object { $null -ne $_.disk_queue_length })
+$knownDiskLatencySamples = @($hostArray | Where-Object { $null -ne $_.disk_latency_ms })
+$hostPeak = [ordered]@{
+    peak_cpu_percent=if($knownCpuSamples.Count){[Math]::Round((($knownCpuSamples | Measure-Object cpu_percent -Maximum).Maximum),2)}else{$null}
+    peak_memory_percent=if($knownMemorySamples.Count){[Math]::Round((($knownMemorySamples | Measure-Object memory_percent -Maximum).Maximum),2)}else{$null}
+    minimum_free_memory_mib=if($knownFreeMemorySamples.Count){[Math]::Round((($knownFreeMemorySamples | Measure-Object free_memory_mib -Minimum).Minimum),1)}else{$null}
+    peak_disk_queue_length=if($knownDiskQueueSamples.Count){[Math]::Round((($knownDiskQueueSamples | Measure-Object disk_queue_length -Maximum).Maximum),3)}else{$null}
+    peak_disk_latency_ms=if($knownDiskLatencySamples.Count){[Math]::Round((($knownDiskLatencySamples | Measure-Object disk_latency_ms -Maximum).Maximum),3)}else{$null}
+}
 $successful = @($resultArray | Where-Object success)
 $failed = @($resultArray | Where-Object { -not $_.success })
 $latencies = [double[]]@($successful | ForEach-Object { $_.latency_ms })
@@ -205,12 +272,14 @@ $report = [ordered]@{
         aggregate_request_service_rate_tokens_per_second=if($sumLatencySeconds -gt 0){[Math]::Round($completionTokens/$sumLatencySeconds,2)}else{$null}
     }
     gpu_before=$gpuBefore;gpu_peak=$gpuPeak;gpu_samples=$allSamples;gpu_after=$gpuAfter
+    host_peak=$hostPeak;host_samples=$hostArray
     requests=$resultArray
     limitations=@(
         'This is a direct llama.cpp-compatible endpoint load test; it does not prove CRAI Backend SQLite admission behavior.',
         'This run does not simulate primary/failover transitions. RuntimeManager failover tests remain a separate gate.',
-        'GPU telemetry is sampled once per second; shorter VRAM/utilization peaks may be missed.',
+        'GPU telemetry is sampled once per second and host telemetry every two seconds; shorter peaks may be missed.',
         'Device-wide VRAM includes unrelated processes; per-process memory is reported only when nvidia-smi exposes it.',
+        'Host counters are OS-wide and are not exclusive CRAI process attribution.',
         'The report stores no raw prompts or generated response bodies.'
     )
 }
