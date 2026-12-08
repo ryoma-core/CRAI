@@ -225,6 +225,7 @@ async fn reconcile_orphan_archive(
                 }
                 messages.push((id.clone(), conversation_id.clone(), role.clone(), content.clone()));
             }
+            ArchiveRecord::QueryLink { .. } | ArchiveRecord::RetrievalLink { .. } => {}
         }
     }
     let (conversation_id, title, created_at, is_archived) =
