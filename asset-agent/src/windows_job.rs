@@ -637,6 +637,48 @@ mod platform {
             let guard = guard.expect("attach process-limit probe to one-process Job Object");
 
             std::thread::sleep(std::time::Duration::from_millis(250));
+            let mut limits = ExtendedLimitInformation {
+                basic_limit_information: BasicLimitInformation {
+                    per_process_user_time_limit: 0,
+                    per_job_user_time_limit: 0,
+                    limit_flags: 0,
+                    minimum_working_set_size: 0,
+                    maximum_working_set_size: 0,
+                    active_process_limit: 0,
+                    affinity: 0,
+                    priority_class: 0,
+                    scheduling_class: 0,
+                },
+                io_info: IoCounters {
+                    read_operation_count: 0,
+                    write_operation_count: 0,
+                    other_operation_count: 0,
+                    read_transfer_count: 0,
+                    write_transfer_count: 0,
+                    other_transfer_count: 0,
+                },
+                process_memory_limit: 0,
+                job_memory_limit: 0,
+                peak_process_memory_used: 0,
+                peak_job_memory_used: 0,
+            };
+            let mut returned = 0u32;
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    guard.handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &mut limits as *mut _ as *mut c_void,
+                    std::mem::size_of::<ExtendedLimitInformation>() as u32,
+                    &mut returned,
+                )
+            };
+            assert_ne!(queried, 0, "QueryInformationJobObject(memory accounting) failed");
+            assert!(
+                limits.peak_job_memory_used >= 192usize * 1024 * 1024,
+                "memory probe exited before approaching its configured cap: peak={} bytes",
+                limits.peak_job_memory_used
+            );
+
             let mut accounting = BasicAccountingInformation {
                 total_user_time: 0,
                 total_kernel_time: 0,
