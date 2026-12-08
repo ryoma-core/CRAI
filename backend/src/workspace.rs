@@ -3838,9 +3838,10 @@ pub async fn get_patch_batch(
     })))
 }
 
-/// Rolls back a successfully applied batch only when every file still matches
-/// the exact applied hash. The operation is all-or-compensated and records a
-/// durable rollback marker without rewriting the historical batch status.
+/// Resumes or completes a batch rollback only when every file matches either
+/// the exact applied hash or the exact original hash from an interrupted attempt.
+/// Unknown content is never overwritten. A durable marker makes completed
+/// rollback requests idempotent without rewriting the historical batch status.
 pub async fn rollback_patch_batch(
     State(state): State<Arc<AppState>>,
     Path((project_id, batch_id)): Path<(String, String)>,
@@ -4204,7 +4205,7 @@ pub async fn rollback_patch_batch(
         release_patch_lock(&state, held).await;
     }
     Ok(Json(
-        json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":true}),
+        json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":true,"idempotent_replay":false}),
     ))
 }
 
