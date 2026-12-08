@@ -113,8 +113,11 @@ Important limitations:
 ## Next execution order
 
 1. Run backend formatting and Rust tests after runner quota is restored.
-2. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
-3. Execute Windows Job Object memory/process/CPU tests and supervisor crash/ACL recovery on the paired workstation.
-4. Run the Self-Repair HTTP fault-injection test and then the live disposable-workspace interruption/audit-failure acceptance in `docs/engineering/SELF_REPAIR_ROLLBACK_ACCEPTANCE.md`.
-5. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
-6. Execute Self-Repair live partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
+2. Run the Resource Intelligence Windows collector for at least five minutes; validate sample freshness, CPU/RAM/GPU/disk/network/process metrics, and diagnosis transitions.
+3. Apply controlled CPU and LLM queue pressure; verify DAG parallelism and adaptive RuntimeManager admission limits, then verify both recover after telemetry expiry.
+4. Run two Backend instances against the shared Agent DB and verify host-wide pressure enforcement through distributed admission.
+5. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
+6. Execute Windows Job Object memory/process/CPU tests and supervisor crash/ACL recovery on the paired workstation.
+7. Run the Self-Repair HTTP fault-injection test and then the live disposable-workspace interruption/audit-failure acceptance in `docs/engineering/SELF_REPAIR_ROLLBACK_ACCEPTANCE.md`.
+8. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
+9. Execute Self-Repair live partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
