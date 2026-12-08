@@ -736,6 +736,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_agent_experiences_project_created
             ON agent_experiences(project_id, created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS agent_experience_consolidations (
+            project_id TEXT PRIMARY KEY,
+            source_count INTEGER NOT NULL CHECK(source_count >= 0),
+            source_digest TEXT NOT NULL CHECK(length(source_digest)=64),
+            consolidated_json TEXT NOT NULL,
+            consolidated_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
         -- Global capabilities are separate from project grants because acquisition APIs
         -- currently operate on a shared Knowledge workspace rather than a project resource.
         CREATE TABLE IF NOT EXISTS system_permission_grants (
