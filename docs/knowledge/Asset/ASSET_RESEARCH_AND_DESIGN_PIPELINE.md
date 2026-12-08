@@ -241,12 +241,15 @@ The first backend/UI vertical slice is present in source:
 - Official technical-document adapters now retrieve query-selected, fixed Blender 5.0 Manual pages and Bevy 0.20.1 docs.rs API pages. The provider hosts and page URLs are code-defined, HTTPS-only, redirect-disabled, DNS-pinned, content-type checked, and bounded to 1 MiB per response. HTML script/style blocks are excluded from extracted text. Blender and Bevy source versions are explicit in provenance.
 - Asset Workspace can create and inspect Research Jobs, edit and approve a Design Brief, and submit an approved brief through the existing Asset Job creation path.
 - Production handoff creates an awaiting-approval Asset Job. It does not approve or execute Blender work automatically.
-- Retrieved excerpts are explicitly labeled unverified. This initial implementation does not claim model-verified factual extraction.
+- Retrieved excerpts are explicitly labeled unverified. Sentence-level candidate extraction now stores exact evidence quotes, source IDs, immutable source SHA-256 values, and an extraction-method version. Candidate statements are not promoted to verified facts.
+- Potential contradictions are detected only when normalized sentence candidates match after removal of a small explicit-negation vocabulary and their polarity differs. This is a conservative lexical signal, not semantic contradiction proof.
+- Research Job inspection returns candidate claims and their source provenance. An authenticated, project-authorized review endpoint records an operator disposition (`supported`, `contradicted`, or `dismissed`) with rationale in an append-only review history. Source excerpts and their hashes are not modified by review.
 
 Remaining implementation/acceptance work:
 
 - Expand official technical-document coverage beyond the initial query-selected Blender 5.0 Manual and Bevy 0.20.1 API pages; add deterministic adapter fixtures and provider-specific rate-limit handling.
-- Add structured claim extraction, contradiction handling, confidence calibration, and Asset-scoped lexical/semantic retrieval. Current excerpts remain unverified and are not model-verified facts.
+- Replace sentence-level candidate extraction with structured subject/predicate/object extraction while preserving exact quote spans. Add semantic entailment and contradiction review with calibrated confidence; automated or model review must remain advisory until an authorized adjudication policy promotes a claim.
+- Add Asset-scoped lexical/semantic retrieval and cross-source conflict grouping beyond exact normalized sentence candidates.
 - Retry now creates a new Research Job linked to the prior attempt, preserving old sources and error history. Active Research Jobs are bounded to two per Asset Project. Durable cancellation/recovery tests remain pending.
 - Expand SSRF/DNS tests, adapter fixtures, rate limiting, and provider quota handling.
 - Run Backend formatting/tests, Frontend lint/build, and Windows Asset Agent → Blender → GLB → Bevy end-to-end acceptance. No runtime or Windows acceptance result is implied by source changes alone.
