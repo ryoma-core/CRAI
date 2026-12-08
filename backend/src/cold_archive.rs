@@ -736,8 +736,11 @@ pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(qu
     search_archives(&state.user_db,&state.archive_root,&query.q,8).await.map(Json)
         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
-pub async fn compact(State(state):State<std::sync::Arc<crate::AppState>>,Json(request):Json<CompactRequest>,headers:HeaderMap)
-    ->Result<Json<CompactStats>,(StatusCode,Json<Value>)>{
+pub async fn compact(
+    State(state): State<std::sync::Arc<crate::AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<CompactRequest>,
+) -> Result<Json<CompactStats>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     compact_eligible(&state.user_db,&state.archive_root,request.older_than_days.unwrap_or(RETENTION_DAYS),
         request.limit.unwrap_or(100)).await.map(Json).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
