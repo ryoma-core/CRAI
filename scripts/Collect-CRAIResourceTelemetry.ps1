@@ -68,7 +68,7 @@ function Get-CraiProcessTelemetry {
         process_cpu_percent = $cpu
         process_memory_mb = $memoryMb
         process_count = $after.Count
-        process_attribution = $attribution
+        process_attribution = if ($attribution.Count -gt 0) { $attribution } else { $null }
     }
 }
 
