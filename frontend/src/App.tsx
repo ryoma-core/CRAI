@@ -488,6 +488,7 @@ function App() {
     }
     const data = await apiRequest<ColdArchiveSummary[]>(`${API_BASE}/cold-archives`, { cache: 'no-store' })
     if (!Array.isArray(data)) throw new Error('Backend Cold Archive 응답 형식이 배열이 아닙니다.')
+    setColdArchiveNotice('')
     return data
   }, [])
 

@@ -866,7 +866,7 @@ mod tests{
         ).bind(archive_id).fetch_one(&pool).await.unwrap();
         let path = safe_archive_path(&root, &relative).unwrap();
         let mut bytes = fs::read(&path).unwrap();
-        bytes.push(0);
+        bytes[0] ^= 0x01;
         fs::write(&path, bytes).unwrap();
 
         assert!(load_archive_bytes(&pool, &root, archive_id).await.is_err());
