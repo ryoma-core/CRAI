@@ -314,8 +314,10 @@ mod platform {
             let configured = (|| {
                 let memory_limit = memory_limit_bytes()?;
                 let cpu_rate = cpu_rate()?;
-                let active_process_limit =
-                    active_process_limit_override.map(Ok).unwrap_or_else(active_process_limit)?;
+                let active_process_limit = match active_process_limit_override {
+                    Some(limit) => limit,
+                    None => active_process_limit()?,
+                };
                 if !(1..=1024).contains(&active_process_limit) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -588,14 +590,17 @@ mod platform {
         fn job_object_rejects_a_child_when_active_process_limit_is_exceeded() {
             let system_root =
                 std::env::var_os("SystemRoot").expect("SystemRoot must be set on Windows");
-            let command_interpreter = std::path::PathBuf::from(&system_root)
+            let powershell = std::path::PathBuf::from(&system_root)
                 .join("System32")
-                .join("cmd.exe");
-            let mut command = StdCommand::new(command_interpreter);
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            let mut command = StdCommand::new(powershell);
             command.args([
-                "/d",
-                "/c",
-                "start \"\" /b ping.exe -n 30 127.0.0.1 & timeout.exe /t 5 /nobreak > nul",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "try { [void][Diagnostics.Process]::Start('ping.exe','-n 30 127.0.0.1') } catch { }; Start-Sleep -Seconds 5",
             ]);
             prepare_std(&mut command).expect("prepare suspended process-limit probe");
             let mut child = command.spawn().expect("spawn suspended process-limit probe");
