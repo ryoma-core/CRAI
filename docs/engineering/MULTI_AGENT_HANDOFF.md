@@ -42,3 +42,22 @@ handoffs. The separate Asset Agent remains outside the model-runtime scheduler
 and cannot be selected as a generic task recipient. Unknown role names and
 non-string recipient entries are rejected; duplicate valid recipients retain
 their first-seen order.
+
+
+## Best-fit delegation and specialist failover
+
+Task metadata may opt into `recipient_policy: "best_fit"`. The current
+closed specialist set is scored deterministically from bounded task metadata
+(`title`, `intent`, `description`, `acceptance_criteria`, `constraints`,
+`domain`, and `specialist_tags`). A clearly higher Reviewer or Tester score
+selects that specialist first; close or weak scores preserve the existing
+Reviewer + Tester fan-out. Explicit `recipient_roles` remains authoritative
+and is not silently overridden.
+
+Failed specialist output may use a task-scoped `specialist_failover` map, for
+example `{"Reviewer":["Tester"],"Tester":["Architect"]}`. The map is validated
+against the shared role registry, rejects self-targets and cycles, and is used
+only for failed outcomes. The fallback receives the failure finding and its
+evidence references; this is a handoff for reassessment, not an automatic
+replay of the failed specialist's side effects or an assertion that the
+fallback completed the original work.
