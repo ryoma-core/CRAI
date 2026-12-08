@@ -9250,6 +9250,27 @@ pub async fn process_chat_response(
         .commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let orchestration_span = if let Some(dispatch_id) = request_payload
+        .get("crai_task_dispatch_id").and_then(Value::as_str)
+    {
+        let task_id = request_payload.get("crai_task_id").and_then(Value::as_str)
+            .or_else(|| request_payload.get("crai_active_task_id").and_then(Value::as_str));
+        let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str);
+        let epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64);
+        match (task_id, owner, epoch) {
+            (Some(task_id), Some(owner), Some(epoch)) if epoch >= 1 => {
+                let role = request_payload.get("crai_agent_role").and_then(Value::as_str)
+                    .unwrap_or("Developer");
+                Some(crate::engineering_intelligence::start_agent_execution_span(
+                    &state.agent_db, project_id, task_id, dispatch_id, Some(&run_id),
+                    "agent_orchestration", role, owner, epoch,
+                ).await.map_err(|error| api_error(StatusCode::CONFLICT, error))?)
+            }
+            _ => return Err(api_error(StatusCode::CONFLICT, "Task dispatch lease identity is incomplete for Agent span")),
+        }
+    } else {
+        None
+    };
     let architect_runtime_url =
         AgentRole::Architect.runtime_url_for_request(request_payload, &state.runtime_url);
     let requested_model = request_payload.get("model").and_then(Value::as_str);
@@ -9821,6 +9842,19 @@ pub async fn process_chat_response(
 
     persist_action_experiences(&state.agent_db, project_id, &run_id, &actions, &results).await;
 
+    if let (Some(span_id), Some((dispatch_id, owner, epoch))) = (
+        orchestration_span.as_deref(),
+        dispatch_lease.as_ref(),
+    ) {
+        let span_status = if cancelled { "cancelled" } else if status == "failed" { "failed" } else { "completed" };
+        let failure_stage = (span_status == "failed").then_some("agent_run_failed");
+        let finalized = crate::engineering_intelligence::finish_agent_execution_span(
+            &state.agent_db, span_id, dispatch_id, owner, *epoch, span_status, failure_stage,
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !finalized {
+            eprintln!("Agent orchestration span was not finalized because its dispatch lease identity changed");
+        }
+    }
     response["crai_agent"] = json!({
         "run_id": run_id,
         "status": status,

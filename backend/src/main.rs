@@ -7450,6 +7450,7 @@ async fn chat(
                 &task_id,
                 &dispatch_id,
                 agent_run_id.as_deref(),
+                "agent_llm_invocation",
                 &dispatch_agent_role,
                 &lease_owner,
                 lease_epoch,

@@ -124,6 +124,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             task_id TEXT NOT NULL,
             dispatch_id TEXT NOT NULL,
             agent_run_id TEXT,
+            span_kind TEXT NOT NULL DEFAULT 'agent_llm_invocation',
             agent_role TEXT NOT NULL,
             lease_owner TEXT NOT NULL,
             lease_epoch INTEGER NOT NULL,
@@ -238,6 +239,12 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
                 .await?;
         }
     }
+    let span_columns = sqlx::query("PRAGMA table_info(agent_execution_spans)")
+        .fetch_all(pool).await?;
+    if !span_columns.iter().any(|row| row.get::<String, _>("name") == "span_kind") {
+        sqlx::query("ALTER TABLE agent_execution_spans ADD COLUMN span_kind TEXT NOT NULL DEFAULT 'agent_llm_invocation'")
+            .execute(pool).await?;
+    }
     // Additive request-level telemetry migration; older records remain NULL.
     let llm_columns = sqlx::query("PRAGMA table_info(engineering_llm_request_metrics)")
         .fetch_all(pool).await?;
@@ -270,6 +277,7 @@ pub async fn start_agent_execution_span(
     task_id: &str,
     dispatch_id: &str,
     agent_run_id: Option<&str>,
+    span_kind: &str,
     agent_role: &str,
     lease_owner: &str,
     lease_epoch: i64,
@@ -277,6 +285,7 @@ pub async fn start_agent_execution_span(
     if !bounded_text(project_id, 128)
         || !bounded_text(task_id, 128)
         || !bounded_text(dispatch_id, 128)
+        || !bounded_text(span_kind, 64)
         || !bounded_text(agent_role, 64)
         || !bounded_text(lease_owner, 256)
         || lease_epoch < 0
@@ -287,15 +296,15 @@ pub async fn start_agent_execution_span(
     let now = now_unix();
     let result = sqlx::query(
         "INSERT INTO agent_execution_spans(
-            span_id,project_id,task_id,dispatch_id,agent_run_id,agent_role,
+            span_id,project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,
             lease_owner,lease_epoch,status,started_at_unix_ms
          )
-         SELECT ?,?,?,?,?,?,?,?,'running',?
+         SELECT ?,?,?,?,?,?,?,?,?,'running',?
          WHERE EXISTS (
             SELECT 1 FROM agent_task_dispatches
             WHERE id=? AND project_id=? AND task_id=?
               AND lease_owner=? AND lease_epoch=?
-              AND lease_expires_at_unix>=? AND status='claimed'
+              AND lease_expires_at_unix>=? AND status IN ('claimed','running')
          )",
     )
     .bind(&span_id)
@@ -303,6 +312,7 @@ pub async fn start_agent_execution_span(
     .bind(task_id)
     .bind(dispatch_id)
     .bind(agent_run_id)
+    .bind(span_kind)
     .bind(agent_role)
     .bind(lease_owner)
     .bind(lease_epoch)
@@ -1496,7 +1506,7 @@ pub async fn get_resource_status(
     }))
     .collect::<Vec<_>>();
     let recent_agent_spans = sqlx::query(
-        "SELECT span_id,task_id,dispatch_id,agent_run_id,agent_role,lease_epoch,status,
+        "SELECT span_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,lease_epoch,status,
                 started_at_unix_ms,ended_at_unix_ms,duration_ms,failure_stage
          FROM agent_execution_spans
          WHERE project_id=? ORDER BY started_at_unix_ms DESC LIMIT 100",
@@ -1511,6 +1521,7 @@ pub async fn get_resource_status(
         "task_id":row.get::<String,_>("task_id"),
         "dispatch_id":row.get::<String,_>("dispatch_id"),
         "agent_run_id":row.try_get::<Option<String>,_>("agent_run_id").unwrap_or(None),
+        "span_kind":row.get::<String,_>("span_kind"),
         "agent_role":row.get::<String,_>("agent_role"),
         "lease_epoch":row.get::<i64,_>("lease_epoch"),
         "status":row.get::<String,_>("status"),
@@ -3056,7 +3067,7 @@ mod tests {
         sqlx::query(
             "CREATE TABLE agent_execution_spans(
                 span_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
-                dispatch_id TEXT NOT NULL,agent_run_id TEXT,agent_role TEXT NOT NULL,
+                dispatch_id TEXT NOT NULL,agent_run_id TEXT,span_kind TEXT NOT NULL,agent_role TEXT NOT NULL,
                 lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
                 status TEXT NOT NULL,started_at_unix_ms INTEGER NOT NULL,
                 ended_at_unix_ms INTEGER,duration_ms INTEGER,failure_stage TEXT)"
@@ -3071,7 +3082,7 @@ mod tests {
             "INSERT INTO agent_task_dispatches VALUES('dispatch-1','p','task-1','claimed','worker-a',7,9999999999)"
         ).execute(&pool).await.unwrap();
         let span = start_agent_execution_span(
-            &pool,"p","task-1","dispatch-1",Some("run-1"),"Developer","worker-a",7
+            &pool,"p","task-1","dispatch-1",Some("run-1"),"agent_orchestration","Developer","worker-a",7
         ).await.unwrap();
         let stale = finish_agent_execution_span(
             &pool,&span,"dispatch-1","worker-a",6,"completed",None
