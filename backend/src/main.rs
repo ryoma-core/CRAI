@@ -8468,6 +8468,8 @@ async fn chat(
     if let Some(object) = payload.as_object_mut() {
         object.remove("crai_task_dispatch_id");
         object.remove("crai_task_id");
+        object.remove("crai_task_lease_owner");
+        object.remove("crai_task_lease_epoch");
     }
     let url = format!("{chat_runtime_url}/v1/chat/completions");
     let llm_request_started = std::time::Instant::now();
@@ -8739,6 +8741,10 @@ async fn chat(
             payload["crai_task_dispatch_id"] = json!(dispatch_id);
             payload["crai_task_id"] = json!(task_id);
             payload["crai_agent_role"] = json!(agent_role);
+        }
+        if let Some((_, _, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
+            payload["crai_task_lease_owner"] = json!(lease_owner);
+            payload["crai_task_lease_epoch"] = json!(lease_epoch);
         }
         payload["crai_agent_runtime_urls"] = json!({
             "architect":chat_runtime_url,
