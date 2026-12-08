@@ -37,6 +37,7 @@ pub struct NativeTelemetryInput {
     pub moe_cache_hits: Option<i64>,
     pub moe_cache_misses: Option<i64>,
     pub moe_cache_evictions: Option<i64>,
+    pub moe_cpu_fallbacks: Option<i64>,
     pub moe_transfer_bytes: Option<i64>,
     pub moe_transfer_duration_us: Option<i64>,
     pub moe_prefetch_hits: Option<i64>,
@@ -78,6 +79,7 @@ fn validate(input: &NativeTelemetryInput) -> bool {
             input.moe_cache_hits,
             input.moe_cache_misses,
             input.moe_cache_evictions,
+            input.moe_cpu_fallbacks,
             input.moe_transfer_bytes,
             input.moe_transfer_duration_us,
             input.moe_prefetch_hits,
@@ -128,6 +130,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             moe_cache_hits INTEGER,
             moe_cache_misses INTEGER,
             moe_cache_evictions INTEGER,
+            moe_cpu_fallbacks INTEGER,
             moe_transfer_bytes INTEGER,
             moe_transfer_duration_us INTEGER,
             moe_prefetch_hits INTEGER,
@@ -139,6 +142,17 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+    let telemetry_columns = sqlx::query("PRAGMA table_info(native_runtime_telemetry)")
+        .fetch_all(pool)
+        .await?;
+    let has_cpu_fallbacks = telemetry_columns.iter().any(|row| {
+        row.get::<String, _>("name") == "moe_cpu_fallbacks"
+    });
+    if !has_cpu_fallbacks {
+        sqlx::query("ALTER TABLE native_runtime_telemetry ADD COLUMN moe_cpu_fallbacks INTEGER")
+            .execute(pool)
+            .await?;
+    }
     sqlx::query(
         r#"CREATE TABLE IF NOT EXISTS native_moe_layer_telemetry (
             telemetry_id TEXT NOT NULL REFERENCES native_runtime_telemetry(id) ON DELETE CASCADE,
@@ -184,9 +198,9 @@ pub async fn record(
             observed_at_unix_ms, kv_capacity_bytes, kv_used_bytes, kv_occupied_cells,
             kv_total_cells, kv_type_k, kv_type_v, moe_cache_capacity_bytes,
             moe_cache_resident_bytes, moe_cache_hits, moe_cache_misses, moe_cache_evictions,
-            moe_transfer_bytes, moe_transfer_duration_us, moe_prefetch_hits,
+            moe_cpu_fallbacks, moe_transfer_bytes, moe_transfer_duration_us, moe_prefetch_hits,
             moe_prefetch_misses, layer_count, created_at_unix
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(project_id, runtime_instance_id, observed_at_unix_ms) DO NOTHING"#,
     )
     .bind(&telemetry_id)
@@ -206,6 +220,7 @@ pub async fn record(
     .bind(input.moe_cache_hits)
     .bind(input.moe_cache_misses)
     .bind(input.moe_cache_evictions)
+    .bind(input.moe_cpu_fallbacks)
     .bind(input.moe_transfer_bytes)
     .bind(input.moe_transfer_duration_us)
     .bind(input.moe_prefetch_hits)
@@ -311,6 +326,7 @@ pub async fn history(
                 "cache_hits": row.try_get::<Option<i64>,_>("moe_cache_hits").unwrap_or(None),
                 "cache_misses": row.try_get::<Option<i64>,_>("moe_cache_misses").unwrap_or(None),
                 "cache_evictions": row.try_get::<Option<i64>,_>("moe_cache_evictions").unwrap_or(None),
+                "cpu_fallbacks": row.try_get::<Option<i64>,_>("moe_cpu_fallbacks").unwrap_or(None),
                 "transfer_bytes": row.try_get::<Option<i64>,_>("moe_transfer_bytes").unwrap_or(None),
                 "transfer_duration_us": row.try_get::<Option<i64>,_>("moe_transfer_duration_us").unwrap_or(None),
                 "prefetch_hits": row.try_get::<Option<i64>,_>("moe_prefetch_hits").unwrap_or(None),
@@ -361,6 +377,7 @@ mod tests {
             moe_cache_hits: Some(5),
             moe_cache_misses: Some(2),
             moe_cache_evictions: Some(1),
+            moe_cpu_fallbacks: Some(5),
             moe_transfer_bytes: Some(8192),
             moe_transfer_duration_us: Some(400),
             moe_prefetch_hits: Some(3),
