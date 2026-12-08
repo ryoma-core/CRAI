@@ -91,7 +91,7 @@ function Get-CraiResourceSample {
     } catch { }
 
     $process = Get-CraiProcessTelemetry -Names $ProcessNames
-    $llmInFlight=$null; $llmQueueDepth=$null; $llmLatencyMs=$null; $llmQueueWaitMs=$null
+    $llmInFlight=$null; $llmQueueDepth=$null; $llmLatencyMs=$null; $llmQueueWaitMs=$null; $llmLeaseDurationMs=$null
     try {
         $runtime = Invoke-RestMethod -Method Get -Uri ($ApiBaseUrl.TrimEnd('/')+'/api/runtime/status') -Headers $headers -TimeoutSec 3
         $admission=$runtime.runtime_profile.request_admission
@@ -101,7 +101,7 @@ function Get-CraiResourceSample {
             $llmInFlight=[Math]::Max(0,[int]$admission.max_in_flight-[int]$admission.available_slots)
         }
         if ($null -ne $admission.queued_requests) { $llmQueueDepth=[int]$admission.queued_requests }
-        if ($null -ne $admission.last_request_latency_ms) { $llmLatencyMs=[double]$admission.last_request_latency_ms }
+        if ($null -ne $admission.last_runtime_lease_duration_ms) { $llmLeaseDurationMs=[double]$admission.last_runtime_lease_duration_ms }
         if ($null -ne $admission.last_queue_wait_ms) { $llmQueueWaitMs=[double]$admission.last_queue_wait_ms }
     } catch { }
 
@@ -126,6 +126,7 @@ function Get-CraiResourceSample {
         llm_queue_depth=$llmQueueDepth
         llm_request_latency_ms=$llmLatencyMs
         llm_queue_wait_ms=$llmQueueWaitMs
+        llm_lease_duration_ms=$llmLeaseDurationMs
         source='windows-resource-intelligence-collector'
     }
 }
