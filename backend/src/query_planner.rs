@@ -26,6 +26,7 @@ impl QueryPlan {
         let mut subqueries = Vec::new();
         let mut truncated = false;
 
+        // Explicit list items remain independent retrieval candidates.
         for line in question.lines() {
             let item = extract_list_item(line);
             let Some(item) = item else {
@@ -46,6 +47,27 @@ impl QueryPlan {
                 break;
             }
             subqueries.push(item);
+        }
+
+        // Also recognize explicitly ordered clauses in prose. This is deliberately
+        // marker-driven: we do not ask a model to invent subgoals or infer order
+        // from arbitrary conjunctions. The full question remains the first query.
+        if !truncated {
+            for item in extract_ordered_subgoals(primary) {
+                if item.chars().count() < 3
+                    || item.eq_ignore_ascii_case(primary)
+                    || subqueries
+                        .iter()
+                        .any(|existing: &String| existing.eq_ignore_ascii_case(&item))
+                {
+                    continue;
+                }
+                if subqueries.len() == MAX_SUBQUERIES {
+                    truncated = true;
+                    break;
+                }
+                subqueries.push(item);
+            }
         }
 
         let decomposed = !subqueries.is_empty();
@@ -123,16 +145,21 @@ impl AdaptiveRetrievalProfile {
         .iter()
         .any(|term| q.contains(term));
         let explicit_multi_part = QueryPlan::from_question(question).decomposed;
+        let multi_hop = has_multi_hop_intent(question)
+            || extract_ordered_subgoals(question).len() >= 2;
         let long = question.chars().count() > 420;
         let complexity = (diagnostic as u8)
             + (comparative as u8)
             + (temporal as u8)
             + (implementation as u8)
             + (explicit_multi_part as u8)
+            + (multi_hop as u8)
             + (long as u8);
 
         let (intent, strategy, factor) = if diagnostic {
             ("diagnostic", "expanded_hybrid_candidates", 1.5)
+        } else if multi_hop {
+            ("multi_hop", "dependency_aware_multi_query_hybrid_rrf", 1.4)
         } else if temporal {
             ("temporal", "temporally_expanded_hybrid_candidates", 1.2)
         } else if explicit_multi_part || comparative {
@@ -198,7 +225,7 @@ impl RetrievalRoutePlan {
         let q = question.to_lowercase();
         let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
-        let graph = has_any(&[
+        let graph = multi_hop || has_any(&[
             "entity",
             "entities",
             "knowledge graph",
@@ -232,8 +259,10 @@ impl RetrievalRoutePlan {
             "변경 이력",
             "유효 기간",
         ]);
+        let multi_hop = has_multi_hop_intent(question)
+            || extract_ordered_subgoals(question).len() >= 2;
         let symbol = has_project_context
-            && has_any(&[
+            && (multi_hop || has_any(&[
                 "symbol",
                 "function",
                 "call graph",
@@ -250,7 +279,7 @@ impl RetrievalRoutePlan {
                 "코드",
                 "구현",
                 "테인트",
-            ]);
+            ]));
 
         let mut recommended_channels = vec!["bm25"];
         let planned_only_channels = Vec::new();
@@ -275,7 +304,7 @@ impl RetrievalRoutePlan {
 
         if graph {
             recommended_channels.push("graph");
-            reasons.push("entity_or_relationship_intent");
+            reasons.push(if multi_hop { "multi_hop_dependency_path_intent" } else { "entity_or_relationship_intent" });
         }
         if temporal {
             recommended_channels.push("temporal");
@@ -283,7 +312,7 @@ impl RetrievalRoutePlan {
         }
         if symbol {
             recommended_channels.push("symbol");
-            reasons.push("project_code_context");
+            reasons.push(if multi_hop { "multi_hop_project_path_intent" } else { "project_code_context" });
         }
 
         Self {
@@ -311,6 +340,69 @@ impl RetrievalRoutePlan {
             }
         })
     }
+}
+
+fn extract_ordered_subgoals(question: &str) -> Vec<String> {
+    const MARKERS: &[&str] = &[
+        "then ",
+        "next ",
+        "after that ",
+        "subsequently ",
+        "and then ",
+        "그 다음",
+        "그 후",
+        "이후에는",
+        "이후 ",
+        "다음으로",
+        "이를 바탕으로",
+        "그 결과로",
+    ];
+    let lower = question.to_lowercase();
+    let mut boundaries = Vec::<(usize, usize)>::new();
+    for marker in MARKERS {
+        let marker_lower = marker.to_lowercase();
+        let mut offset = 0usize;
+        while let Some(relative) = lower[offset..].find(&marker_lower) {
+            let start = offset + relative;
+            let end = start + marker.len();
+            boundaries.push((start, end));
+            offset = end;
+            if offset >= lower.len() {
+                break;
+            }
+        }
+    }
+    boundaries.sort_unstable_by_key(|(start, _)| *start);
+    boundaries.dedup_by_key(|(start, _)| *start);
+
+    let mut clauses = Vec::new();
+    for (index, (_, marker_end)) in boundaries.iter().enumerate() {
+        let end = boundaries.get(index + 1).map(|(start, _)| *start).unwrap_or(question.len());
+        if *marker_end >= end || end > question.len() {
+            continue;
+        }
+        let mut clause = question[*marker_end..end].trim();
+        clause = clause.trim_start_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, ':' | ',' | ';' | '.' | '-' | '>' | '→')
+        });
+        clause = clause.trim_end_matches(|ch: char| matches!(ch, ',' | ';' | '.'));
+        if clause.chars().count() >= 3 {
+            clauses.push(clause.to_string());
+        }
+    }
+    clauses
+}
+
+fn has_multi_hop_intent(question: &str) -> bool {
+    let q = question.to_lowercase();
+    [
+        "multi-hop", "multi hop", "dependency chain", "call chain", "trace through",
+        "step by step", "end-to-end flow", "의존성 경로", "호출 경로", "호출 체인",
+        "연쇄적으로", "순차적으로", "흐름을 추적", "경로를 따라", "그 다음", "그 후",
+        "이후", "다음으로", "이를 바탕으로",
+    ]
+    .iter()
+    .any(|marker| q.contains(marker))
 }
 
 fn extract_list_item(line: &str) -> Option<String> {
@@ -459,6 +551,28 @@ mod tests {
             AdaptiveRetrievalProfile::for_question("비교해 줘.\n- BM25\n- Vector Search", 20);
         assert_eq!(profile.intent, "multi_part");
         assert_eq!(profile.strategy, "multi_query_hybrid_rrf");
+    }
+
+    #[test]
+    fn extracts_only_explicitly_ordered_prose_subgoals() {
+        let question = "Trace the request path, then inspect the owning function, after that verify the database write.";
+        let plan = QueryPlan::from_question(question);
+        assert_eq!(plan.queries[0], question);
+        assert!(plan.queries.iter().any(|query| query.contains("inspect the owning function")));
+        assert!(plan.queries.iter().any(|query| query.contains("verify the database write")));
+    }
+
+    #[test]
+    fn multi_hop_profile_expands_candidates_and_selects_graph_routes() {
+        let question = "Trace the call chain from HTTP handler through runtime, then inspect the database lease.";
+        let profile = AdaptiveRetrievalProfile::for_question(question, 20);
+        assert_eq!(profile.intent, "multi_hop");
+        assert_eq!(profile.strategy, "dependency_aware_multi_query_hybrid_rrf");
+        let route = RetrievalRoutePlan::for_question(question, true, true, false);
+        assert!(route.recommended_channels.contains(&"graph"));
+        assert!(route.recommended_channels.contains(&"symbol"));
+        assert!(route.reasons.contains(&"multi_hop_dependency_path_intent"));
+        assert!(route.reasons.contains(&"multi_hop_project_path_intent"));
     }
 
     #[test]
