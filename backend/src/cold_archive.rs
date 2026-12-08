@@ -21,7 +21,14 @@ const MAX_SEARCH_HITS: usize = 12;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "record_type", rename_all = "snake_case")]
 enum ArchiveRecord {
-    Conversation { id: String, title: String, created_at: String, updated_at: String, is_archived: i64 },
+    Conversation {
+        id: String,
+        title: String,
+        created_at: String,
+        updated_at: String,
+        #[serde(default)]
+        is_archived: i64,
+    },
     Message {
         id: String, conversation_id: String, role: String, content: String,
         evidence_envelope_json: Option<String>, created_at: String,
