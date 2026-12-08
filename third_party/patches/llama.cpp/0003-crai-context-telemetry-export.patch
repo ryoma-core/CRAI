@@ -2,7 +2,7 @@ diff --git a/src/llama-context.h b/src/llama-context.h
 index 0000000..0000000 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -22,1 +22,13 @@
+@@ -28,1 +28,13 @@
  struct llama_memory_context_i;
  
 +struct llama_crai_native_telemetry {
@@ -17,7 +17,7 @@ index 0000000..0000000 100644
 +    llama_moe_cache_telemetry moe;
 +};
 +
-@@ -61,5 +73,7 @@
+@@ -75,5 +87,7 @@
      uint32_t n_threads_batch() const;
  
      llama_memory_t get_memory() const;
@@ -30,15 +30,13 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
 index 0000000..0000000 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -9,6 +9,8 @@
- #include "llama-io.h"
+@@ -9,2 +9,4 @@
  #include "llama-memory.h"
 +#include "llama-memory-hybrid.h"
 +#include "llama-kv-cache.h"
  #include "llama-mmap.h"
- #include "llama-model.h"
- #include "llama-moe-cache.h"
-@@ -413,3 +415,28 @@ llama_memory_t llama_context::get_memory() const {
+@@ -1010,5 +1012,30 @@
+ llama_memory_t llama_context::get_memory() const {
      return memory.get();
  }
  
@@ -73,12 +71,11 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
 index 0000000..0000000 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -19,6 +19,7 @@
+@@ -19,2 +19,3 @@
  #include "llama.h"
 +#include "../../src/llama-context.h"
  #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
- #include "log.h"
-@@ -382,6 +383,25 @@
+@@ -1102,5 +1102,34 @@
      void reset_metrics_bucket() {
          metrics.reset_bucket();
      }
@@ -114,7 +111,7 @@ index 0000000..0000000 100644
 +    }
 +
  private:
-@@ -252,10 +252,12 @@
+@@ -5892,8 +592,10 @@
          if (queue_tasks.is_sleeping()) {
              std::unique_lock<std::mutex> lock(mutex_cache);
              res->ok(cached_props);
