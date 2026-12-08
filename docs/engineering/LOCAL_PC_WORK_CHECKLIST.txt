@@ -332,6 +332,12 @@ Asset Production / Windows boundary:
 [ ] Preserve job ID, Git HEAD, logs, report JSON, and artifact SHA-256 values.
 
 Runtime Optimization:
+[ ] Run scripts\Collect-CRAIResourceTelemetry.ps1 -ProjectId <id> -ApiBaseUrl http://127.0.0.1:8080 -IntervalSeconds 15 for at least five minutes; preserve the resource-status JSON and collector output.
+[ ] Verify CPU/RAM, process CPU/RAM, GPU utilization/VRAM, disk queue/latency, network link utilization, Agent dispatches, and LLM in-flight/queue-wait metrics. NULL means unavailable, not zero.
+[ ] Apply controlled CPU pressure while Agent work is queued; verify the CPU bottleneck evidence and reduced DAG dispatch parallelism.
+[ ] Create LLM admission contention; verify queued_requests/last_queue_wait_ms and adaptive_max_in_flight reduction without terminating in-flight requests.
+[ ] Verify warning/critical limits expire after telemetry becomes stale (>120 seconds), and check resource_intelligence bottleneck_state_changed events.
+[ ] With two Backend instances sharing the Agent DB, submit a critical resource sample through one instance and verify both enforce the shared distributed LLM admission cap.
 [ ] Run scripts\Measure-CraiRuntimeTelemetry.ps1 for at least 300 seconds and preserve runtime-telemetry.json.
 [ ] Confirm sample_coverage_check=PASS and sample_coverage_ratio meets the configured minimum (default 0.80); insufficient sample coverage must fail.
 [ ] Inspect runtime-reported KV fields; do not treat n_ctx as KV usage.
