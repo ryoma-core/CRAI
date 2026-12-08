@@ -456,6 +456,8 @@ pub async fn record_resource_sample(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let diagnosis = diagnose_resource_sample(&p);
+    let diagnosis_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    state.runtime_manager.set_resource_pressure(diagnosis_severity);
     sqlx::query("INSERT INTO engineering_resource_samples(
         id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,
         gpu_utilization_percent,gpu_memory_used_mb,gpu_memory_total_mb,
