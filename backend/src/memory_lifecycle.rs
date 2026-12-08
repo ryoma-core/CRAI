@@ -207,6 +207,10 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
         initialize(&pool).await.unwrap();
         pool
     }

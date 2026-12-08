@@ -7725,7 +7725,9 @@ async fn chat(
             )
             .await
             {
-                eprintln!("Working Memory retrieval evidence persistence deferred for {run_id}: {error}");
+                eprintln!(
+                    "Working Memory retrieval evidence persistence deferred for {run_id}: {error}"
+                );
             }
         }
 
