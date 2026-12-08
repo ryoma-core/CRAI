@@ -580,10 +580,22 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
         if !actions.contains(&action) { actions.push(action); }
     };
 
-    if p.cpu_percent >= 90.0 && (p.agent_queued.unwrap_or(0) > 0 || p.active_jobs.unwrap_or(0) > 0) {
-        let level = if p.cpu_percent >= 97.0 { "critical" } else { "warning" };
-        add("cpu_saturation",level,json!({"cpu_percent":p.cpu_percent,"agent_queued":p.agent_queued,"active_jobs":p.active_jobs}),
-            "reduce_agent_dispatch_parallelism");
+    let host_cpu_pressure = p.cpu_percent >= 90.0;
+    let crai_process_cpu_pressure = p.process_cpu_percent.is_some_and(|value| value >= 80.0);
+    if (host_cpu_pressure || crai_process_cpu_pressure)
+        && (p.agent_queued.unwrap_or(0) > 0 || p.active_jobs.unwrap_or(0) > 0)
+    {
+        let level = if p.cpu_percent >= 97.0 || p.process_cpu_percent.is_some_and(|value| value >= 95.0) {
+            "critical"
+        } else {
+            "warning"
+        };
+        add("cpu_saturation",level,json!({
+            "cpu_percent":p.cpu_percent,
+            "process_cpu_percent":p.process_cpu_percent,
+            "agent_queued":p.agent_queued,
+            "active_jobs":p.active_jobs
+        }),"reduce_agent_dispatch_parallelism");
     }
     if p.memory_percent >= 92.0 || p.free_memory_mb < 1024 {
         let level = if p.memory_percent >= 97.0 || p.free_memory_mb < 512 { "critical" } else { "warning" };
@@ -2906,6 +2918,17 @@ mod resource_intelligence_tests {
         assert_eq!(diagnosis["status"], "critical");
         assert_eq!(diagnosis["bottlenecks"][0]["component"], "cpu_saturation");
         assert!(diagnosis["recommended_actions"].as_array().unwrap().contains(&json!("reduce_agent_dispatch_parallelism")));
+    }
+
+    #[test]
+    fn process_cpu_pressure_is_correlated_with_active_agent_work() {
+        let mut input = sample();
+        input.process_cpu_percent = Some(92.0);
+        assert_eq!(diagnose_resource_sample(&input)["status"], "normal");
+        input.active_jobs = Some(1);
+        let diagnosis = diagnose_resource_sample(&input);
+        assert_eq!(diagnosis["status"], "warning");
+        assert_eq!(diagnosis["bottlenecks"][0]["component"], "cpu_saturation");
     }
 
     #[test]
