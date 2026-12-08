@@ -818,6 +818,93 @@ $normalCommand = 'echo %LOCALAPPDATA% > appcontainer-localappdata-probe.txt & ec
     Remove-Item -LiteralPath $corruptJournalFile -Force
     $report.corrupt_journal_fail_closed = $true
 
+    # Schema-2 recovery must not delete its journal or profile when the SID is absent.
+    $missingSidProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $missingSid = [CraiSupervisorLifecycleTest]::EnsureProfileAndGetSid($missingSidProfile)
+    $missingSidObject = [System.Security.Principal.SecurityIdentifier]::new($missingSid)
+    $missingSidAcl = Get-Acl -LiteralPath $workspace
+    $missingSidRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $missingSidObject,
+        [System.Security.AccessControl.FileSystemRights]::Modify,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$missingSidAcl.AddAccessRule($missingSidRule)
+    Set-Acl -LiteralPath $workspace -AclObject $missingSidAcl
+    $missingSidJournal = Join-Path $activeJournalRoot ($missingSidProfile + '.json')
+    @{
+        schema_version = 2
+        entries = @(@{ path = $workspace; recursive = $false; is_directory = $true })
+        profile_name = $missingSidProfile
+        supervisor_pid = 2147483647
+        supervisor_start_time_utc = [DateTime]::UtcNow.AddDays(-1).ToString('o')
+    } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $missingSidJournal -Encoding UTF8
+    $missingSidRecovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
+    if ($missingSidRecovery.ExitCode -eq 0) {
+        throw 'Startup recovery accepted a schema-2 journal without an AppContainer SID.'
+    }
+    if (-not (Test-Path -LiteralPath $missingSidJournal -PathType Leaf) -or
+        -not [CraiSupervisorLifecycleTest]::ProfileExists($missingSidProfile)) {
+        throw 'Missing-SID recovery discarded its journal or AppContainer profile.'
+    }
+    $missingSidAfter = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if (-not $missingSidAfter.Contains($missingSid)) {
+        throw 'Missing-SID recovery changed ACLs before validating the recovery identity.'
+    }
+    Remove-Item -LiteralPath $missingSidJournal -Force
+    $missingSidCleanup = Get-Acl -LiteralPath $workspace
+    $missingSidCleanup.PurgeAccessRules($missingSidObject)
+    Set-Acl -LiteralPath $workspace -AclObject $missingSidCleanup
+    [CraiSupervisorLifecycleTest]::DeleteProfile($missingSidProfile)
+    $report.missing_appcontainer_sid_fail_closed = $true
+
+    # A syntactically valid SID from a different profile must not be used to purge ACLs.
+    $mismatchProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $otherProfile = 'CRAI.AssetAgent.Worker.' + [Guid]::NewGuid().ToString('N')
+    $mismatchSid = [CraiSupervisorLifecycleTest]::EnsureProfileAndGetSid($mismatchProfile)
+    $otherSid = [CraiSupervisorLifecycleTest]::EnsureProfileAndGetSid($otherProfile)
+    $mismatchSidObject = [System.Security.Principal.SecurityIdentifier]::new($mismatchSid)
+    $mismatchAcl = Get-Acl -LiteralPath $workspace
+    $mismatchRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $mismatchSidObject,
+        [System.Security.AccessControl.FileSystemRights]::Modify,
+        ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$mismatchAcl.AddAccessRule($mismatchRule)
+    Set-Acl -LiteralPath $workspace -AclObject $mismatchAcl
+    $mismatchJournal = Join-Path $activeJournalRoot ($mismatchProfile + '.json')
+    @{
+        schema_version = 2
+        entries = @(@{ path = $workspace; recursive = $false; is_directory = $true })
+        profile_name = $mismatchProfile
+        appcontainer_sid = $otherSid
+        supervisor_pid = 2147483647
+        supervisor_start_time_utc = [DateTime]::UtcNow.AddDays(-1).ToString('o')
+    } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $mismatchJournal -Encoding UTF8
+    $mismatchRecovery = Start-Process -FilePath $powerShell -ArgumentList $recoveryLine -Wait -PassThru -NoNewWindow
+    if ($mismatchRecovery.ExitCode -eq 0) {
+        throw 'Startup recovery accepted an AppContainer SID belonging to another profile.'
+    }
+    if (-not (Test-Path -LiteralPath $mismatchJournal -PathType Leaf) -or
+        -not [CraiSupervisorLifecycleTest]::ProfileExists($mismatchProfile) -or
+        -not [CraiSupervisorLifecycleTest]::ProfileExists($otherProfile)) {
+        throw 'Mismatched-SID recovery discarded its journal or an AppContainer profile.'
+    }
+    $mismatchAfter = (Get-Acl -LiteralPath $workspace).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+    if (-not $mismatchAfter.Contains($mismatchSid)) {
+        throw 'Mismatched-SID recovery modified ACLs before validating profile identity.'
+    }
+    Remove-Item -LiteralPath $mismatchJournal -Force
+    $mismatchCleanup = Get-Acl -LiteralPath $workspace
+    $mismatchCleanup.PurgeAccessRules($mismatchSidObject)
+    Set-Acl -LiteralPath $workspace -AclObject $mismatchCleanup
+    [CraiSupervisorLifecycleTest]::DeleteProfile($mismatchProfile)
+    [CraiSupervisorLifecycleTest]::DeleteProfile($otherProfile)
+    $report.mismatched_appcontainer_sid_fail_closed = $true
+
     $report.result = 'PASS'
     $report.workspace = $workspace
     $report.checks = 'normal exit; exact per-job AppContainer SID and restricted token; nested workspace read/write; read-only project source and Blender extensions; denied project/extension writes; private APPDATA/USERPROFILE/HOME isolation and APPDATA/TEMP writes; unchanged Windows runtime ACLs; abnormal exit; timeout process-tree termination; forced supervisor termination; concurrent ACL isolation including legacy schema-1 SID migration; live-journal preservation; stale-journal recovery; corrupt-journal fail-closed preservation; concurrent startup recovery serialization; exact ACL restoration including recursive removal of worker-created SID ACEs; profile and journal cleanup'
