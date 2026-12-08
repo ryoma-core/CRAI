@@ -1,13 +1,22 @@
-# Windows Job Object Runtime Acceptance
+# Windows Job Object and Supervisor Runtime Acceptance
 
-The Asset Agent's `windows_job` tests previously verified that configured CPU, memory, and active-process limits were present in the Job Object. The Windows-only test `job_object_rejects_a_child_when_active_process_limit_is_exceeded` now exercises kernel enforcement with a one-process Job Object:
+## Job Object quota tests
 
-1. Start a suspended Windows PowerShell process.
-2. Assign it to a Job Object configured with `JOB_OBJECT_LIMIT_ACTIVE_PROCESS=1`.
-3. Resume it only after successful Job Object assignment.
-4. Have the command attempt to create a child process.
-5. Query `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION` and require exactly one active process.
+The Asset Agent's Windows-only tests now cover:
 
-This validates actual active-process quota enforcement, not merely the presence of a limit flag. The test is Windows-only and must run on the paired Windows workstation; Linux CI can only cross-compile the Windows target.
+- Kernel enforcement of an active-process ceiling: start a suspended PowerShell process, assign a one-process Job Object before resume, attempt a child process, then query `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION` and require exactly one active process.
+- Job-memory enforcement: start a suspended PowerShell allocation probe, attach it to a Job Object with a bounded 256 MiB job-memory ceiling, attempt a larger allocation, and require the worker to terminate rather than continue.
+- Existing configuration checks verify finite CPU hard-cap, memory, and active-process limits are present in the Job Object and survive interactive-process preservation.
+- Existing lifecycle tests verify Job Object closure terminates the contained worker.
 
-Memory and CPU tests currently verify configured kernel limits and retained limits during interactive-process preservation. Separate controlled memory/CPU saturation tests and supervisor-level kill/ACL recovery remain part of Windows acceptance.
+The memory and process-limit probes are Windows-only. They have not been executed on the paired Windows workstation in this implementation session. A CPU saturation/throttle measurement that compares actual CPU time against the configured hard-cap remains outstanding.
+
+## Supervisor and ACL recovery
+
+`asset-agent/scripts/Test-AppContainerSupervisorLifecycle.ps1` covers normal and abnormal worker exit, timeout/process-tree cleanup, supervisor Job Object termination, abandoned journal recovery, concurrent ACL isolation, AppContainer profile cleanup, and exact restoration of the original ACL descriptors.
+
+Run this acceptance on the target Windows workstation with an isolated disposable workspace. The script changes ACLs and creates an AppContainer profile as part of its test, so do not point it at a production project root.
+
+## Interpretation
+
+A Job Object enforces process-tree and resource limits; it is not by itself a filesystem or network sandbox. A passing lifecycle probe is not proof of live Blender compatibility or complete network isolation. Preserve the generated report and verify every cleanup field before accepting the Windows boundary.

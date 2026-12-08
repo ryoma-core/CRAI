@@ -8,7 +8,8 @@ Project Experience Memory keeps its existing action/outcome consolidation and le
 - Inputs are bounded to 2,048 characters per observation.
 - Vectors must have a consistent non-zero dimension and contain only finite values.
 - Zero-norm vectors are skipped.
-- Cosine similarity >= 0.82 joins an existing cluster; otherwise a new cluster is created.
+- Cosine similarity joins an existing cluster at the configured threshold, default 0.82.
+- `CRAI_EXPERIENCE_CLUSTER_COSINE_THRESHOLD` accepts values from 0.50 through 0.99; invalid values fall back to 0.82.
 - Clusters are isolated by action and outcome, so failed observations cannot merge into successful observations.
 - Up to three example summaries are retained per cluster.
 - Repeated clusters with at least two observations are surfaced as failure-pattern candidates for failure outcomes. These are recurrence signals, not causal diagnoses.
@@ -21,6 +22,10 @@ The cache key is the project, the source observation digest, and the EmbeddingPr
 
 If the provider is unavailable, malformed, or returns inconsistent vectors, recall retains the lexical consolidation path and logs the embedding failure. It does not claim that lexical fallback is semantic clustering.
 
+## Evaluation
+
+`backend/evaluation/experience-embedding-golden-v1.json` contains labeled same-cluster and different-cluster pairs. Run `backend/evaluation/evaluate-experience-embeddings.ps1` against the configured embedding endpoint to produce accuracy, precision, recall, F1, and per-pair cosine scores. Use the report to tune the threshold before treating the default as calibrated.
+
 ## Limits
 
-This is embedding-based similarity clustering, not causal inference. The 0.82 threshold is an initial operational threshold and must be evaluated against labeled CRAI experience pairs before being treated as calibrated. The 1,000-observation window is intentionally bounded; older observations remain persisted but are not included in the current embedding pass.
+This is embedding-based similarity clustering, not causal inference. The 1,000-observation window is intentionally bounded; older observations remain persisted but are not included in the current embedding pass. The golden set is a calibration fixture, not a production-grade benchmark, and should be expanded with anonymized real CRAI failures.
