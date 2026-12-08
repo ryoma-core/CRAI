@@ -2534,8 +2534,40 @@ mod tests {
         let proposed = "proposed";
         let expected = crate::patch_engine::sha256_hex(original.as_bytes());
         let proposed_hash = crate::patch_engine::sha256_hex(proposed.as_bytes());
+        assert_eq!(
+            batch_rollback_preflight_state(
+                proposed.as_bytes(),
+                &proposed_hash,
+                original,
+                &expected,
+                proposed,
+                &proposed_hash,
+            ),
+            Some(false),
+            "the applied content still needs restoration"
+        );
+        assert_eq!(
+            batch_rollback_preflight_state(
+                original.as_bytes(),
+                &proposed_hash,
+                original,
+                &expected,
+                proposed,
+                &proposed_hash,
+            ),
+            Some(true),
+            "an exact original hash indicates a prior interrupted rollback step"
+        );
         assert!(batch_rollback_preflight_matches(
             proposed.as_bytes(),
+            &proposed_hash,
+            original,
+            &expected,
+            proposed,
+            &proposed_hash,
+        ));
+        assert!(batch_rollback_preflight_matches(
+            original.as_bytes(),
             &proposed_hash,
             original,
             &expected,
