@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import AssetVisionInspection from './AssetVisionInspection'
+import AssetResearchPanel from './AssetResearchPanel'
 import './AssetWorkspace.css'
 
 const API = '/api'
@@ -481,6 +482,7 @@ export default function AssetWorkspace() {
                 {project.agent && <button className="secondary-button" disabled={busy} onClick={() => void revokeAgent(project)}>Revoke Agent</button>}
               </div>
               {pairingCodes[project.id] && <div className="asset-pairing-code"><strong>Pairing code</strong><code>{pairingCodes[project.id]}</code><small>10분 후 만료 · Windows Agent의 pair 명령에서 입력</small></div>}
+              <AssetResearchPanel assetProjectId={project.id} assetProjectName={project.name} disabled={!hasControlToken || busy} />
               <div className="asset-job-create">
                 <h3>Asset Generation Job</h3>
                 <textarea rows={3} value={briefs[project.id] ?? ''} onChange={(event) => setBriefs((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="예: TEA TIME의 오래된 찻집 나무 상자. 게임용 low-poly prop." />

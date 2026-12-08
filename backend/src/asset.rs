@@ -1080,12 +1080,12 @@ pub async fn complete_command(
 
 #[derive(Deserialize)]
 pub struct CreateJob {
-    title: String,
-    brief: String,
-    job_type: Option<String>,
+    pub(crate) title: String,
+    pub(crate) brief: String,
+    pub(crate) job_type: Option<String>,
     #[serde(default)]
-    parameters: Value,
-    priority: Option<i64>,
+    pub(crate) parameters: Value,
+    pub(crate) priority: Option<i64>,
 }
 pub async fn create_job(
     State(state): State<Arc<AppState>>,

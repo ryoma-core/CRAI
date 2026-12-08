@@ -15,6 +15,8 @@ mod answer_statistics;
 mod archive_ingest;
 mod cold_archive;
 mod asset;
+mod asset_research;
+mod ryoma_decision;
 mod bm25;
 mod capability_router;
 mod cognitive_core;
@@ -314,6 +316,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     engineering_intelligence::initialize(&databases.agent).await?;
+    asset_research::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
@@ -867,6 +870,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/asset-projects/{id}/game-project-directory-registration",
             post(asset::request_game_project_directory_registration),
+        )
+        .route(
+            "/api/asset-projects/{id}/research",
+            get(asset_research::list_jobs).post(asset_research::create_job),
+        )
+        .route(
+            "/api/asset-projects/{project_id}/research/{research_job_id}",
+            get(asset_research::get_job),
+        )
+        .route(
+            "/api/asset-projects/{project_id}/research/{research_job_id}/cancel",
+            post(asset_research::cancel_job),
+        )
+        .route(
+            "/api/asset-projects/{project_id}/research/{research_job_id}/brief",
+            put(asset_research::update_brief),
+        )
+        .route(
+            "/api/asset-projects/{project_id}/research/{research_job_id}/approve",
+            post(asset_research::approve_brief),
+        )
+        .route(
+            "/api/asset-projects/{project_id}/research/{research_job_id}/production-handoff",
+            post(asset_research::production_handoff),
         )
         .route(
             "/api/asset-projects/{id}/jobs",
