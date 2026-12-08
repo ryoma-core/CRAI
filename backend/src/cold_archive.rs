@@ -42,6 +42,7 @@ pub struct ArchiveSearchHit {
     pub archive_id: String, pub conversation_id: String, pub conversation_title: String,
     pub message_id: String, pub role: String, pub content: String, pub created_at: String,
     pub matched_terms: usize, pub score: f64, pub archive_sha256: String,
+    pub content_truncated: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct CompactStats {
@@ -102,6 +103,26 @@ fn parse_records(payload: &[u8]) -> Result<Vec<ArchiveRecord>, String> {
             .map_err(|error| format!("Invalid JSONL record at line {}: {error}", index + 1)))
         .collect()
 }
+fn bounded_excerpt(content: &str, terms: &[String], max_chars: usize) -> (String, bool) {
+    let characters = content.chars().collect::<Vec<_>>();
+    if characters.len() <= max_chars {
+        return (content.to_string(), false);
+    }
+    let lowered = content.to_lowercase();
+    let first_match = terms.iter()
+        .filter_map(|term| lowered.find(term))
+        .min()
+        .unwrap_or(0);
+    let match_character = lowered[..first_match].chars().count();
+    let start = match_character.saturating_sub(max_chars / 4);
+    let end = (start + max_chars).min(characters.len());
+    let mut excerpt = String::new();
+    if start > 0 { excerpt.push_str("[... earlier content omitted ...]\\n"); }
+    excerpt.extend(characters[start..end].iter());
+    if end < characters.len() { excerpt.push_str("\\n[... later content omitted ...]"); }
+    (excerpt, true)
+}
+
 fn search_terms(value: &str) -> Vec<String> {
     let mut terms = HashSet::new();
     let mut current = String::new();
@@ -483,11 +504,13 @@ pub(crate) async fn search_archives(pool:&SqlitePool,root:&FsPath,query:&str,lim
             if let ArchiveRecord::Message{id,conversation_id,role,content,created_at,..}=record {
                 if !wanted.contains(&id) || (role!="user" && role!="assistant"){continue;}
                 let matched=candidates.iter().find(|(_,message,_)|message==&id).map(|(_,_,n)|*n).unwrap_or(0);
+                let (content_excerpt, content_truncated) = bounded_excerpt(&content, &terms, 12_000);
                 hits.push(ArchiveSearchHit {
                     archive_id:archive_id.clone(),
                     conversation_title:titles.get(&conversation_id).cloned().unwrap_or_default(),
-                    conversation_id,message_id:id,role,content,created_at,matched_terms:matched,
-                    score:matched as f64/terms.len() as f64,archive_sha256:archive_hash.clone()
+                    conversation_id,message_id:id,role,content:content_excerpt,created_at,matched_terms:matched,
+                    score:matched as f64/terms.len() as f64,archive_sha256:archive_hash.clone(),
+                    content_truncated
                 });
             }
         }
@@ -767,6 +790,17 @@ mod tests{
             .fetch_one(&pool).await.unwrap();
         assert_eq!(remaining, 2);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_search_excerpt_is_bounded_and_keeps_the_match_nearby() {
+        let content = format!("{} important archive evidence {}", "prefix ".repeat(5000), "suffix ".repeat(5000));
+        let terms = vec!["important".to_string()];
+        let (excerpt, truncated) = bounded_excerpt(&content, &terms, 1000);
+        assert!(truncated);
+        assert!(excerpt.chars().count() < 1100);
+        assert!(excerpt.contains("important"));
+        assert!(excerpt.contains("earlier content omitted"));
     }
 
     #[test]
