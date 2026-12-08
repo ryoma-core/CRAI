@@ -25,7 +25,7 @@ function Read-CraiBenchmark([string]$Path) {
     return $report
 }
 
-function Get-CraiPeakVramMiB($Report) {
+function Get-CraiMaxObservedVramMiB($Report) {
     $values = @()
     foreach ($snapshot in @($Report.gpu_before,$Report.gpu_after)) {
         if ($null -eq $snapshot -or $null -eq $snapshot.devices) { continue }
@@ -53,7 +53,7 @@ $baseline = Read-CraiBenchmark $BaselineReport
 if ($baseline.summary.status -ne 'PASS') {
     throw 'Baseline must have status PASS before candidate comparison.'
 }
-$baselinePeak = Get-CraiPeakVramMiB $baseline
+$baselinePeak = Get-CraiMaxObservedVramMiB $baseline
 if ($null -eq $baselinePeak) {
     throw 'Baseline has no usable GPU memory snapshots; refusing calibration without VRAM evidence.'
 }
@@ -76,7 +76,10 @@ foreach ($candidatePath in $CandidateReports) {
         }
     }
     if ((Get-CraiGpuIdentity $candidate) -ne $baselineGpu) { $reasons.Add('gpu_identity_mismatch') }
-    $peak = Get-CraiPeakVramMiB $candidate
+    $baselineCorpus = (@($baseline.requests | ForEach-Object { [string]$_.query_sha256 }) -join ';')
+    $candidateCorpus = (@($candidate.requests | ForEach-Object { [string]$_.query_sha256 }) -join ';')
+    if ($candidateCorpus -ne $baselineCorpus) { $reasons.Add('query_corpus_mismatch') }
+    $peak = Get-CraiMaxObservedVramMiB $candidate
     if ($null -eq $peak) {
         $reasons.Add('candidate_vram_unavailable')
     } elseif ($peak -gt $MaxVramMiB) {
@@ -96,7 +99,7 @@ foreach ($candidatePath in $CandidateReports) {
         throughput_requests_per_second = [double]$candidate.summary.throughput_requests_per_second
         p95_latency_ms = [double]$candidate.summary.latency_ms.p95
         error_rate = [double]$candidate.summary.error_rate
-        peak_vram_mib = $peak
+        max_observed_vram_mib = $peak
         accepted = ($reasons.Count -eq 0)
         rejection_reasons = @($reasons.ToArray())
     }
@@ -113,7 +116,7 @@ $baselineEntry = [pscustomobject]@{
     throughput_requests_per_second = [double]$baseline.summary.throughput_requests_per_second
     p95_latency_ms = [double]$baseline.summary.latency_ms.p95
     error_rate = [double]$baseline.summary.error_rate
-    peak_vram_mib = $baselinePeak
+    max_observed_vram_mib = $baselinePeak
 }
 $selected = if ($null -ne $winner -and
     $winner.throughput_requests_per_second -gt $baselineEntry.throughput_requests_per_second) {
