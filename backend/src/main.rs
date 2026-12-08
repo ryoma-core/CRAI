@@ -9687,6 +9687,7 @@ mod workspace_patch_batch_http_tests {
         let state = Arc::new(AppState {
             backend_instance_id: Uuid::new_v4().to_string(),
             knowledge_root: root.join("Knowledge"),
+            archive_root: root.join("Archives").join("Cold"),
             runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
                 Client::new(),
                 "http://127.0.0.1:1".to_string(),
