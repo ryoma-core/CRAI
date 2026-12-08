@@ -847,6 +847,32 @@ fn batch_apply_preflight_all_match(items: &[BatchApplyPreflight<'_>]) -> bool {
     !items.is_empty() && items.iter().all(batch_apply_preflight_matches)
 }
 
+fn batch_rollback_preflight_state(
+    current: &[u8],
+    applied_hash: &str,
+    original: &str,
+    expected_hash: &str,
+    proposed: &str,
+    proposed_hash: &str,
+) -> Option<bool> {
+    let original_hash = patch_engine::sha256_hex(original.as_bytes());
+    if original_hash != expected_hash
+        || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash
+        || proposed_hash != applied_hash
+    {
+        return None;
+    }
+
+    let current_hash = patch_engine::sha256_hex(current);
+    if current_hash == original_hash {
+        Some(true)
+    } else if current_hash == applied_hash {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn batch_rollback_preflight_matches(
     current: &[u8],
     applied_hash: &str,
@@ -855,10 +881,15 @@ fn batch_rollback_preflight_matches(
     proposed: &str,
     proposed_hash: &str,
 ) -> bool {
-    patch_engine::sha256_hex(current) == applied_hash
-        && patch_engine::sha256_hex(original.as_bytes()) == expected_hash
-        && patch_engine::sha256_hex(proposed.as_bytes()) == proposed_hash
-        && proposed_hash == applied_hash
+    batch_rollback_preflight_state(
+        current,
+        applied_hash,
+        original,
+        expected_hash,
+        proposed,
+        proposed_hash,
+    )
+    .is_some()
 }
 
 async fn insert_patch_lock(
@@ -3797,10 +3828,17 @@ pub async fn rollback_patch_batch(
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
     let status: String = batch.get("status");
     let rollback_status: Option<String> = batch.get("rollback_status");
+    if status == "applied" && rollback_status.as_deref() == Some("rolled_back") {
+        return Ok(Json(json!({
+            "batch_id":batch_id,
+            "status":"rolled_back",
+            "idempotent_replay":true
+        })));
+    }
     if status != "applied" || rollback_status.is_some() {
         return Err(api_error(
             StatusCode::CONFLICT,
-            "Only an applied batch that has not already been rolled back can be restored",
+            "Only an applied batch or an interrupted rollback can be restored",
         ));
     }
     let root: Option<String> = batch.get("root_path");
@@ -3826,6 +3864,7 @@ pub async fn rollback_patch_batch(
         original: String,
         proposed: String,
         original_hash: String,
+        already_restored: bool,
     }
     let mut files = Vec::<RollbackFile>::new();
     let mut locked = Vec::<String>::new();
@@ -3893,14 +3932,14 @@ pub async fn rollback_patch_batch(
         let proposed_hash: String = row.get("proposed_sha256");
         let original: String = row.get("original_content");
         let proposed: String = row.get("proposed_content");
-        if !batch_rollback_preflight_matches(
+        let Some(already_restored) = batch_rollback_preflight_state(
             &current,
             &applied_hash,
             &original,
             &expected_hash,
             &proposed,
             &proposed_hash,
-        ) {
+        ) else {
             for held in &locked {
                 release_patch_lock(&state, held).await;
             }
@@ -3908,7 +3947,7 @@ pub async fn rollback_patch_batch(
                 StatusCode::CONFLICT,
                 format!("File or stored patch hash mismatch; rollback refused: {path}"),
             ));
-        }
+        };
         files.push(RollbackFile {
             id,
             path,
@@ -3917,11 +3956,15 @@ pub async fn rollback_patch_batch(
             original_hash: patch_engine::sha256_hex(original.as_bytes()),
             original,
             proposed,
+            already_restored,
         });
     }
 
     let mut restored = Vec::<usize>::new();
     for index in 0..files.len() {
+        if files[index].already_restored {
+            continue;
+        }
         if let Err(error) =
             atomic_replace(&files[index].file, files[index].original.as_bytes()).await
         {
@@ -3976,7 +4019,8 @@ pub async fn rollback_patch_batch(
     }
     if !postflight_errors.is_empty() {
         let mut compensation_errors = Vec::new();
-        for item in files.iter().rev() {
+        for restored_index in restored.iter().rev() {
+            let item = &files[*restored_index];
             match tokio::fs::read(&item.file).await {
                 Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
                     if let Err(error) = atomic_replace(&item.file, item.proposed.as_bytes()).await {
@@ -4012,7 +4056,8 @@ pub async fn rollback_patch_batch(
     let mut tx = match state.agent_db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
-            for item in files.iter().rev() {
+            for restored_index in restored.iter().rev() {
+                let item = &files[*restored_index];
                 if let Ok(current) = tokio::fs::read(&item.file).await {
                     if patch_engine::sha256_hex(&current) == item.original_hash {
                         let _ = atomic_replace(&item.file, item.proposed.as_bytes()).await;
@@ -4061,7 +4106,8 @@ pub async fn rollback_patch_batch(
     if let Some(error) = db_error {
         tx.rollback().await.ok();
         let mut compensation_errors = Vec::new();
-        for item in files.iter().rev() {
+        for restored_index in restored.iter().rev() {
+            let item = &files[*restored_index];
             match tokio::fs::read(&item.file).await {
                 Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
                     if let Err(restore_error) =
@@ -4070,6 +4116,7 @@ pub async fn rollback_patch_batch(
                         compensation_errors.push(format!("{}: {}", item.path, restore_error));
                     }
                 }
+                Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
                 _ => compensation_errors.push(format!(
                     "{}: content changed; compensation refused",
                     item.path
@@ -4091,7 +4138,8 @@ pub async fn rollback_patch_batch(
     }
     if let Err(error) = tx.commit().await {
         let mut compensation_errors = Vec::new();
-        for item in files.iter().rev() {
+        for restored_index in restored.iter().rev() {
+            let item = &files[*restored_index];
             match tokio::fs::read(&item.file).await {
                 Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
                     if let Err(restore_error) =
@@ -4100,6 +4148,7 @@ pub async fn rollback_patch_batch(
                         compensation_errors.push(format!("{}: {}", item.path, restore_error));
                     }
                 }
+                Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
                 _ => compensation_errors.push(format!(
                     "{}: content changed; compensation refused",
                     item.path
