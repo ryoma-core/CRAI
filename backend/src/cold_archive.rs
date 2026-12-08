@@ -1,4 +1,4 @@
-use axum::{extract::{Path, Query, State}, http::StatusCode, Json};
+use axum::{extract::{Path, Query, State}, http::{HeaderMap, StatusCode}, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -169,9 +169,9 @@ async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), St
             fs::remove_file(&path).map_err(|error| error.to_string())?;
         } else if name.starts_with("archive-") && name.ends_with(".jsonl.zst")
             && path.is_file() && !registered.contains(name) {
-            // File publication precedes the catalog+source-delete transaction.
-            // An unregistered final file therefore has no committed source deletion.
-            fs::remove_file(&path).map_err(|error| error.to_string())?;
+            // A final file may be the only surviving copy after an ambiguous commit
+            // or database restore. Preserve it for operator reconciliation.
+            eprintln!("Cold Archive orphan retained for recovery: {}", path.display());
         }
     }
     Ok(())
@@ -337,9 +337,23 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
     let current_message_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM messages WHERE conversation_id=?",
     ).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let current_attachment_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.conversation_id=?",
+    ).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let linked_active_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM query_executions q JOIN messages m ON m.id=q.message_id \
+         WHERE m.conversation_id=? AND q.status NOT IN ('answered','failed','interrupted')",
+    ).bind(conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let any_active_execution: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM query_executions WHERE status IN ('planned','retrieved') \
+         AND lease_expires_at>CURRENT_TIMESTAMP",
+    ).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
     if current_updated_at.as_deref() != Some(original_updated_at.as_str())
-        || current_message_count != messages.len() as i64 {
-        return Err("Conversation changed while the archive was being prepared; retry later".into());
+        || current_message_count != messages.len() as i64
+        || current_attachment_count != 0
+        || linked_active_count != 0
+        || any_active_execution != 0 {
+        return Err("Conversation or execution state changed while the archive was being prepared; retry later".into());
     }
     let deleted = sqlx::query(
         "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?",
@@ -438,9 +452,21 @@ pub(crate) async fn search_archives(pool:&SqlitePool,root:&FsPath,query:&str,lim
         titles.insert(conversation.clone(),title);
         by_archive.entry(archive).or_default().push((conversation,message,matched.max(0) as usize));
     }
+    let mut archive_candidates=by_archive.into_iter().collect::<Vec<_>>();
+    archive_candidates.sort_by(|left,right| {
+        let left_score=left.1.iter().map(|(_,_,matched)|*matched).max().unwrap_or(0);
+        let right_score=right.1.iter().map(|(_,_,matched)|*matched).max().unwrap_or(0);
+        right_score.cmp(&left_score)
+    });
     let mut hits=Vec::new();
-    for (archive_id,candidates) in by_archive.into_iter().take(MAX_SEARCH_ARCHIVES) {
-        let (payload,archive_hash)=load_archive_bytes(pool,root,&archive_id).await?;
+    for (archive_id,candidates) in archive_candidates.into_iter().take(MAX_SEARCH_ARCHIVES) {
+        let (payload,archive_hash)=match load_archive_bytes(pool,root,&archive_id).await {
+            Ok(value)=>value,
+            Err(error)=>{
+                eprintln!("Cold Archive retrieval skipped corrupt/unavailable archive {archive_id}: {error}");
+                continue;
+            }
+        };
         let wanted=candidates.iter().map(|(_,id,_)|id.as_str()).collect::<HashSet<_>>();
         for record in parse_records(&payload)? {
             if let ArchiveRecord::Message{id,conversation_id,role,content,created_at,..}=record {
@@ -511,8 +537,11 @@ async fn restore_conversation(pool:&SqlitePool,root:&FsPath,archive_id:&str,conv
 fn api_error(status:StatusCode,message:impl Into<String>)->(StatusCode,Json<Value>){
     (status,Json(json!({"error":message.into()})))
 }
-pub async fn list(State(state):State<std::sync::Arc<crate::AppState>>)
-    ->Result<Json<Vec<ArchiveSummary>>,(StatusCode,Json<Value>)>{
+pub async fn list(
+    State(state):State<std::sync::Arc<crate::AppState>>,
+    headers:HeaderMap,
+)->Result<Json<Vec<ArchiveSummary>>,(StatusCode,Json<Value>)>{
+    crate::agent_control::require_control_auth(&headers)?;
     list_archives(&state.user_db).await.map(Json).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
 #[derive(Debug, Clone, Serialize)]
@@ -529,6 +558,7 @@ pub struct ArchiveConversationSummary {
 pub async fn list_conversations(
     State(state):State<std::sync::Arc<crate::AppState>>,
     Path(archive_id):Path<String>,
+    headers:HeaderMap,
 )->Result<Json<Vec<ArchiveConversationSummary>>,(StatusCode,Json<Value>)>{
     let rows=sqlx::query(
         "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at \
@@ -550,6 +580,7 @@ pub async fn list_conversations(
 pub async fn verify(
     State(state):State<std::sync::Arc<crate::AppState>>,
     Path(archive_id):Path<String>,
+    headers:HeaderMap,
 )->Result<Json<Value>,(StatusCode,Json<Value>)>{
     let(payload,archive_hash)=load_archive_bytes(&state.user_db,&state.archive_root,&archive_id).await
         .map_err(|e|api_error(StatusCode::CONFLICT,e))?;
@@ -564,7 +595,7 @@ pub async fn verify(
     })))
 }
 
-pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(query):Query<ArchiveSearchQuery>)
+pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(query):Query<ArchiveSearchQuery>,headers:HeaderMap)
     ->Result<Json<Vec<ArchiveSearchHit>>,(StatusCode,Json<Value>)>{
     if query.q.len() > 2048 {
         return Err(api_error(StatusCode::BAD_REQUEST,"Cold Archive search query exceeds 2048 bytes"));
@@ -572,13 +603,13 @@ pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(qu
     search_archives(&state.user_db,&state.archive_root,&query.q,8).await.map(Json)
         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
-pub async fn compact(State(state):State<std::sync::Arc<crate::AppState>>,Json(request):Json<CompactRequest>)
+pub async fn compact(State(state):State<std::sync::Arc<crate::AppState>>,Json(request):Json<CompactRequest>,headers:HeaderMap)
     ->Result<Json<CompactStats>,(StatusCode,Json<Value>)>{
     compact_eligible(&state.user_db,&state.archive_root,request.older_than_days.unwrap_or(RETENTION_DAYS),
         request.limit.unwrap_or(100)).await.map(Json).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
 pub async fn restore(State(state):State<std::sync::Arc<crate::AppState>>,
-    Path((archive_id,conversation_id)):Path<(String,String)>)
+    Path((archive_id,conversation_id)):Path<(String,String)>,headers:HeaderMap)
     ->Result<Json<Value>,(StatusCode,Json<Value>)>{
     restore_conversation(&state.user_db,&state.archive_root,&archive_id,&conversation_id).await
         .map(|count|Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
