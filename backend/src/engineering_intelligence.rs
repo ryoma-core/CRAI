@@ -3492,6 +3492,29 @@ mod resource_intelligence_tests {
     }
 
     #[test]
+    fn process_attribution_accepts_per_process_cpu_ram_and_vram() {
+        assert!(valid_process_attribution(&json!({
+            "llama-server:4242":{
+                "pid":4242,
+                "cpu_percent":37.5,
+                "memory_mb":8192.0,
+                "vram_mb":6144.0
+            }
+        })));
+    }
+
+    #[test]
+    fn process_attribution_rejects_invalid_pid_and_out_of_range_cpu() {
+        assert!(!valid_process_attribution(&json!({
+            "llama-server:0":{"pid":0,"memory_mb":1024.0}
+        })));
+        assert!(!valid_process_attribution(&json!({
+            "llama-server:4242":{"pid":4242,"cpu_percent":101.0}
+        })));
+        assert!(!valid_process_attribution(&json!({})));
+    }
+
+    #[test]
     fn missing_extended_metrics_are_unknown_not_zero_pressure() {
         let diagnosis = diagnose_resource_sample(&sample());
         assert_eq!(diagnosis["status"], "partial");
