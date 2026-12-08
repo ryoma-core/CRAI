@@ -1207,4 +1207,97 @@ mod tests {
         assert!(value.len() <= 16_000);
         assert!(value.is_char_boundary(value.len()));
     }
+
+    #[tokio::test]
+    async fn initialize_adds_columns_and_preserves_existing_research_records() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE asset_projects (
+                id TEXT PRIMARY KEY,
+                target_project_id TEXT
+            );
+            CREATE TABLE asset_research_jobs (
+                id TEXT PRIMARY KEY,
+                asset_project_id TEXT NOT NULL,
+                query TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT,
+                created_at_unix INTEGER NOT NULL,
+                started_at_unix INTEGER,
+                completed_at_unix INTEGER,
+                updated_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE asset_research_sources (
+                id TEXT PRIMARY KEY,
+                research_job_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                title TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                excerpt TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                retrieved_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE asset_design_briefs (
+                id TEXT PRIMARY KEY,
+                research_job_id TEXT NOT NULL UNIQUE,
+                asset_project_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                status TEXT NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL,
+                approved_at_unix INTEGER
+            );
+            INSERT INTO asset_projects(id,target_project_id) VALUES('asset-1',NULL);
+            INSERT INTO asset_research_jobs(
+                id,asset_project_id,query,status,created_at_unix,started_at_unix,updated_at_unix
+            ) VALUES('job-1','asset-1','wooden cart','running',1,1,1);
+            INSERT INTO asset_research_sources(
+                id,research_job_id,provider,title,source_url,excerpt,sha256,retrieved_at_unix
+            ) VALUES('source-1','job-1','wikipedia','Cart','https://en.wikipedia.org/wiki/Cart','excerpt',
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        initialize(&pool).await.unwrap();
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id='job-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let license: String =
+            sqlx::query_scalar("SELECT license FROM asset_research_sources WHERE id='source-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let source_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM asset_research_sources")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let job_columns = sqlx::query("PRAGMA table_info(asset_research_jobs)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let has_parent = job_columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == "parent_job_id");
+
+        assert_eq!(status, "interrupted");
+        assert_eq!(license, "unknown");
+        assert_eq!(source_count, 1);
+        assert!(has_parent);
+    }
 }
