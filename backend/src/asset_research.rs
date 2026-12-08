@@ -1658,6 +1658,30 @@ fn build_design_brief(query: &str, sources: &[ResearchSource]) -> String {
         ));
     }
 
+    brief.push_str("\n## Extracted statement candidates\n");
+    let mut candidate_count = 0usize;
+    for source in sources {
+        for candidate in extract_candidate_claims(&source.excerpt) {
+            brief.push_str(&format!(
+                "- **Unverified candidate** from {}: {}\n",
+                source.title, candidate.evidence_quote
+            ));
+            candidate_count += 1;
+            if candidate_count == 20 {
+                break;
+            }
+        }
+        if candidate_count == 20 {
+            break;
+        }
+    }
+    if candidate_count == 0 {
+        brief.push_str("- No sentence candidates met the extraction threshold.\n");
+    }
+    brief.push_str(
+        "\nCandidate extraction is sentence-level and preserves exact source quotes. It is not semantic fact verification. Potential conflicts are heuristic signals and require explicit review.\n",
+    );
+
     brief.push_str(
         "\n## Design decisions requiring human review\n\
          - Silhouette and proportions: determine from project requirements.\n\
@@ -1701,6 +1725,16 @@ mod tests {
         assert_eq!(claims[0].polarity, 1);
         assert_eq!(claims[1].polarity, -1);
         assert_eq!(claims[1].normalized_text, "the wheel is made from metal");
+    }
+
+    #[test]
+    fn opposite_polarity_candidates_share_a_review_key() {
+        let positive = extract_candidate_claims("The wheel is made from metal.");
+        let negative = extract_candidate_claims("The wheel is not made from metal.");
+        assert_eq!(positive.len(), 1);
+        assert_eq!(negative.len(), 1);
+        assert_eq!(positive[0].normalized_text, negative[0].normalized_text);
+        assert_ne!(positive[0].polarity, negative[0].polarity);
     }
 
     #[test]
