@@ -558,8 +558,11 @@ function App() {
         { method: 'POST' },
       )
       if (result.restored !== true) throw new Error('Backend가 Cold Archive 복원을 확인하지 않았습니다.')
-      const [freshArchives] = await Promise.all([loadColdArchives(), loadArchives()])
-      void freshArchives
+      await Promise.all([
+        loadColdArchives(),
+        loadArchives(),
+        loadColdArchiveConversations(archiveId),
+      ])
       setColdArchiveNotice(`복원 완료 · ${conversation.title} · ${result.message_count} messages`)
       const data = await apiRequest<ConversationApiResponse>(
         `${API_BASE}/conversations/${encodeURIComponent(conversation.conversation_id)}`,
@@ -583,6 +586,7 @@ function App() {
         })))
       setInput('')
       setSelectedFiles([])
+      setError('')
       setActiveView('general')
     } catch (err) {
       setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive 복원에 실패했습니다.')

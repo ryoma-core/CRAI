@@ -15,7 +15,7 @@ const FORMAT_VERSION: i64 = 1;
 const RETENTION_DAYS: i64 = 180;
 const MAX_COMPRESSED_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_UNCOMPRESSED_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_SEARCH_ARCHIVES: usize = 32;
+const MAX_SEARCH_ARCHIVES: usize = 8;
 const MAX_SEARCH_HITS: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,14 +236,15 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
             return Err(error);
         }
     };
-    let metadata = match fs::metadata(&path) {
+    let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) => {
             mark_archive_corrupt(pool, archive_id).await;
             return Err(format!("Cold Archive file unavailable: {error}"));
         }
     };
-    if metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES || metadata.len() as i64 != expected_size {
+    if metadata.file_type().is_symlink() || !metadata.is_file()
+        || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES || metadata.len() as i64 != expected_size {
         mark_archive_corrupt(pool, archive_id).await;
         return Err("Cold Archive size does not match its catalog entry".into());
     }
@@ -288,8 +289,12 @@ async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation
     let content_bytes: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?",
     ).bind(conversation_id).fetch_one(pool).await.map_err(|error| error.to_string())?;
-    if content_bytes < 0 || content_bytes as u64 > MAX_UNCOMPRESSED_ARCHIVE_BYTES {
-        return Err("Conversation exceeds the 64 MiB Cold Archive payload limit".into());
+    let largest_message_bytes: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?",
+    ).bind(conversation_id).fetch_one(pool).await.map_err(|error| error.to_string())?;
+    if content_bytes < 0 || content_bytes as u64 > MAX_UNCOMPRESSED_ARCHIVE_BYTES
+        || largest_message_bytes < 0 || largest_message_bytes as u64 > 8 * 1024 * 1024 {
+        return Err("Conversation exceeds the Cold Archive payload or per-message size limit".into());
     }
 
     let messages = sqlx::query(
