@@ -1,0 +1,125 @@
+{
+  "schema_version": "crai-asset-claim-nli-golden-v1",
+  "description": "Directional claim relation evaluation set. Expected labels are human-authored and must not be used as model prompt context.",
+  "labels": [
+    "left_entails_right",
+    "right_entails_left",
+    "mutual",
+    "contradiction",
+    "neutral"
+  ],
+  "cases": [
+    {
+      "id": "nli-001",
+      "left": "A wheel is made from steel.",
+      "right": "The wheel is constructed of steel.",
+      "expected": "mutual",
+      "category": "paraphrase"
+    },
+    {
+      "id": "nli-002",
+      "left": "Every oak tree is a tree.",
+      "right": "An oak tree is a tree.",
+      "expected": "left_entails_right",
+      "category": "universal"
+    },
+    {
+      "id": "nli-003",
+      "left": "A wheel is made from steel.",
+      "right": "A wheel is made from metal.",
+      "expected": "left_entails_right",
+      "category": "taxonomy"
+    },
+    {
+      "id": "nli-004",
+      "left": "The component is made from metal.",
+      "right": "The component is made from aluminum.",
+      "expected": "right_entails_left",
+      "category": "directional"
+    },
+    {
+      "id": "nli-005",
+      "left": "The wheel is made from steel.",
+      "right": "The wheel is not made from steel.",
+      "expected": "contradiction",
+      "category": "negation"
+    },
+    {
+      "id": "nli-006",
+      "left": "The machine uses a belt drive.",
+      "right": "The machine uses a gear drive.",
+      "expected": "neutral",
+      "category": "different_mechanism"
+    },
+    {
+      "id": "nli-007",
+      "left": "The motor weighs 4 kilograms.",
+      "right": "The motor weighs 7 kilograms.",
+      "expected": "contradiction",
+      "category": "numeric"
+    },
+    {
+      "id": "nli-008",
+      "left": "The device was released in 2021.",
+      "right": "The device is currently supported.",
+      "expected": "neutral",
+      "category": "temporal"
+    },
+    {
+      "id": "nli-009",
+      "left": "Some engines use liquid cooling.",
+      "right": "All engines use liquid cooling.",
+      "expected": "neutral",
+      "category": "quantifier"
+    },
+    {
+      "id": "nli-010",
+      "left": "No copper is magnetic.",
+      "right": "Some copper is magnetic.",
+      "expected": "contradiction",
+      "category": "quantifier_negation"
+    },
+    {
+      "id": "nli-011",
+      "left": "The enclosure is waterproof.",
+      "right": "The enclosure resists water ingress.",
+      "expected": "mutual",
+      "category": "paraphrase"
+    },
+    {
+      "id": "nli-012",
+      "left": "The shaft rotates clockwise.",
+      "right": "The shaft rotates counterclockwise.",
+      "expected": "contradiction",
+      "category": "opposite_direction"
+    },
+    {
+      "id": "nli-013",
+      "left": "The battery capacity is 5000 mAh.",
+      "right": "The battery capacity is 5 Ah.",
+      "expected": "mutual",
+      "category": "unit_conversion"
+    },
+    {
+      "id": "nli-014",
+      "left": "The frame is made of aluminum.",
+      "right": "The frame is lightweight.",
+      "expected": "neutral",
+      "category": "unstated_property"
+    },
+    {
+      "id": "nli-015",
+      "left": "The pump operates at 12 volts.",
+      "right": "The pump requires at least 12 volts.",
+      "expected": "right_entails_left",
+      "category": "modal_direction"
+    },
+    {
+      "id": "nli-016",
+      "left": "The structure contains three support beams.",
+      "right": "The structure contains at least two support beams.",
+      "expected": "left_entails_right",
+      "category": "quantity"
+    }
+  ]
+}
