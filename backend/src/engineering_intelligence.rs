@@ -101,6 +101,18 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON engineering_resource_samples(project_id, observed_at_unix DESC);
         CREATE INDEX IF NOT EXISTS idx_engineering_resource_samples_observed
             ON engineering_resource_samples(observed_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS engineering_llm_request_metrics (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, model_id TEXT,
+            request_latency_ms REAL CHECK(request_latency_ms >= 0),
+            inference_latency_ms REAL CHECK(inference_latency_ms >= 0),
+            ttft_ms REAL CHECK(ttft_ms >= 0),
+            tokens_per_second REAL CHECK(tokens_per_second >= 0),
+            completion_tokens INTEGER CHECK(completion_tokens >= 0),
+            observed_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_engineering_llm_metrics_latest
+            ON engineering_llm_request_metrics(project_id,observed_at_unix DESC);
         CREATE TABLE IF NOT EXISTS acceptance_test_links (
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
             criterion_id TEXT NOT NULL, criterion_text TEXT NOT NULL,
@@ -1037,6 +1049,65 @@ pub async fn get_resource_samples(
     })))
 }
 
+pub async fn record_llm_runtime_metrics(
+    pool: &SqlitePool,
+    project_id: &str,
+    model_id: Option<&str>,
+    request_latency_ms: Option<f64>,
+    inference_latency_ms: Option<f64>,
+    ttft_ms: Option<f64>,
+    tokens_per_second: Option<f64>,
+    completion_tokens: Option<i64>,
+) -> Result<(), String> {
+    let metrics = [
+        request_latency_ms,
+        inference_latency_ms,
+        ttft_ms,
+        tokens_per_second,
+    ];
+    if metrics.into_iter().flatten().any(|value| !value.is_finite() || value < 0.0)
+        || completion_tokens.is_some_and(|value| value < 0)
+    {
+        return Err("Invalid LLM runtime telemetry".into());
+    }
+    let now = now_unix();
+    sqlx::query(
+        "INSERT INTO engineering_llm_request_metrics(
+            id,project_id,model_id,request_latency_ms,inference_latency_ms,
+            ttft_ms,tokens_per_second,completion_tokens,observed_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(project_id)
+    .bind(model_id.map(|value| value.chars().take(128).collect::<String>()))
+    .bind(request_latency_ms)
+    .bind(inference_latency_ms)
+    .bind(ttft_ms)
+    .bind(tokens_per_second)
+    .bind(completion_tokens)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("LLM runtime telemetry insert failed: {error}"))?;
+    sqlx::query(
+        "DELETE FROM engineering_llm_request_metrics
+         WHERE project_id=? AND (
+            observed_at_unix<?
+            OR id NOT IN (
+                SELECT id FROM engineering_llm_request_metrics
+                WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1000
+            )
+         )",
+    )
+    .bind(project_id)
+    .bind(now.saturating_sub(7 * 24 * 60 * 60))
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("LLM runtime telemetry retention failed: {error}"))?;
+    Ok(())
+}
+
 pub async fn get_resource_status(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -1137,6 +1208,29 @@ pub async fn get_resource_status(
         if status.as_deref() == Some("critical") { host_pressure_severity = "critical"; break; }
         if status.as_deref() == Some("warning") { host_pressure_severity = "warning"; }
     }
+    let llm_telemetry_row = sqlx::query(
+        "SELECT model_id,request_latency_ms,inference_latency_ms,ttft_ms,
+                tokens_per_second,completion_tokens,observed_at_unix
+         FROM engineering_llm_request_metrics
+         WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
+    )
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let llm_telemetry = llm_telemetry_row.map(|row| {
+        let observed_at: i64 = row.get("observed_at_unix");
+        json!({
+            "model_id":row.try_get::<Option<String>,_>("model_id").unwrap_or(None),
+            "request_latency_ms":row.try_get::<Option<f64>,_>("request_latency_ms").unwrap_or(None),
+            "inference_latency_ms":row.try_get::<Option<f64>,_>("inference_latency_ms").unwrap_or(None),
+            "ttft_ms":row.try_get::<Option<f64>,_>("ttft_ms").unwrap_or(None),
+            "tokens_per_second":row.try_get::<Option<f64>,_>("tokens_per_second").unwrap_or(None),
+            "completion_tokens":row.try_get::<Option<i64>,_>("completion_tokens").unwrap_or(None),
+            "observed_at_unix":observed_at,
+            "age_seconds":now.saturating_sub(observed_at)
+        })
+    }).unwrap_or(Value::Null);
     let active_profile = state.runtime_manager.active_profile().await;
     let runtime_admission = state.runtime_manager.status_json(active_profile, None)
         .get("request_admission").cloned().unwrap_or(Value::Null);
@@ -1174,6 +1268,7 @@ pub async fn get_resource_status(
         "host_pressure_severity":host_pressure_severity,
         "host_effective_llm_admission_limit":host_effective_llm_limit,
         "runtime_admission":runtime_admission,
+        "llm_telemetry":llm_telemetry,
         "recovery_verification":{
             "status":if recovery_verified {"restored"} else if host_pressure_severity == "normal" {"restoration_pending"} else {"pressure_active"},
             "verified":recovery_verified,

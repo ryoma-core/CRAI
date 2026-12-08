@@ -26,6 +26,7 @@ type ResourceStatus = {
   host_pressure_severity?: string
   host_effective_llm_admission_limit?: number
   runtime_admission?: { max_in_flight?: number; adaptive_max_in_flight?: number; available_slots?: number; active_requests?: number; queued_requests?: number }
+  llm_telemetry?: { request_latency_ms?: number | null; inference_latency_ms?: number | null; ttft_ms?: number | null; tokens_per_second?: number | null; completion_tokens?: number | null; age_seconds?: number }
   recovery_verification?: { status?: string; verified?: boolean; configured_llm_admission_limit?: number; runtime_effective_llm_admission_limit?: number }
   orchestration?: { recommended_parallelism?: number; decision?: string; applied_actions?: string[] }
 }
@@ -569,6 +570,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         {(() => {
           const latest = resourceStatus?.latest_sample
           const diagnosis = resourceStatus?.bottleneck_diagnosis || latest?.diagnosis
+          const llmTelemetry = resourceStatus?.llm_telemetry
           const metrics: { label: string; value: string }[] = [
             { label: 'Host CPU', value: metric(latest?.cpu_percent, '%') },
             { label: 'Host RAM', value: metric(latest?.memory_percent, '%') },
@@ -576,9 +578,10 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
             { label: 'GPU VRAM', value: metric(latest?.gpu_memory_percent, '%') },
             { label: 'Process CPU', value: metric(latest?.process_cpu_percent, '%') },
             { label: 'Process RAM', value: metric(latest?.process_memory_mb, ' MiB') },
-            { label: 'LLM TTFT', value: metric(latest?.llm_ttft_ms, ' ms') },
-            { label: 'Inference latency', value: metric(latest?.llm_inference_latency_ms, ' ms') },
-            { label: 'Tokens / sec', value: metric(latest?.llm_tokens_per_second) },
+            { label: 'LLM request latency', value: metric(llmTelemetry?.request_latency_ms ?? latest?.llm_request_latency_ms, ' ms') },
+            { label: 'LLM TTFT', value: metric(llmTelemetry?.ttft_ms ?? latest?.llm_ttft_ms, ' ms') },
+            { label: 'Inference latency', value: metric(llmTelemetry?.inference_latency_ms ?? latest?.llm_inference_latency_ms, ' ms') },
+            { label: 'Tokens / sec', value: metric(llmTelemetry?.tokens_per_second ?? latest?.llm_tokens_per_second) },
             { label: 'LLM queue wait', value: metric(latest?.llm_queue_wait_ms, ' ms') },
             { label: 'Agent running', value: metric(latest?.agent_running) },
             { label: 'Agent queued', value: metric(latest?.agent_queued) },

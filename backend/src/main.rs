@@ -8340,6 +8340,7 @@ async fn chat(
         object.remove("crai_task_id");
     }
     let url = format!("{chat_runtime_url}/v1/chat/completions");
+    let llm_request_started = std::time::Instant::now();
 
     let response = state
         .client
@@ -8408,6 +8409,44 @@ async fn chat(
                 "crai_hook_lifecycle": lifecycle_event
             })),
         ));
+    }
+
+    let llm_request_latency_ms = llm_request_started.elapsed().as_secs_f64() * 1000.0;
+    let timings = body.get("timings");
+    let prompt_ms = timings.and_then(|value| value.get("prompt_ms")).and_then(Value::as_f64);
+    let predicted_ms = timings.and_then(|value| value.get("predicted_ms")).and_then(Value::as_f64);
+    let predicted_tokens = timings.and_then(|value| value.get("predicted_n")).and_then(Value::as_i64);
+    let llm_inference_latency_ms = prompt_ms.zip(predicted_ms)
+        .map(|(prompt, predicted)| prompt + predicted);
+    let llm_tokens_per_second = timings
+        .and_then(|value| value.get("predicted_per_second"))
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .or_else(|| {
+            let tokens = predicted_tokens?;
+            let duration = predicted_ms?;
+            (duration > 0.0 && tokens >= 0)
+                .then_some(tokens as f64 * 1000.0 / duration)
+        });
+    let completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
+    // The current non-streaming OpenAI-compatible response does not expose a
+    // reliable first-token timestamp. Keep TTFT unknown rather than deriving it
+    // from total response latency or prompt prefill time.
+    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+        if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
+            &state.agent_db,
+            project_id,
+            payload.get("model").and_then(Value::as_str),
+            Some(llm_request_latency_ms),
+            llm_inference_latency_ms,
+            None,
+            llm_tokens_per_second,
+            completion_tokens,
+        )
+        .await
+        {
+            eprintln!("Resource Intelligence LLM telemetry persistence failed: {error}");
+        }
     }
 
     body["crai_hook_lifecycle"]["generation_completed"] = hook_system::dispatch_engine_event(
