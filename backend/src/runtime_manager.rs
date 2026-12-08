@@ -206,7 +206,7 @@ pub struct RuntimeManager {
     resource_pressure_expires_unix: AtomicU64,
     active_admissions: Arc<AtomicUsize>,
     queued_requests: Arc<AtomicUsize>,
-    last_request_latency_ms: Arc<AtomicU64>,
+    last_lease_duration_ms: Arc<AtomicU64>,
     last_queue_wait_ms: AtomicU64,
     request_queue_timeout: Duration,
     admission_store: Option<SqlitePool>,
@@ -648,7 +648,7 @@ impl RuntimeManager {
             resource_pressure_expires_unix: AtomicU64::new(0),
             active_admissions: Arc::new(AtomicUsize::new(0)),
             queued_requests: Arc::new(AtomicUsize::new(0)),
-            last_request_latency_ms: Arc::new(AtomicU64::new(0)),
+            last_lease_duration_ms: Arc::new(AtomicU64::new(0)),
             last_queue_wait_ms: AtomicU64::new(0),
             request_queue_timeout: runtime_queue_timeout_from(
                 std::env::var("CRAI_RUNTIME_QUEUE_TIMEOUT_SECS")
@@ -707,7 +707,7 @@ impl RuntimeManager {
                 if self.active_admissions.load(Ordering::Acquire) <= self.effective_in_flight_limit() {
                     return Ok(RuntimeResourceAdmission {
                         active: self.active_admissions.clone(),
-                        last_latency_ms: self.last_request_latency_ms.clone(),
+                        last_latency_ms: self.last_lease_duration_ms.clone(),
                         started_at: Instant::now(),
                     });
                 }
@@ -846,7 +846,7 @@ impl RuntimeManager {
                 "available_slots": self.request_slots.available_permits(),
                 "active_requests": self.active_admissions.load(Ordering::Acquire),
                 "queued_requests": self.queued_requests.load(Ordering::Acquire),
-                "last_request_latency_ms": self.last_request_latency_ms.load(Ordering::Acquire),
+                "last_runtime_lease_duration_ms": self.last_lease_duration_ms.load(Ordering::Acquire),
                 "last_queue_wait_ms": self.last_queue_wait_ms.load(Ordering::Acquire),
                 "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
                 "policy": "local_semaphore_plus_shared_sqlite_priority_aging_lease",
