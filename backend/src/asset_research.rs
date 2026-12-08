@@ -1471,12 +1471,11 @@ async fn evaluate_semantic_claim_relations(
     }
     if pairs.is_empty() { return Ok(()); }
 
-    let expected = pairs.iter().map(|pair| (
-        pair["left_claim_id"].as_str().unwrap_or_default().to_string(),
-        pair["right_claim_id"].as_str().unwrap_or_default().to_string()
-    )).collect::<std::collections::BTreeSet<_>>();
-
     for batch in pairs.chunks(PAIRS_PER_REQUEST) {
+        let expected = batch.iter().map(|pair| (
+            pair["left_claim_id"].as_str().unwrap_or_default().to_string(),
+            pair["right_claim_id"].as_str().unwrap_or_default().to_string()
+        )).collect::<std::collections::BTreeSet<_>>();
         let payload = json!({
             "model": std::env::var("CRAI_ASSET_RESEARCH_MODEL").unwrap_or_else(|_| "default".into()),
             "messages": [
@@ -1511,7 +1510,12 @@ async fn evaluate_semantic_claim_relations(
             let right_id = relation.get("right_claim_id").and_then(Value::as_str).unwrap_or_default();
             if !expected.contains(&(left_id.to_string(), right_id.to_string())) { continue; }
             let confidence = relation.get("confidence").and_then(Value::as_f64).unwrap_or(0.0);
-            if !confidence.is_finite() || confidence < CONFIDENCE_THRESHOLD { continue; }
+            if !confidence.is_finite()
+                || !(0.0..=1.0).contains(&confidence)
+                || confidence < CONFIDENCE_THRESHOLD
+            {
+                continue;
+            }
             let label = relation.get("relation").and_then(Value::as_str).unwrap_or("neutral");
             let (relation_type, direction) = match label {
                 "left_entails_right" => ("potential_entailment", "left_entails_right"),
