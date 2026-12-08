@@ -20,7 +20,7 @@ diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
 index 0000000..0000000 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -1034,6 +1034,26 @@ uint32_t llama_kv_cache::get_size() const {
+@@ -1255,6 +1255,34 @@ uint32_t llama_kv_cache::get_size() const {
      return cells.size();
  }
  
