@@ -455,8 +455,18 @@ pub async fn record_resource_sample(
     // Never trust a collector-supplied Agent count; durable dispatch state is
     // authoritative for orchestration decisions.
     let active_jobs = active_dispatches;
+    let planned_tasks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'",
+    )
+    .bind(&project_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     p.active_jobs = Some(active_jobs);
     p.agent_running = Some(active_jobs);
+    // Planned task count is backlog depth, not necessarily immediately runnable
+    // work because some tasks may still be waiting on dependency completion.
+    p.agent_queued = Some(planned_tasks);
 
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
