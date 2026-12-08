@@ -1639,7 +1639,7 @@ fn build_design_brief(query: &str, sources: &[ResearchSource]) -> String {
     );
 
     if sources.is_empty() {
-        brief.push_str("- No matching Wikipedia or Wikidata pages were returned. Do not infer missing facts.\n");
+        brief.push_str("- No approved research sources were returned. Do not infer missing facts.\n");
     }
 
     for source in sources {
