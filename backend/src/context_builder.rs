@@ -1095,7 +1095,8 @@ mod citation_tests {
         apply_knowledge_context(&mut payload, &chunks).unwrap();
         let prompt = payload["messages"][0]["content"].as_str().unwrap();
 
-        assert!(prompt.contains("Retrieval Fusion Score: 0.0164"));
+        assert!(prompt.contains("Retrieval Score Type: Knowledge RRF fusion score"));
+        assert!(prompt.contains("Retrieval Score: 0.0164"));
         assert!(!prompt.contains("BM25 Score:"));
     }
 

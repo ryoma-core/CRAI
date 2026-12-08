@@ -2711,7 +2711,7 @@ mod tests {
             id TEXT PRIMARY KEY,project_id TEXT NOT NULL,cpu_percent REAL NOT NULL,
             memory_percent REAL NOT NULL,free_memory_mb INTEGER NOT NULL,
             gpu_memory_percent REAL,active_jobs INTEGER NOT NULL,source TEXT NOT NULL,
-            observed_at_unix INTEGER NOT NULL)",
+            observed_at_unix INTEGER NOT NULL,diagnosis_json TEXT NOT NULL DEFAULT '{}')",
         )
         .execute(&pool)
         .await
@@ -2721,17 +2721,26 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO engineering_resource_samples VALUES('old','p',99,99,128,99,4,'test',900)",
+            "INSERT INTO engineering_resource_samples(
+                id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,
+                active_jobs,source,observed_at_unix
+             ) VALUES('old','p',99,99,128,99,4,'test',900)",
         )
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO engineering_resource_samples VALUES('latest','p',40,60,8192,NULL,1,'test',990)")
+        sqlx::query("INSERT INTO engineering_resource_samples(
+                id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,
+                active_jobs,source,observed_at_unix
+             ) VALUES('latest','p',40,60,8192,NULL,1,'test',990)")
             .execute(&pool).await.unwrap();
         let (capacity, reason) = effective_parallelism(&pool, "p", 4, 1000).await.unwrap();
         assert_eq!(capacity, 4);
         assert_eq!(reason, "resources_within_policy");
-        sqlx::query("INSERT INTO engineering_resource_samples VALUES('critical','p',99,60,8192,NULL,1,'test',1001)")
+        sqlx::query("INSERT INTO engineering_resource_samples(
+                id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,
+                active_jobs,source,observed_at_unix
+             ) VALUES('critical','p',99,60,8192,NULL,1,'test',1001)")
             .execute(&pool).await.unwrap();
         let (capacity, reason) = effective_parallelism(&pool, "p", 4, 1001).await.unwrap();
         assert_eq!(capacity, 1);
