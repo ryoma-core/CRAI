@@ -320,6 +320,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
+    match memory_lifecycle::reconcile_terminal_runs(&databases.user).await {
+        Ok(reclaimed) if reclaimed > 0 => {
+            println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("Working Memory recovery deferred: {error}");
+        }
+    }
     let cold_archive_root = cold_archive_root_dir();
     cold_archive::initialize(&databases.user, &cold_archive_root)
         .await
