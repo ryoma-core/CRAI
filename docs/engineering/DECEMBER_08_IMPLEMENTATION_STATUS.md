@@ -79,7 +79,7 @@ Implemented:
 - Added a targeted test-only interruption hook scoped to one Patch Batch.
 - Extended the HTTP lifecycle test to interrupt rollback after the first file restore, verify that no completion marker was committed, retry the rollback, and verify both original file hashes and the final idempotent rollback marker.
 
-Added a test-only, batch-scoped interruption hook and extended the HTTP lifecycle test to interrupt after the first file restore, confirm no completion marker exists, then resume and verify the original files and idempotent marker. Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
+Added test-only, batch-scoped interruption and audit-failure hooks. The HTTP lifecycle test now interrupts after the first file restore, confirms no completion marker exists, then resumes and verifies the original files and idempotent marker. It also injects audit persistence failure after file restoration, verifies compensation returns the file to its applied content, then retries rollback successfully. Outstanding acceptance: execute the HTTP fault-injection test, then repeat against a disposable live workspace with a real process interruption and an audit/database failure. Verify the operator can inspect the incomplete state and safely resume it.
 
 ## Verification status
 
@@ -93,5 +93,6 @@ Added a test-only, batch-scoped interruption hook and extended the HTTP lifecycl
 1. Run backend formatting and Rust tests after runner quota is restored.
 2. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
 3. Execute Windows Job Object memory/process/CPU tests and supervisor crash/ACL recovery on the paired workstation.
-4. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
-5. Execute Self-Repair partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
+4. Run the Self-Repair HTTP fault-injection test and then the live disposable-workspace interruption/audit-failure acceptance in `docs/engineering/SELF_REPAIR_ROLLBACK_ACCEPTANCE.md`.
+5. Execute OCI DAG process-kill/reclaim/resume E2E and verify same-run checkpoint continuity and exactly-one-owner fencing.
+6. Execute Self-Repair live partial rollback and audit/database fault injection against a disposable workspace; verify resume, rollback lineage, and operator-visible state.
