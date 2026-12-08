@@ -32,7 +32,7 @@ The Backend derives active Agent dispatch count from its durable dispatch table 
 
 ## Bottleneck diagnosis rules v1
 
-The rules produce `normal`, `partial`, `warning`, or `critical`, a list of bottleneck hypotheses, evidence values, unknown domains, and recommended actions. `partial` means no bottleneck was found in the available signals but one or more telemetry domains are unavailable. A partial sample does not clear a previous known warning/critical state; that state expires after its 120-second freshness window unless a complete normal diagnosis arrives. The emitted `confidence` is a heuristic policy score, not a calibrated probability.
+The rules produce `normal`, `partial`, `warning`, or `critical`, a list of bottleneck hypotheses, evidence values, unknown domains, and recommended actions. `partial` means no bottleneck was found in the available signals but one or more telemetry domains are unavailable. A partial sample does not clear a previous known warning/critical state; that state expires after its 120-second freshness window unless a complete normal diagnosis arrives. Partial telemetry does not refresh the previous pressure TTL, and a normal sample from an unrelated project cannot extend another project's pressure window. The emitted `confidence` is a heuristic policy score, not a calibrated probability.
 
 | Diagnosis | Correlated signals | Recommended response |
 |---|---|---|
