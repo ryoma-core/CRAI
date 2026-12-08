@@ -31,6 +31,10 @@ done
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 PYTHON="${PYTHON:-python3}"
 command -v "$PYTHON" >/dev/null 2>&1 || { echo "Python 3.10+ is required" >&2; exit 127; }
+"$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || {
+  echo "Python 3.10+ is required" >&2
+  exit 2
+}
 
 if (( ONCE == 1 )); then
   exec "$PYTHON" "$SCRIPT_DIR/Collect-CRAIResourceTelemetry-Linux.py" --project-id "$PROJECT_ID" --api-base-url "$API_BASE_URL" --interval-seconds "$INTERVAL_SECONDS" --once
