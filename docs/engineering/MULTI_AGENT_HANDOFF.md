@@ -31,3 +31,14 @@ Inter-agent evidence references are bounded metadata, not proof by themselves. W
 ## Verification status
 
 Unit tests cover default routing, task-level overrides, duplicate removal, explicit no-recipient configuration, and rejection of unsupported or self-referential recipients. Runtime integration and fault-injection verification remain separate acceptance steps.
+
+
+## Shared role registry
+
+The scheduler role assignment and task-scoped recipient override now resolve
+through the same closed `AgentRole` registry. The registry accepts
+`Architect`, `Developer`, `Reviewer`, and `Tester` for LLM specialist
+handoffs. The separate Asset Agent remains outside the model-runtime scheduler
+and cannot be selected as a generic task recipient. Unknown role names and
+non-string recipient entries are rejected; duplicate valid recipients retain
+their first-seen order.
