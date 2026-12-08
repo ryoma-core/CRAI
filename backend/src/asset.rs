@@ -2482,12 +2482,59 @@ pub async fn approve_job(
         json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()}),
     ))
 }
+fn critical_host_pressure_blocks_asset_dispatch(diagnosis: &Value) -> bool {
+    if diagnosis.get("status").and_then(Value::as_str) != Some("critical") {
+        return false;
+    }
+    diagnosis.get("bottlenecks")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| {
+            matches!(
+                item.get("component").and_then(Value::as_str),
+                Some("cpu_saturation" | "host_memory_pressure" | "gpu_vram_pressure" | "gpu_compute_saturation")
+            )
+        }))
+}
+
 pub async fn next_job(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
     let timestamp = now();
+    // Asset Agent is a separate process. Gate new leases at the Backend queue
+    // boundary; already-running Blender jobs are never killed by telemetry.
+    let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
+        "SELECT sample.diagnosis_json
+         FROM engineering_resource_samples sample
+         WHERE sample.observed_at_unix>=?
+           AND sample.id=(
+             SELECT latest.id FROM engineering_resource_samples latest
+             WHERE latest.project_id=sample.project_id
+               AND latest.observed_at_unix>=?
+             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
+           )
+         ORDER BY sample.project_id LIMIT 100",
+    )
+    .bind(timestamp.saturating_sub(120))
+    .bind(timestamp.saturating_sub(120))
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let asset_dispatch_deferred = recent_host_diagnoses.iter().any(|raw| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .is_some_and(|diagnosis| critical_host_pressure_blocks_asset_dispatch(&diagnosis))
+    });
+    if asset_dispatch_deferred {
+        return Ok(Json(json!({
+            "job":null,
+            "deferred":true,
+            "reason":"critical_host_resource_pressure",
+            "retry_after_seconds":15,
+            "in_flight_jobs_terminated":false
+        })));
+    }
     // Serialize job claiming with Agent revocation. If revocation wins the
     // writer reservation, this poll is rejected; if this claim wins, revoke
     // subsequently releases the newly assigned Job in its own transaction.
@@ -4368,5 +4415,30 @@ mod pairing_code_lifecycle_tests {
         .unwrap();
         assert_eq!(consumed_at, None);
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod asset_resource_gate_tests {
+    use super::*;
+
+    #[test]
+    fn asset_dispatch_is_deferred_only_for_critical_resource_bottlenecks() {
+        assert!(!critical_host_pressure_blocks_asset_dispatch(&json!({
+            "status":"warning",
+            "bottlenecks":[{"component":"gpu_vram_pressure"}]
+        })));
+        assert!(!critical_host_pressure_blocks_asset_dispatch(&json!({
+            "status":"critical",
+            "bottlenecks":[{"component":"disk_io_contention"}]
+        })));
+        assert!(critical_host_pressure_blocks_asset_dispatch(&json!({
+            "status":"critical",
+            "bottlenecks":[{"component":"host_memory_pressure"}]
+        })));
+        assert!(critical_host_pressure_blocks_asset_dispatch(&json!({
+            "status":"critical",
+            "bottlenecks":[{"component":"gpu_vram_pressure"}]
+        })));
     }
 }
