@@ -2561,6 +2561,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_dispatch_recovery_claim_has_one_winner_across_independent_pools() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::time::Duration;
+
+        let path = std::env::temp_dir().join(format!(
+            "crai-dag-recovery-contention-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        let first_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let second_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,status TEXT NOT NULL,attempt INTEGER NOT NULL,
+                agent_run_id TEXT,lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                retry_after_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&first_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches
+             VALUES('dispatch-1','failed',2,'run-1','old-owner',7,0)",
+        )
+        .execute(&first_pool)
+        .await
+        .unwrap();
+
+        async fn recover(
+            pool: sqlx::SqlitePool,
+            owner: &'static str,
+        ) -> Result<u64, sqlx::Error> {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let result = sqlx::query(
+                "UPDATE agent_task_dispatches
+                 SET status='claimed',attempt=attempt+1,lease_owner=?,lease_epoch=lease_epoch+1
+                 WHERE id='dispatch-1' AND status='failed' AND attempt=2
+                   AND agent_run_id IS NOT NULL AND retry_after_unix<=100",
+            )
+            .bind(owner)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(result.rows_affected())
+        }
+
+        let (first, second) = tokio::join!(
+            recover(first_pool.clone(), "worker-a"),
+            recover(second_pool.clone(), "worker-b")
+        );
+        assert_eq!(first.unwrap() + second.unwrap(), 1);
+
+        let row = sqlx::query(
+            "SELECT status,attempt,lease_owner,lease_epoch FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&first_pool)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "claimed");
+        assert_eq!(row.get::<i64, _>("attempt"), 3);
+        assert_eq!(row.get::<i64, _>("lease_epoch"), 8);
+        assert!(matches!(
+            row.get::<String, _>("lease_owner").as_str(),
+            "worker-a" | "worker-b"
+        ));
+
+        first_pool.close().await;
+        second_pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn injected_recovery_claim_write_failure_preserves_failed_dispatch_state() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,status TEXT NOT NULL,attempt INTEGER NOT NULL,
+                agent_run_id TEXT,lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                retry_after_unix INTEGER NOT NULL
+            );
+            INSERT INTO agent_task_dispatches
+            VALUES('dispatch-1','failed',2,'run-1','old-owner',7,0);
+            CREATE TRIGGER reject_recovery_claim
+            BEFORE UPDATE ON agent_task_dispatches
+            WHEN NEW.status='claimed'
+            BEGIN SELECT RAISE(ABORT,'injected recovery write failure'); END;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let mut transaction = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let result = sqlx::query(
+            "UPDATE agent_task_dispatches
+             SET status='claimed',attempt=attempt+1,lease_owner='worker-new',
+                 lease_epoch=lease_epoch+1
+             WHERE id='dispatch-1' AND status='failed' AND attempt=2
+               AND agent_run_id IS NOT NULL AND retry_after_unix<=100",
+        )
+        .execute(&mut *transaction)
+        .await;
+        assert!(result.is_err());
+        transaction.rollback().await.unwrap();
+
+        let row = sqlx::query(
+            "SELECT status,attempt,lease_owner,lease_epoch FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "failed");
+        assert_eq!(row.get::<i64, _>("attempt"), 2);
+        assert_eq!(row.get::<String, _>("lease_owner"), "old-owner");
+        assert_eq!(row.get::<i64, _>("lease_epoch"), 7);
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn dispatch_attempt_history_is_scoped_to_its_project() {
         use sqlx::sqlite::SqlitePoolOptions;
         let db = SqlitePoolOptions::new()
