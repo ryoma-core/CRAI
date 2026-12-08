@@ -450,20 +450,6 @@ fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
     requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active))
 }
 
-fn scheduler_agent_role(details: &Value) -> Option<&'static str> {
-    match details.get("agent_role") {
-        None => Some("Developer"),
-        Some(Value::String(role)) => match role.as_str() {
-            "Architect" => Some("Architect"),
-            "Developer" => Some("Developer"),
-            "Reviewer" => Some("Reviewer"),
-            "Tester" => Some("Tester"),
-            _ => None,
-        },
-        Some(_) => None,
-    }
-}
-
 fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
     let by_id: BTreeMap<&str, &TaskRecord> =
         tasks.iter().map(|task| (task.id.as_str(), task)).collect();
@@ -475,7 +461,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
             let dependencies = task_dependencies(&task.details);
             let mut seen = std::collections::BTreeSet::new();
             task.details_parse_error
-                || scheduler_agent_role(&task.details).is_none()
+                || crate::agent_execution::AgentRole::scheduler_role(&task.details).is_none()
                 || dependencies
                     .iter()
                     .any(|dependency| !seen.insert(dependency.clone()))
@@ -619,7 +605,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
                     "title":task.title,
                     "status":task.status,
                     "priority":task_priority(&task.details),
-                    "agent_role":scheduler_agent_role(&task.details).unwrap_or("Developer"),
+                    "agent_role":crate::agent_execution::AgentRole::scheduler_role(&task.details).unwrap_or("Developer"),
                     "dispatch_policy":"approval_gated_patch_batch"
                 }))
             } else {
@@ -708,7 +694,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
             "task_id":task.id,
             "priority":task_priority(&task.details),
             "unlock_impact":task_unlock_impact(&task.id, tasks),
-            "agent_role":scheduler_agent_role(&task.details).unwrap_or("Developer")
+            "agent_role":crate::agent_execution::AgentRole::scheduler_role(&task.details).unwrap_or("Developer")
         }))
         .collect();
 
@@ -733,7 +719,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         "nodes":tasks.iter().map(|task| json!({
             "task_id":task.id,
             "status":task.status,
-            "agent_role":scheduler_agent_role(&task.details)
+            "agent_role":crate::agent_execution::AgentRole::scheduler_role(&task.details)
         })).collect::<Vec<_>>(),
         "edges":edges,
         "topological_waves":waves,
@@ -1426,7 +1412,7 @@ async fn claim_ready_tasks_impl(
         let Some(task) = tasks_by_id.get(task_id).copied() else {
             continue;
         };
-        let role = scheduler_agent_role(&task.details).unwrap_or("Developer");
+        let role = crate::agent_execution::AgentRole::scheduler_role(&task.details).unwrap_or("Developer");
         // Unique per dispatch, even when a worker reuses its stable worker_id.
         let lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
         let updated = sqlx::query(
