@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/ggml-org/llama.cpp.git",
+  "tag": "b13046",
+  "commit": "90cbf22e99562f00938dfbc679994686301a49ed",
+  "release_channel": "pre-release",
+  "verified_from": "official ggml-org/llama.cpp GitHub release b13046",
+  "purpose": "CRAI native runtime instrumentation baseline",
+  "build_profile": {
+    "platform": "Windows x64",
+    "generator": "Visual Studio 17 2022",
+    "configuration": "Release",
+    "ggml_cuda": true,
+    "llama_build_server": true,
+    "llama_build_tests": false,
+    "llama_build_examples": false
+  },
+  "instrumentation_targets": [
+    "llama_context KV cache allocation and occupied cell accounting",
+    "K/V cache type and byte accounting",
+    "MoE expert selection and routing observations",
+    "expert residency/cache hit/miss/eviction",
+    "pinned host memory registration and fallback",
+    "expert prefetch transfer bytes/duration and stall accounting"
+  ]
+}

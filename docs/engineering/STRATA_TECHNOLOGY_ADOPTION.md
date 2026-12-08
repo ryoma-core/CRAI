@@ -59,6 +59,19 @@ Tokio async worker와 llama.cpp inference worker의 스레드 소유권은 다�
 성능 개선율은 같은 조건의 측정 결과가 확보되기 전까지 추정치로만 취급한다.
 
 
+## Pinned native llama.cpp source baseline
+
+CRAI now defines a reproducible source baseline in `third_party/llama.cpp.lock.json`:
+
+- Upstream: `https://github.com/ggml-org/llama.cpp.git`
+- Release tag: `b13046`
+- Exact commit: `90cbf22e99562f00938dfbc679994686301a49ed`
+- Build target: Windows x64, Visual Studio 2022, Release, CUDA enabled, llama-server enabled.
+
+The selected release is an upstream pre-release, not a claim of stable-production support. The lock records the exact commit so subsequent upstream movement cannot silently change the source. `scripts/Initialize-CraiLlamaCpp.ps1` clones/fetches that exact commit, checks the repository origin and verifies the full SHA before optional CMake configuration/build. Source acquisition is the default; `-Build` explicitly opts into the CUDA build.
+
+The source itself is intentionally not vendored into the CRAI repository by this commit. Run the acquisition script in the Windows development environment, review the generated build and binary SHA-256, then add CRAI instrumentation as a small maintained patch series against the pinned source. The initial native patch must not infer KV bytes from context length or process VRAM.
+
 ## Native llama.cpp integration gate
 
 The CRAI repository currently contains the launcher, HTTP Backend integration, and measurement scripts, but no vendored llama.cpp source tree. Therefore Expert Profile Learning, true Expert residency control, CUDA pinned staging, asynchronous Expert prefetch, and allocator-level KV accounting cannot be completed by adding Rust Backend code alone.
