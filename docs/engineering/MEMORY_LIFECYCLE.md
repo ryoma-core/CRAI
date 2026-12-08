@@ -100,3 +100,19 @@ search does not return a duplicate.
   trace label the score type separately.
 - Working Memory stores only the bounded excerpt and archive provenance. The
   immutable archive retains the full message for later restoration.
+
+
+## Cold Archive crash recovery and integrity hardening
+
+Startup reconciliation now examines unregistered final archive files instead of
+leaving every orphan for manual intervention. A candidate is recovered into the
+catalog only when it is a bounded regular file, its Zstandard payload is readable,
+its JSONL records are structurally consistent, its filename contains a valid
+archive UUID, and the original conversation is absent from the live database.
+The catalog, conversation summary, and lexical term index are rebuilt in one
+SQLite transaction. If the original conversation is still live or the file is
+invalid, the orphan is preserved and reported rather than deleted.
+
+Every archive read verifies the compressed SHA-256, decompressed payload SHA-256,
+declared uncompressed size, and catalog record count. Any mismatch marks the
+catalog entry `corrupt` and prevents search or restore from consuming it.
