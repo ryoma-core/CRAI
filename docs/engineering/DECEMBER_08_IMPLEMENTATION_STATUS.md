@@ -153,6 +153,8 @@ Native patch progress on `master`:
 - `0002-crai-moe-cache-telemetry.patch` exposes aggregate MoE hits, misses, CPU fallback, eviction count, upload bytes, and GPU cache buffer capacity.
 - `0003-crai-context-telemetry-export.patch` adds a `llama_context` snapshot and exports it under `/props` as `crai_native_telemetry`.
 - `0004-crai-moe-telemetry-synchronization.patch` protects live MoE counters and eviction snapshots with a mutex so `/props` reads do not race inference callbacks.
+- The server snapshot waits for pending backend work before reading mutable KV cell occupancy. This can delay `/props` while an inference operation is in flight.
+- `kv_used_bytes` represents allocated K/V tensor storage; live occupancy is reported separately through `occupied_cells` and `total_cells`. It is not a token-proportional estimate of active bytes.
 - `Initialize-CraiLlamaCpp.ps1` now verifies and applies the ordered patch series against the pinned commit, supports already-applied patches, and reports patch SHA-256 values.
 - Backend persistence now includes aggregate `moe_cpu_fallbacks`, including a backward-compatible SQLite column migration.
 
