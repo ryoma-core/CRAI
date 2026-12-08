@@ -335,7 +335,21 @@ async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), St
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 continue;
             }
-            fs::remove_file(&path).map_err(|error| error.to_string())?;
+            // Multiple Backend instances may share the archive directory. Never
+            // remove a staging file that another live process may still be writing.
+            let stale = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| {
+                    std::time::SystemTime::now()
+                        .duration_since(modified)
+                        .ok()
+                })
+                .map(|age| age >= std::time::Duration::from_secs(24 * 60 * 60))
+                .unwrap_or(false);
+            if stale {
+                fs::remove_file(&path).map_err(|error| error.to_string())?;
+            }
         } else if name.starts_with("archive-") && name.ends_with(".jsonl.zst")
             && !registered.contains(name) {
             match reconcile_orphan_archive(pool, root, name).await {
