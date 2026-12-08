@@ -71,6 +71,13 @@ def checkpoint_counts(run_id):
         ).fetchone()[0]
         return role_states, task_states
 
+def task_dispatch_count(task_id):
+    with connect() as db:
+        return db.execute(
+            "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=? AND task_id=?",
+            (project_id, task_id),
+        ).fetchone()[0]
+
 def wait_for(predicate, timeout, description):
     deadline = time.time() + timeout
     last = None
@@ -91,6 +98,7 @@ run_before = fetch_run(run_id)
 if not run_before:
     raise SystemExit("Selected dispatch points to a missing Agent Run.")
 initial_counts = checkpoint_counts(run_id)
+initial_dispatch_count = task_dispatch_count(initial["task_id"])
 if sum(initial_counts) < 1:
     raise SystemExit("Selected Agent Run has no persisted role checkpoints yet; wait for real progress and retry.")
 with connect() as db:
@@ -167,6 +175,7 @@ try:
     )
     run_after = fetch_run(run_id)
     final_counts = checkpoint_counts(run_id)
+    final_dispatch_count = task_dispatch_count(initial["task_id"])
     with connect() as db:
         active = db.execute(
             """SELECT COUNT(*) FROM agent_task_dispatches
@@ -188,11 +197,14 @@ try:
         "checkpoint_counts_preserved": final_counts[0] >= initial_counts[0] and final_counts[1] >= initial_counts[1],
         "active_dispatch_count_for_task": active,
         "single_active_owner": active <= 1,
+        "final_dispatch_count_for_task": final_dispatch_count,
+        "no_duplicate_dispatch_created": final_dispatch_count == initial_dispatch_count,
     })
     passed = (
         report["same_agent_run_id"]
         and report["checkpoint_counts_preserved"]
         and report["single_active_owner"]
+        and report["no_duplicate_dispatch_created"]
         and run_after is not None
         and run_after["updated_at_unix"] >= run_before["updated_at_unix"]
         and recovered["lease_epoch"] > initial["lease_epoch"]
