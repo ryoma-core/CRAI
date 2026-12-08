@@ -29,6 +29,15 @@ $env:CRAI_CONTROL_TOKEN = "<32-256-character-control-token>"
 
 Use `-Once` for one sample. Use `-ProcessNames @('CRAI-Backend','llama-server')` to tune process attribution. Unsupported metrics are submitted as NULL, never as fabricated zeroes.
 
+Linux / OCI host collector (Python standard library only):
+
+```bash
+export CRAI_CONTROL_TOKEN='<control-token>'
+python3 scripts/Collect-CRAIResourceTelemetry-Linux.py --project-id '<project-id>' --api-base-url 'http://127.0.0.1:8080' --interval-seconds 15
+```
+
+Use `--once` for a one-shot sample. Run on the OCI host to observe host `/proc` and `/sys`, not a container's restricted namespace. See `docs/engineering/RESOURCE_INTELLIGENCE.md` for the full OCI collector and acceptance instructions.
+
 The status response includes the latest telemetry, freshness, bottleneck diagnosis, recommended actions, actually applied DAG/LLM admission actions, and RuntimeManager admission state. See `docs/engineering/RESOURCE_INTELLIGENCE.md` for diagnosis thresholds and Windows/OCI acceptance steps.
 
 ## 7. Acceptance-to-Test Traceability
