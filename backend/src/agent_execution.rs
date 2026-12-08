@@ -6479,7 +6479,11 @@ async fn enrich_experience_groups_with_embeddings(
 ) -> Result<(), String> {
     const MAX_EMBEDDING_OBSERVATIONS: usize = 1000;
     const EMBEDDING_BATCH_SIZE: usize = 32;
-    const COSINE_THRESHOLD: f32 = 0.82;
+    let cosine_threshold = std::env::var("CRAI_EXPERIENCE_CLUSTER_COSINE_THRESHOLD")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|value| value.is_finite() && (0.50..=0.99).contains(value))
+        .unwrap_or(0.82);
 
     let source_digest = sqlx::query_scalar::<_, String>(
         "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
@@ -6575,7 +6579,7 @@ async fn enrich_experience_groups_with_embeddings(
         let candidates = clusters.entry((action, outcome)).or_default();
         let matching = candidates.iter().enumerate()
             .map(|(index, cluster)| (index, cosine(&cluster.centroid, &vector)))
-            .filter(|(_, score)| *score >= COSINE_THRESHOLD)
+            .filter(|(_, score)| *score >= cosine_threshold)
             .max_by(|left, right| left.1.total_cmp(&right.1)).map(|(index, _)| index);
         let cluster = if let Some(index) = matching { &mut candidates[index] } else {
             candidates.push(Cluster { centroid: vector.clone(), ..Cluster::default() });
@@ -6609,7 +6613,7 @@ async fn enrich_experience_groups_with_embeddings(
                 "observation_count": cluster.count,
                 "similarity_method": "embedding_cosine_v1",
                 "model_id": provider.model_id(),
-                "cosine_threshold": COSINE_THRESHOLD,
+                "cosine_threshold": cosine_threshold,
                 "examples": cluster.examples
             })
         }).collect::<Vec<_>>();
