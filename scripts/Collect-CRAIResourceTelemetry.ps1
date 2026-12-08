@@ -25,12 +25,14 @@ function Get-CraiProcessTelemetry {
     $cores = [Math]::Max(1,[Environment]::ProcessorCount)
     $attribution = [ordered]@{}
     $cpuDelta = 0.0
+    $comparableCount = 0
     $workingSet = 0L
     foreach ($process in $after) {
         $processCpu = $null
         if ($cpuById.ContainsKey($process.Id) -and $null -ne $process.CPU) {
             $delta = [Math]::Max(0.0,([double]$process.CPU-$cpuById[$process.Id]))
             $cpuDelta += $delta
+            $comparableCount++
             $processCpu = [Math]::Round(($delta/0.5/$cores)*100,2)
         }
         $workingSet += [long]$process.WorkingSet64
@@ -62,7 +64,7 @@ function Get-CraiProcessTelemetry {
         }
     }
 
-    $cpu = if ($after.Count -gt 0) { [Math]::Round([Math]::Max(0,(($cpuDelta/0.5/$cores)*100)),2) } else { $null }
+    $cpu = if ($comparableCount -gt 0) { [Math]::Round([Math]::Max(0,(($cpuDelta/0.5/$cores)*100)),2) } else { $null }
     $memoryMb = if ($after.Count -gt 0) { [int][Math]::Floor($workingSet/1MB) } else { $null }
     return @{
         process_cpu_percent = $cpu
