@@ -11207,6 +11207,29 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn scheduler_role_registry_accepts_only_model_specialists() {
+        assert_eq!(AgentRole::scheduler_role(&json!({})), Some("Developer"));
+        for role in ["Architect", "Developer", "Reviewer", "Tester"] {
+            assert_eq!(
+                AgentRole::scheduler_role(&json!({"agent_role":role})),
+                Some(role)
+            );
+        }
+        assert_eq!(
+            AgentRole::scheduler_role(&json!({"agent_role":"Asset Agent"})),
+            None
+        );
+        assert_eq!(
+            AgentRole::scheduler_role(&json!({"agent_role":"UntrustedRole"})),
+            None
+        );
+        assert_eq!(
+            AgentRole::scheduler_role(&json!({"agent_role":42})),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn action_experience_upsert_replaces_stale_failed_outcome_after_recovery() {
         let directory =
