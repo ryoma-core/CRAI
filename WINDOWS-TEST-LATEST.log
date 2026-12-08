@@ -1,17 +1,17 @@
 CRAI Windows Updater
 Run status: SUCCEEDED
-Updated: 2026-12-08T08:20:14.0541521+09:00
+Updated: 2026-12-08T19:56:24.2321457+09:00
 
-========== Update-CRAI-20261208-082009-680.log ==========
+========== Update-CRAI-20261208-195612-663.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261208082009
+시작 시간: 20261208195612
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
 Machine: DESKTOP-NH5J3AF (Microsoft Windows NT 10.0.26300.0)
 호스트 응용 프로그램: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
-프로세스 ID: 29420
+프로세스 ID: 17752
 PSVersion: 5.1.26100.10068
 PSEdition: Desktop
 PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10068
@@ -21,39 +21,44 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-082009-680.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-195612-663.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-remote: Enumerating objects: 13, done.
-remote: Counting objects: 100% (13/13), done.
-remote: Compressing objects: 100% (8/8), done.
-remote: Total 8 (delta 6), reused 0 (delta 0), pack-reused 0 (from 0)
-Unpacking objects: 100% (8/8), 1.37 KiB | 0 bytes/s, done.
-From https://gitlab.com/jim186918/CRAI
- * branch              master     -> FETCH_HEAD
-   e8d08541..3ed17a8c  master     -> origin/master
+
 경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
 [업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
-Updating e8d08541..3ed17a8c
-Fast-forward
- WINDOWS-TEST-LATEST.log | 49 ++++++++++++++++++++++---------------------------
- backend/src/main.rs     |  2 ++
- 2 files changed, 24 insertions(+), 27 deletions(-)
+
 [업데이트 완료] Repository: D:\SaveProject\AI\CRAI
-[현재 버전] HEAD: 3ed17a8c
+[현재 버전] HEAD: 4c4d74ff
+
+========== CRAI 검증 메뉴 ==========
+   1) 전체 검증 테스트
+   2) Backend Rust 형식 검사
+   3) Backend 의존성 갱신 및 cargo check
+   4) Backend 단위 테스트
+   5) Backend Release 빌드
+   6) Asset Agent Python 테스트
+   7) Asset Agent Rust 형식 검사
+   8) Asset Agent Rust 테스트
+   9) Asset Agent Rust 검사
+  10) Frontend npm ci 설치
+  11) Frontend Lint 검사
+  12) Frontend 배포용 빌드
+  0) 업데이트만 실행 (검증 생략)
+
 
 [완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.
 
 ========== 검증 결과 요약 ==========
 성공: 0; 실패: 0
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-082009-680.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-082009-680.diagnostics.txt
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-195612-663.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261208-195612-663.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261208082013
+종료 시간: 20261208195624
 **********************
 
-========== Update-CRAI-20261208-082009-680.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-08T08:20:09.6823045+09:00
+========== Update-CRAI-20261208-195612-663.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-08T19:56:12.7278731+09:00
 Run status: SUCCEEDED
-Finished: 2026-12-08T08:20:14.0361259+09:00
+Finished: 2026-12-08T19:56:24.2046653+09:00
