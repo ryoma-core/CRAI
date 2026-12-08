@@ -2666,6 +2666,37 @@ mod tests {
 mod resource_admission_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn shared_admission_uses_worst_fresh_project_pressure() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE engineering_resource_samples(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,
+                observed_at_unix INTEGER NOT NULL,diagnosis_json TEXT NOT NULL
+             )",
+        ).execute(&pool).await.unwrap();
+        let now = unix_time_seconds().unwrap();
+        sqlx::query("INSERT INTO engineering_resource_samples VALUES('a','project-a',?,'{"status":"warning"}')")
+            .bind(now).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO engineering_resource_samples VALUES('b','project-b',?,'{"status":"critical"}')")
+            .bind(now).execute(&pool).await.unwrap();
+        assert_eq!(shared_resource_admission_limit(&pool, 4).await, 1);
+
+        sqlx::query("INSERT INTO engineering_resource_samples VALUES('a2','project-a',?,'{"status":"normal"}')")
+            .bind(now + 1).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO engineering_resource_samples VALUES('b2','project-b',?,'{"status":"warning"}')")
+            .bind(now + 1).execute(&pool).await.unwrap();
+        assert_eq!(shared_resource_admission_limit(&pool, 4).await, 2);
+
+        sqlx::query("UPDATE engineering_resource_samples SET observed_at_unix=?")
+            .bind(now - 180).execute(&pool).await.unwrap();
+        assert_eq!(shared_resource_admission_limit(&pool, 4).await, 4);
+    }
+
     #[test]
     fn resource_pressure_temporarily_reduces_new_llm_admissions() {
         let manager = RuntimeManager::new(
