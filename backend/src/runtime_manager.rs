@@ -749,8 +749,11 @@ impl RuntimeManager {
         if severity_rank != current_rank {
             self.resource_pressure_severity.store(severity_rank, Ordering::Release);
             self.resource_pressure_changed_unix.store(now, Ordering::Release);
-            self.adaptive_max_in_flight.store(limit, Ordering::Release);
         }
+        // Re-apply the effective cap even after the previous TTL expired. The
+        // severity rank may already be normal while the cached adaptive value
+        // still contains the expired warning/critical limit.
+        self.adaptive_max_in_flight.store(limit, Ordering::Release);
         self.resource_pressure_expires_unix.store(now.saturating_add(120), Ordering::Release);
     }
 
