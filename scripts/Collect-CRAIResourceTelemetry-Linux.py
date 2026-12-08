@@ -154,20 +154,21 @@ def gpu_snapshot() -> tuple[float | None, int | None, int | None]:
         )
     except (OSError, subprocess.SubprocessError):
         return None, None, None
-    rows: list[tuple[float, int, int]] = []
+    rows: list[tuple[float | None, int, int]] = []
     for line in result.stdout.splitlines():
         try:
-            utilization, used, total = (part.strip() for part in line.split(","))
-            rows.append((float(utilization), int(used), int(total)))
+            utilization_text, used_text, total_text = (part.strip() for part in line.split(","))
+            utilization = None if utilization_text.upper() in {"N/A", "[N/A]"} else float(utilization_text)
+            rows.append((utilization, int(used_text), int(total_text)))
         except (ValueError, TypeError):
             continue
     if not rows:
         return None, None, None
-    utilization = max(row[0] for row in rows)
+    utilization_values = [row[0] for row in rows if row[0] is not None]
+    utilization = max(utilization_values) if utilization_values else None
     used = sum(row[1] for row in rows)
     total = sum(row[2] for row in rows)
-    memory_percent = round(used / total * 100.0, 2) if total > 0 else None
-    return utilization, used, total if memory_percent is not None else None
+    return utilization, used, total if total > 0 else None
 
 
 def runtime_admission(api_base_url: str, token: str) -> dict[str, int | float | None]:
