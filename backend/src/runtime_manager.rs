@@ -121,6 +121,7 @@ pub struct RuntimeLease {
     model_id: Option<String>,
     base_url: String,
     failover_transition: Option<&'static str>,
+    queue_wait_ms: u64,
     _resource_admission: RuntimeResourceAdmission,
 }
 
@@ -157,6 +158,11 @@ impl RuntimeLease {
 
     pub fn failover_transition(&self) -> Option<&'static str> {
         self.failover_transition
+    }
+
+    /// Time spent waiting for local/shared admission before runtime dispatch.
+    pub fn queue_wait_ms(&self) -> u64 {
+        self.queue_wait_ms
     }
 
     /// Reject dispatch when the cross-process admission slot was lost.
@@ -981,6 +987,7 @@ impl RuntimeManager {
                     )
                 })?
                 .map_err(|_| "Runtime request admission is unavailable".to_string())?;
+        let admission_wait_ms = queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let mut request_slot = Some(request_slot);
 
         loop {
@@ -1006,6 +1013,7 @@ impl RuntimeManager {
                         model_id: None,
                         base_url: self.base_url.clone(),
                         failover_transition: None,
+                        queue_wait_ms: admission_wait_ms,
                     });
                 }
                 drop(guard);
@@ -1049,6 +1057,7 @@ impl RuntimeManager {
                     model_id: Some(model_id),
                     base_url: self.base_url.clone(),
                     failover_transition: if recovered { Some("recovered") } else { None },
+                    queue_wait_ms: admission_wait_ms,
                 });
             }
 
@@ -1087,6 +1096,7 @@ impl RuntimeManager {
                                 model_id: Some(failover_model.to_string()),
                                 base_url: failover_url.to_string(),
                                 failover_transition: None,
+                                queue_wait_ms: admission_wait_ms,
                             });
                         }
                         drop(fallback_guard);
@@ -1158,6 +1168,7 @@ impl RuntimeManager {
                             model_id: Some(failover_model.to_string()),
                             base_url: failover_url.to_string(),
                             failover_transition: if activated { Some("activated") } else { None },
+                            queue_wait_ms: admission_wait_ms,
                         });
                     }
                     drop(failover_write_guard);
