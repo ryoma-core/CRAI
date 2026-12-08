@@ -2311,7 +2311,8 @@ mod tests {
 
     use super::{
         allowed_task_transitions, atomic_replace, batch_apply_preflight_all_match,
-        batch_apply_preflight_matches, batch_rollback_preflight_matches, insert_patch_lock,
+        batch_apply_preflight_matches, batch_rollback_preflight_matches,
+        batch_rollback_preflight_state, insert_patch_lock,
         project_conversation_is_archived, rejected_patch_fingerprint_matches,
         restore_file_if_hash_matches, should_dispatch_next_dag_wave, valid_relative_file_path,
         valid_task_status, valid_task_title, valid_task_transition, valid_verification_evidence,
