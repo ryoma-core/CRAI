@@ -78,8 +78,9 @@ def process_snapshot(names: set[str]) -> tuple[int, int, int]:
     return ticks, rss_kib, count
 
 
-def disk_snapshot() -> tuple[int, int, int, int, int, int]:
+def disk_snapshot() -> tuple[int, int, int, int, int, int] | None:
     reads = writes = sectors_read = sectors_written = weighted_ms = in_progress = 0
+    device_count = 0
     for line in (PROC / "diskstats").read_text(encoding="ascii").splitlines():
         parts = line.split()
         if len(parts) < 14:
@@ -97,17 +98,21 @@ def disk_snapshot() -> tuple[int, int, int, int, int, int]:
         except OSError:
             pass
         fields = [int(value) for value in parts[3:]]
+        device_count += 1
         reads += fields[0]
         sectors_read += fields[2]
         writes += fields[4]
         sectors_written += fields[6]
         in_progress += fields[8]
         weighted_ms += fields[10]
+    if device_count == 0:
+        return None
     return reads, writes, sectors_read, sectors_written, weighted_ms, in_progress
 
 
-def network_snapshot() -> tuple[int, int, int]:
+def network_snapshot() -> tuple[int, int, int] | None:
     rx_bytes = tx_bytes = link_bps = 0
+    interface_count = 0
     for line in (PROC / "net" / "dev").read_text(encoding="ascii").splitlines()[2:]:
         if ":" not in line:
             continue
@@ -119,6 +124,7 @@ def network_snapshot() -> tuple[int, int, int]:
         if len(fields) < 9:
             continue
         try:
+            interface_count += 1
             rx_bytes += int(fields[0])
             tx_bytes += int(fields[8])
             speed_file = SYS / "class" / "net" / name / "speed"
@@ -128,6 +134,8 @@ def network_snapshot() -> tuple[int, int, int]:
                     link_bps += speed_mbps * 1_000_000
         except (OSError, ValueError):
             continue
+    if interface_count == 0:
+        return None
     return rx_bytes, tx_bytes, link_bps
 
 
@@ -215,27 +223,37 @@ def collect_sample(process_names: set[str], api_base_url: str, token: str) -> di
     ) if process_after[2] else None
     process_memory = process_after[1] // 1024 if process_after[2] else None
 
-    read_delta = max(0, disk_after[2] - disk_before[2])
-    write_delta = max(0, disk_after[3] - disk_before[3])
-    read_mb_s = round(read_delta * 512 / elapsed / (1024 * 1024), 3)
-    write_mb_s = round(write_delta * 512 / elapsed / (1024 * 1024), 3)
-    disk_queue = float(disk_after[5])
-    completed_io = max(0, (disk_after[0] + disk_after[1]) - (disk_before[0] + disk_before[1]))
-    weighted_delta = max(0, disk_after[4] - disk_before[4])
-    disk_latency = round(weighted_delta / completed_io, 3) if completed_io > 0 else None
+    if disk_before is not None and disk_after is not None:
+        read_delta = max(0, disk_after[2] - disk_before[2])
+        write_delta = max(0, disk_after[3] - disk_before[3])
+        read_mb_s = round(read_delta * 512 / elapsed / (1024 * 1024), 3)
+        write_mb_s = round(write_delta * 512 / elapsed / (1024 * 1024), 3)
+        disk_queue = float(disk_after[5])
+        completed_io = max(0, (disk_after[0] + disk_after[1]) - (disk_before[0] + disk_before[1]))
+        weighted_delta = max(0, disk_after[4] - disk_before[4])
+        disk_latency = round(weighted_delta / completed_io, 3) if completed_io > 0 else None
+    else:
+        read_mb_s = write_mb_s = disk_queue = disk_latency = None
 
-    rx_delta = max(0, network_after[0] - network_before[0])
-    tx_delta = max(0, network_after[1] - network_before[1])
-    network_rx = round(rx_delta / elapsed / (1024 * 1024), 3)
-    network_tx = round(tx_delta / elapsed / (1024 * 1024), 3)
-    link_bps = network_after[2]
-    network_util = round((rx_delta + tx_delta) * 8 / elapsed / link_bps * 100.0, 2) if link_bps > 0 else None
-    if network_util is not None:
-        network_util = min(100.0, network_util)
+    if network_before is not None and network_after is not None:
+        rx_delta = max(0, network_after[0] - network_before[0])
+        tx_delta = max(0, network_after[1] - network_before[1])
+        network_rx = round(rx_delta / elapsed / (1024 * 1024), 3)
+        network_tx = round(tx_delta / elapsed / (1024 * 1024), 3)
+        link_bps = network_after[2]
+        network_util = round((rx_delta + tx_delta) * 8 / elapsed / link_bps * 100.0, 2) if link_bps > 0 else None
+        if network_util is not None:
+            network_util = min(100.0, network_util)
+    else:
+        network_rx = network_tx = network_util = None
+
+    measured_cpu = cpu_percent(cpu_before, cpu_after)
+    if measured_cpu is None:
+        raise RuntimeError("Linux CPU counters did not advance during the sample interval")
 
     llm = runtime_admission(api_base_url, token)
     sample: dict[str, Any] = {
-        "cpu_percent": cpu_percent(cpu_before, cpu_after) or 0.0,
+        "cpu_percent": measured_cpu,
         "memory_percent": memory_used,
         "free_memory_mb": int(free_memory_mb),
         "gpu_memory_percent": round(gpu_used / gpu_total * 100.0, 2) if gpu_used is not None and gpu_total else None,
