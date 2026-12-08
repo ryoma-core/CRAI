@@ -9,7 +9,7 @@ The Asset Agent's Windows-only tests now cover:
 - Existing configuration checks verify finite CPU hard-cap, memory, and active-process limits are present in the Job Object and survive interactive-process preservation.
 - Existing lifecycle tests verify Job Object closure terminates the contained worker.
 
-The memory and process-limit probes are Windows-only. They have not been executed on the paired Windows workstation in this implementation session. A CPU saturation/throttle measurement that compares actual CPU time against the configured hard-cap remains outstanding.
+The memory and process-limit probes are Windows-only. They have not been executed on the paired Windows workstation in this implementation session. The CPU saturation probe has been added but has not yet been executed on the paired Windows workstation. Its timing tolerance and behavior must be reviewed on the target host.
 
 ## Supervisor and ACL recovery
 
