@@ -3549,6 +3549,52 @@ mod resource_intelligence_tests {
         assert!(!valid_agent_attribution(&json!({})));
     }
 
+    #[tokio::test]
+    async fn llm_request_metrics_persist_queue_wait_and_verified_agent_identity() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects(id) VALUES('project-a')")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE engineering_llm_request_metrics(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,model_id TEXT,
+                request_latency_ms REAL,inference_latency_ms REAL,ttft_ms REAL,
+                tokens_per_second REAL,completion_tokens INTEGER,queue_wait_ms REAL,
+                agent_role TEXT,task_id TEXT,dispatch_id TEXT,observed_at_unix INTEGER NOT NULL
+            )",
+        ).execute(&pool).await.unwrap();
+
+        record_llm_runtime_metrics(
+            &pool,
+            "project-a",
+            Some("qwen-local"),
+            Some(1200.0),
+            Some(900.0),
+            None,
+            Some(42.0),
+            Some(38),
+            Some(125.0),
+            Some("reviewer"),
+            Some("task-17"),
+            Some("dispatch-23"),
+        ).await.unwrap();
+
+        let row = sqlx::query(
+            "SELECT queue_wait_ms,agent_role,task_id,dispatch_id
+             FROM engineering_llm_request_metrics WHERE project_id='project-a'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.get::<f64,_>("queue_wait_ms"), 125.0);
+        assert_eq!(row.get::<String,_>("agent_role"), "reviewer");
+        assert_eq!(row.get::<String,_>("task_id"), "task-17");
+        assert_eq!(row.get::<String,_>("dispatch_id"), "dispatch-23");
+        pool.close().await;
+    }
+
     #[test]
     fn process_attribution_accepts_per_process_cpu_ram_and_vram() {
         assert!(valid_process_attribution(&json!({
