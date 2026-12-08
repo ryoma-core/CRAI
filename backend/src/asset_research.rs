@@ -66,6 +66,25 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_asset_research_sources_job
             ON asset_research_sources(research_job_id,retrieved_at_unix,id);
+        CREATE TABLE IF NOT EXISTS asset_research_claims (
+            id TEXT PRIMARY KEY,
+            research_job_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            source_sha256 TEXT NOT NULL CHECK(length(source_sha256)=64),
+            claim_text TEXT NOT NULL,
+            evidence_quote TEXT NOT NULL,
+            normalized_text TEXT NOT NULL,
+            polarity INTEGER NOT NULL CHECK(polarity IN (-1,1)),
+            extraction_method TEXT NOT NULL,
+            validation_status TEXT NOT NULL CHECK(validation_status IN ('unverified','potential_conflict')),
+            created_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(research_job_id) REFERENCES asset_research_jobs(id) ON DELETE CASCADE,
+            FOREIGN KEY(source_id) REFERENCES asset_research_sources(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_research_claims_job
+            ON asset_research_claims(research_job_id,validation_status,created_at_unix,id);
+        CREATE INDEX IF NOT EXISTS idx_asset_research_claims_conflict
+            ON asset_research_claims(research_job_id,normalized_text,polarity);
         CREATE TABLE IF NOT EXISTS asset_design_briefs (
             id TEXT PRIMARY KEY,
             research_job_id TEXT NOT NULL UNIQUE,
@@ -353,6 +372,42 @@ pub async fn get_job(
         })
         .collect();
 
+    let claims = sqlx::query(
+        "SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,
+                c.normalized_text,c.polarity,c.extraction_method,c.validation_status,
+                c.created_at_unix,s.provider,s.title,s.source_url
+         FROM asset_research_claims c
+         JOIN asset_research_sources s ON s.id=c.source_id
+         WHERE c.research_job_id=?
+         ORDER BY c.created_at_unix,c.id",
+    )
+    .bind(&research_job_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let claim_values: Vec<Value> = claims
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "source_id":row.get::<String,_>("source_id"),
+                "source_sha256":row.get::<String,_>("source_sha256"),
+                "claim_text":row.get::<String,_>("claim_text"),
+                "evidence_quote":row.get::<String,_>("evidence_quote"),
+                "normalized_text":row.get::<String,_>("normalized_text"),
+                "polarity":row.get::<i64,_>("polarity"),
+                "extraction_method":row.get::<String,_>("extraction_method"),
+                "validation_status":row.get::<String,_>("validation_status"),
+                "created_at_unix":row.get::<i64,_>("created_at_unix"),
+                "source":{
+                    "provider":row.get::<String,_>("provider"),
+                    "title":row.get::<String,_>("title"),
+                    "url":row.get::<String,_>("source_url")
+                }
+            })
+        })
+        .collect();
+
     let brief = sqlx::query(
         "SELECT id,content,status,content_sha256,created_at_unix,
                 updated_at_unix,approved_at_unix
@@ -386,6 +441,7 @@ pub async fn get_job(
             "updated_at_unix":job.get::<i64,_>("updated_at_unix")
         },
         "sources":source_values,
+        "claims":claim_values,
         "brief":brief
     })))
 }
@@ -799,12 +855,13 @@ async fn run_research_job(
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
 
     for source in &sources {
+        let source_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO asset_research_sources(
                 id,research_job_id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix
              ) VALUES(?,?,?,?,?,?,?,?,?)",
         )
-        .bind(Uuid::new_v4().to_string())
+        .bind(&source_id)
         .bind(job_id)
         .bind(&source.provider)
         .bind(&source.title)
@@ -816,7 +873,47 @@ async fn run_research_job(
         .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
+
+        for candidate in extract_candidate_claims(&source.excerpt) {
+            sqlx::query(
+                "INSERT INTO asset_research_claims(
+                    id,research_job_id,source_id,source_sha256,claim_text,evidence_quote,
+                    normalized_text,polarity,extraction_method,validation_status,created_at_unix
+                 ) VALUES(?,?,?,?,?,?,?,?,?,'unverified',?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(job_id)
+            .bind(&source_id)
+            .bind(&source.sha256)
+            .bind(&candidate.text)
+            .bind(&candidate.evidence_quote)
+            .bind(&candidate.normalized_text)
+            .bind(candidate.polarity)
+            .bind("sentence_candidate_v1")
+            .bind(timestamp)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
     }
+
+    // This is a conservative lexical signal, not a semantic contradiction verdict.
+    // Preserve both source statements and require a later evidence review.
+    sqlx::query(
+        "UPDATE asset_research_claims AS claim
+         SET validation_status='potential_conflict'
+         WHERE claim.research_job_id=?
+           AND EXISTS (
+               SELECT 1 FROM asset_research_claims AS other
+               WHERE other.research_job_id=claim.research_job_id
+                 AND other.normalized_text=claim.normalized_text
+                 AND other.polarity<>claim.polarity
+           )",
+    )
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
 
     let brief = build_design_brief(&query, &sources);
     let digest = hex::encode(Sha256::digest(brief.as_bytes()));
@@ -975,6 +1072,64 @@ async fn search_approved_sources(query: &str) -> Result<Vec<ResearchSource>, Str
     }
 
     Ok(sources)
+}
+
+struct CandidateClaim {
+    text: String,
+    evidence_quote: String,
+    normalized_text: String,
+    polarity: i64,
+}
+
+fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
+    let mut candidates = Vec::new();
+    for sentence in excerpt.split(['.', '!', '?', '\n']) {
+        let text = sentence.trim();
+        if text.len() < 24 || text.len() > 500 {
+            continue;
+        }
+        let normalized_tokens = text
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|token| !token.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        if normalized_tokens.len() < 4 {
+            continue;
+        }
+
+        let negative = normalized_tokens.iter().any(|token| {
+            matches!(
+                token.as_str(),
+                "not" | "no" | "never" | "without" | "cannot" | "isnt" | "aren't"
+                    | "isn't" | "doesnt" | "doesn't" | "wont" | "won't"
+            )
+        });
+        let normalized_text = normalized_tokens
+            .into_iter()
+            .filter(|token| {
+                !matches!(
+                    token.as_str(),
+                    "not" | "no" | "never" | "without" | "cannot" | "isnt" | "aren't"
+                        | "isn't" | "doesnt" | "doesn't" | "wont" | "won't"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if normalized_text.is_empty() {
+            continue;
+        }
+
+        candidates.push(CandidateClaim {
+            text: text.to_string(),
+            evidence_quote: text.to_string(),
+            normalized_text,
+            polarity: if negative { -1 } else { 1 },
+        });
+        if candidates.len() == 20 {
+            break;
+        }
+    }
+    candidates
 }
 
 #[derive(Clone, Copy)]
@@ -1409,6 +1564,29 @@ fn truncate_utf8_bytes(mut value: String, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_claim_extraction_preserves_exact_source_evidence() {
+        let excerpt = "A wooden wheel has a central hub. The wheel is not made from metal. Short.";
+        let claims = extract_candidate_claims(excerpt);
+        assert_eq!(claims.len(), 2);
+        assert_eq!(claims[0].evidence_quote, claims[0].text);
+        assert!(excerpt.contains(&claims[0].evidence_quote));
+        assert_eq!(claims[0].polarity, 1);
+        assert_eq!(claims[1].polarity, -1);
+        assert_eq!(claims[1].normalized_text, "the wheel is made from metal");
+    }
+
+    #[test]
+    fn candidate_claim_extraction_is_bounded_and_ignores_fragments() {
+        let excerpt = format!("Tiny. {}", "A".repeat(501));
+        assert!(extract_candidate_claims(&excerpt).is_empty());
+        let many = (0..30)
+            .map(|index| format!("A valid source statement number {index} contains details"))
+            .collect::<Vec<_>>()
+            .join(". ");
+        assert_eq!(extract_candidate_claims(&many).len(), 20);
+    }
 
     #[test]
     fn official_document_selection_uses_only_version_pinned_allowlisted_pages() {
