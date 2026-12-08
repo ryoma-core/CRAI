@@ -11,7 +11,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const FORMAT_VERSION: i64 = 1;
+const FORMAT_VERSION: i64 = 2;
 const RETENTION_DAYS: i64 = 180;
 const MAX_COMPRESSED_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_UNCOMPRESSED_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
@@ -234,7 +234,7 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     let expected_payload_size: i64 = row.try_get("uncompressed_size_bytes").map_err(|error| error.to_string())?;
     let format_version: i64 = row.try_get("format_version").map_err(|error| error.to_string())?;
     let codec: String = row.try_get("codec").map_err(|error| error.to_string())?;
-    if format_version != FORMAT_VERSION || codec != "zstd" {
+    if !(1..=FORMAT_VERSION).contains(&format_version) || codec != "zstd" {
         return Err("Cold Archive format or codec version is unsupported".into());
     }
     let path = match safe_archive_path(root, &relative) {
