@@ -3838,6 +3838,16 @@ pub async fn get_patch_batch(
     })))
 }
 
+#[cfg(test)]
+static PATCH_ROLLBACK_FAULT_INJECTION: std::sync::Mutex<Option<(String, usize)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn inject_patch_rollback_interruption_after(batch_id: &str, restored_files: usize) {
+    *PATCH_ROLLBACK_FAULT_INJECTION.lock().expect("rollback fault mutex poisoned") =
+        Some((batch_id.to_string(), restored_files.max(1)));
+}
+
 /// Resumes or completes a batch rollback only when every file matches either
 /// the exact applied hash or the exact original hash from an interrupted attempt.
 /// Unknown content is never overwritten. A durable marker makes completed
@@ -4035,6 +4045,31 @@ pub async fn rollback_patch_batch(
             ));
         }
         restored.push(index);
+        #[cfg(test)]
+        {
+            let should_interrupt = {
+                let mut fault = PATCH_ROLLBACK_FAULT_INJECTION
+                    .lock()
+                    .expect("rollback fault mutex poisoned");
+                if fault.as_ref().is_some_and(|(target, count)| {
+                    target == &batch_id && *count == restored.len()
+                }) {
+                    *fault = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_interrupt {
+                for held in &locked {
+                    release_patch_lock(&state, held).await;
+                }
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Injected rollback interruption after partial file restoration",
+                ));
+            }
+        }
     }
 
     // Do not commit rollback metadata until a separate read confirms every
