@@ -22,22 +22,53 @@ function Get-CraiProcessTelemetry {
     }
     Start-Sleep -Milliseconds 500
     $after = @(Get-Process -Name $Names -ErrorAction SilentlyContinue)
+    $cores = [Math]::Max(1,[Environment]::ProcessorCount)
+    $attribution = [ordered]@{}
     $cpuDelta = 0.0
-    $comparableCount = 0
+    $workingSet = 0L
     foreach ($process in $after) {
+        $processCpu = $null
         if ($cpuById.ContainsKey($process.Id) -and $null -ne $process.CPU) {
-            $cpuDelta += [Math]::Max(0.0,([double]$process.CPU-$cpuById[$process.Id]))
-            $comparableCount++
+            $delta = [Math]::Max(0.0,([double]$process.CPU-$cpuById[$process.Id]))
+            $cpuDelta += $delta
+            $processCpu = [Math]::Round(($delta/0.5/$cores)*100,2)
+        }
+        $workingSet += [long]$process.WorkingSet64
+        $key = '{0}:{1}' -f $process.ProcessName,$process.Id
+        $attribution[$key] = [ordered]@{
+            pid = [int]$process.Id
+            cpu_percent = $processCpu
+            memory_mb = [Math]::Round($process.WorkingSet64/1MB,1)
+            vram_mb = $null
         }
     }
-    $workingSet = ($after | Measure-Object -Property WorkingSet64 -Sum).Sum
-    $cores = [Math]::Max(1,[Environment]::ProcessorCount)
-    $cpu = if ($comparableCount -gt 0) { [Math]::Round([Math]::Max(0,(($cpuDelta/0.5/$cores)*100)),2) } else { $null }
-    $memoryMb = if ($after.Count -gt 0 -and $null -ne $workingSet) { [int][Math]::Floor($workingSet/1MB) } else { $null }
+
+    # NVIDIA reports per-process VRAM only for processes exposed by its
+    # compute-app accounting. Missing entries remain null, never zero.
+    $nvidia = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+    if ($nvidia) {
+        $rows = @(& $nvidia.Source '--query-compute-apps=pid,used_memory' '--format=csv,noheader,nounits' 2>$null)
+        if ($LASTEXITCODE -eq 0) {
+            foreach ($line in $rows) {
+                if ($line -match '^\\s*(\\d+)\\s*,\\s*(\\d+|N/A)\\s*$' -and $Matches[2] -ne 'N/A') {
+                    $pidKey = [int]$Matches[1]
+                    foreach ($key in @($attribution.Keys)) {
+                        if ($attribution[$key].pid -eq $pidKey) {
+                            $attribution[$key].vram_mb = [int]$Matches[2]
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    $cpu = if ($after.Count -gt 0) { [Math]::Round([Math]::Max(0,(($cpuDelta/0.5/$cores)*100)),2) } else { $null }
+    $memoryMb = if ($after.Count -gt 0) { [int][Math]::Floor($workingSet/1MB) } else { $null }
     return @{
-        process_cpu_percent=$cpu
-        process_memory_mb=$memoryMb
-        process_count=$after.Count
+        process_cpu_percent = $cpu
+        process_memory_mb = $memoryMb
+        process_count = $after.Count
+        process_attribution = $attribution
     }
 }
 
@@ -134,6 +165,7 @@ function Get-CraiResourceSample {
         network_utilization_percent=$networkUtilization
         process_cpu_percent=$process.process_cpu_percent
         process_memory_mb=$process.process_memory_mb
+        process_attribution=$process.process_attribution
         llm_in_flight=$llmInFlight
         llm_queue_depth=$llmQueueDepth
         llm_request_latency_ms=$llmLatencyMs
