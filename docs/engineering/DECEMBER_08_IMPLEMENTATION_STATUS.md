@@ -163,7 +163,8 @@ Remaining limitations:
 - The patches are committed as patch files; they have **not yet been applied to a Windows checkout or compiled**. Their GitLab commits use `[skip ci]`, and no CI or CUDA build result is implied.
 - KV occupancy currently covers direct `llama_kv_cache` and the `llama_memory_hybrid` attention cache. Specialized ISWA/DSA memory wrappers are not yet included in the snapshot.
 - MoE counters are aggregate only. Per-layer routing/invocation/residency, resident-byte accounting, transfer duration, pinned/pageable path, and prefetch counters remain unimplemented.
-- The `/props` snapshot is exported but no runtime collector currently posts it to the CRAI Backend ingestion endpoint.
+- Added `scripts/Sync-CraiNativeRuntimeTelemetry.ps1` as an opt-in Windows collector. It reads the patched runtime's `/props`, requires an explicit process ID and SHA-256 model fingerprint, derives a process-lifetime runtime ID, and posts only observed fields to the project-scoped Backend endpoint. It does not start/stop a runtime or invent unavailable resident-byte, transfer-duration, prefetch, or per-layer counters.
+- Collector usage requires `CRAI_CONTROL_TOKEN` and an existing project `workspace.write` grant. Use `-Once` for a single sample; without it, the script polls every five seconds.
 - Native producer-to-Backend mapping, Windows CUDA build, and counter cross-check acceptance remain outstanding.
 
 Do not label native instrumentation complete until patch application, compilation, runtime collection, and counter validation succeed.
