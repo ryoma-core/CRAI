@@ -677,10 +677,7 @@ mod platform {
                     &mut returned,
                 )
             };
-            assert_ne!(
-                queried, 0,
-                "QueryInformationJobObject(accounting) failed"
-            );
+            assert_ne!(queried, 0, "QueryInformationJobObject(accounting) failed");
             assert_eq!(
                 accounting.active_processes, 1,
                 "Job Object active-process ceiling did not reject the attempted child process"
@@ -718,10 +715,7 @@ mod platform {
                     child.id(),
                 )
             };
-            assert!(
-                !process.is_null(),
-                "OpenProcess failed for CPU quota probe"
-            );
+            assert!(!process.is_null(), "OpenProcess failed for CPU quota probe");
             let guard = JobGuard::attach_handle_with_limits(
                 process,
                 Some(4),
