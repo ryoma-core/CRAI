@@ -34,7 +34,7 @@ const AGENT_RUNTIME_POOL_LEASE_TTL_SECS: i64 = 120;
 const AGENT_RUNTIME_POOL_LEASE_RENEW_SECS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AgentRole {
+pub(crate) enum AgentRole {
     Architect,
     Developer,
     Reviewer,
