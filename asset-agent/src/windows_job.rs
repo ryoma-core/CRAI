@@ -681,7 +681,7 @@ mod platform {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "Add-Type -TypeDefinition 'using System; using System.Threading.Tasks; public static class CraiCpuQuotaProbe { public static void Run(int seconds) { var until = DateTime.UtcNow.AddSeconds(seconds); Parallel.For(0, Environment.ProcessorCount * 2, i => { double value = i + 123.456; while (DateTime.UtcNow < until) value = Math.Sqrt(value + 1.0); }); } }'; [CraiCpuQuotaProbe]::Run(8)",
+                "Add-Type -TypeDefinition 'using System; using System.Threading.Tasks; public static class CraiCpuQuotaProbe { public static void Run(int seconds) { var until = DateTime.UtcNow.AddSeconds(seconds); Parallel.For(0, Environment.ProcessorCount * 2, i => { double value = i + 123.456; while (DateTime.UtcNow < until) value = Math.Sqrt(value + 1.0); GC.KeepAlive(value); }); } }'; [CraiCpuQuotaProbe]::Run(8)",
             ]);
             prepare_std(&mut command).expect("prepare suspended CPU quota probe");
             let mut child = command.spawn().expect("spawn suspended CPU quota probe");
