@@ -696,8 +696,6 @@ impl RuntimeManager {
         &self,
         deadline: tokio::time::Instant,
     ) -> Result<RuntimeResourceAdmission, String> {
-        self.queued_requests.fetch_add(1, Ordering::AcqRel);
-        let waiter = RuntimeQueueWaiter(self.queued_requests.clone());
         loop {
             let limit = self.effective_in_flight_limit();
             let active = self.active_admissions.load(Ordering::Acquire);
@@ -707,7 +705,6 @@ impl RuntimeManager {
                 ).is_ok()
             {
                 if self.active_admissions.load(Ordering::Acquire) <= self.effective_in_flight_limit() {
-                    drop(waiter);
                     return Ok(RuntimeResourceAdmission {
                         active: self.active_admissions.clone(),
                         last_latency_ms: self.last_request_latency_ms.clone(),
@@ -884,6 +881,8 @@ impl RuntimeManager {
         // to the shared priority scheduler instead of being hidden behind FIFO.
         let queue_deadline = tokio::time::Instant::now() + self.request_queue_timeout;
         let queue_started = Instant::now();
+        self.queued_requests.fetch_add(1, Ordering::AcqRel);
+        let queue_waiter = RuntimeQueueWaiter(self.queued_requests.clone());
         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
             Some(
                 acquire_distributed_admission_with_priority(
@@ -900,6 +899,7 @@ impl RuntimeManager {
             None
         };
         let resource_admission = self.acquire_resource_admission(queue_deadline).await?;
+        drop(queue_waiter);
         self.last_queue_wait_ms.store(
             queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
             Ordering::Release,
@@ -2623,5 +2623,30 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("failed to load"));
+    }
+}
+
+
+#[cfg(test)]
+mod resource_admission_tests {
+    use super::*;
+
+    #[test]
+    fn resource_pressure_temporarily_reduces_new_llm_admissions() {
+        let manager = RuntimeManager::new(
+            Client::new(),
+            "http://127.0.0.1:8080".into(),
+            "test-model".into(),
+            "test-vision".into(),
+        );
+        let maximum = manager.max_in_flight;
+        manager.set_resource_pressure("critical");
+        assert_eq!(manager.effective_in_flight_limit(), 1);
+        manager.set_resource_pressure("warning");
+        assert_eq!(manager.effective_in_flight_limit(), ((maximum + 1) / 2).max(1));
+        manager.set_resource_pressure("normal");
+        assert_eq!(manager.effective_in_flight_limit(), maximum);
+        manager.resource_pressure_expires_unix.store(1, Ordering::Release);
+        assert_eq!(manager.effective_in_flight_limit(), maximum);
     }
 }
