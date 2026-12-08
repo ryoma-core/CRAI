@@ -484,19 +484,20 @@ function App() {
 
   const fetchColdArchives = useCallback(async (): Promise<ColdArchiveSummary[]> => {
     if (!window.sessionStorage.getItem('crai-control-token')) {
-      setColdArchiveNotice('Cold Archive를 조회하려면 Intelligence > Security에서 CRAI_CONTROL_TOKEN을 현재 세션에 적용해 주세요.')
-      return []
+      throw new Error('Cold Archive를 조회하려면 Intelligence > Security에서 CRAI_CONTROL_TOKEN을 현재 세션에 적용해 주세요.')
     }
     const data = await apiRequest<ColdArchiveSummary[]>(`${API_BASE}/cold-archives`, { cache: 'no-store' })
     if (!Array.isArray(data)) throw new Error('Backend Cold Archive 응답 형식이 배열이 아닙니다.')
-    setColdArchiveNotice('')
     return data
   }, [])
 
   const loadColdArchives = useCallback(async () => {
     const requestSequence = ++coldArchiveRequestSequenceRef.current
     const items = await fetchColdArchives()
-    if (requestSequence === coldArchiveRequestSequenceRef.current) setColdArchives(items)
+    if (requestSequence === coldArchiveRequestSequenceRef.current) {
+      setColdArchives(items)
+      setColdArchiveNotice('')
+    }
     return items
   }, [fetchColdArchives])
 
@@ -611,7 +612,10 @@ function App() {
       })
     void fetchColdArchives()
       .then((items) => {
-        if (!cancelled) setColdArchives(items)
+        if (!cancelled) {
+          setColdArchives(items)
+          setColdArchiveNotice('')
+        }
       })
       .catch((err) => {
         if (!cancelled) setColdArchiveNotice(err instanceof Error ? err.message : 'Cold Archive 목록을 불러오지 못했습니다.')
