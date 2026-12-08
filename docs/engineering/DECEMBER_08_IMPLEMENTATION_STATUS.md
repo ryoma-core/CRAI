@@ -87,7 +87,7 @@ Outstanding acceptance: execute the HTTP fault-injection test, then repeat again
 Implemented:
 
 - Extended project resource samples additively with GPU utilization/VRAM used-total, disk throughput/queue/latency, network throughput/link utilization, selected process CPU/RAM, Agent running/queued, and LLM in-flight/queue/lease signals.
-- Windows collector now uses CIM performance providers and optional `nvidia-smi`; active Agent dispatch count is derived server-side from the durable dispatch table.
+- Windows collector now uses CIM performance providers and optional `nvidia-smi`; Linux/OCI collector uses `/proc`, `/sys`, and optional `nvidia-smi`. Active Agent dispatch count is derived server-side from the durable dispatch table.
 - Added explainable correlated bottleneck rules for CPU, host RAM, GPU VRAM/compute, disk I/O, LLM admission queue, and suspected network/remote-runtime path pressure.
 - Resource status now reports telemetry freshness, latest diagnosis, recommended actions, actual DAG/LLM admission actions, and RuntimeManager admission state.
 - Warning/critical diagnosis reduces DAG dispatch concurrency and applies a 120-second adaptive RuntimeManager LLM admission limit. In-flight requests are not terminated.
@@ -99,7 +99,7 @@ Important limitations:
 - The diagnosis is rule-based and hypothesis-oriented, not causal proof.
 - GPU counters can include unrelated processes; process attribution is aggregate by configured process names.
 - Network plus runtime lease duration is labelled suspected, not proven network causality.
-- Runtime lease duration is not pure inference latency. Provider-level inference latency and tokens/second are not yet collected by the Windows collector.
+- Runtime lease duration is not pure inference latency. Provider-level inference latency and tokens/second are not yet collected by either collector.
 - Automatic actions currently limit DAG dispatch and new LLM admissions only. Process termination, model unload, context rewriting, and GPU offload changes remain operator recommendations.
 - No Windows collector, pressure-injection, two-Backend shared-admission, or OCI runtime acceptance was executed during this implementation increment.
 
@@ -113,7 +113,7 @@ Important limitations:
 ## Next execution order
 
 1. Run backend formatting and Rust tests after runner quota is restored.
-2. Run the Resource Intelligence Windows collector for at least five minutes; validate sample freshness, CPU/RAM/GPU/disk/network/process metrics, and diagnosis transitions.
+2. Run the Resource Intelligence Windows collector and Linux/OCI collector for at least five minutes each; validate sample freshness, CPU/RAM/GPU/disk/network/process metrics, and diagnosis transitions.
 3. Apply controlled CPU and LLM queue pressure; verify DAG parallelism and adaptive RuntimeManager admission limits, then verify both recover after telemetry expiry.
 4. Run two Backend instances against the shared Agent DB and verify host-wide pressure enforcement through distributed admission.
 5. Run Asset NLI and Experience Embedding evaluation harnesses against the actual CRAI model endpoints; review false positives, false negatives, and class-level metrics.
