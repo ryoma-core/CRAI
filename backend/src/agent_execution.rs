@@ -11716,13 +11716,34 @@ mod tests {
     #[test]
     fn persistent_experience_snapshot_groups_all_outcomes_and_retains_time_bounds() {
         let groups = consolidate_experience_snapshot(vec![
-            ("build_asset".into(), "completed".into(), "first success".into(), 0.8, 10),
-            ("build_asset".into(), "completed".into(), "second success".into(), 0.6, 20),
-            ("build_asset".into(), "failed".into(), "timeout failure".into(), 0.9, 15),
+            (
+                "build_asset".into(),
+                "completed".into(),
+                "first success".into(),
+                0.8,
+                10,
+            ),
+            (
+                "build_asset".into(),
+                "completed".into(),
+                "second success".into(),
+                0.6,
+                20,
+            ),
+            (
+                "build_asset".into(),
+                "failed".into(),
+                "timeout failure".into(),
+                0.9,
+                15,
+            ),
         ]);
 
         assert_eq!(groups.len(), 2);
-        let completed = groups.iter().find(|group| group["outcome"] == "completed").unwrap();
+        let completed = groups
+            .iter()
+            .find(|group| group["outcome"] == "completed")
+            .unwrap();
         assert_eq!(completed["observation_count"], 2);
         assert_eq!(completed["first_observed_at_unix"], 10);
         assert_eq!(completed["last_observed_at_unix"], 20);
