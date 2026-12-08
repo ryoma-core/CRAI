@@ -180,7 +180,7 @@ def runtime_admission(api_base_url: str, token: str) -> dict[str, int | float | 
         "llm_lease_duration_ms": None,
     }
     request = urllib.request.Request(
-        api_base_url.rstrip("/") + "/api/runtime/status",
+        api_base_url.rstrip("/") + "/api/runtime/profile",
         headers={"x-crai-control-token": token},
         method="GET",
     )

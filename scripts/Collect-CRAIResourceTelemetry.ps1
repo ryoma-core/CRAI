@@ -103,7 +103,7 @@ function Get-CraiResourceSample {
     $process = Get-CraiProcessTelemetry -Names $ProcessNames
     $llmInFlight=$null; $llmQueueDepth=$null; $llmLatencyMs=$null; $llmQueueWaitMs=$null; $llmLeaseDurationMs=$null
     try {
-        $runtime = Invoke-RestMethod -Method Get -Uri ($ApiBaseUrl.TrimEnd('/')+'/api/runtime/status') -Headers $headers -TimeoutSec 3
+        $runtime = Invoke-RestMethod -Method Get -Uri ($ApiBaseUrl.TrimEnd('/')+'/api/runtime/profile') -Headers $headers -TimeoutSec 3
         $admission=$runtime.request_admission
         if ($null -ne $admission.active_requests) {
             $llmInFlight=[int]$admission.active_requests
