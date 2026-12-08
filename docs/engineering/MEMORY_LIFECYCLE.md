@@ -134,8 +134,12 @@ distinct bounded summaries.
 The backend now materializes a persistent per-project consolidation snapshot in
 `agent_experience_consolidations`. Refresh runs in a SQLite immediate transaction,
 reads a bounded window of the latest 5,000 observations, groups by the stable
-`action_type` and `outcome` pair, and stores observation count, average confidence,
-first/last timestamps, and up to three distinct bounded summaries. A SHA-256
+`action_type` and `outcome` pair, and stores group observation count, average
+confidence, first/last timestamps, and up to three distinct bounded summaries.
+Each group also carries action-level observation/failure counts and a failure
+ratio so recurring failure-prone actions remain visible beside successful
+outcomes. Failure categories are explicit terminal outcomes, not inferred from
+free-form summaries. A SHA-256
 fingerprint of the input window makes refresh idempotent: unchanged source data
 reuses the stored snapshot, while new or modified observations replace it
 atomically. The original `agent_experiences` rows remain untouched.
