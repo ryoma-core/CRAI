@@ -2,7 +2,7 @@ diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
 index 0000000..0000000 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
-@@ -151,6 +151,14 @@ public:
+@@ -151,6 +151,13 @@ public:
      uint32_t get_size()     const;
      uint32_t get_n_seq_max() const;
      uint32_t get_n_stream() const;

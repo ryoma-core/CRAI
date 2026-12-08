@@ -35,7 +35,7 @@ index 0000000..0000000 100644
 +#include "llama-memory-hybrid.h"
 +#include "llama-kv-cache.h"
  #include "llama-mmap.h"
-@@ -1010,5 +1012,30 @@
+@@ -1010,5 +1012,31 @@
  llama_memory_t llama_context::get_memory() const {
      return memory.get();
  }
@@ -75,7 +75,7 @@ index 0000000..0000000 100644
  #include "llama.h"
 +#include "../../src/llama-context.h"
  #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
-@@ -1102,5 +1103,34 @@
+@@ -1102,5 +1103,35 @@
      void reset_metrics_bucket() {
          metrics.reset_bucket();
      }

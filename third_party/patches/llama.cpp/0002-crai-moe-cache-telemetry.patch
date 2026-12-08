@@ -16,7 +16,7 @@ index 0000000..0000000 100644
 +};
 +
  enum llama_moe_cache_scale {
-@@ -80,6 +89,8 @@
+@@ -80,5 +89,7 @@
      std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
  
 +    llama_moe_cache_telemetry get_telemetry() const;
@@ -33,7 +33,7 @@ index 0000000..0000000 100644
      int32_t n_filled = 0;         // slots that hold an expert
 +    size_t evictions = 0;       // CRAI: replacements of an already resident expert
  
-@@ -291,7 +292,8 @@
+@@ -291,6 +292,7 @@
          for (int32_t e : misses) {
              const int32_t s = victim(il);
              if (key_of[s] >= 0) {
