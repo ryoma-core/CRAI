@@ -255,6 +255,39 @@ impl Drop for DistributedAdmissionLease {
     }
 }
 
+async fn shared_resource_admission_limit(pool: &SqlitePool, configured: usize) -> usize {
+    let now = unix_time_seconds().unwrap_or(0);
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT sample.diagnosis_json FROM engineering_resource_samples sample
+         WHERE sample.observed_at_unix>=?
+           AND sample.id=(
+             SELECT latest.id FROM engineering_resource_samples latest
+             WHERE latest.project_id=sample.project_id
+             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
+           )",
+    )
+    .bind(now.saturating_sub(120))
+    .fetch_all(pool)
+    .await;
+    let Ok(rows) = rows else { return configured; };
+    let mut severity = "normal";
+    for raw in rows {
+        let status = serde_json::from_str::<Value>(&raw).ok()
+            .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
+        match status.as_deref() {
+            Some("critical") => { severity = "critical"; break; }
+            Some("warning") if severity != "critical" => severity = "warning",
+            _ => {}
+        }
+    }
+    let adaptive = match severity {
+        "critical" => 1,
+        "warning" => ((configured + 1) / 2).max(1),
+        _ => configured,
+    };
+    adaptive.min(configured).max(1)
+}
+
 fn unix_time_seconds() -> Result<i64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -884,11 +917,13 @@ impl RuntimeManager {
         self.queued_requests.fetch_add(1, Ordering::AcqRel);
         let queue_waiter = RuntimeQueueWaiter(self.queued_requests.clone());
         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
+            let local_limit = self.effective_in_flight_limit();
+            let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
             Some(
                 acquire_distributed_admission_with_priority(
                     pool,
                     &self.admission_key,
-                    self.effective_in_flight_limit(),
+                    local_limit.min(shared_limit),
                     queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
                     priority,
                     &self.admission_schema,
