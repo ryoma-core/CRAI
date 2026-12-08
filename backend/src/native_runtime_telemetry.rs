@@ -89,6 +89,10 @@ fn validate(input: &NativeTelemetryInput) -> bool {
         && input.kv_type_k.as_ref().is_none_or(|value| bounded_text(value, 32))
         && input.kv_type_v.as_ref().is_none_or(|value| bounded_text(value, 32))
         && input.layers.len() <= 256
+        && {
+            let mut indices = std::collections::HashSet::with_capacity(input.layers.len());
+            input.layers.iter().all(|layer| indices.insert(layer.layer_index))
+        }
         && input.layers.iter().all(|layer| {
             layer.layer_index >= 0
                 && layer.expert_count >= 0
