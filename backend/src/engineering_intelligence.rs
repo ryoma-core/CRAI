@@ -888,6 +888,7 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
     if p.network_utilization_percent.is_none() { unknown_domains.push("network"); }
     if p.llm_in_flight.is_none() || p.llm_queue_depth.is_none() || p.llm_queue_wait_ms.is_none() { unknown_domains.push("llm_admission"); }
     if p.process_cpu_percent.is_none() || p.process_memory_mb.is_none() { unknown_domains.push("process_attribution"); }
+    if p.process_attribution.is_none() { unknown_domains.push("per_process_attribution"); }
     if p.agent_running.is_none() || p.agent_queued.is_none() { unknown_domains.push("agent_backlog"); }
     if findings.is_empty() && !unknown_domains.is_empty() {
         severity = "partial";
