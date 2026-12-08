@@ -26,7 +26,7 @@ The existing `engineering_resource_samples` table was extended additively. Exist
 | Agent | Active dispatches counted server-side, optional running/queued worker counts |
 | LLM | Runtime in-flight admissions, local queue waiters, queue wait duration, runtime lease duration |
 
-The Windows collector uses CIM performance classes and `nvidia-smi`. GPU values are device-wide and may include unrelated processes. Process CPU/RAM is an aggregate over the configured process names; it is not a per-Agent attribution model.
+The Windows collector uses CIM performance classes and `nvidia-smi`; the Linux/OCI collector uses `/proc`, `/sys`, and optional `nvidia-smi`. GPU values are device-wide and may include unrelated processes. Process CPU/RAM is an aggregate over the configured process names; it is not a per-Agent attribution model.
 
 The Backend derives active Agent dispatch count from its durable dispatch table when the collector omits it. LLM admission metrics come from RuntimeManager. `llm_lease_duration_ms` measures the lifetime of the runtime admission lease, not pure model inference latency. Actual provider inference latency and tokens/second remain optional metrics and are not fabricated by the collector.
 
@@ -99,6 +99,17 @@ Use `-Once` for one sample. `-ProcessNames` can override the default process lis
 ```
 
 The collector requires the Windows CIM performance providers and optionally `nvidia-smi.exe`. Unsupported metrics are submitted as NULL. Do not commit the control token or write it to logs.
+
+## Linux / OCI collector
+
+Run on the OCI host where possible, so the sample represents host resources rather than a container's restricted view:
+
+```bash
+export CRAI_CONTROL_TOKEN='<control-token>'
+python3 scripts/Collect-CRAIResourceTelemetry-Linux.py --project-id '<project-id>' --api-base-url 'http://127.0.0.1:8080' --interval-seconds 15
+```
+
+Use `--once` for a single sample and `--process-names crai-backend llama-server blender` to adjust process attribution. It uses only Python's standard library. When run inside a container, `/proc` and `/sys` reflect that container unless the host namespaces/filesystems are deliberately exposed. Do not grant broad host access to a telemetry container merely for convenience.
 
 ## Acceptance
 
