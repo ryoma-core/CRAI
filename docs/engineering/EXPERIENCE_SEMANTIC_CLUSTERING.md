@@ -1,15 +1,26 @@
-# Project Experience Semantic Clustering
+# Persistent Experience Embedding Clustering
 
-Persistent Experience Memory still preserves the original `agent_experiences` rows and keeps `action_type` and `outcome` as hard grouping boundaries. Each consolidated action/outcome group now includes deterministic summary clusters.
+## Behavior
 
-## Algorithm
+Project Experience Memory keeps its existing action/outcome consolidation and lexical Jaccard clusters. When an EmbeddingProvider is configured, recall additionally computes cosine-similarity clusters over the most recent 1,000 persisted observations.
 
-- Normalize summary tokens to lowercase alphanumeric terms of at least three characters.
-- Compare a new summary with each cluster representative using token Jaccard similarity.
-- Attach to the first cluster with similarity >= 0.55; otherwise create a new cluster.
-- Derive the cluster fingerprint from the sorted representative token set using SHA-256.
-- Retain a count and up to three bounded examples per cluster.
+- Embedding requests are sent in batches of 32.
+- Inputs are bounded to 2,048 characters per observation.
+- Vectors must have a consistent non-zero dimension and contain only finite values.
+- Zero-norm vectors are skipped.
+- Cosine similarity >= 0.82 joins an existing cluster; otherwise a new cluster is created.
+- Clusters are isolated by action and outcome, so failed observations cannot merge into successful observations.
+- Up to three example summaries are retained per cluster.
+- Repeated clusters with at least two observations are surfaced as failure-pattern candidates for failure outcomes. These are recurrence signals, not causal diagnoses.
 
-## Safety and limitations
+## Persistence and invalidation
 
-This is deterministic lexical clustering, not embedding-based semantic understanding. It is useful for merging near-duplicate operational summaries but will miss paraphrases and may group unrelated summaries that share vocabulary. Clusters never merge success and failure outcomes, never delete source experiences, and are advisory retrieval metadata only. Failure pattern inference remains bounded by the recorded action/outcome and should not be generalized as a causal explanation.
+Embedding clusters are stored separately from the lexical consolidation snapshot in `agent_experience_embedding_consolidations`.
+
+The cache key is the project, the source observation digest, and the EmbeddingProvider model ID. A changed experience snapshot or model ID causes recomputation. Original experience rows are never deleted or rewritten by clustering.
+
+If the provider is unavailable, malformed, or returns inconsistent vectors, recall retains the lexical consolidation path and logs the embedding failure. It does not claim that lexical fallback is semantic clustering.
+
+## Limits
+
+This is embedding-based similarity clustering, not causal inference. The 0.82 threshold is an initial operational threshold and must be evaluated against labeled CRAI experience pairs before being treated as calibrated. The 1,000-observation window is intentionally bounded; older observations remain persisted but are not included in the current embedding pass.
