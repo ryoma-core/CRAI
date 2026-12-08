@@ -1437,8 +1437,9 @@ async fn evaluate_semantic_claim_relations(
     pool: &sqlx::SqlitePool,
     job_id: &str,
 ) -> Result<(), String> {
-    const MAX_CLAIMS: usize = 64;
-    const PAIRS_PER_REQUEST: usize = 12;
+    const MAX_CLAIMS: usize = 48;
+    const MAX_PAIRS: usize = 96;
+    const PAIRS_PER_REQUEST: usize = 24;
     const CONFIDENCE_THRESHOLD: f64 = 0.75;
 
     let rows = sqlx::query(
@@ -1452,8 +1453,9 @@ async fn evaluate_semantic_claim_relations(
     .map_err(|error| format!("Semantic claim input query failed: {error}"))?;
 
     let mut pairs = Vec::new();
-    for left_index in 0..rows.len() {
+    'pair_scan: for left_index in 0..rows.len() {
         for right_index in (left_index + 1)..rows.len() {
+            if pairs.len() >= MAX_PAIRS { break 'pair_scan; }
             let left = &rows[left_index];
             let right = &rows[right_index];
             let left_source: String = left.get("source_id");
@@ -1483,12 +1485,12 @@ async fn evaluate_semantic_claim_relations(
                 {"role":"user","content":serde_json::to_string(&json!({"pairs":batch})).unwrap_or_else(|_| "{}".into())}
             ],
             "temperature":0,
-            "max_tokens":2048,
+            "max_tokens":3072,
             "response_format":{"type":"json_object"}
         });
         let response = client
             .post(format!("{}/v1/chat/completions", runtime_url.trim_end_matches('/')))
-            .timeout(Duration::from_secs(90))
+            .timeout(Duration::from_secs(45))
             .json(&payload)
             .send()
             .await
