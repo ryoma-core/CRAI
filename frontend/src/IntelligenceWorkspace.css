@@ -395,3 +395,27 @@
   gap: 8px;
   align-items: center;
 }
+
+.resource-dashboard { display:flex; flex-direction:column; gap:16px; width:min(1400px,100%); margin:0 auto; }
+.resource-dashboard-heading { display:flex; justify-content:space-between; align-items:end; gap:16px; }
+.resource-project-select { display:flex; flex-direction:column; gap:6px; min-width:220px; color:#292720; font-size:12px; font-weight:800; }
+.resource-project-select select { min-height:40px; padding:8px 10px; border:1px solid #aaa18e; border-radius:8px; background:#fff; color:#202020; }
+.resource-metric-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.resource-metric-card { display:flex; flex-direction:column; gap:8px; min-width:0; padding:15px; border:1px solid #c9c1ad; border-radius:11px; background:#fffefa; }
+.resource-metric-card span { color:#625c50; font-size:11px; font-weight:800; letter-spacing:.35px; text-transform:uppercase; }
+.resource-metric-card strong { color:#242321; font-size:clamp(17px,2vw,23px); overflow-wrap:anywhere; }
+.resource-detail-grid { width:100%; }
+.resource-severity { width:fit-content; padding:7px 12px; border:1px solid #c9c1ad; border-radius:999px; color:#4b463d; background:#f4f1e9; font-size:12px; font-weight:900; text-transform:uppercase; }
+.resource-severity.warning { border-color:#dfc58a; color:#72510e; background:#fff8e5; }
+.resource-severity.critical { border-color:#e2aaa4; color:#8e2119; background:#fff0ee; }
+.resource-severity.normal { border-color:#9ac9a8; color:#145b2a; background:#edf8ef; }
+.resource-detail-row { display:flex; justify-content:space-between; gap:12px; padding:9px 0; border-bottom:1px solid #e5dfd2; font-size:13px; }
+.resource-detail-row span { color:#625c50; }
+.resource-detail-row strong { color:#242321; text-align:right; overflow-wrap:anywhere; }
+.resource-attribution { max-height:240px; overflow:auto; padding:12px; border:1px solid #d8d0bd; border-radius:9px; background:#f8f6f0; color:#37342e; font-size:11px; white-space:pre-wrap; }
+.resource-history-panel { width:100%; }
+.resource-history-list { display:flex; flex-direction:column; gap:0; }
+.resource-history-row { display:grid; grid-template-columns:1.2fr repeat(3,1fr) .8fr; gap:10px; padding:10px 4px; border-bottom:1px solid #e5dfd2; color:#514c42; font-size:12px; }
+.resource-history-row strong { color:#242321; text-transform:uppercase; }
+@media (max-width:900px) { .resource-metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .resource-history-row { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:560px) { .resource-dashboard-heading { align-items:stretch; flex-direction:column; } .resource-project-select { min-width:0; } .resource-metric-grid { grid-template-columns:minmax(0,1fr); } }

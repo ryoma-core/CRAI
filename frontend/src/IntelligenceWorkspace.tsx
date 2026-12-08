@@ -2,6 +2,34 @@ import { useCallback, useEffect, useState } from 'react'
 import './IntelligenceWorkspace.css'
 
 type Project = { id: string; name: string }
+type ResourceSample = Record<string, unknown> & {
+  id?: string
+  observed_at_unix?: number
+  cpu_percent?: number
+  memory_percent?: number
+  free_memory_mb?: number
+  gpu_memory_percent?: number | null
+  process_cpu_percent?: number | null
+  process_memory_mb?: number | null
+  agent_running?: number | null
+  agent_queued?: number | null
+  llm_ttft_ms?: number | null
+  llm_inference_latency_ms?: number | null
+  llm_tokens_per_second?: number | null
+  llm_queue_wait_ms?: number | null
+  diagnosis?: { status?: string; bottlenecks?: { component?: string; severity?: string; evidence?: unknown }[]; recommended_actions?: string[] }
+  agent_attribution?: Record<string, unknown> | null
+}
+type ResourceStatus = {
+  latest_sample: ResourceSample | null
+  bottleneck_diagnosis?: ResourceSample['diagnosis']
+  host_pressure_severity?: string
+  host_effective_llm_admission_limit?: number
+  runtime_admission?: { max_in_flight?: number; available_slots?: number; active_requests?: number; queued_requests?: number }
+  orchestration?: { recommended_parallelism?: number; decision?: string; applied_actions?: string[] }
+}
+const metric = (value: unknown, unit = '') =>
+  typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + unit : 'UNKNOWN'
 type Profile = { personality: Record<string, unknown>; philosophy: Record<string, unknown>; communication: Record<string, unknown>; boundaries: Record<string, unknown> }
 type Experience = { id: string; category: string; situation: string; decision: string; rationale: string; outcome: string; tags: string[]; confidence: number; created_at: string }
 type DomainPack = { id: string; name: string; description: string; focus: string[]; source_policy: string[]; evaluation: string[]; instructions: string }
@@ -67,7 +95,7 @@ const pretty = (value: unknown) => JSON.stringify(value ?? {}, null, 2)
 const currentTimeMs = () => Date.now()
 
 export default function IntelligenceWorkspace({ projects, initialProjectId }: { projects: Project[]; initialProjectId?: string | null }) {
-  const [tab, setTab] = useState<'cognitive' | 'domains' | 'security'>('cognitive')
+  const [tab, setTab] = useState<'cognitive' | 'domains' | 'security' | 'resources'>('cognitive')
   const [profileDraft, setProfileDraft] = useState<Record<keyof Profile, string>>({ personality: '{}', philosophy: '{}', communication: '{}', boundaries: '{}' })
   const [experiences, setExperiences] = useState<Experience[]>([])
   const [memoryHierarchy, setMemoryHierarchy] = useState<MemoryHierarchy | null>(null)
@@ -83,6 +111,9 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grants, setGrants] = useState<Grant[]>([])
   const [audit, setAudit] = useState<AuditEvent[]>([])
   const [auditLoadError, setAuditLoadError] = useState('')
+  const [resourceStatus, setResourceStatus] = useState<ResourceStatus | null>(null)
+  const [resourceSamples, setResourceSamples] = useState<ResourceSample[]>([])
+  const [resourceError, setResourceError] = useState('')
   const [grantPermission, setGrantPermission] = useState<'workspace.read' | 'workspace.write' | 'process.execute'>('workspace.read')
   const [codeExecutionAcknowledged, setCodeExecutionAcknowledged] = useState(false)
   const [grantScope, setGrantScope] = useState('project')
@@ -130,6 +161,15 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     const data = await request<{ domains: DomainPack[] }>('/domains')
     return data.domains || []
   }, [])
+  const loadResourceDashboard = useCallback(async (projectId: string) => {
+    if (!projectId) throw new Error('Resource Intelligence를 조회할 Project를 선택해 주세요.')
+    const [status, history] = await Promise.all([
+      request<ResourceStatus>('/projects/' + encodeURIComponent(projectId) + '/resource-status'),
+      request<{ samples: ResourceSample[] }>('/projects/' + encodeURIComponent(projectId) + '/resource-samples'),
+    ])
+    return { status, samples: history.samples || [] }
+  }, [])
+
   const loadProjectSecurity = useCallback(async (projectId: string) => {
     if (!projectId) {
       return { grants: [] as Grant[], audit: [] as AuditEvent[], auditLoadError: '' }
@@ -167,6 +207,29 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       })
     return () => { cancelled = true }
   }, [loadProfile, loadExperiences, loadDomains, loadMemoryHierarchy])
+
+  useEffect(() => {
+    if (tab !== 'resources') return
+    let cancelled = false
+    const refresh = () => {
+      void loadResourceDashboard(selectedProject)
+        .then(({ status, samples }) => {
+          if (cancelled) return
+          setResourceStatus(status)
+          setResourceSamples(samples)
+          setResourceError('')
+        })
+        .catch((err) => {
+          if (!cancelled) setResourceError(err instanceof Error ? err.message : 'Resource telemetry load failed')
+        })
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 15000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [tab, selectedProject, loadResourceDashboard])
 
   useEffect(() => {
     if (tab !== 'security') return
@@ -385,6 +448,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         <button className={tab === 'cognitive' ? 'active' : ''} onClick={() => setTab('cognitive')}>인지 코어</button>
         <button className={tab === 'domains' ? 'active' : ''} onClick={() => setTab('domains')}>전문 분야 지능</button>
         <button className={tab === 'security' ? 'active' : ''} onClick={() => setTab('security')}>보안 및 에이전트 제어</button>
+        <button className={tab === 'resources' ? 'active' : ''} onClick={() => setTab('resources')}>리소스 인텔리전스</button>
       </div>
       {notice && <div className="project-notice">{notice}</div>}
       {error && <div className="intelligence-error" role="alert">{error}</div>}
@@ -485,6 +549,90 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <h3>평가 기준</h3><ul>{activeDomain.evaluation.map((item) => <li key={item}>{item}</li>)}</ul>
           <div className="domain-instructions">{activeDomain.instructions}</div>
         </article>}
+      </div>}
+
+      {tab === 'resources' && <div className="resource-dashboard">
+        <div className="resource-dashboard-heading">
+          <div>
+            <div className="project-management-heading">LIVE RESOURCE TELEMETRY · 15s REFRESH</div>
+            <p className="intelligence-help">실측 telemetry, 병목 진단, 실제 적용된 제어를 분리해 표시합니다. UNKNOWN은 측정되지 않은 값이며 0으로 간주하지 않습니다.</p>
+          </div>
+          <label className="resource-project-select">
+            <span>Project</span>
+            <select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}>
+              {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            </select>
+          </label>
+        </div>
+        {resourceError && <div className="intelligence-error" role="alert">{resourceError}</div>}
+        {(() => {
+          const latest = resourceStatus?.latest_sample
+          const diagnosis = resourceStatus?.bottleneck_diagnosis || latest?.diagnosis
+          const metrics: { label: string; value: string }[] = [
+            { label: 'Host CPU', value: metric(latest?.cpu_percent, '%') },
+            { label: 'Host RAM', value: metric(latest?.memory_percent, '%') },
+            { label: 'Free RAM', value: metric(latest?.free_memory_mb, ' MiB') },
+            { label: 'GPU VRAM', value: metric(latest?.gpu_memory_percent, '%') },
+            { label: 'Process CPU', value: metric(latest?.process_cpu_percent, '%') },
+            { label: 'Process RAM', value: metric(latest?.process_memory_mb, ' MiB') },
+            { label: 'LLM TTFT', value: metric(latest?.llm_ttft_ms, ' ms') },
+            { label: 'Inference latency', value: metric(latest?.llm_inference_latency_ms, ' ms') },
+            { label: 'Tokens / sec', value: metric(latest?.llm_tokens_per_second) },
+            { label: 'LLM queue wait', value: metric(latest?.llm_queue_wait_ms, ' ms') },
+            { label: 'Agent running', value: metric(latest?.agent_running) },
+            { label: 'Agent queued', value: metric(latest?.agent_queued) },
+          ]
+          return <>
+            <div className="resource-metric-grid">
+              {metrics.map((item) => <article className="resource-metric-card" key={item.label}>
+                <span>{item.label}</span><strong>{item.value}</strong>
+              </article>)}
+            </div>
+            <div className="intelligence-grid resource-detail-grid">
+              <article className="intelligence-panel">
+                <div className="project-management-heading">BOTTLENECK DIAGNOSIS</div>
+                <div className={'resource-severity ' + (diagnosis?.status || 'unknown')}>{diagnosis?.status || 'unknown'}</div>
+                {diagnosis?.bottlenecks?.length
+                  ? <div className="intelligence-record-list">{diagnosis.bottlenecks.map((item, index) => <article key={String(item.component || 'finding') + '-' + index}>
+                    <strong>{item.component || 'Unknown component'} · {item.severity || 'unknown'}</strong>
+                    <code>{pretty(item.evidence)}</code>
+                  </article>)}</div>
+                  : <p className="intelligence-help">현재 확인된 병목이 없거나 telemetry가 충분하지 않습니다.</p>}
+                <div className="project-management-heading">RECOMMENDED ACTIONS</div>
+                {(diagnosis?.recommended_actions || []).length
+                  ? <ul>{diagnosis?.recommended_actions?.map((action) => <li key={action}>{action}</li>)}</ul>
+                  : <p className="intelligence-help">권장 조치 없음</p>}
+              </article>
+              <article className="intelligence-panel">
+                <div className="project-management-heading">ORCHESTRATION · APPLIED STATE</div>
+                <div className="resource-detail-row"><span>Host pressure</span><strong>{resourceStatus?.host_pressure_severity || 'unknown'}</strong></div>
+                <div className="resource-detail-row"><span>LLM admission cap</span><strong>{metric(resourceStatus?.host_effective_llm_admission_limit)}</strong></div>
+                <div className="resource-detail-row"><span>DAG parallelism</span><strong>{metric(resourceStatus?.orchestration?.recommended_parallelism)}</strong></div>
+                <div className="resource-detail-row"><span>Admission active</span><strong>{metric(resourceStatus?.runtime_admission?.active_requests)}</strong></div>
+                <div className="resource-detail-row"><span>Admission queued</span><strong>{metric(resourceStatus?.runtime_admission?.queued_requests)}</strong></div>
+                <div className="project-management-heading">APPLIED ACTIONS</div>
+                {(resourceStatus?.orchestration?.applied_actions || []).length
+                  ? <ul>{resourceStatus?.orchestration?.applied_actions?.map((action) => <li key={action}>{action}</li>)}</ul>
+                  : <p className="intelligence-help">실제로 적용된 자동 조치 없음</p>}
+                {latest?.agent_attribution && <>
+                  <div className="project-management-heading">AGENT RESOURCE ATTRIBUTION</div>
+                  <pre className="resource-attribution">{pretty(latest.agent_attribution)}</pre>
+                </>}
+              </article>
+            </div>
+            <article className="intelligence-panel resource-history-panel">
+              <div className="project-management-heading">RESOURCE HISTORY · {resourceSamples.length} SAMPLES</div>
+              {resourceSamples.length === 0 ? <p className="intelligence-help">수집된 Resource Sample이 없습니다.</p> :
+                <div className="resource-history-list">{resourceSamples.slice(-20).reverse().map((sample, index) => <div className="resource-history-row" key={String(sample.id || index)}>
+                  <span>{typeof sample.observed_at_unix === 'number' ? new Date(sample.observed_at_unix * 1000).toLocaleTimeString() : 'Unknown time'}</span>
+                  <span>CPU {metric(sample.cpu_percent, '%')}</span>
+                  <span>RAM {metric(sample.memory_percent, '%')}</span>
+                  <span>VRAM {metric(sample.gpu_memory_percent, '%')}</span>
+                  <strong>{sample.diagnosis?.status || 'unknown'}</strong>
+                </div>)}</div>}
+            </article>
+          </>
+        })()}
       </div>}
 
       {tab === 'security' && <div className="intelligence-grid">
