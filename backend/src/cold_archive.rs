@@ -560,6 +560,7 @@ pub async fn list_conversations(
     Path(archive_id):Path<String>,
     headers:HeaderMap,
 )->Result<Json<Vec<ArchiveConversationSummary>>,(StatusCode,Json<Value>)>{
+    crate::agent_control::require_control_auth(&headers)?;
     let rows=sqlx::query(
         "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at \
          FROM cold_archive_conversations WHERE archive_id=? ORDER BY updated_at DESC",
@@ -582,6 +583,7 @@ pub async fn verify(
     Path(archive_id):Path<String>,
     headers:HeaderMap,
 )->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    crate::agent_control::require_control_auth(&headers)?;
     let(payload,archive_hash)=load_archive_bytes(&state.user_db,&state.archive_root,&archive_id).await
         .map_err(|e|api_error(StatusCode::CONFLICT,e))?;
     let records=parse_records(&payload).map_err(|e|api_error(StatusCode::CONFLICT,e))?;
@@ -597,6 +599,7 @@ pub async fn verify(
 
 pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(query):Query<ArchiveSearchQuery>,headers:HeaderMap)
     ->Result<Json<Vec<ArchiveSearchHit>>,(StatusCode,Json<Value>)>{
+    crate::agent_control::require_control_auth(&headers)?;
     if query.q.len() > 2048 {
         return Err(api_error(StatusCode::BAD_REQUEST,"Cold Archive search query exceeds 2048 bytes"));
     }
@@ -605,12 +608,14 @@ pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(qu
 }
 pub async fn compact(State(state):State<std::sync::Arc<crate::AppState>>,Json(request):Json<CompactRequest>,headers:HeaderMap)
     ->Result<Json<CompactStats>,(StatusCode,Json<Value>)>{
+    crate::agent_control::require_control_auth(&headers)?;
     compact_eligible(&state.user_db,&state.archive_root,request.older_than_days.unwrap_or(RETENTION_DAYS),
         request.limit.unwrap_or(100)).await.map(Json).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
 pub async fn restore(State(state):State<std::sync::Arc<crate::AppState>>,
     Path((archive_id,conversation_id)):Path<(String,String)>,headers:HeaderMap)
     ->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    crate::agent_control::require_control_auth(&headers)?;
     restore_conversation(&state.user_db,&state.archive_root,&archive_id,&conversation_id).await
         .map(|count|Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
         .map_err(|e|{
