@@ -46,7 +46,7 @@ if ($LASTEXITCODE -ne 0 -or $ActualCommit -ne $Commit) {
     throw "Pinned source verification failed. Expected $Commit, got $ActualCommit."
 }
 
-$PatchRoot = Join-Path $PSScriptRoot "..\\third_party\\patches\\llama.cpp"
+$PatchRoot = Join-Path $PSScriptRoot "..\third_party\patches\llama.cpp"
 $PatchFiles = @(
     "0001-crai-kv-allocator-telemetry.patch",
     "0002-crai-moe-cache-telemetry.patch"

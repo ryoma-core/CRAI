@@ -31,7 +31,7 @@ index 0000000..0000000 100644
 @@ -64,3 +64,4 @@
      std::vector<int8_t>  list_of; // [n_slots] class list of the slot
      int32_t n_filled = 0;         // slots that hold an expert
-+    uint64_t evictions = 0;       // CRAI: replacements of an already resident expert
++    size_t evictions = 0;       // CRAI: replacements of an already resident expert
  
 @@ -291,7 +292,8 @@
          for (int32_t e : misses) {
