@@ -778,23 +778,32 @@ mod platform {
             };
             assert!(!process.is_null(), "OpenProcess failed for memory-limit probe");
             let limit = 256usize * 1024 * 1024;
-            let guard = JobGuard::attach_handle_with_limits(process, Some(4), Some(limit), Some(8500));
+            let guard =
+                JobGuard::attach_handle_with_limits(process, Some(4), Some(limit), Some(8500));
             unsafe { CloseHandle(process); }
             let guard = guard.expect("attach memory-limit probe to bounded Job Object");
             assert_eq!(guard.memory_limit, Some(limit));
 
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            loop {
+            let status = loop {
                 match child.try_wait().expect("query memory-limit worker status") {
-                    Some(status) => {
-                        assert!(!status.success(), "memory-limit probe unexpectedly completed normally");
-                        break;
-                    }
+                    Some(status) => break status,
                     None if std::time::Instant::now() < deadline => {
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
                     None => {
-                        let mut limits = ExtendedLimitInformation {
+                        guard.terminate();
+                        let _ = child.wait();
+                        panic!("worker continued after exceeding the configured Job Object memory limit");
+                    }
+                }
+            };
+            assert!(
+                !status.success(),
+                "memory-limit probe unexpectedly completed normally"
+            );
+
+            let mut limits = ExtendedLimitInformation {
                 basic_limit_information: BasicLimitInformation {
                     per_process_user_time_limit: 0,
                     per_job_user_time_limit: 0,
@@ -829,19 +838,15 @@ mod platform {
                     &mut returned,
                 )
             };
-            assert_ne!(queried, 0, "QueryInformationJobObject(memory accounting) failed");
+            assert_ne!(
+                queried, 0,
+                "QueryInformationJobObject(memory accounting) failed"
+            );
             assert!(
                 limits.peak_job_memory_used >= 192usize * 1024 * 1024,
                 "memory probe exited before approaching its configured cap: peak={} bytes",
                 limits.peak_job_memory_used
             );
-
-            guard.terminate();
-                        let _ = child.wait();
-                        panic!("worker continued after exceeding the configured Job Object memory limit");
-                    }
-                }
-            }
             guard.terminate();
         }
 
