@@ -493,6 +493,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retrieval_metadata_counts_toward_the_per_run_byte_budget() {
+        let pool = test_pool().await;
+        store_context(&pool, "metadata-budget-run", None, &json!({"context":"bounded"}))
+            .await
+            .unwrap();
+        let item = RetrievalMemoryItem {
+            source_kind: "knowledge_chunk".into(),
+            source_id: "large-metadata".into(),
+            content: "small content".into(),
+            metadata: json!({"payload":"x".repeat(MAX_RETRIEVAL_BYTES_PER_RUN as usize)}),
+        };
+
+        let error = store_retrieval_items(&pool, "metadata-budget-run", &[item])
+            .await
+            .unwrap_err();
+        assert!(error.contains("per-run limit"));
+
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id='metadata-budget-run'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 0);
+    }
+
+    #[tokio::test]
     async fn working_context_respects_byte_budget_without_time_based_expiry() {
         let pool = test_pool().await;
         let large_context = json!({"context":"x".repeat(1024 * 1024)});
