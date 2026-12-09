@@ -550,25 +550,26 @@ try {
         $changedPath = $entry.Substring(3).Trim('"')
         if ($changedPath -notin @('backend/Cargo.lock', 'asset-agent/Cargo.lock')) { continue }
 
-        # Resolve HEAD and index membership independently. A staged addition can
-        # appear in ls-files even though the path does not exist in HEAD; passing
-        # that path to git restore --source=HEAD causes the observed pathspec error.
+        # Enumerate complete HEAD and index listings without a pathspec.
+        # A missing pathspec is itself fatal in some Git versions, even for read-only
+        # inspection commands such as ls-tree. Compare exact paths in PowerShell.
         Add-Diagnostic ("[CARGO-LOCK-INSPECT] Begin: {0}" -f $changedPath)
-        $headFiles = @(& $Git -C $RepoRoot ls-tree -r --name-only HEAD -- $changedPath)
+        $headFiles = @(& $Git -C $RepoRoot ls-tree -r --name-only HEAD)
         $headLookupExitCode = $LASTEXITCODE
-        Add-Diagnostic ("[CARGO-LOCK-INSPECT] HEAD lookup exit={0}; matches={1}" -f $headLookupExitCode, ($headFiles -join ','))
+        Add-Diagnostic ("[CARGO-LOCK-INSPECT] HEAD enumeration exit={0}; fileCount={1}" -f $headLookupExitCode, $headFiles.Count)
         if ($headLookupExitCode -ne 0) {
-            throw "HEAD에서 Cargo.lock 추적 여부를 확인하지 못했습니다: $changedPath"
+            throw "HEAD 파일 목록을 확인하지 못했습니다: $changedPath"
         }
-        $isInHead = @($headFiles | Where-Object { $_ -eq $changedPath }).Count -gt 0
+        $isInHead = @($headFiles | Where-Object { $_ -ceq $changedPath }).Count -gt 0
 
-        $indexFiles = @(& $Git -C $RepoRoot ls-files --cached -- $changedPath)
+        $indexFiles = @(& $Git -C $RepoRoot ls-files --cached)
         $indexLookupExitCode = $LASTEXITCODE
-        Add-Diagnostic ("[CARGO-LOCK-INSPECT] Index lookup exit={0}; matches={1}" -f $indexLookupExitCode, ($indexFiles -join ','))
+        Add-Diagnostic ("[CARGO-LOCK-INSPECT] Index enumeration exit={0}; fileCount={1}" -f $indexLookupExitCode, $indexFiles.Count)
         if ($indexLookupExitCode -ne 0) {
-            throw "Index에서 Cargo.lock 추적 여부를 확인하지 못했습니다: $changedPath"
+            throw "Git Index 파일 목록을 확인하지 못했습니다: $changedPath"
         }
-        $isInIndex = @($indexFiles | Where-Object { $_ -eq $changedPath }).Count -gt 0
+        $isInIndex = @($indexFiles | Where-Object { $_ -ceq $changedPath }).Count -gt 0
+        Add-Diagnostic ("[CARGO-LOCK-INSPECT] Result: path={0}; inHEAD={1}; inIndex={2}" -f $changedPath, $isInHead, $isInIndex)
 
         if ($isInIndex -and -not $isInHead) {
             throw "Cargo.lock이 HEAD에는 없지만 Git Index에는 staged addition으로 존재합니다. staged 내용을 보존하기 위해 자동 정리하지 않습니다: $changedPath"
@@ -620,7 +621,7 @@ try {
             RelativePath = $changedPath
             FullPath = $fullPath
             BackupPath = $backupPath
-            WasTracked = $isTracked
+            WasTracked = $isInHead
         }
         Add-Diagnostic ("[CARGO-LOCK-BACKUP] {0} -> {1}; tracked={2}" -f $changedPath, $backupPath, $isTracked)
     }
