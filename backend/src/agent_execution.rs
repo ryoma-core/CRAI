@@ -1724,7 +1724,7 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                         && attestation.get("project_id").and_then(Value::as_str) == Some(project_id)
                         && attestation.get("run_id").and_then(Value::as_str) == Some(run_id)
                         && attestation.get("task_id").and_then(Value::as_str) == Some(task_id)
-                        && attestation_id.is_some_and(|value| !value.is_empty())
+                        && attestation_id.as_deref().is_some_and(|value| !value.is_empty())
                         && byte_length.is_some()
                         && verified_at.is_some_and(|value| value > 0)
                         && attestation_hash.as_deref().is_some_and(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
