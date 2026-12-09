@@ -1015,7 +1015,7 @@ mod tests{
         sqlx::query("INSERT INTO retrieval_runs(id,query_execution_id,message_id,status) VALUES('rr1','qe1','m2','completed')")
             .execute(&pool).await.unwrap();
 
-        let stats = compact_eligible(&pool, &root, 180, 10).await.unwrap();
+        let stats = compact_eligible(pool.clone(), root.clone(), 180, 10).await.unwrap();
         assert_eq!(stats.conversations_archived, 1);
         assert_eq!(stats.messages_archived, 2);
         let archive_id = stats.archives_created.first().unwrap();
@@ -1061,7 +1061,7 @@ mod tests{
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m-corrupt','c-corrupt','user','tamper detection','2020-01-01')")
             .execute(&pool).await.unwrap();
-        let stats = compact_eligible(&pool, &root, 180, 1).await.unwrap();
+        let stats = compact_eligible(pool.clone(), root.clone(), 180, 1).await.unwrap();
         let archive_id = stats.archives_created.first().unwrap();
         let relative: String = sqlx::query_scalar(
             "SELECT relative_path FROM cold_archives WHERE id=?",
@@ -1087,7 +1087,7 @@ mod tests{
         sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m-orphan','c-orphan','user','recover this catalog','2020-01-01')")
             .execute(&pool).await.unwrap();
 
-        let stats = compact_eligible(&pool, &root, 180, 1).await.unwrap();
+        let stats = compact_eligible(pool.clone(), root.clone(), 180, 1).await.unwrap();
         let archive_id = stats.archives_created.first().unwrap().clone();
         let relative: String = sqlx::query_scalar(
             "SELECT relative_path FROM cold_archives WHERE id=?",
@@ -1122,7 +1122,7 @@ mod tests{
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES('m-count','c-count','user','record count check','2020-01-01')")
             .execute(&pool).await.unwrap();
-        let stats = compact_eligible(&pool, &root, 180, 1).await.unwrap();
+        let stats = compact_eligible(pool.clone(), root.clone(), 180, 1).await.unwrap();
         let archive_id = stats.archives_created.first().unwrap();
 
         sqlx::query("UPDATE cold_archives SET record_count=record_count+1 WHERE id=?")
@@ -1148,7 +1148,7 @@ mod tests{
         sqlx::query("INSERT INTO query_executions(id,message_id,status,lease_expires_at) VALUES('qe2','m2','retrieved',datetime('now','+60 seconds'))")
             .execute(&pool).await.unwrap();
 
-        let stats = compact_eligible(&pool, &root, 180, 10).await.unwrap();
+        let stats = compact_eligible(pool.clone(), root.clone(), 180, 10).await.unwrap();
         assert_eq!(stats.conversations_archived, 0);
         let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations")
             .fetch_one(&pool).await.unwrap();
