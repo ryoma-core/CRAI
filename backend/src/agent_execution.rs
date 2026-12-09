@@ -6439,11 +6439,126 @@ fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update(value);
 }
 
+
+/// Installs per-project change revisions for Agent Experience snapshots.
+/// The triggers make every SQL writer participate, including ON CONFLICT updates.
+async fn ensure_agent_experience_revision_tracking(
+    pool: &sqlx::SqlitePool,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
+            project_id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL CHECK(revision >= 0)
+         );"
+    ).execute(&mut *tx).await?;
+
+    let columns = sqlx::query("PRAGMA table_info(agent_experience_consolidations)")
+        .fetch_all(&mut *tx)
+        .await?;
+    let has_source_revision = columns.iter().any(|row| {
+        row.get::<String, _>("name").eq_ignore_ascii_case("source_revision")
+    });
+    if !has_source_revision {
+        sqlx::query(
+            "ALTER TABLE agent_experience_consolidations
+             ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 0 CHECK(source_revision >= 0)"
+        ).execute(&mut *tx).await?;
+    }
+
+    // Existing projects start dirty once so their legacy digest snapshots are
+    // upgraded to the revision-aware format. Re-running this migration is inert.
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+         SELECT project_id,1 FROM agent_experiences GROUP BY project_id"
+    ).execute(&mut *tx).await?;
+
+    sqlx::raw_sql(
+        "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_insert
+         AFTER INSERT ON agent_experiences BEGIN
+           INSERT INTO agent_experience_revisions(project_id,revision)
+           VALUES(NEW.project_id,1)
+           ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
+         END;
+         CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_update
+         AFTER UPDATE ON agent_experiences BEGIN
+           INSERT INTO agent_experience_revisions(project_id,revision)
+           VALUES(NEW.project_id,1)
+           ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
+           INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+           VALUES(OLD.project_id,0);
+           UPDATE agent_experience_revisions SET revision=revision+1
+           WHERE project_id=OLD.project_id AND OLD.project_id<>NEW.project_id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_delete
+         AFTER DELETE ON agent_experiences BEGIN
+           INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+           VALUES(OLD.project_id,0);
+           UPDATE agent_experience_revisions SET revision=revision+1
+           WHERE project_id=OLD.project_id;
+         END;"
+    ).execute(&mut *tx).await?;
+    tx.commit().await
+}
+
 async fn refresh_project_experience_consolidation(
     pool: &sqlx::SqlitePool,
     project_id: &str,
 ) -> Result<Vec<Value>, sqlx::Error> {
+    ensure_agent_experience_revision_tracking(pool).await?;
+
+    // Fast path: compare a tiny per-project revision before reserving SQLite's
+    // writer slot or reading/hashing the bounded 5,000-row source window.
+    let cached = sqlx::query(
+        "SELECT COALESCE(revision,0) AS current_revision,
+                consolidation.source_revision,consolidation.consolidated_json
+         FROM (SELECT ? AS project_id) requested
+         LEFT JOIN agent_experience_revisions revision
+           ON revision.project_id=requested.project_id
+         LEFT JOIN agent_experience_consolidations consolidation
+           ON consolidation.project_id=requested.project_id"
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?;
+    let current_revision: i64 = cached.get("current_revision");
+    let cached_revision: Option<i64> = cached.try_get("source_revision").ok().flatten();
+    let cached_snapshot: Option<String> = cached.try_get("consolidated_json").ok().flatten();
+    if cached_revision == Some(current_revision) {
+        if let Some(snapshot) = cached_snapshot {
+            if let Ok(groups) = serde_json::from_str::<Vec<Value>>(&snapshot) {
+                return Ok(groups);
+            }
+        }
+    }
+
+    // Recheck after acquiring the writer reservation. Concurrent refreshers that
+    // observed the same dirty revision converge on the first committed snapshot.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let source_revision: i64 = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)"
+    )
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let existing_snapshot = sqlx::query(
+        "SELECT source_revision,consolidated_json
+         FROM agent_experience_consolidations WHERE project_id=?"
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(existing) = existing_snapshot {
+        let existing_revision: i64 = existing.get("source_revision");
+        if existing_revision == source_revision {
+            let snapshot: String = existing.get("consolidated_json");
+            if let Ok(groups) = serde_json::from_str::<Vec<Value>>(&snapshot) {
+                tx.commit().await?;
+                return Ok(groups);
+            }
+        }
+    }
+
     let rows = sqlx::query(
         "SELECT id,action_type,outcome,summary,confidence,created_at_unix
          FROM agent_experiences
@@ -6501,19 +6616,21 @@ async fn refresh_project_experience_consolidation(
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     sqlx::query(
         "INSERT INTO agent_experience_consolidations(
-            project_id,source_count,source_digest,consolidated_json,consolidated_at_unix
-         ) VALUES(?,?,?,?,?)
+            project_id,source_count,source_digest,consolidated_json,consolidated_at_unix,source_revision
+         ) VALUES(?,?,?,?,?,?)
          ON CONFLICT(project_id) DO UPDATE SET
             source_count=excluded.source_count,
             source_digest=excluded.source_digest,
             consolidated_json=excluded.consolidated_json,
-            consolidated_at_unix=excluded.consolidated_at_unix",
+            consolidated_at_unix=excluded.consolidated_at_unix,
+            source_revision=excluded.source_revision",
     )
     .bind(project_id)
     .bind(source_count)
     .bind(&source_digest)
     .bind(snapshot)
     .bind(now_unix())
+    .bind(source_revision)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -12241,9 +12358,21 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let first_revision: i64 = sqlx::query_scalar(
+            "SELECT source_revision FROM agent_experience_consolidations WHERE project_id='project-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let second = refresh_project_experience_consolidation(&pool, "project-1")
             .await
             .unwrap();
+        let second_revision: i64 = sqlx::query_scalar(
+            "SELECT source_revision FROM agent_experience_consolidations WHERE project_id='project-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let second_digest: String = sqlx::query_scalar(
             "SELECT source_digest FROM agent_experience_consolidations WHERE project_id='project-1'",
         )
@@ -12252,6 +12381,8 @@ mod tests {
         .unwrap();
         assert_eq!(first, second);
         assert_eq!(first_digest, second_digest);
+        assert_eq!(first_revision, second_revision);
+        assert_eq!(second_revision, 1);
         assert_eq!(first.len(), 2);
 
         sqlx::query("UPDATE agent_experiences SET summary='updated failure evidence' WHERE id='exp-3'")
@@ -12268,6 +12399,13 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(second_digest, refreshed_digest);
+        let refreshed_revision: i64 = sqlx::query_scalar(
+            "SELECT source_revision FROM agent_experience_consolidations WHERE project_id='project-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refreshed_revision, second_revision + 1);
         assert!(refreshed.iter().any(|group| {
             group["outcome"] == "failed"
                 && group["observations"][0] == "updated failure evidence"
