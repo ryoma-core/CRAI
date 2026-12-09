@@ -2495,7 +2495,7 @@ fn execution_plan_document() -> Value {
             ],
             "runtime_routes_persisted_with_agent_run":true,
             "runtime_models_persisted_with_agent_run":true,
-            "parallel_reviewer_tester_consultation":false,
+            "parallel_reviewer_tester_consultation":"disabled",
             "sequential_reviewer_tester_consultation":true,
             "parallel_reviewer_tester_default":false,
             "decision_policy_version":crate::ryoma_decision::DECISION_POLICY_VERSION,
@@ -14575,11 +14575,11 @@ mod tests {
         );
         assert_eq!(
             plan["role_orchestration"]["parallel_specialist_models"],
-            "conditional"
+            "not_used_for_concurrent_execution"
         );
         assert_eq!(
             plan["role_orchestration"]["parallel_reviewer_tester_consultation"],
-            "enabled_only_when_runtime_urls_and_model_ids_differ"
+            "disabled"
         );
         assert_eq!(
             plan["role_orchestration"]["parallel_reviewer_tester_default"],
@@ -16947,6 +16947,11 @@ mod inter_agent_delivery_tests {
             section.get("owner").and_then(Value::as_str) == Some("Reviewer")
                 && section.get("status").and_then(Value::as_str) == Some("pending")
         }));
+        assert_eq!(
+            workspace_document.pointer("/_agent_workspace/revision").and_then(Value::as_u64),
+            Some(1),
+            "duplicate terminal callbacks must not advance the shared workspace revision"
+        );
 
         // A legacy multi-recipient preference list must persist only its first
         // unique recipient, not fan out to every listed role.
