@@ -173,58 +173,59 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": "incomplete_image_body"})
                 return
 
+
+            try:
+                resolution = int(self.headers.get("X-CRAI-Resolution", "1024"))
+                vertex_count = int(self.headers.get("X-CRAI-Decimation-Target", "500000"))
+                remesh = self.headers.get("X-CRAI-Remesh", "none")
+                resolution = max(512, min(2048, resolution))
+                vertex_count = max(100000, min(1000000, vertex_count))
+                if remesh not in ("none", "triangle", "quad"):
+                    raise ValueError("remesh must be none, triangle, or quad")
+                image = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGBA")
+                image = remove_background(image, REMBG_SESSION)
+                image = resize_foreground(image, 0.85)
+            except Exception as error:
+                self.send_json(400, {"error": "invalid_image_or_parameters", "detail": str(error)[:500]})
+                return
+
+            try:
+                with GPU_LOCK, torch.no_grad():
+                    autocast = (
+                        torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+                        if DEVICE == "cuda" else nullcontext()
+                    )
+                    with autocast:
+                        mesh, _ = MODEL.run_image(
+                            [image],
+                            bake_resolution=resolution,
+                            remesh=remesh,
+                            vertex_count=vertex_count,
+                        )
+                    with tempfile.TemporaryDirectory(prefix="crai-sf3d-") as directory:
+                        output_path = os.path.join(directory, "asset.glb")
+                        mesh.export(output_path, include_normals=True)
+                        with open(output_path, "rb") as handle:
+                            output = handle.read(MAX_OUTPUT_BYTES + 1)
+
+                if len(output) < 12 or len(output) > MAX_OUTPUT_BYTES or output[:4] != b"glTF":
+                    raise RuntimeError("Generated GLB failed size/header validation")
+                version = int.from_bytes(output[4:8], "little")
+                declared_length = int.from_bytes(output[8:12], "little")
+                if version != 2 or declared_length != len(output):
+                    raise RuntimeError("Generated GLB version or declared length is invalid")
+
+                self.send_response(200)
+                self.send_header("Content-Type", "model/gltf-binary")
+                self.send_header("Content-Length", str(len(output)))
+                self.send_header("X-CRAI-Model", MODEL_ID)
+                self.end_headers()
+                self.wfile.write(output)
+            except Exception as error:
+                self.send_json(500, {"error": "generation_failed", "detail": str(error)[:1000]})
+
         finally:
             REQUEST_SLOTS.release()
-
-        try:
-            resolution = int(self.headers.get("X-CRAI-Resolution", "1024"))
-            vertex_count = int(self.headers.get("X-CRAI-Decimation-Target", "500000"))
-            remesh = self.headers.get("X-CRAI-Remesh", "none")
-            resolution = max(512, min(2048, resolution))
-            vertex_count = max(100000, min(1000000, vertex_count))
-            if remesh not in ("none", "triangle", "quad"):
-                raise ValueError("remesh must be none, triangle, or quad")
-            image = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGBA")
-            image = remove_background(image, REMBG_SESSION)
-            image = resize_foreground(image, 0.85)
-        except Exception as error:
-            self.send_json(400, {"error": "invalid_image_or_parameters", "detail": str(error)[:500]})
-            return
-
-        try:
-            with GPU_LOCK, torch.no_grad():
-                autocast = (
-                    torch.autocast(device_type="cuda", dtype=torch.bfloat16)
-                    if DEVICE == "cuda" else nullcontext()
-                )
-                with autocast:
-                    mesh, _ = MODEL.run_image(
-                        [image],
-                        bake_resolution=resolution,
-                        remesh=remesh,
-                        vertex_count=vertex_count,
-                    )
-                with tempfile.TemporaryDirectory(prefix="crai-sf3d-") as directory:
-                    output_path = os.path.join(directory, "asset.glb")
-                    mesh.export(output_path, include_normals=True)
-                    with open(output_path, "rb") as handle:
-                        output = handle.read(MAX_OUTPUT_BYTES + 1)
-
-            if len(output) < 12 or len(output) > MAX_OUTPUT_BYTES or output[:4] != b"glTF":
-                raise RuntimeError("Generated GLB failed size/header validation")
-            version = int.from_bytes(output[4:8], "little")
-            declared_length = int.from_bytes(output[8:12], "little")
-            if version != 2 or declared_length != len(output):
-                raise RuntimeError("Generated GLB version or declared length is invalid")
-
-            self.send_response(200)
-            self.send_header("Content-Type", "model/gltf-binary")
-            self.send_header("Content-Length", str(len(output)))
-            self.send_header("X-CRAI-Model", MODEL_ID)
-            self.end_headers()
-            self.wfile.write(output)
-        except Exception as error:
-            self.send_json(500, {"error": "generation_failed", "detail": str(error)[:1000]})
 
     def log_message(self, fmt, *args):
         print("[CRAI-StableFast3D] " + (fmt % args), flush=True)

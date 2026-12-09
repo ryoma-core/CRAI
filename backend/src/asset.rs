@@ -826,43 +826,6 @@ pub async fn next_command(
     if active != 1 {
         return Err(err(StatusCode::UNAUTHORIZED, "Agent has been revoked"));
     }
-    // Asset Agent is a separate process. Gate new leases at the Backend queue
-    // boundary; already-running Blender jobs are never killed by telemetry.
-    let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
-        "SELECT sample.diagnosis_json
-         FROM engineering_resource_samples sample
-         WHERE sample.observed_at_unix>=?
-           AND sample.id=(
-             SELECT latest.id FROM engineering_resource_samples latest
-             WHERE latest.project_id=sample.project_id
-               AND latest.observed_at_unix>=?
-               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
-             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
-           )
-         ORDER BY sample.project_id LIMIT 100",
-    )
-    .bind(timestamp.saturating_sub(120))
-    .bind(timestamp.saturating_sub(120))
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let asset_dispatch_deferred = recent_host_diagnoses.iter().any(|raw| {
-        serde_json::from_str::<Value>(raw)
-            .ok()
-            .is_some_and(|diagnosis| host_resource_pressure_blocks_asset_dispatch(&diagnosis))
-    });
-    if asset_dispatch_deferred {
-        tx.commit()
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return Ok(Json(json!({
-            "job":null,
-            "deferred":true,
-            "reason":"host_resource_pressure",
-            "retry_after_seconds":15,
-            "in_flight_jobs_terminated":false
-        })));
-    }
     // Recovery is based on the time the command was claimed, not its creation
     // time. Old queued commands must not be immediately reissued after claim.
     sqlx::query(
@@ -2567,6 +2530,43 @@ pub async fn next_job(
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if active != 1 {
         return Err(err(StatusCode::UNAUTHORIZED, "Agent has been revoked"));
+    }
+    // Asset Agent is a separate process. Gate new leases at the Backend queue
+    // boundary; already-running Blender jobs are never killed by telemetry.
+    let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
+        "SELECT sample.diagnosis_json
+         FROM engineering_resource_samples sample
+         WHERE sample.observed_at_unix>=?
+           AND sample.id=(
+             SELECT latest.id FROM engineering_resource_samples latest
+             WHERE latest.project_id=sample.project_id
+               AND latest.observed_at_unix>=?
+               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
+             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
+           )
+         ORDER BY sample.project_id LIMIT 100",
+    )
+    .bind(timestamp.saturating_sub(120))
+    .bind(timestamp.saturating_sub(120))
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let asset_dispatch_deferred = recent_host_diagnoses.iter().any(|raw| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .is_some_and(|diagnosis| host_resource_pressure_blocks_asset_dispatch(&diagnosis))
+    });
+    if asset_dispatch_deferred {
+        tx.commit()
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({
+            "job":null,
+            "deferred":true,
+            "reason":"host_resource_pressure",
+            "retry_after_seconds":15,
+            "in_flight_jobs_terminated":false
+        })));
     }
     sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
         .bind(timestamp).bind(&project_id).bind(timestamp.saturating_sub(1800)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
