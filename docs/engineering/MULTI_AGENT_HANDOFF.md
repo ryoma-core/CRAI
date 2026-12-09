@@ -69,7 +69,7 @@ The default specialist handoff is a single-recipient state machine:
 
 - Architect -> Developer
 - Developer -> Reviewer
-- Reviewer -> Tester
+- Reviewer -> Developer
 - Tester -> Developer
 
 A task may configure an ordered `recipient_roles` preference list. Only its

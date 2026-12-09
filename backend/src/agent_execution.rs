@@ -1406,7 +1406,7 @@ fn best_fit_specialist_recipients(
     let candidates: &[AgentRole] = match role {
         AgentRole::Developer => &[AgentRole::Reviewer],
         AgentRole::Architect => &[AgentRole::Developer],
-        AgentRole::Reviewer => &[AgentRole::Tester],
+        AgentRole::Reviewer => &[AgentRole::Developer],
         AgentRole::Tester => &[AgentRole::Developer],
         AgentRole::AssetAgent => &[],
     };
@@ -1583,8 +1583,7 @@ fn terminal_role_recipients(
     Ok(match role {
         AgentRole::Architect => vec!["Developer"],
         AgentRole::Developer => vec!["Reviewer"],
-        AgentRole::Reviewer => vec!["Tester"],
-        AgentRole::Tester => vec!["Developer"],
+        AgentRole::Reviewer | AgentRole::Tester => vec!["Developer"],
         AgentRole::AssetAgent => Vec::new(),
     })
 }
@@ -2481,19 +2480,22 @@ fn execution_plan_document() -> Value {
             ],
             "runtime_routes_persisted_with_agent_run":true,
             "runtime_models_persisted_with_agent_run":true,
-            "parallel_reviewer_tester_consultation":"enabled_only_when_runtime_urls_and_model_ids_differ",
+            "parallel_reviewer_tester_consultation":false,
+            "sequential_reviewer_tester_consultation":true,
             "parallel_reviewer_tester_default":false,
             "decision_policy_version":crate::ryoma_decision::DECISION_POLICY_VERSION,
             "sequence":[
                 {"role":"Architect","stage":"initial_analysis"},
                 {"role":"Developer","stage":"first_tool_feedback"},
-                {"role":"Reviewer + Tester","stage":"round_1_independent_consultation"},
+                {"role":"Reviewer","stage":"round_1_sequential_review"},
+                {"role":"Tester","stage":"round_1_sequential_verification"},
                 {"role":"Developer","stage":"round_1_reconciliation"},
-                {"role":"Reviewer + Tester","stage":"round_2_post_change_review"},
+                {"role":"Reviewer","stage":"round_2_sequential_post_change_review"},
+                {"role":"Tester","stage":"round_2_sequential_post_change_verification"},
                 {"role":"Asset Agent","stage":"separately_approved_paired_worker"}
             ],
             "max_collaboration_rounds":crate::ryoma_decision::MAX_COLLABORATION_ROUNDS,
-            "parallel_specialist_models":"conditional"
+            "parallel_specialist_models":"not_used_for_concurrent_execution"
         },
         "stages": [
             {"id":"action_round_1","budget_seconds":DEFAULT_EXECUTION_STAGE_BUDGET_SECONDS},
@@ -16870,13 +16872,13 @@ mod inter_agent_delivery_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(message_count, 2);
+        assert_eq!(message_count, 1);
         assert_eq!(delivery_count, 1);
-        assert_eq!(audit_count, 2);
+        assert_eq!(audit_count, 1);
         let observability_count:i64=sqlx::query_scalar(
             "SELECT COUNT(*) FROM engineering_observability_events WHERE component='multi_agent' AND event_type='handoff_published'"
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!(observability_count, 2);
+        assert_eq!(observability_count, 1);
         let recipients: Vec<String> =
             sqlx::query_scalar("SELECT recipient_role FROM agent_inter_messages ORDER BY sequence")
                 .fetch_all(&pool)
@@ -16884,7 +16886,7 @@ mod inter_agent_delivery_tests {
                 .unwrap();
         assert_eq!(
             recipients,
-            vec!["Reviewer".to_string(), "Tester".to_string()]
+            vec!["Reviewer".to_string()]
         );
         assert_eq!(message.get::<String, _>("sender_role"), "Developer");
         assert_eq!(message.get::<String, _>("message_type"), "handoff");
@@ -16908,10 +16910,31 @@ mod inter_agent_delivery_tests {
         )
         .await;
         assert!(reviewer_context.contains("Implementation completed"));
-        assert!(tester_context.contains("Implementation completed"));
+        assert!(!tester_context.contains("Implementation completed"));
 
-        // A task-level recipient override must control the actual persisted fan-out,
-        // not merely the pure routing helper.
+        let encoded_workspace: String = sqlx::query_scalar(
+            "SELECT details_json FROM project_tasks WHERE id='task-1' AND project_id='project-1'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let workspace_document: Value = serde_json::from_str(&encoded_workspace).unwrap();
+        let workspace_sections = workspace_document
+            .pointer("/_agent_workspace/sections")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert!(workspace_sections.iter().any(|section| {
+            section.get("owner").and_then(Value::as_str) == Some("Developer")
+                && section.get("status").and_then(Value::as_str) == Some("completed")
+                && section.get("next_action").and_then(Value::as_str) == Some("Reviewer")
+        }));
+        assert!(workspace_sections.iter().any(|section| {
+            section.get("owner").and_then(Value::as_str) == Some("Reviewer")
+                && section.get("status").and_then(Value::as_str) == Some("pending")
+        }));
+
+        // A legacy multi-recipient preference list must persist only its first
+        // unique recipient, not fan out to every listed role.
         sqlx::query(
             "UPDATE project_tasks SET details_json=? WHERE id='task-1' AND project_id='project-1'",
         )
@@ -16941,7 +16964,7 @@ mod inter_agent_delivery_tests {
         ).fetch_all(&pool).await.unwrap();
         assert_eq!(
             configured_recipients,
-            vec!["Architect".to_string(), "Tester".to_string()]
+            vec!["Architect".to_string()]
         );
     }
 }
@@ -17018,7 +17041,7 @@ mod dynamic_recipient_tests {
         );
         assert_eq!(
             terminal_role_recipients(AgentRole::Reviewer, None).unwrap(),
-            vec!["Tester"]
+            vec!["Developer"]
         );
         assert_eq!(
             terminal_role_recipients(AgentRole::Tester, None).unwrap(),

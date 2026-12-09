@@ -36,8 +36,8 @@ Important limitation: clustering is similarity grouping, not causal failure diag
 
 Existing implementation verified in source:
 
-- Task-specific best-fit routing scores bounded task metadata and selects a clearly better Reviewer or Tester; weak/tied scores preserve the existing fan-out.
-- Explicit `recipient_roles` remains authoritative.
+- Task-specific best-fit routing selects one role at a time; Developer work enters Reviewer QA first, and the handoff returns to Developer for revisions.
+- Legacy `recipient_roles` preference arrays remain accepted, but only the first unique role is dispatched.
 - A validated `specialist_failover` graph can route a failed specialist's finding and evidence to a replacement role. The graph rejects unknown roles, self-targets, and cycles.
 - Runtime candidates are ranked by active cross-process lease count, then model identity probe latency, then endpoint URL. Atomic capacity lease acquisition remains authoritative.
 - Handoffs are immutable, task-scoped, and evidence references are hash-checked when resolved.
