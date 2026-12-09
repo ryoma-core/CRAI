@@ -305,6 +305,7 @@ pub async fn start_agent_execution_span(
             WHERE id=? AND project_id=? AND task_id=?
               AND lease_owner=? AND lease_epoch=?
               AND lease_expires_at_unix>=? AND status IN ('claimed','running')
+              AND (? IS NULL OR agent_run_id=?)
          )",
     )
     .bind(span_id.clone())
@@ -323,6 +324,8 @@ pub async fn start_agent_execution_span(
     .bind(lease_owner.clone())
     .bind(lease_epoch)
     .bind(now)
+    .bind(agent_run_id.clone())
+    .bind(agent_run_id.clone())
     .execute(&pool)
     .await
     .map_err(|error| format!("Persist Agent execution span: {error}"))?;
