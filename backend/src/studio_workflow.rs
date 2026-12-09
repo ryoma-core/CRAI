@@ -1964,6 +1964,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         eprintln!("Persistent DAG worker could not read Agent Run for recovery dispatch {dispatch_id}: {error}");
                         continue;
                     },
+                },
                     Err(error) => {
                         eprintln!("Persistent DAG worker could not acquire run lookup connection for {dispatch_id}: {error}");
                         continue;
