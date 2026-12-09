@@ -550,10 +550,18 @@ try {
         $changedPath = $entry.Substring(3).Trim('"')
         if ($changedPath -notin @('backend/Cargo.lock', 'asset-agent/Cargo.lock')) { continue }
 
-        & $Git -C $RepoRoot diff --cached --quiet HEAD -- $changedPath
-        $stagedDiffExitCode = $LASTEXITCODE
-        if ($stagedDiffExitCode -ne 0) {
-            throw "Cargo.lock에 Staged 변경 사항이 있습니다. 자동 정리하지 않습니다: $changedPath"
+        # Determine index membership first. An untracked path is not a valid
+        # pathspec for diff --cached against HEAD on all supported Git versions.
+        $trackedFiles = @(& $Git -C $RepoRoot ls-files -- $changedPath 2>$null)
+        $lsFilesExitCode = $LASTEXITCODE
+        $isTracked = ($lsFilesExitCode -eq 0 -and $trackedFiles.Count -gt 0)
+
+        if ($isTracked) {
+            & $Git -C $RepoRoot diff --cached --quiet HEAD -- $changedPath
+            $stagedDiffExitCode = $LASTEXITCODE
+            if ($stagedDiffExitCode -ne 0) {
+                throw "Cargo.lock에 Staged 변경 사항이 있습니다. 자동 정리하지 않습니다: $changedPath"
+            }
         }
 
         $fullPath = Join-Path $RepoRoot $changedPath
@@ -569,13 +577,6 @@ try {
             throw "Cargo.lock 백업을 확인하지 못했습니다: $backupPath"
         }
 
-        # Query the index without --error-unmatch. That option emits a fatal
-        # message for an untracked file; under Windows PowerShell 5.1 with
-        # ErrorActionPreference=Stop, native stderr can terminate this script
-        # before the untracked-file cleanup branch is reached.
-        $trackedFiles = @(& $Git -C $RepoRoot ls-files -- $changedPath 2>$null)
-        $lsFilesExitCode = $LASTEXITCODE
-        $isTracked = ($lsFilesExitCode -eq 0 -and $trackedFiles.Count -gt 0)
         if ($isTracked) {
             & $Git -C $RepoRoot restore --source=HEAD --staged --worktree -- $changedPath
             if ($LASTEXITCODE -ne 0) {
