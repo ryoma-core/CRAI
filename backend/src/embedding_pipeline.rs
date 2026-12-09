@@ -404,7 +404,7 @@ pub async fn build_generation_embeddings(
             && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
         {
             batch_number += 1;
-            let completed = embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+            let completed = embed_batch(&provider, &model_id, &mut batch, &mut store, &checkpoint_dir)
                 .await
                 .map_err(|error| format!("Embedding memory-bounded batch {batch_number} failed at source line {line_number}: {error}"))?;
             generated_embeddings += completed;
@@ -424,7 +424,7 @@ pub async fn build_generation_embeddings(
             let completed = embed_batch(
                 &provider,
                 &model_id,
-                &batch,
+                &mut batch,
                 &mut store,
                 &checkpoint_dir,
             )
@@ -471,7 +471,7 @@ pub async fn build_generation_embeddings(
         let completed = embed_batch(
             &provider,
             &model_id,
-            &batch,
+            &mut batch,
             &mut store,
             &checkpoint_dir,
         )
@@ -637,7 +637,7 @@ pub async fn build_generation_secondary_embeddings(
             && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
         {
             batch_number += 1;
-            generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+            generated += embed_batch(&provider, &model_id, &mut batch, &mut store, &checkpoint_dir)
                 .await
                 .map_err(|error| {
                     format!("Secondary memory-bounded batch {batch_number} failed: {error}")
@@ -650,7 +650,7 @@ pub async fn build_generation_secondary_embeddings(
         if batch.len() >= batch_limit {
             batch_number += 1;
             let batch_started = Instant::now();
-            generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+            generated += embed_batch(&provider, &model_id, &mut batch, &mut store, &checkpoint_dir)
                 .await
                 .map_err(|error| {
                     format!("Secondary embedding batch {batch_number} failed: {error}")
@@ -662,7 +662,7 @@ pub async fn build_generation_secondary_embeddings(
     }
     if !batch.is_empty() {
         batch_number += 1;
-        generated += embed_batch(&provider, &model_id, &batch, &mut store, &checkpoint_dir)
+        generated += embed_batch(&provider, &model_id, &mut batch, &mut store, &checkpoint_dir)
             .await
             .map_err(|error| {
                 format!("Secondary final embedding batch {batch_number} failed: {error}")
@@ -744,11 +744,17 @@ fn is_retryable_embedding_error(error: &str) -> bool {
 async fn embed_batch(
     provider: &dyn EmbeddingProvider,
     model_id: &str,
-    batch: &[ChunkInput],
+    batch: &mut [ChunkInput],
     store: &mut EmbeddingStore,
     checkpoint_dir: &Path,
 ) -> Result<usize, String> {
-    let texts: Vec<String> = batch.iter().map(|chunk| chunk.content.clone()).collect();
+    // The caller clears this batch immediately after a successful embed, and
+    // aborts the pipeline on failure. Move each owned content buffer into the
+    // provider request instead of cloning it into a second batch-sized buffer.
+    let texts: Vec<String> = batch
+        .iter_mut()
+        .map(|chunk| std::mem::take(&mut chunk.content))
+        .collect();
     let vectors = embed_with_retry(provider, &texts).await?;
 
     if vectors.len() != batch.len() {
