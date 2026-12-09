@@ -105,8 +105,9 @@ pub async fn store_retrieval_items(
 
         let metadata_json =
             serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
-        let content_bytes = i64::try_from(item.content.len())
-            .map_err(|_| "Working Memory retrieval content exceeds SQLite integer range".to_string())?;
+        let content_bytes = i64::try_from(item.content.len()).map_err(|_| {
+            "Working Memory retrieval content exceeds SQLite integer range".to_string()
+        })?;
 
         sqlx::query(
             r#"INSERT INTO working_memory_retrieval_items
@@ -358,7 +359,14 @@ mod tests {
     #[tokio::test]
     async fn terminal_execution_reconciliation_preserves_live_and_unmatched_runs() {
         let pool = test_pool().await;
-        for run_id in ["answered-run", "interrupted-run", "failed-run", "planned-run", "retrieved-run", "unmatched-run"] {
+        for run_id in [
+            "answered-run",
+            "interrupted-run",
+            "failed-run",
+            "planned-run",
+            "retrieved-run",
+            "unmatched-run",
+        ] {
             store_context(&pool, run_id, None, &json!({"run":run_id}))
                 .await
                 .unwrap();
