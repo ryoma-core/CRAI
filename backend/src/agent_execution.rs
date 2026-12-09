@@ -9389,6 +9389,22 @@ pub(crate) async fn recover_stale_agent_runs(
         ).bind(message.clone()).bind(message.clone()).bind(now).bind(now).bind(run_id.clone()).bind(project_id.clone()).bind(cutoff)
             .execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {
+            // A process crash bypasses the in-process span guard's Drop handler.
+            // Close every still-running span in the same recovery transaction.
+            let ended_at_unix_ms = now_unix_ms();
+            sqlx::query(
+                "UPDATE agent_execution_spans
+                 SET status='interrupted',ended_at_unix_ms=?,
+                     duration_ms=MAX(0,?-started_at_unix_ms),
+                     failure_stage='stale_agent_run_recovery'
+                 WHERE project_id=? AND agent_run_id=? AND status='running'"
+            )
+            .bind(ended_at_unix_ms)
+            .bind(ended_at_unix_ms)
+            .bind(project_id.clone())
+            .bind(run_id.clone())
+            .execute(&mut *tx)
+            .await?;
             sqlx::query(
                 "UPDATE agent_task_dispatches SET status='failed',lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?,
                  retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
@@ -18534,5 +18550,75 @@ mod dag_lease_identity_regression_tests {
             .unwrap_err();
             assert!(error.contains("stale execution-stage update rejected"));
         }
+    }
+}
+
+
+#[cfg(test)]
+mod stale_agent_span_recovery_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn stale_run_recovery_closes_orphaned_running_spans() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_runs(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
+                updated_at_unix INTEGER NOT NULL, error_text TEXT, finished_at_unix INTEGER
+            );
+            CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, agent_run_id TEXT NOT NULL,
+                status TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL,
+                retry_after_unix INTEGER NOT NULL, attempt INTEGER NOT NULL, task_id TEXT NOT NULL
+            );
+            CREATE TABLE project_tasks(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
+                updated_at TEXT
+            );
+            CREATE TABLE agent_execution_spans(
+                span_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, agent_run_id TEXT,
+                status TEXT NOT NULL, started_at_unix_ms INTEGER NOT NULL,
+                ended_at_unix_ms INTEGER, duration_ms INTEGER, failure_stage TEXT
+            );
+            CREATE TABLE project_execution_audit(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                resource_id TEXT, actor TEXT NOT NULL, details_json TEXT NOT NULL,
+                previous_hash TEXT, event_hash TEXT NOT NULL, created_at_unix INTEGER NOT NULL
+            );
+            INSERT INTO agent_runs(id,project_id,status,updated_at_unix)
+                VALUES('run-stale','project-1','running',1);
+            INSERT INTO agent_execution_spans
+                (span_id,project_id,agent_run_id,status,started_at_unix_ms)
+                VALUES('span-stale','project-1','run-stale','running',1);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let recovered = recover_stale_agent_runs(pool.clone(), "project-1".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(recovered, 1);
+
+        let span = sqlx::query(
+            "SELECT status,ended_at_unix_ms,duration_ms,failure_stage
+             FROM agent_execution_spans WHERE span_id='span-stale'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(span.get::<String, _>("status"), "interrupted");
+        assert!(span.get::<Option<i64>, _>("ended_at_unix_ms").is_some());
+        assert!(span.get::<Option<i64>, _>("duration_ms").is_some());
+        assert_eq!(
+            span.get::<String, _>("failure_stage"),
+            "stale_agent_run_recovery"
+        );
     }
 }
