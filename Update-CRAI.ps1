@@ -537,7 +537,61 @@ try {
         throw ("커밋되지 않은 소스 변경 사항이 있어 업데이트를 중단했습니다. 변경 사항을 보존하거나 Commit한 뒤 다시 실행하세요:" + [Environment]::NewLine + $details)
     }
     if ($dirty.Count -gt 0) {
-        Write-Warning 'Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.'
+        Write-Warning 'Cargo.lock 변경 사항을 발견했습니다. 업데이트 전 로컬 사본을 백업하고 원격 기준 파일로 정리합니다.'
+    }
+
+    # Cargo commands may regenerate these allowlisted lockfiles. Preserve their exact
+    # local bytes outside the repository before allowing fast-forward to replace them.
+    # Never reset or clean unrelated files, and never silently discard a staged lockfile edit.
+    $cargoLockBackupDirectory = Join-Path $LogDirectory ("cargo-lock-backup-{0}" -f $RunStamp)
+    $preservedCargoLocks = @()
+    foreach ($entry in $dirty) {
+        if ($entry.Length -lt 4) { continue }
+        $changedPath = $entry.Substring(3).Trim('"')
+        if ($changedPath -notin @('backend/Cargo.lock', 'asset-agent/Cargo.lock')) { continue }
+
+        & $Git -C $RepoRoot diff --cached --quiet HEAD -- $changedPath
+        $stagedDiffExitCode = $LASTEXITCODE
+        if ($stagedDiffExitCode -ne 0) {
+            throw "Cargo.lock에 Staged 변경 사항이 있습니다. 자동 정리하지 않습니다: $changedPath"
+        }
+
+        $fullPath = Join-Path $RepoRoot $changedPath
+        if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+            throw "Cargo.lock 변경 파일을 찾을 수 없어 백업할 수 없습니다: $changedPath"
+        }
+
+        $backupPath = Join-Path $cargoLockBackupDirectory $changedPath
+        $backupParent = Split-Path -Parent $backupPath
+        New-Item -ItemType Directory -Path $backupParent -Force | Out-Null
+        Copy-Item -LiteralPath $fullPath -Destination $backupPath -Force
+        if (-not (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
+            throw "Cargo.lock 백업을 확인하지 못했습니다: $backupPath"
+        }
+
+        & $Git -C $RepoRoot ls-files --error-unmatch -- $changedPath 2>$null | Out-Null
+        $isTracked = ($LASTEXITCODE -eq 0)
+        if ($isTracked) {
+            & $Git -C $RepoRoot restore --source=HEAD --staged --worktree -- $changedPath
+            if ($LASTEXITCODE -ne 0) {
+                Copy-Item -LiteralPath $backupPath -Destination $fullPath -Force
+                throw "추적 중인 Cargo.lock을 안전하게 정리하지 못했습니다: $changedPath"
+            }
+        }
+        else {
+            Remove-Item -LiteralPath $fullPath -Force
+            if (Test-Path -LiteralPath $fullPath) {
+                throw "생성된 Cargo.lock을 작업 디렉터리에서 분리하지 못했습니다: $changedPath"
+            }
+        }
+
+        $preservedCargoLocks += [pscustomobject]@{
+            RelativePath = $changedPath
+            FullPath = $fullPath
+            BackupPath = $backupPath
+            WasTracked = $isTracked
+        }
+        Add-Diagnostic ("[CARGO-LOCK-BACKUP] {0} -> {1}; tracked={2}" -f $changedPath, $backupPath, $isTracked)
     }
 
     Write-Host '[업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...'
@@ -546,7 +600,20 @@ try {
         throw '로컬 master와 원격 master의 이력이 갈라져 있어 자동 업데이트를 중단했습니다. 수동으로 이력을 확인해야 합니다.'
     }
     & $Git -C $RepoRoot merge --ff-only origin/master
-    if ($LASTEXITCODE -ne 0) { throw 'Fast-forward 업데이트에 실패했습니다. 로컬 변경 사항은 삭제하지 않았습니다.' }
+    $mergeExitCode = $LASTEXITCODE
+    if ($mergeExitCode -ne 0) {
+        foreach ($savedLock in $preservedCargoLocks) {
+            $restoreParent = Split-Path -Parent $savedLock.FullPath
+            New-Item -ItemType Directory -Path $restoreParent -Force | Out-Null
+            Copy-Item -LiteralPath $savedLock.BackupPath -Destination $savedLock.FullPath -Force
+            Add-Diagnostic ("[CARGO-LOCK-RESTORE] 업데이트 실패로 로컬 사본 복원: {0}" -f $savedLock.RelativePath)
+        }
+        throw 'Fast-forward 업데이트에 실패했습니다. Cargo.lock 로컬 사본은 원래 위치로 복원했습니다.'
+    }
+    if ($preservedCargoLocks.Count -gt 0) {
+        Write-Host ("[Cargo.lock 백업] 로컬 사본을 보존했습니다: {0}" -f $cargoLockBackupDirectory) -ForegroundColor Yellow
+        Add-Diagnostic ("[CARGO-LOCK-BACKUP-COMPLETE] {0}" -f $cargoLockBackupDirectory)
+    }
 
     Write-Host ("[업데이트 완료] Repository: {0}" -f $RepoRoot) -ForegroundColor Green
     Write-Host ("[현재 버전] HEAD: {0}" -f ((& $Git -C $RepoRoot rev-parse --short HEAD).Trim()))
