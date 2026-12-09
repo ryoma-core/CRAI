@@ -114,11 +114,13 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     server_version = "CRAI-StableFast3D/1"
 
-    def send_json(self, status, payload):
+    def send_json(self, status, payload, extra_headers=None):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -164,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(503, {
                 "error": "provider_busy",
                 "retry_after_seconds": 15,
-            })
+            }, {"Retry-After": "15"})
             return
 
         try:
