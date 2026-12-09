@@ -1657,7 +1657,10 @@ async fn claim_ready_tasks_impl(
         "requested_parallelism":requested,
         "resource_parallelism":resource_parallelism,
         "resource_decision":resource_decision,
+        "execution_policy":"global_single_flight",
+        "cross_project_parallelism":false,
         "max_parallelism":GLOBAL_MAX_PARALLEL_AGENT_TASKS,
+        "effective_parallelism":effective_parallelism,
         "active_count_before_claim":active_count,
         "available_capacity":available_capacity,
         "lease_seconds":INITIAL_DISPATCH_LEASE_SECONDS,
@@ -1665,7 +1668,7 @@ async fn claim_ready_tasks_impl(
         "launched_count":launched_count,
         "claims":claimed,
         "dag":dag,
-        "execution_note":"The DAG scheduler admits one live Agent Task globally across all projects. Each claim starts one Agent Run; task completion remains gated by Patch Batch approval and user verification."
+        "execution_note":"The DAG scheduler uses global single-flight admission: one live Agent Task across all projects, with no cross-project task concurrency. DAG dependencies gate the next task; Patch Batch approval and user verification remain completion gates."
     })))
 }
 
