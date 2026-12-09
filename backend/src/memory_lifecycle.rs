@@ -43,17 +43,18 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
     // Additive migration for existing temporary retrieval rows. The byte budget
     // includes metadata as well as content, including rows written by older builds.
+    let mut migration = pool.begin_with("BEGIN IMMEDIATE").await?;
     let columns: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_table_info('working_memory_retrieval_items')",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *migration)
     .await?;
     if !columns.iter().any(|column| column == "metadata_bytes") {
         sqlx::query(
             "ALTER TABLE working_memory_retrieval_items
              ADD COLUMN metadata_bytes INTEGER NOT NULL DEFAULT 0 CHECK(metadata_bytes >= 0)",
         )
-        .execute(pool)
+        .execute(&mut *migration)
         .await?;
     }
     sqlx::query(
@@ -61,8 +62,9 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
          SET metadata_bytes=length(CAST(metadata_json AS BLOB))
          WHERE metadata_bytes=0",
     )
-    .execute(pool)
+    .execute(&mut *migration)
     .await?;
+    migration.commit().await?;
     Ok(())
 }
 
