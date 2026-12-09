@@ -28,13 +28,27 @@ impl std::fmt::Display for ConformanceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidRunId => write!(f, "run_id must be a non-empty bounded identifier"),
-            Self::InvalidGitHead => write!(f, "git_head must be a 40- or 64-character hexadecimal commit"),
-            Self::SchemaVersion { expected, actual } => write!(f, "unsupported evidence schema {actual}; expected {expected}"),
-            Self::MissingCategory(category) => write!(f, "required conformance category is missing: {category}"),
-            Self::FailedAssertions(category) => write!(f, "conformance assertions failed: {category}"),
-            Self::InvalidReplayHash => write!(f, "replay state hashes must be 64-character SHA-256 hex"),
+            Self::InvalidGitHead => write!(
+                f,
+                "git_head must be a 40- or 64-character hexadecimal commit"
+            ),
+            Self::SchemaVersion { expected, actual } => write!(
+                f,
+                "unsupported evidence schema {actual}; expected {expected}"
+            ),
+            Self::MissingCategory(category) => {
+                write!(f, "required conformance category is missing: {category}")
+            }
+            Self::FailedAssertions(category) => {
+                write!(f, "conformance assertions failed: {category}")
+            }
+            Self::InvalidReplayHash => {
+                write!(f, "replay state hashes must be 64-character SHA-256 hex")
+            }
             Self::ReplayMismatch => write!(f, "initial and replayed state hashes differ"),
-            Self::InvalidArtifactPath(path) => write!(f, "artifact path must be a safe relative path: {path}"),
+            Self::InvalidArtifactPath(path) => {
+                write!(f, "artifact path must be a safe relative path: {path}")
+            }
             Self::InvalidTimeout => write!(f, "timeout must be greater than zero"),
         }
     }
@@ -112,26 +126,43 @@ impl GameE2eEvidence {
         if &self.identity != expected {
             return Err(ConformanceError::MissingCategory("run_provenance"));
         }
-        if !self.startup_ready { return Err(ConformanceError::MissingCategory("startup")); }
-        if self.spawned_entities == 0 { return Err(ConformanceError::MissingCategory("scene")); }
+        if !self.startup_ready {
+            return Err(ConformanceError::MissingCategory("startup"));
+        }
+        if self.spawned_entities == 0 {
+            return Err(ConformanceError::MissingCategory("scene"));
+        }
         if self.gameplay_assertions_passed == 0 || self.gameplay_assertions_failed != 0 {
             return Err(ConformanceError::FailedAssertions("gameplay"));
         }
-        if self.multiplayer_peer_count < 2 || !self.replication_converged || !self.disconnect_reconnect_success {
+        if self.multiplayer_peer_count < 2
+            || !self.replication_converged
+            || !self.disconnect_reconnect_success
+        {
             return Err(ConformanceError::MissingCategory("multiplayer"));
         }
-        if self.replay_input_event_count == 0 { return Err(ConformanceError::MissingCategory("replay.inputs")); }
-        if !is_sha256(&self.replay_initial_state_sha256) || !is_sha256(&self.replayed_state_sha256) {
+        if self.replay_input_event_count == 0 {
+            return Err(ConformanceError::MissingCategory("replay.inputs"));
+        }
+        if !is_sha256(&self.replay_initial_state_sha256) || !is_sha256(&self.replayed_state_sha256)
+        {
             return Err(ConformanceError::InvalidReplayHash);
         }
-        if !self.replay_initial_state_sha256.eq_ignore_ascii_case(&self.replayed_state_sha256) {
+        if !self
+            .replay_initial_state_sha256
+            .eq_ignore_ascii_case(&self.replayed_state_sha256)
+        {
             return Err(ConformanceError::ReplayMismatch);
         }
         if self.physics_assertions_passed == 0 || self.physics_assertions_failed != 0 {
             return Err(ConformanceError::FailedAssertions("physics"));
         }
-        if self.screenshots.is_empty() { return Err(ConformanceError::MissingCategory("visual_qa")); }
-        for screenshot in &self.screenshots { screenshot.validate_paths()?; }
+        if self.screenshots.is_empty() {
+            return Err(ConformanceError::MissingCategory("visual_qa"));
+        }
+        for screenshot in &self.screenshots {
+            screenshot.validate_paths()?;
+        }
         Ok(())
     }
 }
@@ -148,16 +179,26 @@ pub trait GameE2eAdapter {
 }
 
 pub fn validate_timeout_seconds(seconds: u64) -> Result<(), ConformanceError> {
-    if seconds == 0 { Err(ConformanceError::InvalidTimeout) } else { Ok(()) }
+    if seconds == 0 {
+        Err(ConformanceError::InvalidTimeout)
+    } else {
+        Ok(())
+    }
 }
 
 pub fn validate_relative_artifact_path(value: &str) -> Result<(), ConformanceError> {
     let path = Path::new(value);
     let safe = !value.trim().is_empty()
         && !path.is_absolute()
-        && path.components().all(|component| matches!(component, Component::Normal(_)))
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
         && !value.contains(':');
-    if safe { Ok(()) } else { Err(ConformanceError::InvalidArtifactPath(value.to_owned())) }
+    if safe {
+        Ok(())
+    } else {
+        Err(ConformanceError::InvalidArtifactPath(value.to_owned()))
+    }
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -229,7 +270,10 @@ where
     if timeout.is_zero() {
         return Err(HostRunnerError::InvalidTimeout);
     }
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let started = Instant::now();
 
     #[cfg(windows)]
@@ -336,7 +380,12 @@ mod windows_host_job {
     unsafe extern "system" {
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
         fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
-        fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, length: u32) -> i32;
+        fn SetInformationJobObject(
+            job: Handle,
+            class: u32,
+            info: *const c_void,
+            length: u32,
+        ) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
@@ -381,7 +430,10 @@ mod windows_host_job {
 
         let process = unsafe {
             OpenProcess(
-                PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION | PROCESS_SUSPEND_RESUME,
+                PROCESS_TERMINATE
+                    | PROCESS_SET_QUOTA
+                    | PROCESS_QUERY_INFORMATION
+                    | PROCESS_SUSPEND_RESUME,
                 0,
                 process_id,
             )
@@ -411,7 +463,10 @@ mod tests {
     use super::*;
 
     fn identity() -> RunIdentity {
-        RunIdentity { run_id: "conformance-run-001".into(), git_head: "a".repeat(40) }
+        RunIdentity {
+            run_id: "conformance-run-001".into(),
+            git_head: "a".repeat(40),
+        }
     }
 
     fn valid_evidence() -> GameE2eEvidence {
@@ -447,46 +502,75 @@ mod tests {
     fn rejects_stale_run_or_revision_evidence() {
         let mut evidence = valid_evidence();
         evidence.identity.run_id = "previous-run".into();
-        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::MissingCategory("run_provenance")));
+        assert_eq!(
+            evidence.validate(&identity()),
+            Err(ConformanceError::MissingCategory("run_provenance"))
+        );
     }
 
     #[test]
     fn rejects_failed_assertions_and_missing_categories() {
         let mut evidence = valid_evidence();
         evidence.gameplay_assertions_failed = 1;
-        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::FailedAssertions("gameplay")));
+        assert_eq!(
+            evidence.validate(&identity()),
+            Err(ConformanceError::FailedAssertions("gameplay"))
+        );
         let mut evidence = valid_evidence();
         evidence.multiplayer_peer_count = 1;
-        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::MissingCategory("multiplayer")));
+        assert_eq!(
+            evidence.validate(&identity()),
+            Err(ConformanceError::MissingCategory("multiplayer"))
+        );
     }
 
     #[test]
     fn rejects_non_deterministic_replay_and_malformed_hashes() {
         let mut evidence = valid_evidence();
         evidence.replayed_state_sha256 = "c".repeat(64);
-        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::ReplayMismatch));
+        assert_eq!(
+            evidence.validate(&identity()),
+            Err(ConformanceError::ReplayMismatch)
+        );
         let mut evidence = valid_evidence();
         evidence.replay_initial_state_sha256 = "not-a-hash".into();
-        assert_eq!(evidence.validate(&identity()), Err(ConformanceError::InvalidReplayHash));
+        assert_eq!(
+            evidence.validate(&identity()),
+            Err(ConformanceError::InvalidReplayHash)
+        );
     }
 
     #[test]
     fn rejects_path_traversal_absolute_paths_and_drive_paths() {
-        for path in ["../outside.png", "C:\\outside.png", "/tmp/outside.png", "target/../outside.png"] {
-            assert!(validate_relative_artifact_path(path).is_err(), "accepted unsafe path {path}");
+        for path in [
+            "../outside.png",
+            "C:\\outside.png",
+            "/tmp/outside.png",
+            "target/../outside.png",
+        ] {
+            assert!(
+                validate_relative_artifact_path(path).is_err(),
+                "accepted unsafe path {path}"
+            );
         }
         assert!(validate_relative_artifact_path("target/e2e/actual.png").is_ok());
     }
 
     #[test]
     fn timeout_must_be_positive() {
-        assert_eq!(validate_timeout_seconds(0), Err(ConformanceError::InvalidTimeout));
+        assert_eq!(
+            validate_timeout_seconds(0),
+            Err(ConformanceError::InvalidTimeout)
+        );
         assert_eq!(validate_timeout_seconds(30), Ok(()));
     }
 
     #[test]
     fn sha256_helper_matches_known_empty_digest() {
-        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     fn exit_command(code: i32) -> std::process::Command {
@@ -610,8 +694,14 @@ mod tests {
             }
         }
 
-        let unique = format!("crai-game-e2e-child-{}-{}.pid", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let unique = format!(
+            "crai-game-e2e-child-{}-{}.pid",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
         let pid_file = std::env::temp_dir().join(unique);
         let mut command = std::process::Command::new("powershell.exe");
         command
@@ -623,12 +713,8 @@ mod tests {
             ])
             .env("CRAI_HOST_CHILD_PID_FILE", &pid_file);
 
-        let report = run_host_process(
-            &mut command,
-            std::time::Duration::from_secs(5),
-            || false,
-        )
-        .expect("timed-out parent should be terminated");
+        let report = run_host_process(&mut command, std::time::Duration::from_secs(5), || false)
+            .expect("timed-out parent should be terminated");
 
         assert_eq!(report.termination, HostTermination::TimedOut);
         let pid_text = fs::read_to_string(&pid_file)
@@ -640,7 +726,6 @@ mod tests {
         );
         let _ = fs::remove_file(pid_file);
     }
-
 
     #[test]
     fn host_runner_rejects_zero_timeout_before_process_creation() {
@@ -661,5 +746,4 @@ mod tests {
         missing_identity.as_object_mut().unwrap().remove("identity");
         assert!(serde_json::from_value::<GameE2eEvidence>(missing_identity).is_err());
     }
-
 }

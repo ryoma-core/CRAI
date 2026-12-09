@@ -9,24 +9,23 @@ fn fixture(mode: &str) -> Command {
 
 #[test]
 fn host_runner_reports_normal_exit_and_exit_code() {
-    let report = run_host_process(&mut fixture("success"), Duration::from_secs(2), || false)
-        .unwrap();
+    let report =
+        run_host_process(&mut fixture("success"), Duration::from_secs(2), || false).unwrap();
     assert_eq!(report.termination, HostTermination::Exited);
     assert_eq!(report.exit_code, Some(0));
 }
 
 #[test]
 fn host_runner_preserves_nonzero_exit_code() {
-    let report = run_host_process(&mut fixture("fail"), Duration::from_secs(2), || false)
-        .unwrap();
+    let report = run_host_process(&mut fixture("fail"), Duration::from_secs(2), || false).unwrap();
     assert_eq!(report.termination, HostTermination::Exited);
     assert_eq!(report.exit_code, Some(23));
 }
 
 #[test]
 fn host_runner_kills_and_reaps_timed_out_child() {
-    let report = run_host_process(&mut fixture("sleep"), Duration::from_millis(60), || false)
-        .unwrap();
+    let report =
+        run_host_process(&mut fixture("sleep"), Duration::from_millis(60), || false).unwrap();
     assert_eq!(report.termination, HostTermination::TimedOut);
     assert!(report.elapsed_millis < 2_000);
 }
@@ -46,7 +45,10 @@ fn host_runner_kills_and_reaps_cancelled_child() {
 #[test]
 fn host_runner_rejects_zero_timeout_without_spawning() {
     let result = run_host_process(&mut fixture("success"), Duration::ZERO, || false);
-    assert!(matches!(result, Err(crai_game_e2e_sdk::HostRunnerError::InvalidTimeout)));
+    assert!(matches!(
+        result,
+        Err(crai_game_e2e_sdk::HostRunnerError::InvalidTimeout)
+    ));
 }
 
 #[cfg(windows)]
@@ -73,6 +75,9 @@ fn host_runner_kills_descendants_after_parent_exit() {
     // The child would create this marker after one second if it escaped
     // the host's kill-on-close Job Object.
     std::thread::sleep(Duration::from_millis(1_500));
-    assert!(!marker.exists(), "descendant survived host Job Object cleanup");
+    assert!(
+        !marker.exists(),
+        "descendant survived host Job Object cleanup"
+    );
     let _ = std::fs::remove_file(marker);
 }
