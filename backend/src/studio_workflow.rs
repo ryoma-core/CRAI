@@ -354,18 +354,22 @@ fn task_priority_from_json(task: &Value) -> i64 {
     task["priority"].as_i64().unwrap_or(3)
 }
 
-/// Count direct pending dependents as a bounded critical-path priority signal.
-fn task_unlock_impact(task_id: &str, tasks: &[TaskRecord]) -> usize {
-    tasks
+/// Count direct pending dependents once for every task. This avoids reparsing
+/// every candidate's dependency JSON from inside sort comparators.
+fn task_unlock_impacts(tasks: &[TaskRecord]) -> BTreeMap<String, usize> {
+    let mut impacts = BTreeMap::<String, usize>::new();
+    for candidate in tasks
         .iter()
-        .filter(|candidate| candidate.id != task_id)
         .filter(|candidate| matches!(candidate.status.as_str(), "planned" | "in_progress"))
-        .filter(|candidate| {
-            task_dependencies(&candidate.details)
-                .iter()
-                .any(|dependency| dependency == task_id)
-        })
-        .count()
+    {
+        let mut counted_dependencies = BTreeSet::new();
+        for dependency in task_dependencies(&candidate.details) {
+            if dependency != candidate.id && counted_dependencies.insert(dependency.clone()) {
+                *impacts.entry(dependency).or_default() += 1;
+            }
+        }
+    }
+    impacts
 }
 
 // Build a deterministic dependency graph and identify currently claimable tasks.
@@ -451,6 +455,7 @@ fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
 }
 
 fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
+    let unlock_impacts = task_unlock_impacts(tasks);
     let by_id: BTreeMap<&str, &TaskRecord> =
         tasks.iter().map(|task| (task.id.as_str(), task)).collect();
     let mut dependents = BTreeMap::<String, Vec<String>>::new();
@@ -627,7 +632,11 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
                 .then_with(|| {
                     let left_id = left["task_id"].as_str().unwrap_or_default();
                     let right_id = right["task_id"].as_str().unwrap_or_default();
-                    task_unlock_impact(right_id, tasks).cmp(&task_unlock_impact(left_id, tasks))
+                    unlock_impacts
+                        .get(right_id)
+                        .copied()
+                        .unwrap_or(0)
+                        .cmp(&unlock_impacts.get(left_id).copied().unwrap_or(0))
                 })
                 .then_with(|| left["task_id"].as_str().cmp(&right["task_id"].as_str()))
         });
@@ -693,7 +702,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
         .map(|task| json!({
             "task_id":task.id,
             "priority":task_priority(&task.details),
-            "unlock_impact":task_unlock_impact(&task.id, tasks),
+            "unlock_impact":unlock_impacts.get(&task.id).copied().unwrap_or(0),
             "agent_role":crate::agent_execution::AgentRole::scheduler_role(&task.details).unwrap_or("Developer")
         }))
         .collect();
