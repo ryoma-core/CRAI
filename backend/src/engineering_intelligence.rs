@@ -363,11 +363,13 @@ pub async fn finish_agent_execution_span(
     .bind(now)
     .bind(failure_stage.map(|value| value.chars().take(128).collect::<String>()))
     .bind(span_id)
-    .bind(dispatch_id)
-    .bind(lease_owner)
-    .bind(lease_epoch)
+    // The dispatch identity is also used by the EXISTS fencing predicate below.
+    // Keep the owned values available until both predicates have been bound.
     .bind(dispatch_id.clone())
     .bind(lease_owner.clone())
+    .bind(lease_epoch)
+    .bind(dispatch_id)
+    .bind(lease_owner)
     .bind(lease_epoch)
     .bind(now_unix())
     .execute(&pool)
