@@ -287,7 +287,7 @@ async fn append_audit_as(
 ) -> Result<(), sqlx::Error> {
     let previous: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
-    ).bind(project_id).fetch_optional(&mut *conn).await?;
+    ).bind(project_id.to_owned()).fetch_optional(&mut *conn).await?;
     let created_at = now();
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
@@ -303,8 +303,8 @@ async fn append_audit_as(
         &details_json,
     );
     sqlx::query("INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(id).bind(project_id).bind(event_type).bind(resource_id)
-        .bind(actor).bind(details_json).bind(previous).bind(event_hash)
+        .bind(id).bind(project_id.to_owned()).bind(event_type.to_owned()).bind(resource_id.map(str::to_owned))
+        .bind(actor.to_owned()).bind(details_json).bind(previous).bind(event_hash)
         .bind(created_at).execute(&mut *conn).await?;
     Ok(())
 }
@@ -626,13 +626,13 @@ pub async fn verify_audit(
     ))
 }
 
-pub async fn record_event(
+pub fn record_event(
     state: &AppState,
     project_id: &str,
     event_type: &str,
     resource_id: Option<&str>,
     details: Value,
-) -> Result<(), (StatusCode, Json<Value>)> {
+) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
     record_event_as(
         state,
         project_id,
@@ -641,7 +641,6 @@ pub async fn record_event(
         "local_user",
         details,
     )
-    .await
 }
 
 fn cross_system_source_for_audit_event(event_type: &str) -> Option<&'static str> {
@@ -675,69 +674,77 @@ fn audit_event_correlation_id(
     }
 }
 
-pub async fn record_event_as(
+pub fn record_event_as(
     state: &AppState,
     project_id: &str,
     event_type: &str,
     resource_id: Option<&str>,
     actor: &str,
     details: Value,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let actor = actor.trim();
-    if actor.is_empty() || actor.len() > 128 {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Audit actor must contain 1..=128 bytes",
-        ));
-    }
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    append_audit_as(
-        &mut tx,
-        project_id,
-        event_type,
-        resource_id,
-        actor,
-        details.clone(),
-    )
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if let Some(source) = cross_system_source_for_audit_event(event_type) {
-        let payload = if details.is_object() {
-            details
-        } else {
-            json!({"details": details})
-        };
-        crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *tx,
-            project_id,
-            crate::cross_system_ledger::EventIngestRequest {
-                source: source.into(),
-                event_type: event_type.to_string(),
-                external_event_id: Uuid::new_v4().to_string(),
-                correlation_id: Some(audit_event_correlation_id(
-                    event_type,
-                    project_id,
-                    resource_id,
-                    &payload,
-                )),
-                actor: Some(actor.to_string()),
-                occurred_at_unix: None,
-                payload,
-                evidence_refs: Vec::new(),
-            },
-            now(),
+) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
+    // Own every value captured by the returned future. This keeps audit writes
+    // Send + 'static when invoked from spawned Agent/DAG workers.
+    let pool = state.agent_db.clone();
+    let project_id = project_id.to_owned();
+    let event_type = event_type.to_owned();
+    let resource_id = resource_id.map(str::to_owned);
+    let actor = actor.trim().to_owned();
+
+    async move {
+        if actor.is_empty() || actor.len() > 128 {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Audit actor must contain 1..=128 bytes",
+            ));
+        }
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        append_audit_as(
+            &mut tx,
+            &project_id,
+            &event_type,
+            resource_id.as_deref(),
+            &actor,
+            details.clone(),
         )
         .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-    tx.commit()
-        .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(())
+        if let Some(source) = cross_system_source_for_audit_event(&event_type) {
+            let payload = if details.is_object() {
+                details
+            } else {
+                json!({"details": details})
+            };
+            crate::cross_system_ledger::append_trusted_event_in_transaction(
+                &mut *tx,
+                &project_id,
+                crate::cross_system_ledger::EventIngestRequest {
+                    source: source.into(),
+                    event_type: event_type.clone(),
+                    external_event_id: Uuid::new_v4().to_string(),
+                    correlation_id: Some(audit_event_correlation_id(
+                        &event_type,
+                        &project_id,
+                        resource_id.as_deref(),
+                        &payload,
+                    )),
+                    actor: Some(actor),
+                    occurred_at_unix: None,
+                    payload,
+                    evidence_refs: Vec::new(),
+                },
+                now(),
+            )
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok(())
+    }
 }
 
 pub async fn list_audit(

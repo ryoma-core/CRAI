@@ -17268,7 +17268,8 @@ mod inter_agent_evidence_resolution_tests {
         verify_inter_agent_evidence_refs, verify_inter_agent_evidence_refs_with_trust,
         verify_specialist_findings_evidence,
     };
-    use serde_json::json;
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
     use sha2::{Digest, Sha256};
     use sqlx::sqlite::SqlitePoolOptions;
     use uuid::Uuid;
