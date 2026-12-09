@@ -45,7 +45,7 @@ pub async fn store_context(
     session_id: Option<String>,
     context: Value,
 ) -> Result<(), String> {
-    let encoded = serde_json::to_string(context).map_err(|error| error.to_string())?;
+    let encoded = serde_json::to_string(&context).map_err(|error| error.to_string())?;
     let encoded_bytes = i64::try_from(encoded.len())
         .map_err(|_| "Working Memory context size exceeds SQLite integer range".to_string())?;
     let now = unix_time();

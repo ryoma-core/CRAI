@@ -282,12 +282,12 @@ pub async fn start_agent_execution_span(
     lease_owner: String,
     lease_epoch: i64,
 ) -> Result<String, String> {
-    if !bounded_text(project_id, 128)
-        || !bounded_text(task_id, 128)
-        || !bounded_text(dispatch_id, 128)
-        || !bounded_text(span_kind, 64)
-        || !bounded_text(agent_role, 64)
-        || !bounded_text(lease_owner, 256)
+    if !bounded_text(&project_id, 128)
+        || !bounded_text(&task_id, 128)
+        || !bounded_text(&dispatch_id, 128)
+        || !bounded_text(&span_kind, 64)
+        || !bounded_text(&agent_role, 64)
+        || !bounded_text(&lease_owner, 256)
         || lease_epoch <= 0
     {
         return Err("Invalid Agent execution span identity".into());

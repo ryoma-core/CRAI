@@ -5078,7 +5078,7 @@ async fn retrieve_acquisition_context(
     include_graph_evidence: bool,
     include_temporal_evidence: bool,
 ) -> (String, Vec<Value>) {
-    let terms = tokenize_acquisition_query(query);
+    let terms = tokenize_acquisition_query(&query);
     if terms.is_empty() {
         return (String::new(), Vec::new());
     }
