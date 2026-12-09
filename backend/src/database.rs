@@ -742,6 +742,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             source_digest TEXT NOT NULL CHECK(length(source_digest)=64),
             consolidated_json TEXT NOT NULL,
             consolidated_at_unix INTEGER NOT NULL,
+            source_revision INTEGER NOT NULL DEFAULT 0 CHECK(source_revision >= 0),
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS agent_experience_embedding_consolidations (
