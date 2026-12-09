@@ -1210,8 +1210,8 @@ async fn claim_ready_tasks_impl(
     let expires = now.saturating_add(INITIAL_DISPATCH_LEASE_SECONDS);
     let (resource_parallelism, resource_decision) =
         crate::engineering_intelligence::effective_parallelism(
-            &agent_db,
-            &project_id,
+            agent_db.clone(),
+            project_id.clone(),
             requested,
             now,
         )
@@ -1493,11 +1493,11 @@ async fn claim_ready_tasks_impl(
     // The scheduler only starts work after the explicit claim API call.
     let launched_count = claimed.len();
     if let Err(error) = crate::engineering_intelligence::record_scheduler_observation(
-        &agent_db,
-        &project_id,
+        agent_db.clone(),
+        project_id.clone(),
         requested,
         effective_parallelism,
-        resource_decision,
+        resource_decision.to_owned(),
         launched_count,
         now,
     )

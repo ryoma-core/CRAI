@@ -1153,7 +1153,7 @@ async fn persist_agent_role_state(
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
-    if !matches!(status, "running" | "completed" | "warning" | "failed") {
+    if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
         return Err(format!("Unsupported persistent Agent state: {status}"));
     }
     let encoded = serde_json::to_string(&output).map_err(|error| error.to_string())?;
@@ -2336,7 +2336,7 @@ async fn persist_agent_role_state_fenced(
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
-    if !matches!(status, "running" | "completed" | "warning" | "failed") {
+    if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
         return Err(format!("Unsupported persistent Agent state: {status}"));
     }
     let encoded = serde_json::to_string(&output).map_err(|error| error.to_string())?;
@@ -2596,7 +2596,7 @@ async fn set_execution_stage(
     stage: String,
 ) -> Result<(), String> {
     let now = now_unix();
-    let budget = execution_stage_budget_seconds(stage);
+    let budget = execution_stage_budget_seconds(stage.as_str());
     // Older runs predate the execution-state table. Backfill lazily so their
     // persisted checkpoints remain resumable without rewriting historical rows.
     sqlx::query(
@@ -2692,7 +2692,7 @@ async fn set_execution_stage_fenced(
         );
     }
     let now = now_unix();
-    let budget = execution_stage_budget_seconds(stage);
+    let budget = execution_stage_budget_seconds(stage.as_str());
     // Older runs predate the execution-state table. Backfill lazily so their
     // persisted checkpoints remain resumable without rewriting historical rows.
     sqlx::query(
@@ -9257,7 +9257,7 @@ async fn persist_action_checkpoint(
     } else {
         "action_round_2"
     };
-    let stage_budget = execution_stage_budget_seconds(stage);
+    let stage_budget = execution_stage_budget_seconds(stage.as_str());
     let stage_now = now_unix();
     sqlx::query(
         "UPDATE agent_run_execution_state

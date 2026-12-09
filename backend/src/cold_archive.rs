@@ -776,10 +776,10 @@ async fn restore_conversation(pool:SqlitePool,root:PathBuf,archive_id:String,con
     let mut conversation=None;let mut messages=Vec::new();let mut links=Vec::new();let mut retrieval_links=Vec::new();
     for record in parse_records(&payload)? {
         match &record {
-            ArchiveRecord::Conversation{id,title,created_at,updated_at,is_archived} if id==conversation_id=>{
+            ArchiveRecord::Conversation{id,title,created_at,updated_at,is_archived} if id==&conversation_id=>{
                 conversation=Some((title.clone(),created_at.clone(),updated_at.clone(),*is_archived));
             }
-            ArchiveRecord::Message{conversation_id:owner,..} if owner==conversation_id=>messages.push(record.clone()),
+            ArchiveRecord::Message{conversation_id:owner,..} if owner==&conversation_id=>messages.push(record.clone()),
             ArchiveRecord::QueryLink{..}=>links.push(record),
             ArchiveRecord::RetrievalLink{..}=>retrieval_links.push(record),
             _=>{}

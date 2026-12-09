@@ -5200,7 +5200,7 @@ async fn retrieve_acquisition_context(
         && total_chars < 4200
     {
         let graph_paths = match crate::knowledge_graph::retrieve_graph_paths(
-            agent_db,
+            &agent_db,
             &terms,
             include_temporal_evidence,
             2,
@@ -7205,7 +7205,8 @@ impl StreamingAgentSpanGuard {
         if self.finalized { return; }
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
             if let Err(error) = engineering_intelligence::finish_agent_execution_span(
-                &self.pool, span_id, dispatch_id, lease_owner, *lease_epoch, status, failure_stage,
+                self.pool.clone(), span_id.clone(), dispatch_id.clone(), lease_owner.clone(),
+                *lease_epoch, status.to_owned(), failure_stage.map(str::to_owned),
             ).await { eprintln!("Streaming Agent span finalization failed: {error}"); }
         }
         self.finalized = true;
@@ -7219,8 +7220,8 @@ impl Drop for StreamingAgentSpanGuard {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = engineering_intelligence::finish_agent_execution_span(
-                    &pool, &span_id, &dispatch_id, &lease_owner, lease_epoch,
-                    "cancelled", Some("client_stream_cancelled"),
+                    pool, span_id, dispatch_id, lease_owner, lease_epoch,
+                    "cancelled".to_owned(), Some("client_stream_cancelled".to_owned()),
                 ).await;
             });
         }
@@ -8222,7 +8223,8 @@ async fn chat(
             query_execution_guard
                 .as_ref()
                 .expect("QueryExecution guard must exist")
-                .owner_instance_id(),
+                .owner_instance_id()
+                .to_owned(),
             query_execution_guard
                 .as_ref()
                 .expect("QueryExecution guard must exist")
@@ -8713,8 +8715,8 @@ async fn chat(
     if !status.is_success() {
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
             let _ = engineering_intelligence::finish_agent_execution_span(
-                &agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
-                "failed", Some("runtime_http"),
+                agent_db.clone(), span_id.clone(), dispatch_id.clone(), lease_owner.clone(), *lease_epoch,
+                "failed".to_owned(), Some("runtime_http".to_owned()),
             ).await;
         }
         let lifecycle_event = hook_system::dispatch_engine_event(
@@ -8739,8 +8741,8 @@ async fn chat(
 
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
         let finalized = engineering_intelligence::finish_agent_execution_span(
-            &agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
-            "completed", None,
+            agent_db.clone(), span_id.clone(), dispatch_id.clone(), lease_owner.clone(), *lease_epoch,
+            "completed".to_owned(), None,
         ).await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":"Failed to finalize Agent execution span","details":error})),

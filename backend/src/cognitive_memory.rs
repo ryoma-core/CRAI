@@ -37,7 +37,7 @@ async fn ensure_verified_experience_columns(pool: &sqlx::SqlitePool) -> Result<(
         return Ok(());
     }
     let columns = sqlx::query("PRAGMA table_info(cognitive_experiences)")
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await?;
     let mut existing = columns
         .iter()
@@ -135,7 +135,7 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     let relation_schema: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='cognitive_memory_relations'",
     )
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await?;
     if relation_schema
         .as_deref()
@@ -1007,7 +1007,7 @@ async fn validate_verified_experience_provenance(
          FROM agent_runs WHERE id=?",
     )
     .bind(source_run_id)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "Source Agent Run does not exist".to_string())?;
@@ -1016,7 +1016,7 @@ async fn validate_verified_experience_provenance(
          FROM agent_runs WHERE id=?",
     )
     .bind(verification_run_id)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "Verification Agent Run does not exist".to_string())?;
@@ -1054,7 +1054,7 @@ async fn validate_verified_experience_provenance(
     )
     .bind(source_run_id)
     .bind(&project_id)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
     let source_developer_output = source_developer_output
@@ -1069,7 +1069,7 @@ async fn validate_verified_experience_provenance(
     .bind(verification_run_id)
     .bind(&project_id)
     .bind(verifier_identity)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
     let verifier_output = verifier_output

@@ -341,7 +341,7 @@ pub async fn finish_agent_execution_span(
     status: String,
     failure_stage: Option<String>,
 ) -> Result<bool, String> {
-    if !matches!(status, "completed" | "failed" | "cancelled" | "interrupted") {
+    if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
         return Err("Invalid Agent execution span terminal status".into());
     }
     let now = now_unix_ms();
@@ -1173,8 +1173,8 @@ fn resource_capacity(
     }
 }
 pub async fn effective_parallelism(
-    pool: &SqlitePool,
-    project_id: &str,
+    pool: SqlitePool,
+    project_id: String,
     requested: usize,
     now: i64,
 ) -> Result<(usize, &'static str), sqlx::Error> {
@@ -2504,17 +2504,17 @@ pub struct EngineeringEventInput {
 }
 
 async fn validate_observability_context(
-    pool: &SqlitePool,
-    project_id: &str,
-    run_id: Option<&str>,
-    task_id: Option<&str>,
+    pool: SqlitePool,
+    project_id: String,
+    run_id: Option<String>,
+    task_id: Option<String>,
 ) -> Result<(), String> {
     if let Some(run_id) = run_id {
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)",
         )
-        .bind(run_id)
-        .bind(project_id)
+        .bind(&run_id)
+        .bind(&project_id)
         .fetch_one(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -2526,8 +2526,8 @@ async fn validate_observability_context(
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)",
         )
-        .bind(task_id)
-        .bind(project_id)
+        .bind(&task_id)
+        .bind(&project_id)
         .fetch_one(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -2538,7 +2538,7 @@ async fn validate_observability_context(
     if let (Some(run_id), Some(task_id)) = (run_id, task_id) {
         let linked:i64=sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND task_id=?)"
-        ).bind(project_id).bind(run_id).bind(task_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        ).bind(&project_id).bind(&run_id).bind(&task_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
         if linked != 1 {
             return Err("Observability task_id is not dispatched by the supplied run_id".into());
         }
@@ -2580,17 +2580,22 @@ pub async fn record_internal_engineering_event_in_transaction(
 }
 
 pub async fn record_agent_runtime_event(
-    pool: &SqlitePool,
-    project_id: &str,
-    run_id: &str,
-    task_id: Option<&str>,
-    role: &str,
-    event_type: &str,
-    severity: &str,
+    pool: SqlitePool,
+    project_id: String,
+    run_id: String,
+    task_id: Option<String>,
+    role: String,
+    event_type: String,
+    severity: String,
     duration_ms: Option<i64>,
     details: Value,
 ) -> Result<(), String> {
-    validate_observability_context(pool, project_id, Some(run_id), task_id).await?;
+    validate_observability_context(
+        pool.clone(),
+        project_id.clone(),
+        Some(run_id.clone()),
+        task_id.clone(),
+    ).await?;
     if !matches!(
         role,
         "Architect" | "Developer" | "Reviewer" | "Tester" | "AssetAgent"
@@ -2628,10 +2633,10 @@ pub async fn record_engineering_event(
         return Err(err(StatusCode::BAD_REQUEST, "Invalid observability event"));
     }
     validate_observability_context(
-        &state.agent_db,
-        &project_id,
-        p.run_id.as_deref(),
-        p.task_id.as_deref(),
+        state.agent_db.clone(),
+        project_id.clone(),
+        p.run_id.clone(),
+        p.task_id.clone(),
     )
     .await
     .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
@@ -2644,11 +2649,11 @@ pub async fn record_engineering_event(
 }
 
 pub async fn record_scheduler_observation(
-    pool: &SqlitePool,
-    project_id: &str,
+    pool: SqlitePool,
+    project_id: String,
     requested: usize,
     effective: usize,
-    decision: &str,
+    decision: String,
     claimed: usize,
     now: i64,
 ) -> Result<(), sqlx::Error> {
