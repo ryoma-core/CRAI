@@ -840,6 +840,31 @@ impl Retriever {
                 None
             };
 
+        // Validate the union of primary and secondary ANN candidates once,
+        // before fusion. This preserves stale-ID filtering without one SQLite
+        // round trip and connection-pool lock acquisition per candidate.
+        let mut ann_candidate_ids = Vec::new();
+        let mut seen_ann_candidate_ids = HashSet::new();
+        if let Some(batches) = ann_batches.as_ref() {
+            for hit in batches.iter().flatten() {
+                if seen_ann_candidate_ids.insert(hit.chunk_id.as_str()) {
+                    ann_candidate_ids.push(hit.chunk_id.as_str());
+                }
+            }
+        }
+        if let Some(batches) = secondary_ann_batches.as_ref() {
+            for hit in batches.iter().flatten() {
+                if seen_ann_candidate_ids.insert(hit.chunk_id.as_str()) {
+                    ann_candidate_ids.push(hit.chunk_id.as_str());
+                }
+            }
+        }
+        let valid_ann_candidate_ids = self
+            .index
+            .as_ref()
+            .map(|index| index.contains_chunk_ids(&ann_candidate_ids))
+            .unwrap_or_default();
+
         let mut ranked_lists = Vec::with_capacity(queries.len());
         for (query_index, query) in queries.iter().enumerate() {
             let bm25_results: Vec<SearchResult> = self
@@ -872,10 +897,7 @@ impl Retriever {
                 let mut seen = HashSet::with_capacity(hits.len());
                 for hit in hits {
                     if !seen.insert(hit.chunk_id.as_str())
-                        || !self
-                            .index
-                            .as_ref()
-                            .is_some_and(|index| index.contains_chunk_id(&hit.chunk_id))
+                        || !valid_ann_candidate_ids.contains(hit.chunk_id.as_str())
                     {
                         continue;
                     }
@@ -902,10 +924,7 @@ impl Retriever {
                 let mut seen = HashSet::with_capacity(hits.len());
                 for hit in hits {
                     if !seen.insert(hit.chunk_id.as_str())
-                        || !self
-                            .index
-                            .as_ref()
-                            .is_some_and(|index| index.contains_chunk_id(&hit.chunk_id))
+                        || !valid_ann_candidate_ids.contains(hit.chunk_id.as_str())
                     {
                         continue;
                     }
