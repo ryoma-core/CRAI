@@ -234,6 +234,14 @@ pub async fn send_message(
     validate_evidence_refs(&input.evidence_refs)
         .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
 
+    // Hash files before acquiring SQLite's writer reservation. The authoritative
+    // lease is still revalidated inside BEGIN IMMEDIATE before publication.
+    let producer_evidence_refs = attest_producer_evidence_refs(
+        &state.agent_db, &project_id, &run_id, &input.task_id, &input.sender_role, input.evidence_refs,
+    ).await;
+    let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| items.iter()
+        .filter(|item| item.pointer("/producer_attestation/status").and_then(Value::as_str) == Some("verified")).count());
+
     // Acquire SQLite's writer reservation before validating the lease. This
     // prevents a concurrent lease reassignment from racing the read-to-write
     // transition and makes message publication linearizable with lease updates.
@@ -288,11 +296,6 @@ pub async fn send_message(
             "Dispatch lease expired or was reassigned; stale message rejected",
         ));
     }
-    let producer_evidence_refs = attest_producer_evidence_refs(
-        &state.agent_db, &project_id, &run_id, &input.task_id, &input.sender_role, input.evidence_refs,
-    ).await;
-    let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| items.iter()
-        .filter(|item| item.pointer("/producer_attestation/status").and_then(Value::as_str) == Some("verified")).count());
     let sequence: i64 = sqlx::query_scalar(
         "INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
          VALUES(?,?,1)
@@ -457,6 +460,39 @@ pub async fn list_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn producer_attestation_hashes_and_persists_a_publish_time_fingerprint() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let root = std::env::temp_dir().join(format!("crai-producer-evidence-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(root.join("src")).await.unwrap();
+        let content = b"producer-owned evidence";
+        tokio::fs::write(root.join("src/lib.rs"), content).await.unwrap();
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY,root_path TEXT)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects(id,root_path) VALUES('project-1',?)")
+            .bind(root.to_string_lossy().to_string()).execute(&pool).await.unwrap();
+
+        let result = attest_producer_evidence_refs(
+            &pool, "project-1", "run-1", "task-1", "Developer",
+            json!([{"kind":"file","locator":"src/lib.rs"}]),
+        ).await;
+        let digest = hex::encode(Sha256::digest(content));
+        assert_eq!(result[0]["producer_attestation"]["status"], "verified");
+        assert_eq!(result[0]["producer_attestation"]["sha256"], digest);
+        assert_eq!(result[0]["sha256"], digest);
+        assert_eq!(result[0]["producer_attestation"]["byte_length"], content.len());
+
+        let mismatch = attest_producer_evidence_refs(
+            &pool, "project-1", "run-1", "task-1", "Developer",
+            json!([{"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)}]),
+        ).await;
+        assert_eq!(mismatch[0]["producer_attestation"]["status"], "hash_mismatch");
+        pool.close().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
 
     #[test]
     fn evidence_reference_validation_accepts_grounded_refs() {
