@@ -2578,8 +2578,8 @@ pub async fn record_internal_engineering_event_in_transaction(
     sqlx::query("INSERT INTO engineering_observability_events
         (id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix)
         VALUES(?,?,?,?,?,?,?,?,?,?)")
-        .bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id).bind(task_id)
-        .bind(component).bind(event_type).bind(severity).bind(duration_ms)
+        .bind(Uuid::new_v4().to_string()).bind(project_id.to_owned()).bind(run_id.map(str::to_owned)).bind(task_id.map(str::to_owned))
+        .bind(component.to_owned()).bind(event_type.to_owned()).bind(severity.to_owned()).bind(duration_ms)
         .bind(details.to_string()).bind(now_unix()).execute(&mut **tx).await?;
     Ok(())
 }
