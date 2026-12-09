@@ -1996,15 +1996,15 @@ pub async fn initialize_split(
 }
 
 pub async fn create_query_execution(
-    pool: &SqlitePool,
-    id: &str,
-    query_text: &str,
-    planner_version: &str,
+    pool: SqlitePool,
+    id: String,
+    query_text: String,
+    planner_version: String,
     decomposed: bool,
-    planned_queries: &[String],
-    project_id: Option<&str>,
-    backend_instance_id: &str,
-    owner_instance_id: &str,
+    planned_queries: Vec<String>,
+    project_id: Option<String>,
+    backend_instance_id: String,
+    owner_instance_id: String,
 ) -> Result<i64, sqlx::Error> {
     let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
     let result = sqlx::query(
@@ -2016,22 +2016,22 @@ pub async fn create_query_execution(
              (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
              datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
     )
-    .bind(id)
-    .bind(query_text)
+    .bind(&id)
+    .bind(&query_text)
     .bind(&normalized_query)
-    .bind(planner_version)
+    .bind(&planner_version)
     .bind(decomposed)
-    .bind(serde_json::to_string(planned_queries).unwrap_or_else(|_| "[]".to_string()))
-    .bind(project_id)
-    .bind(backend_instance_id)
-    .bind(owner_instance_id)
-    .execute(pool)
+    .bind(serde_json::to_string(&planned_queries).unwrap_or_else(|_| "[]".to_string()))
+    .bind(project_id.as_deref())
+    .bind(&backend_instance_id)
+    .bind(&owner_instance_id)
+    .execute(&pool)
     .await?;
     let _ = result;
     let token: i64 =
         sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
-            .bind(id)
-            .fetch_one(pool)
+            .bind(&id)
+            .fetch_one(&pool)
             .await?;
     Ok(token)
 }
@@ -2330,15 +2330,15 @@ mod tests {
 
         let planned = vec!["Rust ownership".to_string(), "borrow checker".to_string()];
         let fencing_token = create_query_execution(
-            &databases.user,
-            "qe-1",
-            "Explain Rust ownership",
-            "query-planner/1",
+            databases.user.clone(),
+            "qe-1".to_owned(),
+            "Explain Rust ownership".to_owned(),
+            "query-planner/1".to_owned(),
             true,
-            &planned,
+            planned.clone(),
             None,
-            "backend-test-instance",
-            "execution-owner-1",
+            "backend-test-instance".to_owned(),
+            "execution-owner-1".to_owned(),
         )
         .await
         .expect("persist QueryExecution");
@@ -2574,15 +2574,15 @@ mod tests {
         .await
         .expect("initialize User DB");
         create_query_execution(
-            &first.user,
-            "qe-interrupted",
-            "test interrupted query",
-            "query-planner/1.0.0",
+            first.user.clone(),
+            "qe-interrupted".to_owned(),
+            "test interrupted query".to_owned(),
+            "query-planner/1.0.0".to_owned(),
             false,
-            &["test interrupted query".to_string()],
+            vec!["test interrupted query".to_string()],
             None,
-            "backend-test-instance",
-            "execution-owner-1",
+            "backend-test-instance".to_owned(),
+            "execution-owner-1".to_owned(),
         )
         .await
         .unwrap();

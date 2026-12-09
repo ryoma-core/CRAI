@@ -392,7 +392,7 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     if !(1..=FORMAT_VERSION).contains(&format_version) || codec != "zstd" {
         return Err("Cold Archive format or codec version is unsupported".into());
     }
-    let path = match safe_archive_path(root, &relative) {
+    let path = match safe_archive_path(&root, &relative) {
         Ok(path) => path,
         Err(error) => {
             mark_archive_corrupt(pool, archive_id).await;
@@ -451,7 +451,7 @@ async fn load_archive_bytes(pool: &SqlitePool, root: &FsPath, archive_id: &str)
     Ok((payload, archive_hash))
 }
 
-async fn archive_one_conversation(pool: &SqlitePool, root: &FsPath, conversation_id: &str)
+async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation_id: &str)
     -> Result<(String, usize), String> {
     let conversation = sqlx::query(
         "SELECT id,title,created_at,updated_at,project_id,is_archived FROM conversations WHERE id=?")
@@ -675,7 +675,7 @@ async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: us
         deferred_by_limit: eligible_count.saturating_sub(ids.len() as i64).max(0) as usize,
     };
     for id in ids {
-        match archive_one_conversation(pool,root,&id).await {
+        match archive_one_conversation(pool,root.to_path_buf(),&id).await {
             Ok((archive_id,count)) => { stats.conversations_archived+=1; stats.messages_archived+=count; stats.archives_created.push(archive_id); }
             Err(error) => { eprintln!("Cold Archive skipped {id}: {error}"); stats.skipped_active_or_unsupported+=1; }
         }

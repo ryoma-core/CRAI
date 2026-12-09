@@ -2731,9 +2731,9 @@ async fn set_execution_stage_fenced(
 }
 
 async fn execution_stage_budget_remaining(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
 ) -> Result<Option<i64>, String> {
     let deadline: Option<i64> = sqlx::query_scalar(
         "SELECT MIN(s.deadline_at_unix,r.started_at_unix+?)
@@ -2744,16 +2744,16 @@ async fn execution_stage_budget_remaining(
     .bind(MAX_AGENT_RUN_DURATION_SECONDS)
     .bind(run_id)
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await
     .map_err(|error| error.to_string())?;
     Ok(deadline.map(|value| value.saturating_sub(now_unix())))
 }
 
 async fn require_execution_stage_budget(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
 ) -> Result<(), String> {
     match execution_stage_budget_remaining(pool, project_id, run_id).await? {
         Some(remaining) if remaining > 0 => Ok(()),
@@ -3840,7 +3840,7 @@ async fn dispatch_action(
     run_id: &str,
     action_round: usize,
     action_index: usize,
-    action: &AgentAction,
+    action: AgentAction,
     idempotency_key: Option<&str>,
 ) -> Result<Value, String> {
     if action_round == 1
@@ -3977,7 +3977,7 @@ async fn dispatch_action(
                         .into(),
                 );
             }
-            agent_control::require_permission(state, project_id, "workspace.write", "project")
+            agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.to_owned(), "workspace.write".to_owned(), "project".to_owned())
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -4597,10 +4597,10 @@ pub async fn build_project_code_context(
         let Ok(canonical) = tokio::fs::canonicalize(&candidate).await else {
             continue;
         };
-        if !canonical.starts_with(canonical_root) {
+        if !canonical.starts_with(&canonical_root) {
             continue;
         }
-        let Ok(resolved_relative) = canonical.strip_prefix(canonical_root) else {
+        let Ok(resolved_relative) = canonical.strip_prefix(&canonical_root) else {
             continue;
         };
         if sensitive_project_path(&resolved_relative.to_string_lossy()) {
@@ -5948,7 +5948,7 @@ async fn run_tool_followup_inner(
     )
     .await?;
     set_execution_stage_fenced(&state.agent_db, project_id, run_id, stage, request_payload).await?;
-    let remaining = execution_stage_budget_remaining(&state.agent_db, project_id, run_id)
+    let remaining = execution_stage_budget_remaining(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned())
         .await?
         .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
     if remaining <= 0 {
@@ -6492,7 +6492,7 @@ async fn run_tool_followup_inner(
     runtime_identity["request_elapsed_ms"] =
         json!(runtime_request_started.elapsed().as_millis() as u64);
     budget["runtime_identity"] = runtime_identity.clone();
-    require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
+    require_execution_stage_budget(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
     if !status.is_success() {
         let error = format!("Tool feedback completion returned HTTP {}", status.as_u16());
         let elapsed = runtime_request_started
@@ -9070,7 +9070,7 @@ async fn finalize_agent_run(
          updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=? AND status='running'",
     )
     .bind(&status)
-    .bind(actions_json)
+    .bind(&actions_json)
     .bind(persisted_results.to_string())
     .bind(error_text.as_deref())
     .bind(final_answer.as_str())
@@ -11078,7 +11078,7 @@ async fn execute_resumable_round(
             run_id,
             action_round,
             index,
-            action,
+            action.clone(),
             Some(&action_key),
         )
         .await

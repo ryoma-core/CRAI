@@ -4213,7 +4213,7 @@ async fn run_answer_benchmark_repeated(
     Json(request): Json<RepeatedAnswerBenchmarkRunRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let output = answer_benchmark::run_repeated(
-        &state.client,
+        &client,
         request.dataset,
         request.model_ids,
         request.repeats,
@@ -4578,7 +4578,7 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         configured_agent_runtime_url("CRAI_AGENT_ARCHITECT_URL", &state.runtime_url);
     let developer_url =
         configured_agent_runtime_url("CRAI_AGENT_DEVELOPER_URL", &state.runtime_url);
-    let reviewer_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &state.runtime_url);
+    let reviewer_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &runtime_url);
     let tester_url = configured_agent_runtime_url("CRAI_AGENT_TESTER_URL", &state.runtime_url);
     let citation_url =
         configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &reviewer_url);
@@ -5497,7 +5497,8 @@ fn deterministic_claim_evidence_status(
 }
 
 async fn verify_project_claim_semantics(
-    state: &AppState,
+    client: reqwest::Client,
+    runtime_url: String,
     response: &mut Value,
     evidence: &Value,
     request_payload: &Value,
@@ -5688,7 +5689,7 @@ async fn verify_project_claim_semantics(
     let primary_runtime = request_payload
         .pointer("/crai_agent_runtime_urls/architect")
         .and_then(Value::as_str)
-        .unwrap_or(state.runtime_url.as_str());
+        .unwrap_or(runtime_url.as_str());
     let primary_model = request_payload
         .pointer("/crai_agent_runtime_models/architect")
         .and_then(Value::as_str)
@@ -7043,7 +7044,8 @@ async fn enforce_answer_gate(
                                 .await;
                                 if let Some(evidence) = project_evidence {
                                     verify_project_claim_semantics(
-                                        state,
+                                        state.client.clone(),
+                                        state.runtime_url.clone(),
                                         &mut revised,
                                         evidence,
                                         &verification_payload,
@@ -7420,7 +7422,7 @@ async fn chat(
         // Project conversations receive the same task lifecycle and work-package
         // context as the Studio Workflow API. Reading task metadata is covered by
         // the existing project-scoped workspace.read grant.
-        agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+        agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.to_owned(), "workspace.read".to_owned(), "project".to_owned()).await?;
         let mut agent_work_context = studio_workflow::build_agent_work_context(
             state.agent_db.clone(),
             project_id.to_owned(),
@@ -7925,17 +7927,18 @@ async fn chat(
 
         let execution_owner_id = Uuid::new_v4().to_string();
         let fencing_token = database::create_query_execution(
-            &state.user_db,
+            state.user_db.clone(),
             query_execution_id
                 .as_deref()
-                .expect("QueryExecution ID was initialized"),
-            query,
-            "query-planner/1.0.0",
+                .expect("QueryExecution ID was initialized")
+                .to_owned(),
+            query.to_owned(),
+            "query-planner/1.0.0".to_owned(),
             query_plan.decomposed,
-            &queries,
-            payload.get("project_id").and_then(Value::as_str),
-            &state.backend_instance_id,
-            &execution_owner_id,
+            queries.clone(),
+            payload.get("project_id").and_then(Value::as_str).map(str::to_owned),
+            state.backend_instance_id.clone(),
+            execution_owner_id.clone(),
         )
         .await
         .map_err(|error| {
@@ -8888,7 +8891,7 @@ async fn chat(
         }
         completeness_validator::validate_response(&mut body, &question);
         if let Some(evidence) = project_evidence_metadata.as_ref() {
-            verify_project_claim_semantics(&state, &mut body, evidence, &payload).await;
+            verify_project_claim_semantics(state.client.clone(), state.runtime_url.clone(), &mut body, evidence, &payload).await;
         }
     }
 

@@ -713,7 +713,7 @@ pub async fn record_event_as(
         };
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             &mut *tx,
-            project_id,
+            &project_id,
             crate::cross_system_ledger::EventIngestRequest {
                 source: source.into(),
                 event_type: event_type.to_string(),
@@ -769,13 +769,27 @@ pub async fn require_permission(
     capability: &str,
     resource: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let mut tx = state
-        .agent_db
+    require_permission_with_pool(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        capability.to_owned(),
+        resource.to_owned(),
+    )
+    .await
+}
+
+pub async fn require_permission_with_pool(
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    capability: String,
+    resource: String,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) AND (resource_scope='project' OR resource_scope=? OR (length(?)>length(resource_scope) AND substr(?,1,length(resource_scope)+1)=resource_scope || '/')) ORDER BY created_at_unix DESC LIMIT 1")
-        .bind(project_id).bind(capability).bind(now()).bind(resource).bind(resource).bind(resource)
+        .bind(&project_id).bind(&capability).bind(now()).bind(&resource).bind(&resource).bind(&resource)
         .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let Some(row) = row else {
         return Err(err(
@@ -786,7 +800,7 @@ pub async fn require_permission(
     let grant_id: String = row.get("id");
     let scope: String = row.get("resource_scope");
     let one_time: i64 = row.get("one_time");
-    if !scope_matches(&scope, resource) {
+    if !scope_matches(&scope, &resource) {
         return Err(err(
             StatusCode::FORBIDDEN,
             "Permission grant does not cover this resource",
@@ -805,7 +819,7 @@ pub async fn require_permission(
     }
     append_audit(
         &mut tx,
-        project_id,
+        &project_id,
         "permission.consumed",
         Some(&grant_id),
         json!({"capability":capability,"resource":resource,"one_time":one_time!=0,"consumed_at_unix":consumed_at}),
