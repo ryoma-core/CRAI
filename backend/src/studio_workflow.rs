@@ -1258,7 +1258,7 @@ async fn claim_ready_tasks_impl(
         )
         .bind(project_id.clone())
         .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
-        .bind(&worker_id)
+        .bind(worker_id.clone())
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
@@ -1301,7 +1301,7 @@ async fn claim_ready_tasks_impl(
         .bind(now)
         .bind(dispatch_id.clone())
         .bind(project_id.clone())
-        .bind(&lease_owner)
+        .bind(lease_owner.clone())
         .bind(lease_epoch)
         .bind(now)
         .execute(&mut *tx)
@@ -1425,7 +1425,7 @@ async fn claim_ready_tasks_impl(
             "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
              WHERE id=? AND project_id=? AND status='planned'",
         )
-        .bind(task_id)
+        .bind(task_id.to_owned())
         .bind(project_id.clone())
         .execute(&mut *tx)
         .await
@@ -1435,7 +1435,7 @@ async fn claim_ready_tasks_impl(
         }
         let prior_attempt: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE project_id=? AND task_id=?"
-        ).bind(project_id.clone()).bind(task_id).fetch_one(&mut *tx).await
+        ).bind(project_id.clone()).bind(task_id.to_owned()).fetch_one(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let next_attempt = prior_attempt.checked_add(1).ok_or_else(|| {
             api_error(
@@ -1452,10 +1452,10 @@ async fn claim_ready_tasks_impl(
         )
         .bind(dispatch_id.clone())
         .bind(project_id.clone())
-        .bind(task_id)
+        .bind(task_id.to_owned())
         .bind(role)
         .bind(next_attempt)
-        .bind(&lease_owner)
+        .bind(lease_owner.clone())
         .bind(expires)
         .bind(now)
         .bind(now)
@@ -1623,8 +1623,8 @@ async fn claim_ready_tasks_impl(
                 )
                 .bind(now)
                 .bind(dispatch_id.clone())
-                .bind(&project_for_task)
-                .bind(&lease_owner)
+                .bind(project_for_task.clone())
+                .bind(lease_owner.clone())
                 .bind(lease_epoch)
                 .bind(now)
                 .execute(&mut *failure_tx)
@@ -1637,8 +1637,8 @@ async fn claim_ready_tasks_impl(
                         "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                          WHERE id=? AND project_id=? AND status='in_progress'",
                     )
-                    .bind(&task_id)
-                    .bind(&project_for_task)
+                    .bind(task_id.clone())
+                    .bind(project_for_task.clone())
                     .execute(&mut *failure_tx)
                     .await;
                     let _ = agent_control::record_event_in_transaction(
@@ -1938,10 +1938,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         let renewed_until = now.saturating_add(2 * 60 * 60);
                         if !matches!(
                             renew_dispatch_lease(
-                            heartbeat_state.agent_db.clone(),
-                            heartbeat_dispatch.clone(),
-                            heartbeat_project.clone(),
-                            heartbeat_owner.clone(),
+                                heartbeat_state.agent_db.clone(),
+                                heartbeat_dispatch.clone(),
+                                heartbeat_project.clone(),
+                                heartbeat_owner.clone(),
                                 heartbeat_epoch,
                                 now,
                                 renewed_until

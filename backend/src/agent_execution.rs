@@ -9168,7 +9168,7 @@ async fn guard_dispatch_lease_tx(
     let guarded = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
-    ).bind(dispatch_id.to_owned()).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
+    ).bind(dispatch_id.to_owned()).bind(project_id.to_owned()).bind(owner.to_owned()).bind(epoch).bind(now_unix())
      .execute(&mut **tx).await.map_err(|error| error.to_string())?;
     if guarded.rows_affected() != 1 {
         return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());

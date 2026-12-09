@@ -451,21 +451,21 @@ async fn load_archive_bytes(pool: SqlitePool, root: PathBuf, archive_id: String)
     Ok((payload, archive_hash))
 }
 
-async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation_id: &str)
+async fn archive_one_conversation(pool: SqlitePool, root: PathBuf, conversation_id: String)
     -> Result<(String, usize), String> {
     let conversation = sqlx::query(
         "SELECT id,title,created_at,updated_at,project_id,is_archived FROM conversations WHERE id=?")
-        .bind(conversation_id.clone()).fetch_optional(pool).await.map_err(|error| error.to_string())?
+        .bind(conversation_id.clone()).fetch_optional(&pool).await.map_err(|error| error.to_string())?
         .ok_or_else(|| "Conversation disappeared before archive".to_string())?;
     let project_id: Option<String> = conversation.try_get("project_id").map_err(|error| error.to_string())?;
     if project_id.is_some() { return Err("Project-owned conversations are not eligible".into()); }
     let original_updated_at: String = conversation.try_get("updated_at").map_err(|error| error.to_string())?;
     let content_bytes: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?",
-    ).bind(conversation_id.clone()).fetch_one(pool).await.map_err(|error| error.to_string())?;
+    ).bind(conversation_id.clone()).fetch_one(&pool).await.map_err(|error| error.to_string())?;
     let largest_message_bytes: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(length(CAST(content AS BLOB))),0) FROM messages WHERE conversation_id=?",
-    ).bind(conversation_id.clone()).fetch_one(pool).await.map_err(|error| error.to_string())?;
+    ).bind(conversation_id.clone()).fetch_one(&pool).await.map_err(|error| error.to_string())?;
     if content_bytes < 0 || content_bytes as u64 > MAX_UNCOMPRESSED_ARCHIVE_BYTES
         || largest_message_bytes < 0 || largest_message_bytes as u64 > 8 * 1024 * 1024 {
         return Err("Conversation exceeds the Cold Archive payload or per-message size limit".into());
@@ -474,7 +474,7 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
     let messages = sqlx::query(
         "SELECT id,conversation_id,role,content,evidence_envelope_json,created_at \
          FROM messages WHERE conversation_id=? ORDER BY rowid")
-        .bind(conversation_id.clone()).fetch_all(pool).await.map_err(|error| error.to_string())?;
+        .bind(conversation_id.clone()).fetch_all(&pool).await.map_err(|error| error.to_string())?;
     let message_ids = messages.iter()
         .map(|row| row.try_get::<String,_>("id").map_err(|error| error.to_string()))
         .collect::<Result<Vec<_>,_>>()?;
@@ -482,8 +482,8 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
         let marks = std::iter::repeat("?").take(message_ids.len()).collect::<Vec<_>>().join(",");
         let attachment_sql = format!("SELECT COUNT(*) FROM attachments WHERE message_id IN ({marks})");
         let mut query = sqlx::query_scalar::<_,i64>(&attachment_sql);
-        for id in &message_ids { query = query.bind(id); }
-        if query.fetch_one(pool).await.map_err(|error| error.to_string())? > 0 {
+        for id in &message_ids { query = query.bind(id.clone()); }
+        if query.fetch_one(&pool).await.map_err(|error| error.to_string())? > 0 {
             return Err("Conversation contains attachments not supported by this archive format".into());
         }
     }
@@ -511,8 +511,8 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
             "SELECT id,message_id FROM query_executions WHERE message_id IN ({marks}) \
              AND status IN ('answered','failed','interrupted')");
         let mut query = sqlx::query(&link_sql);
-        for id in &message_ids { query = query.bind(id); }
-        for row in query.fetch_all(pool).await.map_err(|error| error.to_string())? {
+        for id in &message_ids { query = query.bind(id.clone()); }
+        for row in query.fetch_all(&pool).await.map_err(|error| error.to_string())? {
             records.push(ArchiveRecord::QueryLink {
                 query_execution_id: row.try_get("id").map_err(|error| error.to_string())?,
                 message_id: row.try_get("message_id").map_err(|error| error.to_string())?,
@@ -523,9 +523,9 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
             format!("SELECT id,message_id FROM retrieval_runs WHERE message_id IN ({marks})");
         let mut retrieval_query = sqlx::query(&retrieval_link_sql);
         for id in &message_ids {
-            retrieval_query = retrieval_query.bind(id);
+            retrieval_query = retrieval_query.bind(id.clone());
         }
-        for row in retrieval_query.fetch_all(pool).await.map_err(|error| error.to_string())? {
+        for row in retrieval_query.fetch_all(&pool).await.map_err(|error| error.to_string())? {
             records.push(ArchiveRecord::RetrievalLink {
                 retrieval_run_id: row.try_get("id").map_err(|error| error.to_string())?,
                 message_id: row.try_get("message_id").map_err(|error| error.to_string())?,
@@ -567,13 +567,13 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
         "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,\
          compressed_size_bytes,uncompressed_size_bytes,record_count,status) \
          VALUES (?,?,'zstd',?,?,?,?,?,?,'ready')")
-        .bind(&archive_id).bind(FORMAT_VERSION).bind(&relative).bind(&archive_hash)
-        .bind(&payload_hash).bind(compressed.len() as i64).bind(payload.len() as i64)
+        .bind(archive_id.clone()).bind(FORMAT_VERSION).bind(relative.clone()).bind(archive_hash.clone())
+        .bind(payload_hash.clone()).bind(compressed.len() as i64).bind(payload.len() as i64)
         .bind(records.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) \
          VALUES (?,?,?,?,?,?,?)")
-        .bind(&archive_id).bind(conversation_id.clone()).bind(&title).bind(&created_at).bind(&updated_at)
+        .bind(archive_id.clone()).bind(conversation_id.clone()).bind(title.clone()).bind(created_at.clone()).bind(updated_at.clone())
         .bind(messages.len() as i64).bind(is_archived)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
     for row in &messages {
@@ -583,7 +583,7 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
         let content: String = row.try_get("content").map_err(|e| e.to_string())?;
         for term in search_terms(&content) {
             sqlx::query("INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES (?,?,?,?)")
-                .bind(&archive_id).bind(conversation_id.clone()).bind(&message_id).bind(term)
+                .bind(archive_id.clone()).bind(conversation_id.clone()).bind(&message_id).bind(term)
                 .execute(&mut *tx).await.map_err(|e| e.to_string())?;
         }
     }
@@ -613,7 +613,7 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
     }
     let deleted = sqlx::query(
         "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?",
-    ).bind(conversation_id.clone()).bind(&original_updated_at)
+    ).bind(conversation_id.clone()).bind(original_updated_at.clone())
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
     if deleted.rows_affected() != 1 {
         return Err("Conversation ownership changed before archive commit".to_string());
@@ -624,14 +624,14 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
     Ok((archive_id, messages.len()))
 }
 
-async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: usize)
+async fn compact_eligible(pool: SqlitePool, root: PathBuf, days: i64, limit: usize)
     -> Result<CompactStats,String> {
     if !(180..=36500).contains(&days) { return Err("older_than_days must be between 180 and 36500".into()); }
     let limit = limit.clamp(1,100);
     let old_personal_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM conversations c WHERE c.project_id IS NULL \
          AND c.updated_at <= datetime('now','-' || ? || ' days')",
-    ).bind(days).fetch_one(pool).await.map_err(|e| e.to_string())?;
+    ).bind(days).fetch_one(&pool).await.map_err(|e| e.to_string())?;
     let eligible_count: i64 = sqlx::query_scalar(r#"
         SELECT COUNT(*) FROM conversations c
         WHERE c.project_id IS NULL
@@ -647,7 +647,7 @@ async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: us
             WHERE q.status IN ('planned','retrieved') AND q.lease_expires_at>CURRENT_TIMESTAMP)
           AND NOT EXISTS (
             SELECT 1 FROM cold_archive_conversations ca WHERE ca.conversation_id=c.id)
-    "#).bind(days).fetch_one(pool).await.map_err(|e| e.to_string())?;
+    "#).bind(days).fetch_one(&pool).await.map_err(|e| e.to_string())?;
     let ids = sqlx::query_scalar::<_,String>(r#"
         SELECT c.id FROM conversations c
         WHERE c.project_id IS NULL
@@ -664,7 +664,7 @@ async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: us
           AND NOT EXISTS (
             SELECT 1 FROM cold_archive_conversations ca WHERE ca.conversation_id=c.id)
         ORDER BY c.updated_at ASC,c.id ASC LIMIT ?
-    "#).bind(days).bind(limit as i64).fetch_all(pool).await.map_err(|e| e.to_string())?;
+    "#).bind(days).bind(limit as i64).fetch_all(&pool).await.map_err(|e| e.to_string())?;
 
     let mut stats = CompactStats {
         cutoff_days: days,
@@ -675,7 +675,7 @@ async fn compact_eligible(pool: &SqlitePool, root: &FsPath, days: i64, limit: us
         deferred_by_limit: eligible_count.saturating_sub(ids.len() as i64).max(0) as usize,
     };
     for id in ids {
-        match archive_one_conversation(pool,root.to_path_buf(),&id).await {
+        match archive_one_conversation(pool.clone(),root.clone(),id.clone()).await {
             Ok((archive_id,count)) => { stats.conversations_archived+=1; stats.messages_archived+=count; stats.archives_created.push(archive_id); }
             Err(error) => { eprintln!("Cold Archive skipped {id}: {error}"); stats.skipped_active_or_unsupported+=1; }
         }
@@ -797,17 +797,17 @@ async fn restore_conversation(pool:SqlitePool,root:PathBuf,archive_id:String,con
     for record in &messages {
         if let ArchiveRecord::Message{id,conversation_id,role,content,evidence_envelope_json,created_at}=record {
             sqlx::query("INSERT INTO messages(id,conversation_id,role,content,evidence_envelope_json,created_at) VALUES (?,?,?,?,?,?)")
-                .bind(id).bind(conversation_id.clone()).bind(role).bind(content).bind(evidence_envelope_json).bind(created_at)
+                .bind(id.clone()).bind(conversation_id.clone()).bind(role.clone()).bind(content.clone()).bind(evidence_envelope_json.clone()).bind(created_at)
                 .execute(&mut *tx).await.map_err(|e|e.to_string())?;
         }
     }
     for record in &links {
         if let ArchiveRecord::QueryLink{query_execution_id,message_id}=record {
             let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?")
-                .bind(message_id).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+                .bind(message_id.clone()).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
             if exists==0{continue;}
             let linked=sqlx::query("UPDATE query_executions SET message_id=? WHERE id=? AND (message_id IS NULL OR message_id=?)")
-                .bind(message_id).bind(query_execution_id).bind(message_id)
+                .bind(message_id.clone()).bind(query_execution_id.clone()).bind(message_id.clone())
                 .execute(&mut *tx).await.map_err(|e|e.to_string())?;
             if linked.rows_affected()==0{return Err(format!("QueryExecution {query_execution_id} could not be safely relinked"));}
         }
@@ -815,16 +815,16 @@ async fn restore_conversation(pool:SqlitePool,root:PathBuf,archive_id:String,con
     for record in &retrieval_links {
         if let ArchiveRecord::RetrievalLink{retrieval_run_id,message_id}=record {
             let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?")
-                .bind(message_id).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+                .bind(message_id.clone()).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
             if exists==0{continue;}
             let linked=sqlx::query("UPDATE retrieval_runs SET message_id=? WHERE id=? AND (message_id IS NULL OR message_id=?)")
-                .bind(message_id).bind(retrieval_run_id).bind(message_id)
+                .bind(message_id.clone()).bind(retrieval_run_id.clone()).bind(message_id.clone())
                 .execute(&mut *tx).await.map_err(|e|e.to_string())?;
             if linked.rows_affected()==0{return Err(format!("RetrievalRun {retrieval_run_id} could not be safely relinked"));}
         }
     }
     let marked=sqlx::query("UPDATE cold_archive_conversations SET restored_at=CURRENT_TIMESTAMP WHERE archive_id=? AND conversation_id=? AND restored_at IS NULL")
-        .bind(archive_id).bind(conversation_id.clone()).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        .bind(archive_id.clone()).bind(conversation_id.clone()).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if marked.rows_affected()!=1{return Err("Cold Archive conversation is already restored or not cataloged".into());}
     tx.commit().await.map_err(|e|e.to_string())?;
     Ok(messages.len())
@@ -908,7 +908,7 @@ pub async fn compact(
     Json(request): Json<CompactRequest>,
 ) -> Result<Json<CompactStats>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    compact_eligible(&state.user_db,&state.archive_root,request.older_than_days.unwrap_or(RETENTION_DAYS),
+    compact_eligible(state.user_db.clone(),state.archive_root.clone(),request.older_than_days.unwrap_or(RETENTION_DAYS),
         request.limit.unwrap_or(100)).await.map(Json).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
 pub async fn restore(State(state):State<std::sync::Arc<crate::AppState>>,
@@ -932,7 +932,7 @@ pub fn spawn_auto_worker(pool:SqlitePool,root:PathBuf){
     tokio::spawn(async move{
         loop{
             tokio::time::sleep(std::time::Duration::from_secs(24*60*60)).await;
-            match compact_eligible(&pool,&root,RETENTION_DAYS,100).await{
+            match compact_eligible(pool.clone(),root.clone(),RETENTION_DAYS,100).await{
                 Ok(stats)=>eprintln!("Cold Archive maintenance: conversations={} messages={} skipped={}",
                     stats.conversations_archived,stats.messages_archived,stats.skipped_active_or_unsupported),
                 Err(error)=>eprintln!("Cold Archive maintenance deferred: {error}")
