@@ -5285,9 +5285,18 @@ fn record_followup_context_budget(response: &mut Value, budget: &Value) {
     }
 }
 
-async fn run_tool_followup(state: &AppState, (project_id: String).to_owned(), (run_id: String).to_owned(), (request_payload: Value).to_owned(), (previous_answer: String).to_owned(), (action_results: Vec<Value>).to_owned(), current_action_count: usize, role: AgentRole, allow_one_more_action_round: bool) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
+async fn run_tool_followup(
+    state: &AppState,
+    project_id: String,
+    run_id: String,
+    request_payload: Value,
+    previous_answer: String,
+    action_results: Vec<Value>,
+    current_action_count: usize,
+    role: AgentRole,
+    allow_one_more_action_round: bool,
+) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
     let result = run_tool_followup_inner(
-        state,
         state,
         &project_id,
         &run_id,
