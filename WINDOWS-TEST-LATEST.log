@@ -1,11 +1,11 @@
 CRAI Windows Updater
 Run status: FAILED
-Updated: 2026-12-09T20:15:35.1982881+09:00
+Updated: 2026-12-09T20:16:46.2128758+09:00
 
-========== Update-CRAI-20261209-201532-199.log ==========
+========== Update-CRAI-20261209-201644-075.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261209201532
+시작 시간: 20261209201644
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,28 +21,19 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-201532-199.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-201644-075.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-remote: Enumerating objects: 9, done.
-remote: Counting objects: 100% (9/9), done.
-remote: Compressing objects: 100% (6/6), done.
-remote: Total 6 (delta 4), reused 0 (delta 0), pack-reused 0 (from 0)
-Unpacking objects: 100% (6/6), 1.45 KiB | 3.00 KiB/s, done.
-From https://gitlab.com/jim186918/CRAI
- * branch              master     -> FETCH_HEAD
-   148b188b..260461a1  master     -> origin/master
-경고: Cargo.lock 변경 사항을 발견했습니다. 업데이트 전 로컬 사본을 백업하고 원격 기준 파일로 정리합니다.
 
-PS>종료 오류(git.exe): "기본 설정 변수 "ErrorActionPreference" 또는 일반 매개 변수가 Stop으로 설정되어 있으므로 실행 중인 명령이 중지되었습니다. error: pathspec 'asset-agent/Cargo.lock' did not match any file(s) known to git"
-[오류] error: pathspec 'asset-agent/Cargo.lock' did not match any file(s) known to git
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-201532-199.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-201532-199.diagnostics.txt
+[오류] 커밋되지 않은 소스 변경 사항이 있어 업데이트를 중단했습니다. 변경 사항을 보존하거나 Commit한 뒤 다시 실행하세요:
+ M Update-CRAI.ps1
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-201644-075.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-201644-075.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261209201535
+종료 시간: 20261209201646
 **********************
 
-========== Update-CRAI-20261209-201532-199.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-09T20:15:32.2093657+09:00
+========== Update-CRAI-20261209-201644-075.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-09T20:16:44.0867343+09:00
 Run status: FAILED
-Finished: 2026-12-09T20:15:35.1877754+09:00
+Finished: 2026-12-09T20:16:46.2013666+09:00
