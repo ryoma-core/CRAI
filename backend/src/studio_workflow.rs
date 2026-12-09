@@ -21,6 +21,9 @@ use crate::{
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
+/// The Project Engineering DAG admits one live Agent Task across all projects.
+const GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1;
+
 #[derive(Debug, Serialize)]
 struct WorkflowProfile {
     id: &'static str,
@@ -449,7 +452,6 @@ fn scheduler_cycle_members(
 }
 
 fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
-    const GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1;
     let active = usize::try_from(active.max(0)).unwrap_or(usize::MAX);
     requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active))
 }
@@ -1255,7 +1257,7 @@ async fn claim_ready_tasks_impl(
                 worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix",
         )
         .bind(&project_id)
-        .bind(requested as i64)
+        .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
         .bind(&worker_id)
         .bind(now)
         .bind(now)
@@ -1357,7 +1359,6 @@ async fn claim_ready_tasks_impl(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    const GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1;
     let available_capacity =
         scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
     let effective_parallelism =
