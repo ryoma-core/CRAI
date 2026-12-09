@@ -18432,3 +18432,107 @@ mod experience_revision_fast_path_tests {
         let _ = std::fs::remove_file(path);
     }
 }
+
+
+#[cfg(test)]
+mod dag_lease_identity_regression_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn dispatch_pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                agent_run_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL,
+                lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches
+             (id,project_id,task_id,agent_run_id,status,lease_owner,lease_epoch,lease_expires_at_unix,updated_at_unix)
+             VALUES('dispatch-1','project-1','task-expected','run-expected','running','worker-1',7,4102444800,1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool
+    }
+
+    fn lease_payload(task_id: &str) -> Value {
+        json!({
+            "crai_task_dispatch_id":"dispatch-1",
+            "crai_task_id":task_id,
+            "crai_task_lease_owner":"worker-1",
+            "crai_task_lease_epoch":7
+        })
+    }
+
+    #[tokio::test]
+    async fn common_dag_lease_guard_rejects_another_run_and_task() {
+        let pool = dispatch_pool().await;
+
+        for (run_id, task_id) in [
+            ("run-attacker", "task-expected"),
+            ("run-expected", "task-attacker"),
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            let error = guard_dispatch_lease_tx(
+                &mut tx,
+                "project-1",
+                run_id,
+                &lease_payload(task_id),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("stale DAG mutation rejected"));
+            tx.rollback().await.unwrap();
+        }
+
+        let mut tx = pool.begin().await.unwrap();
+        let missing_dispatch = guard_dispatch_lease_tx(
+            &mut tx,
+            "project-1",
+            "run-expected",
+            &json!({"crai_active_task_id":"task-expected"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(missing_dispatch.contains("missing its dispatch lease identity"));
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn execution_stage_fence_rejects_dispatch_bound_to_another_run_or_task() {
+        let pool = dispatch_pool().await;
+
+        for payload in [
+            lease_payload("task-expected"),
+            lease_payload("task-attacker"),
+        ] {
+            let error = set_execution_stage_fenced(
+                pool.clone(),
+                "project-1".to_owned(),
+                "run-attacker".to_owned(),
+                "action_round_1".to_owned(),
+                &payload,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("stale execution-stage update rejected"));
+        }
+    }
+}
