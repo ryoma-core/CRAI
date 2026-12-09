@@ -1,5 +1,4 @@
 use serde_json::{json, Value};
-use sqlx::Sqlite;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now_unix() -> i64 {
