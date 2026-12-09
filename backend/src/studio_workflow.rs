@@ -1710,6 +1710,13 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
 
         loop {
             ticker.tick().await;
+            let mut scan_connection = match worker_db.acquire().await {
+                Ok(connection) => connection,
+                Err(error) => {
+                    eprintln!("Persistent DAG worker could not acquire scan connection: {error}");
+                    continue;
+                }
+            };
             let _ = sqlx::query(
                 "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
                  WHERE enabled=1 AND NOT EXISTS (
@@ -1731,7 +1738,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .unwrap_or_default()
                     .as_secs() as i64,
             )
-            .execute(&worker_db)
+            .execute(&mut *scan_connection)
             .await;
             let projects = sqlx::query_as::<_, (String, i64)>(
                 "SELECT scheduler.project_id,scheduler.max_parallelism
@@ -1740,7 +1747,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                  ORDER BY scheduler.project_id LIMIT 256",
             )
             .bind(project_scan_cursor.clone())
-            .fetch_all(&worker_db)
+            .fetch_all(&mut *scan_connection)
             .await;
 
             let mut projects = match projects {
@@ -1760,7 +1767,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                      ORDER BY scheduler.project_id LIMIT 256",
                 )
                 .bind(project_scan_cursor.clone())
-                .fetch_all(&worker_db)
+                .fetch_all(&mut *scan_connection)
                 .await
                 {
                     Ok(projects) => projects,
@@ -1770,6 +1777,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     }
                 };
             }
+            drop(scan_connection);
             if let Some((last_project_id, _)) = projects.last() {
                 project_scan_cursor = last_project_id.clone();
             }
@@ -1806,25 +1814,28 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             // Recover stale Agent Runs only after their durable dispatch lease expires.
             // The resume path re-checks approval gates and persisted run state before
             // doing any more work; a pending user approval is never bypassed.
-            let resumable = sqlx::query_as::<_, (String, String, i64)>(
-                "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
-                 FROM agent_task_dispatches AS dispatch
-                 JOIN agent_project_dag_schedulers AS scheduler
-                   ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
-                 WHERE dispatch.status='failed'
-                   AND dispatch.agent_run_id IS NOT NULL
-                   AND dispatch.attempt<7
-                   AND dispatch.retry_after_unix<=?
-                 ORDER BY dispatch.updated_at_unix LIMIT 16",
-            )
-            .bind(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64,
-            )
-            .fetch_all(&worker_db)
-            .await;
+            let resumable = match worker_db.acquire().await {
+                Ok(mut connection) => sqlx::query_as::<_, (String, String, i64)>(
+                    "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
+                     FROM agent_task_dispatches AS dispatch
+                     JOIN agent_project_dag_schedulers AS scheduler
+                       ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
+                     WHERE dispatch.status='failed'
+                       AND dispatch.agent_run_id IS NOT NULL
+                       AND dispatch.attempt<7
+                       AND dispatch.retry_after_unix<=?
+                     ORDER BY dispatch.updated_at_unix LIMIT 16",
+                )
+                .bind(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64,
+                )
+                .fetch_all(&mut *connection)
+                .await,
+                Err(error) => Err(error),
+            };
             let resumable = match resumable {
                 Ok(rows) => rows,
                 Err(error) => {
@@ -1837,16 +1848,18 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64;
-                let active_count: i64 = match sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM agent_task_dispatches
-                     WHERE status IN ('claimed','running')
-                       AND lease_expires_at_unix>=?
-                       AND lease_expires_at_unix<9223372036854775807",
-                )
-                .bind(now)
-                .fetch_one(&worker_db)
-                .await
-                {
+                let active_count: i64 = match worker_db.acquire().await {
+                    Ok(mut connection) => sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM agent_task_dispatches
+                         WHERE status IN ('claimed','running')
+                           AND lease_expires_at_unix>=?
+                           AND lease_expires_at_unix<9223372036854775807",
+                    )
+                    .bind(now)
+                    .fetch_one(&mut *connection)
+                    .await,
+                    Err(error) => Err(error),
+                } {
                     Ok(count) => count,
                     Err(error) => {
                         eprintln!("Persistent DAG worker could not read active capacity for {project_id}: {error}");
@@ -1857,32 +1870,35 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
                 let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
-                let claimed = sqlx::query(
-                    "UPDATE agent_task_dispatches
-                     SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
-                         lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
-                     WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
-                       AND retry_after_unix<=?
-                       AND EXISTS (SELECT 1 FROM agent_project_dag_schedulers
-                                   WHERE project_id=? AND enabled=1)
-                       AND (
-                         SELECT COUNT(*) FROM agent_task_dispatches AS active
-                         WHERE active.status IN ('claimed','running')
-                           AND active.lease_expires_at_unix>=?
-                           AND active.lease_expires_at_unix<9223372036854775807
-                       ) < ?",
-                )
-                .bind(recovery_lease_owner.clone())
-                .bind(now.saturating_add(2 * 60 * 60))
-                .bind(now)
-                .bind(dispatch_id.clone())
-                .bind(attempt)
-                .bind(now)
-                .bind(project_id.clone())
-                .bind(now)
-                .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
-                .execute(&worker_db)
-                .await;
+                let claimed = match worker_db.acquire().await {
+                    Ok(mut connection) => sqlx::query(
+                        "UPDATE agent_task_dispatches
+                         SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
+                             lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
+                         WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
+                           AND retry_after_unix<=?
+                           AND EXISTS (SELECT 1 FROM agent_project_dag_schedulers
+                                       WHERE project_id=? AND enabled=1)
+                           AND (
+                             SELECT COUNT(*) FROM agent_task_dispatches AS active
+                             WHERE active.status IN ('claimed','running')
+                               AND active.lease_expires_at_unix>=?
+                               AND active.lease_expires_at_unix<9223372036854775807
+                           ) < ?",
+                    )
+                    .bind(recovery_lease_owner.clone())
+                    .bind(now.saturating_add(2 * 60 * 60))
+                    .bind(now)
+                    .bind(dispatch_id.clone())
+                    .bind(attempt)
+                    .bind(now)
+                    .bind(project_id.clone())
+                    .bind(now)
+                    .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
+                    .execute(&mut *connection)
+                    .await,
+                    Err(error) => Err(error),
+                };
                 match claimed {
                     Ok(result) if result.rows_affected() == 1 => {}
                     Ok(_) => continue,
