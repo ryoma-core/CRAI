@@ -1,6 +1,6 @@
 ==================================================
 CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
-Started (UTC): 20261209_063403_UTC
+Started (UTC): 20261209_070208_UTC
 Project: /home/ubuntu/CRAI
 ==================================================
 
@@ -8,7 +8,7 @@ Project: /home/ubuntu/CRAI
 [INFO] Host: rust-server
 [INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 [INFO] Git branch: master
-[INFO] Git commit: 99f40e98a386dfd261f0f94451b69de01205dd0e
+[INFO] Git commit: 617341266c5e32d33f7600851e63b727a58cf51f
 [INFO] Git status:
 ?? asset-agent/Cargo.lock
 ?? game-e2e-sdk/Cargo.lock
@@ -25,7 +25,7 @@ ID_LIKE=debian
 HOME_URL="https://www.ubuntu.com/"
 [INFO] CPU cores: 2
                total        used        free      shared  buff/cache   available
-Mem:           952Mi       377Mi        62Mi       4.0Mi       656Mi       574Mi
+Mem:           952Mi       381Mi        74Mi       4.0Mi       640Mi       570Mi
 Swap:          4.0Gi       195Mi       3.8Gi
 Filesystem      Size  Used Avail Use% Mounted on
 /dev/sda1        45G   37G  7.5G  84% /
@@ -56,7 +56,7 @@ Filesystem      Size  Used Avail Use% Mounted on
 [INFO] Publish formatter-only source changes and package lockfiles to GitLab master.
 [FORMAT-PUBLISH-FAIL] HTTP 403: {"error":"insufficient_granular_scope","error_description":"Access denied: This operation requires a fine-grained personal access token with the following project permissions: [Commit: Create]."}
 [ERROR] Could not publish formatter changes. Local formatting changes are preserved for inspection.
-[METRIC] elapsed_seconds=17 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=1 (shell function)
+[METRIC] elapsed_seconds=15 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=1 (shell function)
 [FAIL] Rust Formatting Normalization and Lockfile Publication (exit=1)
 
 ========== Backend Cargo Check (automatic lockfile diagnosis and reproducible check) ==========
@@ -69,6 +69,30 @@ warning: unused import: `OptionalExtension`
   |                                               ^^^^^^^^^^^^^^^^^
   |
   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0308]: mismatched types
+   --> src/evaluation.rs:434:44
+    |
+434 |                     .search_hybrid_queries(&plan.queries, candidate_k)
+    |                      --------------------- ^^^^^^^^^^^^^ expected `Vec<String>`, found `&Vec<String>`
+    |                      |
+    |                      arguments to this method are incorrect
+    |
+    = note: expected struct `Vec<_>`
+            found reference `&Vec<_>`
+note: method defined here
+   --> src/retriever.rs:639:18
+    |
+639 |     pub async fn search_hybrid_queries(
+    |                  ^^^^^^^^^^^^^^^^^^^^^
+640 |         &self,
+641 |         queries: Vec<String>,
+    |         --------------------
+help: consider removing the borrow
+    |
+434 -                     .search_hybrid_queries(&plan.queries, candidate_k)
+434 +                     .search_hybrid_queries(plan.queries, candidate_k)
+    |
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1547:9
@@ -123,16 +147,20 @@ error: implementation of `std::marker::Send` is not general enough
 1655 | |         });
      | |__________^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/retriever.rs:655:51
+    ::: src/cold_archive.rs:978:44
      |
- 655 |       ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
-     |  ___________________________________________________-
- 656 | |         self.search_hybrid_queries_impl(queries, top_k, true).await
- 657 | |     }
-     | |_____- this async fn captures a value whose type is not `std::marker::Send`
+ 978 |   ) -> Result<Vec<ArchiveSearchHit>, String> {
+     |  ____________________________________________-
+ 979 | |     let terms = search_terms(query);
+ 980 | |     if terms.is_empty() {
+ 981 | |         return Ok(Vec::new());
+...    |
+1093 | |     Ok(hits)
+1094 | | }
+     | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&[std::string::String]`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 [std::string::String]`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1547:9
@@ -149,12 +177,12 @@ error: implementation of `std::marker::Send` is not general enough
      |
 7428 |   ) -> Result<Response, (StatusCode, Json<Value>)> {
      |  __________________________________________________-
-7429 | |     // Extract the latest user message before modifying the payload.
-7430 | |     let user_query = payload
-7431 | |         .get("messages")
+7429 | |     // Keep pool handles owned by this handler future. This avoids c...
+7430 | |     // SQLx executor references borrowed from the Axum state through...
+7431 | |     let agent_db = state.agent_db.clone();
 ...    |
-9243 | |     Ok(Json(body).into_response())
-9244 | | }
+9268 | |     Ok(Json(body).into_response())
+9269 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
      = note: `std::marker::Send` would have to be implemented for the type `&str`
@@ -178,7 +206,7 @@ note: required by a bound in `post`
 ...
 445 | top_level_handler_fn!(post, POST);
     | --------------------------------- in this macro invocation
-    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/6ed96e50d6a8b111/out/crai_backend-6ed96e50d6a8b111.long-type-14771126160145757205.txt'
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/6ed96e50d6a8b111/out/crai_backend-6ed96e50d6a8b111.long-type-15904572863106707259.txt'
     = note: consider using `--verbose` to print the full type name to the console
     = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -200,7 +228,7 @@ note: required by a bound in `post`
 ...
 445 | top_level_handler_fn!(post, POST);
     | --------------------------------- in this macro invocation
-    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/6ed96e50d6a8b111/out/crai_backend-6ed96e50d6a8b111.long-type-14038272578870295994.txt'
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/6ed96e50d6a8b111/out/crai_backend-6ed96e50d6a8b111.long-type-13073707617642904434.txt'
     = note: consider using `--verbose` to print the full type name to the console
     = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -265,20 +293,20 @@ error: implementation of `std::marker::Send` is not general enough
 2004 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/agent_execution.rs:5370:62
+    ::: src/agent_execution.rs:2328:25
      |
-5370 |   ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
-     |  ______________________________________________________________-
-5371 | |     let result = run_tool_followup_inner(
-5372 | |         state,
-5373 | |         project_id,
+2328 |   ) -> Result<(), String> {
+     |  _________________________-
+2329 | |     let Some(dispatch_id) = request_payload
+2330 | |         .get("crai_task_dispatch_id")
+2331 | |         .and_then(Value::as_str)
 ...    |
-5410 | |     result
-5411 | | }
+2482 | |     Ok(())
+2483 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&JsonValue`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 JsonValue`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1697:5
@@ -291,16 +319,16 @@ error: implementation of `std::marker::Send` is not general enough
 2004 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/agent_execution.rs:5370:62
+    ::: src/agent_execution.rs:9355:25
      |
-5370 |   ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
-     |  ______________________________________________________________-
-5371 | |     let result = run_tool_followup_inner(
-5372 | |         state,
-5373 | |         project_id,
+9355 |   ) -> Result<(), String> {
+     |  _________________________-
+9356 | |     let updated = sqlx::query(
+9357 | |         "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
+9358 | |          WHERE id=? AND project_id=? AND status='running'",
 ...    |
-5410 | |     result
-5411 | | }
+9370 | |     Ok(())
+9371 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
      = note: `std::marker::Send` would have to be implemented for the type `&str`
@@ -317,30 +345,31 @@ error: implementation of `std::marker::Send` is not general enough
  2004 | |     });
       | |______^ implementation of `std::marker::Send` is not general enough
       |
-     ::: src/agent_execution.rs:11070:35
+     ::: src/agent_execution.rs:11156:27
       |
-11070 |   ) -> Result<(bool, bool), String> {
-      |  ___________________________________-
-11071 | |     let mut found_jobs = false;
-11072 | |     let mut all_terminal = true;
-11073 | |     for item in results.iter_mut().filter(|item| {
+11156 |   ) -> Result<bool, String> {
+      |  ___________________________-
+11157 | |     let mut tx = pool.begin().await.map_err(|error| error.to_string...
+11158 | |     let now = now_unix();
+11159 | |     let updated = sqlx::query(
 ...     |
-11148 | |     Ok((found_jobs, all_terminal))
-11149 | | }
+11195 | |     Ok(true)
+11196 | | }
       | |_- this async fn captures a value whose type is not `std::marker::Send`
       |
-      = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
-      = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
+      = note: `std::marker::Send` would have to be implemented for the type `&str`
+      = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
-For more information about this error, try `rustc --explain E0277`.
+Some errors have detailed explanations: E0277, E0308.
+For more information about an error, try `rustc --explain E0277`.
 warning: `crai-backend` (bin "crai-backend") generated 2 warnings
-error: could not compile `crai-backend` (bin "crai-backend") due to 11 previous errors; 2 warnings emitted
+error: could not compile `crai-backend` (bin "crai-backend") due to 12 previous errors; 2 warnings emitted
 [ERROR] cargo check --locked failed for a reason other than a lockfile update.
-[METRIC] elapsed_seconds=383 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=101 (shell function)
+[METRIC] elapsed_seconds=416 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=101 (shell function)
 [FAIL] Backend Cargo Check (automatic lockfile diagnosis and reproducible check) (exit=101)
 
 ========== Backend Rust Formatting ==========
-[METRIC] elapsed_seconds=8.602 user_seconds=6.816 system_seconds=0.536 peak_rss_kb=118568 exit_code=0
+[METRIC] elapsed_seconds=11.280 user_seconds=10.107 system_seconds=0.569 peak_rss_kb=118784 exit_code=0
 [PASS] Backend Rust Formatting
 [INFO] Cargo test debug info: 0
 [INFO] Cargo test codegen units: 16
@@ -356,6 +385,30 @@ warning: unused import: `OptionalExtension`
   |
   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
+error[E0308]: mismatched types
+   --> src/evaluation.rs:434:44
+    |
+434 |                     .search_hybrid_queries(&plan.queries, candidate_k)
+    |                      --------------------- ^^^^^^^^^^^^^ expected `Vec<String>`, found `&Vec<String>`
+    |                      |
+    |                      arguments to this method are incorrect
+    |
+    = note: expected struct `Vec<_>`
+            found reference `&Vec<_>`
+note: method defined here
+   --> src/retriever.rs:639:18
+    |
+639 |     pub async fn search_hybrid_queries(
+    |                  ^^^^^^^^^^^^^^^^^^^^^
+640 |         &self,
+641 |         queries: Vec<String>,
+    |         --------------------
+help: consider removing the borrow
+    |
+434 -                     .search_hybrid_queries(&plan.queries, candidate_k)
+434 +                     .search_hybrid_queries(plan.queries, candidate_k)
+    |
+
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1547:9
      |
@@ -409,16 +462,20 @@ error: implementation of `std::marker::Send` is not general enough
 1655 | |         });
      | |__________^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/retriever.rs:655:51
+    ::: src/cold_archive.rs:978:44
      |
- 655 |       ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
-     |  ___________________________________________________-
- 656 | |         self.search_hybrid_queries_impl(queries, top_k, true).await
- 657 | |     }
-     | |_____- this async fn captures a value whose type is not `std::marker::Send`
+ 978 |   ) -> Result<Vec<ArchiveSearchHit>, String> {
+     |  ____________________________________________-
+ 979 | |     let terms = search_terms(query);
+ 980 | |     if terms.is_empty() {
+ 981 | |         return Ok(Vec::new());
+...    |
+1093 | |     Ok(hits)
+1094 | | }
+     | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&[std::string::String]`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 [std::string::String]`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1547:9
@@ -435,12 +492,12 @@ error: implementation of `std::marker::Send` is not general enough
      |
 7428 |   ) -> Result<Response, (StatusCode, Json<Value>)> {
      |  __________________________________________________-
-7429 | |     // Extract the latest user message before modifying the payload.
-7430 | |     let user_query = payload
-7431 | |         .get("messages")
+7429 | |     // Keep pool handles owned by this handler future. This avoids c...
+7430 | |     // SQLx executor references borrowed from the Axum state through...
+7431 | |     let agent_db = state.agent_db.clone();
 ...    |
-9243 | |     Ok(Json(body).into_response())
-9244 | | }
+9268 | |     Ok(Json(body).into_response())
+9269 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
      = note: `std::marker::Send` would have to be implemented for the type `&str`
@@ -464,7 +521,7 @@ note: required by a bound in `post`
 ...
 445 | top_level_handler_fn!(post, POST);
     | --------------------------------- in this macro invocation
-    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/5496cdb1f510e8df/out/crai_backend.long-type-4335063392945452497.txt'
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/5496cdb1f510e8df/out/crai_backend.long-type-89137479127813367.txt'
     = note: consider using `--verbose` to print the full type name to the console
     = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -486,7 +543,7 @@ note: required by a bound in `post`
 ...
 445 | top_level_handler_fn!(post, POST);
     | --------------------------------- in this macro invocation
-    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/5496cdb1f510e8df/out/crai_backend.long-type-9496646293268452352.txt'
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/5496cdb1f510e8df/out/crai_backend.long-type-5638534541541554202.txt'
     = note: consider using `--verbose` to print the full type name to the console
     = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -551,20 +608,20 @@ error: implementation of `std::marker::Send` is not general enough
 2004 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/agent_execution.rs:5370:62
+    ::: src/agent_execution.rs:2328:25
      |
-5370 |   ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
-     |  ______________________________________________________________-
-5371 | |     let result = run_tool_followup_inner(
-5372 | |         state,
-5373 | |         project_id,
+2328 |   ) -> Result<(), String> {
+     |  _________________________-
+2329 | |     let Some(dispatch_id) = request_payload
+2330 | |         .get("crai_task_dispatch_id")
+2331 | |         .and_then(Value::as_str)
 ...    |
-5410 | |     result
-5411 | | }
+2482 | |     Ok(())
+2483 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&JsonValue`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 JsonValue`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1697:5
@@ -577,16 +634,16 @@ error: implementation of `std::marker::Send` is not general enough
 2004 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/agent_execution.rs:5370:62
+    ::: src/agent_execution.rs:9355:25
      |
-5370 |   ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
-     |  ______________________________________________________________-
-5371 | |     let result = run_tool_followup_inner(
-5372 | |         state,
-5373 | |         project_id,
+9355 |   ) -> Result<(), String> {
+     |  _________________________-
+9356 | |     let updated = sqlx::query(
+9357 | |         "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
+9358 | |          WHERE id=? AND project_id=? AND status='running'",
 ...    |
-5410 | |     result
-5411 | | }
+9370 | |     Ok(())
+9371 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
      = note: `std::marker::Send` would have to be implemented for the type `&str`
@@ -603,29 +660,30 @@ error: implementation of `std::marker::Send` is not general enough
  2004 | |     });
       | |______^ implementation of `std::marker::Send` is not general enough
       |
-     ::: src/agent_execution.rs:11070:35
+     ::: src/agent_execution.rs:11156:27
       |
-11070 |   ) -> Result<(bool, bool), String> {
-      |  ___________________________________-
-11071 | |     let mut found_jobs = false;
-11072 | |     let mut all_terminal = true;
-11073 | |     for item in results.iter_mut().filter(|item| {
+11156 |   ) -> Result<bool, String> {
+      |  ___________________________-
+11157 | |     let mut tx = pool.begin().await.map_err(|error| error.to_string...
+11158 | |     let now = now_unix();
+11159 | |     let updated = sqlx::query(
 ...     |
-11148 | |     Ok((found_jobs, all_terminal))
-11149 | | }
+11195 | |     Ok(true)
+11196 | | }
       | |_- this async fn captures a value whose type is not `std::marker::Send`
       |
-      = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
-      = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
+      = note: `std::marker::Send` would have to be implemented for the type `&str`
+      = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
-For more information about this error, try `rustc --explain E0277`.
+Some errors have detailed explanations: E0277, E0308.
+For more information about an error, try `rustc --explain E0277`.
 warning: `crai-backend` (bin "crai-backend") generated 2 warnings
-error: could not compile `crai-backend` (bin "crai-backend") due to 11 previous errors; 2 warnings emitted
-[METRIC] elapsed_seconds=487.894 user_seconds=76.404 system_seconds=30.351 peak_rss_kb=573580 exit_code=101
+error: could not compile `crai-backend` (bin "crai-backend") due to 12 previous errors; 2 warnings emitted
+[METRIC] elapsed_seconds=441.286 user_seconds=77.237 system_seconds=30.530 peak_rss_kb=538036 exit_code=101
 [FAIL] Backend Cargo Test (all targets, full suite, locked) (exit=101)
 
 ========== Asset Agent Rust Formatting ==========
-[METRIC] elapsed_seconds=1.055 user_seconds=0.346 system_seconds=0.210 peak_rss_kb=45156 exit_code=0
+[METRIC] elapsed_seconds=0.971 user_seconds=0.443 system_seconds=0.243 peak_rss_kb=45512 exit_code=0
 [PASS] Asset Agent Rust Formatting
 
 ========== Asset Agent Cargo Test (all targets, locked) ==========
@@ -660,7 +718,7 @@ warning: function `prepare_supervisor_async` is never used
      |        ^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: `crai-asset-agent` (bin "crai-asset-agent" test) generated 4 warnings (run `cargo fix --bin "crai-asset-agent" -p crai-asset-agent --tests` to apply 1 suggestion)
-    Finished `test` profile [unoptimized] target(s) in 1.47s
+    Finished `test` profile [unoptimized] target(s) in 1.28s
      Running unittests src/main.rs (asset-agent/target/debug/build/crai-asset-agent/794b85c572712eb7/out/crai_asset_agent-794b85c572712eb7)
 
 running 22 tests
@@ -687,18 +745,18 @@ test toolchain_policy_tests::glb_validator_rejects_truncated_and_unaligned_chunk
 test toolchain_policy_tests::glb_validator_rejects_unbundled_texture_and_dangling_material_texture ... ok
 test toolchain_policy_tests::toolchain_dispatch_is_an_explicit_allowlist ... ok
 
-test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
 
-[METRIC] elapsed_seconds=1.712 user_seconds=0.234 system_seconds=0.271 peak_rss_kb=49552 exit_code=0
+[METRIC] elapsed_seconds=1.519 user_seconds=0.195 system_seconds=0.288 peak_rss_kb=49484 exit_code=0
 [PASS] Asset Agent Cargo Test (all targets, locked)
 
 ========== Game E2E SDK Rust Formatting ==========
-[METRIC] elapsed_seconds=0.285 user_seconds=0.157 system_seconds=0.123 peak_rss_kb=38884 exit_code=0
+[METRIC] elapsed_seconds=0.281 user_seconds=0.155 system_seconds=0.119 peak_rss_kb=39004 exit_code=0
 [PASS] Game E2E SDK Rust Formatting
 
 ========== Game E2E SDK Cargo Test (all targets, locked) ==========
    Compiling crai-game-e2e-sdk v0.1.0 (/home/ubuntu/CRAI/game-e2e-sdk)
-    Finished `test` profile [unoptimized] target(s) in 4.57s
+    Finished `test` profile [unoptimized] target(s) in 4.10s
      Running unittests src/lib.rs (game-e2e-sdk/target/debug/build/crai-game-e2e-sdk/ffd69e20f6b86be0/out/crai_game_e2e_sdk-ffd69e20f6b86be0)
 
 running 12 tests
@@ -732,9 +790,9 @@ test host_runner_preserves_nonzero_exit_code ... ok
 test host_runner_rejects_zero_timeout_without_spawning ... ok
 test host_runner_reports_normal_exit_and_exit_code ... ok
 
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
 
-[METRIC] elapsed_seconds=4.918 user_seconds=0.760 system_seconds=1.270 peak_rss_kb=119936 exit_code=0
+[METRIC] elapsed_seconds=4.451 user_seconds=0.760 system_seconds=1.235 peak_rss_kb=120108 exit_code=0
 [PASS] Game E2E SDK Cargo Test (all targets, locked)
 
 ========== Asset Agent Python QA Unit Tests ==========
@@ -743,12 +801,12 @@ test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 Ran 18 tests in 0.002s
 
 OK
-[METRIC] elapsed_seconds=0.262 user_seconds=0.164 system_seconds=0.038 peak_rss_kb=15024 exit_code=0
+[METRIC] elapsed_seconds=0.223 user_seconds=0.102 system_seconds=0.036 peak_rss_kb=15400 exit_code=0
 [PASS] Asset Agent Python QA Unit Tests
 [OK] backend/Cargo.lock unchanged.
 
 ========== OCI Docker Compose Configuration ==========
-[METRIC] elapsed_seconds=1.726 user_seconds=0.318 system_seconds=0.380 peak_rss_kb=31692 exit_code=0
+[METRIC] elapsed_seconds=0.779 user_seconds=0.162 system_seconds=0.169 peak_rss_kb=31516 exit_code=0
 [PASS] OCI Docker Compose Configuration
 
 ========== OCI Frontend Docker Image Build ==========
@@ -759,48 +817,42 @@ OK
 
 #2 [internal] load build definition from Dockerfile
 #2 transferring dockerfile:
-#2 transferring dockerfile: 1.08kB 0.4s done
-#2 DONE 0.8s
+#2 transferring dockerfile: 1.08kB 0.1s done
+#2 DONE 0.4s
 
 #3 [internal] load metadata for docker.io/library/node:22-bookworm-slim
-#3 ...
+#3 DONE 4.4s
 
 #4 [internal] load metadata for docker.io/library/nginx:1.27-alpine
-#4 DONE 3.2s
-
-#3 [internal] load metadata for docker.io/library/node:22-bookworm-slim
-#3 DONE 4.3s
+#4 DONE 4.5s
 
 #5 [internal] load .dockerignore
 #5 transferring context: 131B done
-#5 DONE 0.0s
+#5 DONE 0.1s
 
 #6 [internal] load build context
-#6 transferring context: 1.88kB 0.2s done
+#6 transferring context: 1.88kB 0.1s done
 #6 DONE 0.2s
 
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 ...
+#7 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+#7 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.3s done
+#7 DONE 0.3s
 
-#8 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.4s done
-#8 DONE 0.5s
-
-#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.4s done
-#7 DONE 0.4s
+#8 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#8 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#8 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.2s done
+#8 DONE 0.3s
 
 #9 [frontend-build 5/6] COPY frontend/ ./
 #9 CACHED
 
-#10 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
+#10 [frontend-build 6/6] RUN npm run lint && npm run build
 #10 CACHED
 
-#11 [frontend-build 4/6] RUN npm ci
+#11 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
 #11 CACHED
 
-#12 [frontend-build 6/6] RUN npm run lint && npm run build
+#12 [frontend-build 4/6] RUN npm ci
 #12 CACHED
 
 #13 [frontend-build 2/6] WORKDIR /app
@@ -813,31 +865,30 @@ OK
 #15 CACHED
 
 #16 exporting to image
-#16 exporting layers 0.0s done
+#16 exporting layers done
+#16 exporting manifest sha256:6c834e9b424beeefe8813943102639b47e4d41ceac050dc1eb998cd8ca063d77
 #16 exporting manifest sha256:6c834e9b424beeefe8813943102639b47e4d41ceac050dc1eb998cd8ca063d77 0.1s done
 #16 exporting config sha256:381ccd587eaf43da0a5fcc29cdc7bf46588e01a7b14f238a7256f3e2fb470cac done
-#16 exporting attestation manifest sha256:f758c9a01229c182f2383c7bd2c9c48d35bbf09cbd0d33214da3cda204d31bae
-#16 exporting attestation manifest sha256:f758c9a01229c182f2383c7bd2c9c48d35bbf09cbd0d33214da3cda204d31bae 0.1s done
-#16 exporting manifest list sha256:a212e0dc177b437eae630b3d6568c224c628ec7b4cb98dc5f3dfd21c0ff3b170 0.0s done
-#16 naming to docker.io/library/crai-frontend-ui:local 0.0s done
-#16 unpacking to docker.io/library/crai-frontend-ui:local
+#16 exporting attestation manifest sha256:c99f35f795de86ac09c5c34ffed65a1a80486ee23737b0baa93f25c10f52bc74 0.1s done
+#16 exporting manifest list sha256:57b7dde08fb966353fa295acd55b895a08a623b88cf6558f4ba74c04fab73084 0.0s done
+#16 naming to docker.io/library/crai-frontend-ui:local 0.1s done
 #16 unpacking to docker.io/library/crai-frontend-ui:local 0.0s done
 #16 DONE 0.6s
 
 #17 resolving provenance for metadata file
-#17 DONE 0.0s
+#17 DONE 0.1s
  Image crai-frontend-ui:local Built 
-[METRIC] elapsed_seconds=13.933 user_seconds=0.858 system_seconds=0.639 peak_rss_kb=59488 exit_code=0
+[METRIC] elapsed_seconds=12.402 user_seconds=1.074 system_seconds=0.924 peak_rss_kb=60136 exit_code=0
 [PASS] OCI Frontend Docker Image Build
 
 
 ========== Bash Script Syntax Validation ==========
-[METRIC] elapsed_seconds=9 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=0 (shell function)
+[METRIC] elapsed_seconds=7 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=0 (shell function)
 [PASS] Bash Script Syntax Validation
 [SKIP] PowerShell Script Syntax Validation: pwsh is unavailable on this OCI host; run the Windows acceptance runner on Windows
 
 ========== Git Diff Whitespace Validation ==========
-[METRIC] elapsed_seconds=0.522 user_seconds=0.199 system_seconds=0.110 peak_rss_kb=11412 exit_code=0
+[METRIC] elapsed_seconds=0.251 user_seconds=0.126 system_seconds=0.050 peak_rss_kb=11436 exit_code=0
 [PASS] Git Diff Whitespace Validation
 ==================================================
 CRAI PIPELINE SUMMARY
@@ -846,7 +897,7 @@ Total steps : 13
 Passed      : 10
 Failed      : 3
 Skipped     : 1
-Local logs  : /home/ubuntu/CRAI/test-logs/20261209_063403_UTC
+Local logs  : /home/ubuntu/CRAI/test-logs/20261209_070208_UTC
 [FAILED] CRAI PIPELINE
 
 [EXIT] test.sh exit code: 1
