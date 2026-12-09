@@ -8003,11 +8003,11 @@ async fn chat(
         }
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
             // Keep project_id owned across awaits so this handler future remains Send.
-            agent_control::require_permission(&state, project_id, "workspace.read", "project")
+            agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                 .await?;
             agent_control::record_event_as(
                 &state,
-                project_id,
+                &project_id,
                 "query.execution.planned",
                 query_execution_id.as_deref(),
                 "system:query-planner",
@@ -8126,7 +8126,7 @@ async fn chat(
         {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
             // Keep project_id owned across awaits so this handler future remains Send.
-                agent_control::require_permission(&state, project_id, "workspace.read", "project")
+                agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                     .await?;
                 symbol_search_context = program_analysis::search_project_symbols(
                     agent_db.clone(),
@@ -8256,7 +8256,7 @@ async fn chat(
             // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::record_event_as(
                 &state,
-                project_id,
+                &project_id,
                 "query.retrieval.completed",
                 retrieval_run_id.as_deref(),
                 "system:retrieval-engine",
@@ -8485,7 +8485,7 @@ async fn chat(
         if let Some(transition) = lease.failover_transition() {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
             // Keep project_id owned across awaits so this handler future remains Send.
-                agent_control::require_permission(&state, project_id, "workspace.read", "project")
+                agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                     .await?;
                 let event_type = match transition {
                     "activated" => "runtime.failover.activated",
@@ -8494,7 +8494,7 @@ async fn chat(
                 };
                 agent_control::record_event_as(
                     &state,
-                    project_id,
+                    &project_id,
                     event_type,
                     lease.model_id(),
                     "system:runtime-manager",
@@ -9065,7 +9065,7 @@ async fn chat(
             // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::record_event_as(
                 &state,
-                project_id,
+                &project_id,
                 "query.evidence.contract_validated",
                 Some(query_execution_id.as_str()),
                 "system:evidence-validator",
