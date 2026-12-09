@@ -8307,10 +8307,14 @@ async fn chat(
             let request_id = Uuid::new_v4().to_string();
             match unix_timestamp() {
                 Ok(now) => {
-                    let saved = sqlx::query(
+                    let save_query = sqlx::query(
                         "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
-                    ).bind(request_id.clone()).bind(query).bind("{\"trigger\":\"chat_knowledge_gap\"}")
-                     .bind(now).bind(now).execute(&agent_db).await;
+                    ).bind(request_id.clone()).bind(query.to_owned()).bind("{\"trigger\":\"chat_knowledge_gap\"}")
+                     .bind(now).bind(now);
+                    let saved = match agent_db.acquire().await {
+                        Ok(mut connection) => save_query.execute(&mut *connection).await,
+                        Err(error) => Err(error),
+                    };
                     if saved.is_ok() {
                         let request = KnowledgeWebSearchRequest {
                             request_id: Some(request_id.clone()),
@@ -8915,15 +8919,19 @@ async fn chat(
         query_execution_id.as_deref(),
         query_execution_guard.as_ref(),
     ) {
-        if let Err(error) = sqlx::query(
-            "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-        )
-        .bind(execution_id)
-        .bind(state.backend_instance_id.clone())
-        .bind(guard.owner_instance_id().to_owned())
-        .bind(guard.fencing_token())
-        .execute(&user_db)
-        .await {
+        let completion_update = match user_db.acquire().await {
+            Ok(mut connection) => sqlx::query(
+                "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+            )
+            .bind(execution_id.to_owned())
+            .bind(state.backend_instance_id.clone())
+            .bind(guard.owner_instance_id().to_owned())
+            .bind(guard.fencing_token())
+            .execute(&mut *connection)
+            .await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = completion_update {
             eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
         }
     }
@@ -8953,15 +8961,19 @@ async fn chat(
         query_execution_id.as_deref(),
         query_execution_guard.as_ref(),
     ) {
-        if let Err(error) = sqlx::query(
-            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-        )
-        .bind(execution_id)
-        .bind(state.backend_instance_id.clone())
-        .bind(guard.owner_instance_id().to_owned())
-        .bind(guard.fencing_token())
-        .execute(&user_db)
-        .await {
+        let review_update = match user_db.acquire().await {
+            Ok(mut connection) => sqlx::query(
+                "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+            )
+            .bind(execution_id.to_owned())
+            .bind(state.backend_instance_id.clone())
+            .bind(guard.owner_instance_id().to_owned())
+            .bind(guard.fencing_token())
+            .execute(&mut *connection)
+            .await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = review_update {
             eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
         }
     }
