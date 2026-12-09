@@ -1694,18 +1694,20 @@ async fn publish_terminal_role_message(
 
 async fn verify_inter_agent_evidence_refs(
     canonical_root: Option<&FsPath>,
-    references: Value,
+    mut references: Value,
     remaining_bytes: &mut u64,
     remaining_refs: &mut usize,
 ) -> Value {
-    let Some(items) = references.as_array() else {
+    let Some(items) = references.as_array_mut() else {
         return json!([]);
     };
     let take_count = items.len().min(16).min(*remaining_refs);
-    let mut verified = Vec::with_capacity(take_count);
-    for item in items.iter().take(take_count) {
+    // The parsed reference array is owned by this call and is not reused by
+    // either caller. Enrich it in place instead of cloning every reference
+    // object into a second Vec<Value>.
+    items.truncate(take_count);
+    for item in items.iter_mut() {
         *remaining_refs = (*remaining_refs).saturating_sub(1);
-        let mut enriched = item.clone();
         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
         let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
         let result = if matches!(kind, "file" | "artifact") {
@@ -1797,12 +1799,11 @@ async fn verify_inter_agent_evidence_refs(
         } else {
             json!({"status":"unverified","reason":"no_trusted_resolver_for_evidence_kind"})
         };
-        if let Some(object) = enriched.as_object_mut() {
+        if let Some(object) = item.as_object_mut() {
             object.insert("verification".into(), result);
         }
-        verified.push(enriched);
     }
-    Value::Array(verified)
+    references
 }
 
 async fn verify_specialist_findings_evidence(
@@ -1852,7 +1853,10 @@ async fn verify_specialist_findings_evidence(
     let mut all_verified = true;
     let mut total_refs = 0usize;
     for finding in items.iter_mut() {
-        let references = finding.get("evidence_refs").cloned().unwrap_or(json!([]));
+        let references = finding
+            .as_object_mut()
+            .and_then(|object| object.remove("evidence_refs"))
+            .unwrap_or(json!([]));
         let expected_ref_count = references.as_array().map_or(usize::MAX, Vec::len);
         total_refs = total_refs.saturating_add(expected_ref_count.min(usize::MAX - total_refs));
         let resolved = verify_inter_agent_evidence_refs(
