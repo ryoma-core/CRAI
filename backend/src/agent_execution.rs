@@ -6857,7 +6857,7 @@ async fn refresh_project_experience_consolidation(
     pool: sqlx::SqlitePool,
     project_id: String,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    ensure_agent_experience_revision_tracking(pool).await?;
+    ensure_agent_experience_revision_tracking(&pool).await?;
 
     // Fast path: compare a tiny per-project revision before reserving SQLite's
     // writer slot or reading/hashing the bounded 5,000-row source window.
@@ -10795,9 +10795,9 @@ async fn agent_run_patch_summaries(
          JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
          WHERE l.project_id=? AND l.run_id=? ORDER BY l.created_at_unix",
     )
-    .bind(project_id.clone())
-    .bind(run_id.clone())
-    .fetch_all(&pool)
+    .bind(project_id)
+    .bind(run_id)
+    .fetch_all(pool)
     .await
     .map_err(|error| error.to_string())?;
     Ok(rows
@@ -10850,7 +10850,7 @@ async fn hydrate_approved_job_results(
              WHERE j.id=? AND p.target_project_id=?",
         )
         .bind(job_id)
-        .bind(project_id.clone())
+        .bind(project_id)
         .fetch_optional(pool)
         .await
         .map_err(|error| error.to_string())?;
@@ -10910,7 +10910,7 @@ async fn claim_agent_run_resume(
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
          WHERE id=? AND project_id=? AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
-    ).bind(now).bind(run_id.clone()).bind(project_id.clone())
+    ).bind(now).bind(run_id).bind(project_id)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
@@ -10925,8 +10925,8 @@ async fn claim_agent_run_resume(
          WHERE project_id=? AND run_id=? AND status IN ('interrupted','awaiting_approval')",
     )
     .bind(now)
-    .bind(project_id.clone())
-    .bind(run_id.clone())
+    .bind(project_id)
+    .bind(run_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -10959,8 +10959,8 @@ async fn request_agent_run_cancel(
     )
     .bind(requested_at_unix)
     .bind(requested_at_unix)
-    .bind(run_id.clone())
-    .bind(project_id.clone())
+    .bind(run_id)
+    .bind(project_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -10992,8 +10992,8 @@ async fn agent_run_cancel_requested(
     let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
     )
-    .bind(run_id.clone())
-    .bind(project_id.clone())
+    .bind(run_id)
+    .bind(project_id)
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
@@ -11023,8 +11023,8 @@ async fn execute_resumable_round(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
     )
-    .bind(run_id.clone())
-    .bind(project_id.clone())
+    .bind(run_id)
+    .bind(project_id)
     .bind(action_round as i64)
     .fetch_all(&state.agent_db)
     .await
@@ -11043,7 +11043,7 @@ async fn execute_resumable_round(
         guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
-        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
+        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id).bind(project_id)
          .execute(&mut *tx).await.map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;
     }
@@ -11105,7 +11105,7 @@ async fn execute_resumable_round(
     guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
-    ).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone()).bind(action_round as i64)
+    ).bind(now_unix()).bind(run_id).bind(project_id).bind(action_round as i64)
      .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
