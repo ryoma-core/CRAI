@@ -1,6 +1,6 @@
 ==================================================
 CRAI CHECK, TEST AND OCI FRONTEND DOCKER BUILD
-Started (UTC): 20261209_075139_UTC
+Started (UTC): 20261209_083822_UTC
 Project: /home/ubuntu/CRAI
 ==================================================
 
@@ -8,7 +8,7 @@ Project: /home/ubuntu/CRAI
 [INFO] Host: rust-server
 [INFO] OS: Linux rust-server 7.0.0-1016-oracle #18~24.04.1-Ubuntu SMP PREEMPT Thu Oct 29 18:06:25 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 [INFO] Git branch: master
-[INFO] Git commit: 587c407635d385255e56e4a9f1fd72d0ce2e6446
+[INFO] Git commit: db8aaf7cca79c6a2311f35536065cc843d75f5ec
 [INFO] Git status:
 ?? asset-agent/Cargo.lock
 ?? game-e2e-sdk/Cargo.lock
@@ -25,10 +25,10 @@ ID_LIKE=debian
 HOME_URL="https://www.ubuntu.com/"
 [INFO] CPU cores: 2
                total        used        free      shared  buff/cache   available
-Mem:           952Mi       403Mi        63Mi       4.0Mi       629Mi       548Mi
+Mem:           952Mi       435Mi       113Mi       4.0Mi       545Mi       516Mi
 Swap:          4.0Gi       195Mi       3.8Gi
 Filesystem      Size  Used Avail Use% Mounted on
-/dev/sda1        45G   37G  7.5G  84% /
+/dev/sda1        45G   37G  7.4G  84% /
 [OK] cargo: /home/ubuntu/.cargo/bin/cargo
 [OK] rustc: /home/ubuntu/.cargo/bin/rustc
 [INFO] Cargo: cargo 1.100.0 (3acc79c0c 2026-11-05)
@@ -62,6 +62,28 @@ Filesystem      Size  Used Avail Use% Mounted on
 ========== Backend Cargo Check (automatic lockfile diagnosis and reproducible check) ==========
 [INFO] First, verify the committed dependency lockfile.
     Checking crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
+error[E0425]: cannot find function `now_unix_ms` in this scope
+    --> src/agent_execution.rs:9693:36
+     |
+9693 |             let ended_at_unix_ms = now_unix_ms();
+     |                                    ^^^^^^^^^^^ not found in this scope
+     |
+note: similarly named function `now_unix` defined here
+    --> src/agent_execution.rs:2607:1
+     |
+2607 | fn now_unix() -> i64 {
+     | ^^^^^^^^^^^^^^^^^^^^
+note: function `crate::engineering_intelligence::now_unix_ms` exists but is inaccessible
+    --> src/engineering_intelligence.rs:282:1
+     |
+ 282 | fn now_unix_ms() -> i64 {
+     | ^^^^^^^^^^^^^^^^^^^^^^^ not accessible
+help: a function with a similar name exists
+     |
+9693 -             let ended_at_unix_ms = now_unix_ms();
+9693 +             let ended_at_unix_ms = now_unix();
+     |
+
 warning: unused import: `OptionalExtension`
  --> src/disk_bm25.rs:4:47
   |
@@ -70,1340 +92,107 @@ warning: unused import: `OptionalExtension`
   |
   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:26
+error[E0658]: use of unstable library feature `str_as_str`
+    --> src/agent_execution.rs:9629:61
      |
-1155 | ...tches!(status, "running" | "completed" | "warning" | "failed") {
-     |           ------  ^^^^^^^^^ expected `String`, found `&str`
-     |           |
-     |           this expression has type `std::string::String`
+9629 |     let stage_budget = execution_stage_budget_seconds(stage.as_str());
+     |                                                             ^^^^^^
      |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
+     = note: see issue #130366 <https://github.com/rust-lang/rust/issues/130366> for more information
 
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:38
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1155 |     if !matches!(status, "running" | "completed" | "warning" | "failed...
-     |                  ------              ^^^^^^^^^^^ expected `String`, found `&str`
-     |                  |
-     |                  this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:52
-     |
-1155 | ...matches!(status, "running" | "completed" | "warning" | "failed") {
-     |             ------                            ^^^^^^^^^ expected `String`, found `&str`
-     |             |
-     |             this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:64
-     |
-1155 | ...hes!(status, "running" | "completed" | "warning" | "failed") {
-     |         ------                                        ^^^^^^^^ expected `String`, found `&str`
-     |         |
-     |         this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:26
-     |
-2395 | ...tches!(status, "running" | "completed" | "warning" | "failed") {
-     |           ------  ^^^^^^^^^ expected `String`, found `&str`
-     |           |
-     |           this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:38
-     |
-2395 |     if !matches!(status, "running" | "completed" | "warning" | "failed...
-     |                  ------              ^^^^^^^^^^^ expected `String`, found `&str`
-     |                  |
-     |                  this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:52
-     |
-2395 | ...matches!(status, "running" | "completed" | "warning" | "failed") {
-     |             ------                            ^^^^^^^^^ expected `String`, found `&str`
-     |             |
-     |             this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:64
-     |
-2395 | ...hes!(status, "running" | "completed" | "warning" | "failed") {
-     |         ------                                        ^^^^^^^^ expected `String`, found `&str`
-     |         |
-     |         this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2655:49
-     |
-2655 |     let budget = execution_stage_budget_seconds(stage);
-     |                  ------------------------------ ^^^^^ expected `&str`, found `String`
-     |                  |
-     |                  arguments to this function are incorrect
-     |
-note: function defined here
-    --> src/agent_execution.rs:2635:4
-     |
-2635 | fn execution_stage_budget_seconds(stage: &str) -> i64 {
-     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ -----------
-help: consider borrowing here
-     |
-2655 |     let budget = execution_stage_budget_seconds(&stage);
-     |                                                 +
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2757:49
-     |
-2757 |     let budget = execution_stage_budget_seconds(stage);
-     |                  ------------------------------ ^^^^^ expected `&str`, found `String`
-     |                  |
-     |                  arguments to this function are incorrect
-     |
-note: function defined here
-    --> src/agent_execution.rs:2635:4
-     |
-2635 | fn execution_stage_budget_seconds(stage: &str) -> i64 {
-     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ -----------
-help: consider borrowing here
-     |
-2757 |     let budget = execution_stage_budget_seconds(&stage);
-     |                                                 +
-
-error[E0308]: arguments to this function are incorrect
-    --> src/agent_execution.rs:8067:17
-     |
-8067 |                 persist_agent_role_state(
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^
-8068 |                     &state.agent_db,
-8069 |                     project_id,
-     |                     ---------- expected `String`, found `&str`
-8070 |                     run_id,
-     |                     ------ expected `String`, found `&str`
-8071 |                     AgentRole::Reviewer,
-8072 |                     "post_change_review",
-     |                     -------------------- expected `String`, found `&str`
-8073 |                     all_actions.len(),
-8074 |                     "failed",
-     |                     -------- expected `String`, found `&str`
-8075 |                     &json!({"error":truncate_text(&error,1200)}),
-     |                     -------------------------------------------- expected `Value`, found `&Value`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/agent_execution.rs:8068:21
-     |
-8068 |                     &state.agent_db,
-     |                     ^^^^^^^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/agent_execution.rs:1132:10
-     |
-1132 | async fn persist_agent_role_state(
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^
-1133 |     pool: sqlx::SqlitePool,
-     |     ----------------------
-1134 |     project_id: String,
-     |     ------------------
-1135 |     run_id: String,
-     |     --------------
-1136 |     role: AgentRole,
-1137 |     stage: String,
-     |     -------------
-1138 |     cycle: usize,
-1139 |     status: String,
-     |     --------------
-1140 |     output: Value,
-     |     -------------
-help: consider removing the borrow
-     |
-8068 -                     &state.agent_db,
-8068 +                     state.agent_db,
-     |
-help: try using a conversion method
-     |
-8069 |                     project_id.to_string(),
-     |                               ++++++++++++
-help: try using a conversion method
-     |
-8070 |                     run_id.to_string(),
-     |                           ++++++++++++
-help: try using a conversion method
-     |
-8072 |                     "post_change_review".to_string(),
-     |                                         ++++++++++++
-help: try using a conversion method
-     |
-8074 |                     "failed".to_string(),
-     |                             ++++++++++++
-help: consider removing the borrow
-     |
-8075 -                     &json!({"error":truncate_text(&error,1200)}),
-8075 +                     json!({"error":truncate_text(&error,1200)}),
-     |
-
-error[E0308]: arguments to this function are incorrect
-    --> src/agent_execution.rs:8096:17
-     |
-8096 |                 persist_agent_role_state(
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^
-8097 |                     &state.agent_db,
-8098 |                     project_id,
-     |                     ---------- expected `String`, found `&str`
-8099 |                     run_id,
-     |                     ------ expected `String`, found `&str`
-8100 |                     AgentRole::Tester,
-8101 |                     "post_change_verification_review",
-     |                     --------------------------------- expected `String`, found `&str`
-8102 |                     all_actions.len(),
-8103 |                     "failed",
-     |                     -------- expected `String`, found `&str`
-8104 |                     &json!({"error":truncate_text(&error,1200)}),
-     |                     -------------------------------------------- expected `Value`, found `&Value`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/agent_execution.rs:8097:21
-     |
-8097 |                     &state.agent_db,
-     |                     ^^^^^^^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/agent_execution.rs:1132:10
-     |
-1132 | async fn persist_agent_role_state(
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^
-1133 |     pool: sqlx::SqlitePool,
-     |     ----------------------
-1134 |     project_id: String,
-     |     ------------------
-1135 |     run_id: String,
-     |     --------------
-1136 |     role: AgentRole,
-1137 |     stage: String,
-     |     -------------
-1138 |     cycle: usize,
-1139 |     status: String,
-     |     --------------
-1140 |     output: Value,
-     |     -------------
-help: consider removing the borrow
-     |
-8097 -                     &state.agent_db,
-8097 +                     state.agent_db,
-     |
-help: try using a conversion method
-     |
-8098 |                     project_id.to_string(),
-     |                               ++++++++++++
-help: try using a conversion method
-     |
-8099 |                     run_id.to_string(),
-     |                           ++++++++++++
-help: try using a conversion method
-     |
-8101 |                     "post_change_verification_review".to_string(),
-     |                                                      ++++++++++++
-help: try using a conversion method
-     |
-8103 |                     "failed".to_string(),
-     |                             ++++++++++++
-help: consider removing the borrow
-     |
-8104 -                     &json!({"error":truncate_text(&error,1200)}),
-8104 +                     json!({"error":truncate_text(&error,1200)}),
-     |
-
-error[E0308]: arguments to this function are incorrect
-     --> src/agent_execution.rs:10057:5
-      |
-10057 |       persist_agent_role_state(
-      |       ^^^^^^^^^^^^^^^^^^^^^^^^
-10058 |           &state.agent_db,
-10059 |           project_id,
-      |           ---------- expected `String`, found `&str`
-10060 |           &run_id,
-      |           ------- expected `String`, found `&String`
-10061 |           AgentRole::Architect,
-10062 |           "initial_analysis",
-      |           ------------------ expected `String`, found `&str`
-10063 |           0,
-10064 |           "completed",
-      |           ----------- expected `String`, found `&str`
-10065 | /         &json!({
-10066 | |             "summary":truncate_text(&clean_content,1200),
-10067 | |             "task_id":request_payload.get("crai_active_task_id"),
-10068 | |             "initial_action_count":actions.len(),
-10069 | |             "runtime_identity":runtime_identity,
-10070 | |             "prompt_policy":request_payload.get("crai_prompt_policy")
-10071 | |         }),
-      | |__________- expected `Value`, found `&Value`
-      |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-     --> src/agent_execution.rs:10058:9
-      |
-10058 |         &state.agent_db,
-      |         ^^^^^^^^^^^^^^^
-      = note: expected struct `Pool<_>`
-              found reference `&Pool<_>`
-note: function defined here
-     --> src/agent_execution.rs:1132:10
-      |
- 1132 | async fn persist_agent_role_state(
-      |          ^^^^^^^^^^^^^^^^^^^^^^^^
- 1133 |     pool: sqlx::SqlitePool,
-      |     ----------------------
- 1134 |     project_id: String,
-      |     ------------------
- 1135 |     run_id: String,
-      |     --------------
- 1136 |     role: AgentRole,
- 1137 |     stage: String,
-      |     -------------
- 1138 |     cycle: usize,
- 1139 |     status: String,
-      |     --------------
- 1140 |     output: Value,
-      |     -------------
-help: consider removing the borrow
-      |
-10058 -         &state.agent_db,
-10058 +         state.agent_db,
-      |
-help: try using a conversion method
-      |
-10059 |         project_id.to_string(),
-      |                   ++++++++++++
-help: consider removing the borrow
-      |
-10060 -         &run_id,
-10060 +         run_id,
-      |
-help: try using a conversion method
-      |
-10062 |         "initial_analysis".to_string(),
-      |                           ++++++++++++
-help: try using a conversion method
-      |
-10064 |         "completed".to_string(),
-      |                    ++++++++++++
-help: consider removing the borrow
-      |
-10065 -         &json!({
-10065 +         json!({
-      |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:40:20
-    |
- 40 |         .fetch_all(&pool)
-    |          --------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |          |
-    |          required by a bound introduced by this call
-    |
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_all`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:250:12
-    |
-143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
-246 |     pub async fn fetch_all<'e, 'c: 'e, E>(self, executor: E) -> Result<...
-...
-250 |         E: Executor<'c, Database = DB>,
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_all`
-help: consider removing the leading `&`-reference
-    |
- 40 -         .fetch_all(&pool)
- 40 +         .fetch_all(pool)
-    |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:39:19
-    |
- 39 |       let columns = sqlx::query("PRAGMA table_info(cognitive_experience...
-    |  ___________________^
- 40 | |         .fetch_all(&pool)
-    | |_________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_all`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:250:12
-    |
-143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
-246 |     pub async fn fetch_all<'e, 'c: 'e, E>(self, executor: E) -> Result<...
-...
-250 |         E: Executor<'c, Database = DB>,
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_all`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:41:10
-    |
- 41 |         .await?;
-    |          ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_all`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:250:12
-    |
-143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
-246 |     pub async fn fetch_all<'e, 'c: 'e, E>(self, executor: E) -> Result<...
-...
-250 |         E: Executor<'c, Database = DB>,
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_all`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:138:21
-    |
-138 |     .fetch_optional(&pool)
-    |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |      |
-    |      required by a bound introduced by this call
-    |
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-    |
- 79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
-181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> Re...
-...
-184 |         E: 'e + Executor<'c, Database = DB>,
-    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-    |
-138 -     .fetch_optional(&pool)
-138 +     .fetch_optional(pool)
-    |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:135:43
-    |
-135 |       let relation_schema: Option<String> = sqlx::query_scalar(
-    |  ___________________________________________^
-136 | |         "SELECT sql FROM sqlite_master WHERE type='table' AND name='c...
-137 | |     )
-138 | |     .fetch_optional(&pool)
-    | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-    |
- 79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
-181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> Re...
-...
-184 |         E: 'e + Executor<'c, Database = DB>,
-    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:139:6
-    |
-139 |     .await?;
-    |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-    |
- 79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
-181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> Re...
-...
-184 |         E: 'e + Executor<'c, Database = DB>,
-    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1010:21
-     |
-1010 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1010 -     .fetch_optional(&pool)
-1010 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1005:18
-     |
-1005 |       let source = sqlx::query(
-     |  __________________^
-1006 | |         "SELECT project_id,status,started_at_unix,finished_at_unix
-1007 | |          FROM agent_runs WHERE id=?",
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
 ...    |
-1010 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:251:5
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
+ 251 | /     {
+ 252 | |         executor.fetch_all(self).await
+ 253 | |     }
+     | |_____- this async fn captures a value whose type is not `std::marker::Send`
      |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1011:6
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1011 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1019:21
-     |
-1019 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1019 -     .fetch_optional(&pool)
-1019 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1014:24
-     |
-1014 |       let verification = sqlx::query(
-     |  ________________________^
-1015 | |         "SELECT project_id,status,started_at_unix,finished_at_unix
-1016 | |          FROM agent_runs WHERE id=?",
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
 ...    |
-1019 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:295:5
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
+ 295 | /     {
+ 296 | |         executor.fetch_optional(self).await
+ 297 | |     }
+     | |_____- this async fn captures a value whose type is not `std::marker::Send`
      |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
+     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
 
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1020:6
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1020 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-
-warning: method call on a diverging inference variable
-    --> src/cognitive_memory.rs:1024:37
-     |
-1024 |     let project_id: String = source.get("project_id");
-     |                                     ^^^
-     |
-     = help: consider providing a type annotation
-     = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
-     = note: for more information, see issue #156047 <https://github.com/rust-lang/rust/issues/156047>
-     = note: `#[warn(method_call_on_diverging_infer_var)]` (part of `#[warn(future_incompatible)]`) on by default
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1024:37
-     |
-1024 |     let project_id: String = source.get("project_id");
-     |                                     ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1024 -     let project_id: String = source.get("project_id");
-1024 +     let project_id: String = source.ge("project_id");
-     |
-
-warning: method call on a diverging inference variable
-    --> src/cognitive_memory.rs:1025:56
-     |
-1025 |     let verification_project_id: String = verification.get("project_id");
-     |                                                        ^^^
-     |
-     = help: consider providing a type annotation
-     = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
-     = note: for more information, see issue #156047 <https://github.com/rust-lang/rust/issues/156047>
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1025:56
-     |
-1025 |     let verification_project_id: String = verification.get("project_id");
-     |                                                        ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1025 -     let verification_project_id: String = verification.get("project_id");
-1025 +     let verification_project_id: String = verification.ge("project_id");
-     |
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1026:40
-     |
-1026 |     let source_status: String = source.get("status");
-     |                                        ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1026 -     let source_status: String = source.get("status");
-1026 +     let source_status: String = source.ge("status");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1026:44
-     |
-1026 |     let source_status: String = source.get("status");
-     |                                 ------     ^^^^^^^^ unreachable expression
-     |                                 |
-     |                                 any code following this expression is unreachable
-     |
-     = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1027:52
-     |
-1027 |     let verification_status: String = verification.get("status");
-     |                                                    ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1027 -     let verification_status: String = verification.get("status");
-1027 +     let verification_status: String = verification.ge("status");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1027:56
-     |
-1027 |     let verification_status: String = verification.get("status");
-     |                                       ------------     ^^^^^^^^ unreachable expression
-     |                                       |
-     |                                       any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1028:38
-     |
-1028 |     let source_started: i64 = source.get("started_at_unix");
-     |                                      ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1028 -     let source_started: i64 = source.get("started_at_unix");
-1028 +     let source_started: i64 = source.ge("started_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1028:42
-     |
-1028 |     let source_started: i64 = source.get("started_at_unix");
-     |                               ------     ^^^^^^^^^^^^^^^^^ unreachable expression
-     |                               |
-     |                               any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1029:47
-     |
-1029 |     let source_finished: Option<i64> = source.get("finished_at_unix");
-     |                                               ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1029 -     let source_finished: Option<i64> = source.get("finished_at_unix");
-1029 +     let source_finished: Option<i64> = source.ge("finished_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1029:51
-     |
-1029 |     let source_finished: Option<i64> = source.get("finished_at_unix");
-     |                                        ------     ^^^^^^^^^^^^^^^^^^ unreachable expression
-     |                                        |
-     |                                        any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1030:50
-     |
-1030 |     let verification_started: i64 = verification.get("started_at_unix");
-     |                                                  ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1030 -     let verification_started: i64 = verification.get("started_at_unix");
-1030 +     let verification_started: i64 = verification.ge("started_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1030:54
-     |
-1030 |     let verification_started: i64 = verification.get("started_at_unix");
-     |                                     ------------     ^^^^^^^^^^^^^^^^^ unreachable expression
-     |                                     |
-     |                                     any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1031:59
-     |
-1031 |     let verification_finished: Option<i64> = verification.get("finishe...
-     |                                                           ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1031 -     let verification_finished: Option<i64> = verification.get("finished_at_unix");
-1031 +     let verification_finished: Option<i64> = verification.ge("finished_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1031:63
-     |
-1031 | ...ption<i64> = verification.get("finished_at_unix");
-     |                 ------------     ^^^^^^^^^^^^^^^^^^ unreachable expression
-     |                 |
-     |                 any code following this expression is unreachable
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1057:21
-     |
-1057 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1057 -     .fetch_optional(&pool)
-1057 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1050:51
-     |
-1050 |       let source_developer_output: Option<String> = sqlx::query_scalar(
-     |  ___________________________________________________^
-1051 | |         "SELECT output_json FROM agent_run_role_states
-1052 | |          WHERE run_id=? AND project_id=? AND role='Developer' AND st...
-1053 | |          ORDER BY updated_at_unix DESC,rowid DESC LIMIT 1",
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
 ...    |
-1056 | |     .bind(&project_id)
-1057 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: src/context_budget.rs:34:98
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1058:6
-     |
-1058 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1072:21
-     |
-1072 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1072 -     .fetch_optional(&pool)
-1072 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1064:43
-     |
-1064 |       let verifier_output: Option<String> = sqlx::query_scalar(
-     |  ___________________________________________^
-1065 | |         "SELECT output_json FROM agent_run_role_states
-1066 | |          WHERE run_id=? AND project_id=? AND role=? AND status='comp...
-1067 | |          ORDER BY updated_at_unix DESC,rowid DESC LIMIT 1",
+  34 |   pub async fn measure_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> Value {
+     |  __________________________________________________________________________________________________-
+  35 | |     let (tokens_with_safety_margin, method) =
+  36 | |         estimate_prompt_tokens(client, runtime_url, payload).await;
+  37 | |     let exact_runtime_tokenizer = method.starts_with("llama.cpp /tokenize");
 ...    |
-1071 | |     .bind(verifier_identity)
-1072 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+  46 | |     })
+  47 | | }
+     | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
+     = note: `std::marker::Send` would have to be implemented for the type `&Client`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Client`, for some specific lifetime `'0`
 
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1073:6
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1073 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
+...    |
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: src/main.rs:7428:50
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
+7428 |   ) -> Result<Response, (StatusCode, Json<Value>)> {
+     |  __________________________________________________-
+7429 | |     // Keep pool handles owned by this handler future. This avoids c...
+7430 | |     // SQLx executor references borrowed from the Axum state through...
+7431 | |     let agent_db = state.agent_db.clone();
+...    |
+9292 | |     Ok(Json(body).into_response())
+9293 | | }
+     | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: can't compare `&std::string::String` with `std::string::String`
-    --> src/cold_archive.rs:1121:21
-     |
-1121 |             } if id == conversation_id => {
-     |                     ^^ no implementation for `&std::string::String == std::string::String`
-     |
-     = help: the trait `PartialEq<std::string::String>` is not implemented for `&std::string::String`
-help: consider dereferencing here
-     |
-1121 |             } if *id == conversation_id => {
-     |                  +
-
-error[E0277]: can't compare `&std::string::String` with `std::string::String`
-    --> src/cold_archive.rs:1132:24
-     |
-1132 |             } if owner == conversation_id => messages.push(record.clon...
-     |                        ^^ no implementation for `&std::string::String == std::string::String`
-     |
-     = help: the trait `PartialEq<std::string::String>` is not implemented for `&std::string::String`
-help: consider dereferencing here
-     |
-1132 |             } if *owner == conversation_id => messages.push(record.clone()),
-     |                  +
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:26
-    |
-360 | ...tches!(status, "completed" | "failed" | "cancelled" | "interrupted") {
-    |           ------  ^^^^^^^^^^^ expected `String`, found `&str`
-    |           |
-    |           this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:40
-    |
-360 | ...s!(status, "completed" | "failed" | "cancelled" | "interrupted") {
-    |       ------                ^^^^^^^^ expected `String`, found `&str`
-    |       |
-    |       this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:51
-    |
-360 | ...matches!(status, "completed" | "failed" | "cancelled" | "interrupted...
-    |             ------                           ^^^^^^^^^^^ expected `String`, found `&str`
-    |             |
-    |             this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:65
-    |
-360 | ...s!(status, "completed" | "failed" | "cancelled" | "interrupted") {
-    |       ------                                         ^^^^^^^^^^^^^ expected `String`, found `&str`
-    |       |
-    |       this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/main.rs:8316:13
-     |
-8301 |           database::persist_retrieval_run(
-     |           ------------------------------- arguments to this function are incorrect
-...
-8316 | /             query_execution_guard
-8317 | |                 .as_ref()
-8318 | |                 .expect("QueryExecution guard must exist")
-8319 | |                 .owner_instance_id(),
-     | |____________________________________^ expected `String`, found `&str`
-     |
-note: function defined here
-    --> src/database.rs:2039:14
-     |
-2039 | pub async fn persist_retrieval_run(
-     |              ^^^^^^^^^^^^^^^^^^^^^
-...
-2048 |     owner_instance_id: String,
-     |     -------------------------
-help: try using a conversion method
-     |
-8319 |                 .owner_instance_id().to_string(),
-     |                                     ++++++++++++
-
-error[E0308]: mismatched types
-    --> src/main.rs:8868:22
-     |
-8868 |                 Some("runtime_http"),
-     |                 ---- ^^^^^^^^^^^^^^ expected `String`, found `&str`
-     |                 |
-     |                 arguments to this enum variant are incorrect
-     |
-help: the type constructed contains `&'static str` due to the type of the argument passed
-    --> src/main.rs:8868:17
-     |
-8868 |                 Some("runtime_http"),
-     |                 ^^^^^--------------^
-     |                      |
-     |                      this argument influences the type of `Some`
-note: tuple variant defined here
-    --> /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/option.rs:606:4
-help: try using a conversion method
-     |
-8868 |                 Some("runtime_http".to_string()),
-     |                                    ++++++++++++
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:8861:21
-     |
-8861 | ...   let _ = engineering_intelligence::finish_agent_execution_span(
-     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-8862 | ...       &agent_db,
-8863 | ...       span_id,
-     |           ------- expected `String`, found `&String`
-8864 | ...       dispatch_id,
-     |           ----------- expected `String`, found `&String`
-8865 | ...       lease_owner,
-     |           ----------- expected `String`, found `&String`
-8866 | ...       *lease_epoch,
-8867 | ...       "failed",
-     |           -------- expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:8862:17
-     |
-8862 |                 &agent_db,
-     |                 ^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
-help: consider removing the borrow
-     |
-8862 -                 &agent_db,
-8862 +                 agent_db,
-     |
-help: try using a conversion method
-     |
-8863 |                 span_id.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-8864 |                 dispatch_id.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-8865 |                 lease_owner.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-8867 |                 "failed".to_string(),
-     |                         ++++++++++++
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:8894:25
-     |
-8894 | ...et finalized = engineering_intelligence::finish_agent_execution_span(
-     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-8895 | ...   &agent_db,
-8896 | ...   span_id,
-     |       ------- expected `String`, found `&String`
-8897 | ...   dispatch_id,
-     |       ----------- expected `String`, found `&String`
-8898 | ...   lease_owner,
-     |       ----------- expected `String`, found `&String`
-8899 | ...   *lease_epoch,
-8900 | ...   "completed",
-     |       ----------- expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:8895:13
-     |
-8895 |             &agent_db,
-     |             ^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
-help: consider removing the borrow
-     |
-8895 -             &agent_db,
-8895 +             agent_db,
-     |
-help: try using a conversion method
-     |
-8896 |             span_id.to_string(),
-     |                    ++++++++++++
-help: try using a conversion method
-     |
-8897 |             dispatch_id.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-8898 |             lease_owner.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-8900 |             "completed".to_string(),
-     |                        ++++++++++++
-
-error[E0308]: mismatched types
-    --> src/main.rs:5213:13
-     |
-5212 | ...et graph_paths = match crate::knowledge_graph::retrieve_graph_paths(
-     |                           -------------------------------------------- arguments to this function are incorrect
-5213 | ...   agent_db,
-     |       ^^^^^^^^ expected `&Pool<Sqlite>`, found `Pool<Sqlite>`
-     |
-     = note: expected reference `&Pool<_>`
-                   found struct `Pool<_>`
-note: function defined here
-    --> src/knowledge_graph.rs:1423:21
-     |
-1423 | pub(crate) async fn retrieve_graph_paths(
-     |                     ^^^^^^^^^^^^^^^^^^^^
-1424 |     pool: &SqlitePool,
-     |     -----------------
-help: consider borrowing here
-     |
-5213 |             &agent_db,
-     |             +
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:7219:33
-     |
-7219 | ...f let Err(error) = engineering_intelligence::finish_agent_execution_span(
-     |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-7220 | ...   &self.pool,
-7221 | ...   span_id,
-     |       ------- expected `String`, found `&String`
-7222 | ...   dispatch_id,
-     |       ----------- expected `String`, found `&String`
-7223 | ...   lease_owner,
-     |       ----------- expected `String`, found `&String`
-7224 | ...   *lease_epoch,
-7225 | ...   status,
-     |       ------ expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:7220:17
-     |
-7220 |                 &self.pool,
-     |                 ^^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: expected `Option<String>`, found `Option<&str>`
-    --> src/main.rs:7226:17
-     |
-7226 |                 failure_stage,
-     |                 ^^^^^^^^^^^^^
-     = note: expected enum `Option<std::string::String>`
-                found enum `Option<&str>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
- 358 |     failure_stage: Option<String>,
-     |     -----------------------------
-help: consider removing the borrow
-     |
-7220 -                 &self.pool,
-7220 +                 self.pool,
-     |
-help: try using a conversion method
-     |
-7221 |                 span_id.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-7222 |                 dispatch_id.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-7223 |                 lease_owner.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-7225 |                 status.to_string(),
-     |                       ++++++++++++
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
 error[E0277]: the trait bound `fn(_, Path<_>) -> _ {resume_run}: Handler<_, _>` is not satisfied
    --> src/main.rs:855:18
@@ -1423,95 +212,31 @@ note: required by a bound in `post`
 ...
 445 | top_level_handler_fn!(post, POST);
     | --------------------------------- in this macro invocation
-    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/6ed96e50d6a8b111/out/crai_backend-6ed96e50d6a8b111.long-type-6821356591534228360.txt'
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/6ed96e50d6a8b111/out/crai_backend-6ed96e50d6a8b111.long-type-4187357160936637420.txt'
     = note: consider using `--verbose` to print the full type name to the console
     = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0308]: mismatched types
-    --> src/main.rs:7254:26
-     |
-7254 |                     Some("client_stream_cancelled"),
-     |                     ---- ^^^^^^^^^^^^^^^^^^^^^^^^^ expected `String`, found `&str`
-     |                     |
-     |                     arguments to this enum variant are incorrect
-     |
-help: the type constructed contains `&'static str` due to the type of the argument passed
-    --> src/main.rs:7254:21
-     |
-7254 |                     Some("client_stream_cancelled"),
-     |                     ^^^^^-------------------------^
-     |                          |
-     |                          this argument influences the type of `Some`
-note: tuple variant defined here
-    --> /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/option.rs:606:4
-help: try using a conversion method
-     |
-7254 |                     Some("client_stream_cancelled".to_string()),
-     |                                                   ++++++++++++
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:7247:25
-     |
-7247 | ...   let _ = engineering_intelligence::finish_agent_execution_span(
-     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-7248 | ...       &pool,
-7249 | ...       &span_id,
-     |           -------- expected `String`, found `&String`
-7250 | ...       &dispatch_id,
-     |           ------------ expected `String`, found `&String`
-7251 | ...       &lease_owner,
-     |           ------------ expected `String`, found `&String`
-7252 | ...       lease_epoch,
-7253 | ...       "cancelled",
-     |           ----------- expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:7248:21
-     |
-7248 |                     &pool,
-     |                     ^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
-help: consider removing the borrow
-     |
-7248 -                     &pool,
-7248 +                     pool,
-     |
-help: consider removing the borrow
-     |
-7249 -                     &span_id,
-7249 +                     span_id,
-     |
-help: consider removing the borrow
-     |
-7250 -                     &dispatch_id,
-7250 +                     dispatch_id,
-     |
-help: consider removing the borrow
-     |
-7251 -                     &lease_owner,
-7251 +                     lease_owner,
-     |
-help: try using a conversion method
-     |
-7253 |                     "cancelled".to_string(),
-     |                                ++++++++++++
+error[E0277]: the trait bound `fn(_, Json<Value>) -> _ {chat}: Handler<_, _>` is not satisfied
+   --> src/main.rs:877:18
+    |
+877 | ...   post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_...
+    |       ---- ^^^^ unsatisfied trait bound
+    |       |
+    |       required by a bound introduced by this call
+    |
+    = help: the trait `Handler<_, _>` is not implemented for fn item `fn(State<_>, Json<Value>) -> _ {chat}`
+    = note: Consider using `#[axum::debug_handler]` to improve the error message
+note: required by a bound in `post`
+   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/axum-0.8.9/src/routing/method_routing.rs:167:16
+    |
+167 |             H: Handler<T, S>,
+    |                ^^^^^^^^^^^^^ required by this bound in `post`
+...
+445 | top_level_handler_fn!(post, POST);
+    | --------------------------------- in this macro invocation
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/6ed96e50d6a8b111/out/crai_backend-6ed96e50d6a8b111.long-type-17603838324104512451.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+    = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 warning: unused variable: `pid`
    --> src/pipeline.rs:941:39
@@ -1532,15 +257,20 @@ error: implementation of `std::marker::Send` is not general enough
 2006 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:189:5
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/mod.rs:371:74
      |
- 189 | /     {
- 190 | |         executor.execute(self).await
- 191 | |     }
+ 371 |       pub async fn begin(&self) -> Result<Transaction<'static, DB>, Error> {
+     |  __________________________________________________________________________-
+ 372 | |         Transaction::begin(
+ 373 | |             MaybePoolConnection::PoolConnection(self.acquire().await?),
+ 374 | |             None,
+ 375 | |         )
+ 376 | |         .await
+ 377 | |     }
      | |_____- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&str`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1698:5
@@ -1574,20 +304,20 @@ error: implementation of `std::marker::Send` is not general enough
 2006 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/engineering_intelligence.rs:2914:25
+    ::: src/engineering_intelligence.rs:2890:30
      |
-2914 |   ) -> Result<(), String> {
-     |  _________________________-
-2915 | |     validate_observability_context(pool, project_id, Some(run_id), t...
-2916 | |     if !matches!(
-2917 | |         role,
+2890 |   ) -> Result<(), sqlx::Error> {
+     |  ______________________________-
+2891 | |     if !bounded_text(component, 64)
+2892 | |         || !bounded_text(event_type, 128)
+2893 | |         || !matches!(
 ...    |
-2932 | |     Ok(())
-2933 | | }
+2910 | |     Ok(())
+2911 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1698:5
@@ -1600,31 +330,51 @@ error: implementation of `std::marker::Send` is not general enough
 2006 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/engineering_intelligence.rs:1422:49
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:189:5
      |
-1422 |   ) -> Result<(usize, &'static str), sqlx::Error> {
-     |  _________________________________________________-
-1423 | |     let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_per...
-1424 | |         .bind(project_id).fetch_optional(pool).await?;
-1425 | |     let Some(policy) = policy else {
+ 189 | /     {
+ 190 | |         executor.execute(self).await
+ 191 | |     }
+     | |_____- this async fn captures a value whose type is not `std::marker::Send`
+     |
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
+
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1698:5
+     |
+1698 | /     tokio::spawn(async move {
+1699 | |         let worker_db = state.agent_db.clone();
+1700 | |         let worker_id = format!("crai-dag-worker-{}", std::process::...
+1701 | |         let mut ticker = tokio::time::interval(std::time::Duration::...
 ...    |
-1524 | |     Ok((base_capacity, base_reason))
-1525 | | }
+2006 | |     });
+     | |______^ implementation of `std::marker::Send` is not general enough
+     |
+    ::: src/agent_execution.rs:7622:25
+     |
+7622 |   ) -> Result<(), String> {
+     |  _________________________-
+7623 | |     if round_actions.is_empty() {
+7624 | |         return Err("Cannot persist an empty Agent action round".into...
+...    |
+7661 | |     tx.commit().await.map_err(|error| error.to_string())
+7662 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
-Some errors have detailed explanations: E0277, E0308, E0599.
+Some errors have detailed explanations: E0277, E0425, E0658.
 For more information about an error, try `rustc --explain E0277`.
-warning: `crai-backend` (bin "crai-backend") generated 10 warnings
-error: could not compile `crai-backend` (bin "crai-backend") due to 58 previous errors; 12 warnings emitted
+warning: `crai-backend` (bin "crai-backend") generated 2 warnings
+error: could not compile `crai-backend` (bin "crai-backend") due to 13 previous errors; 2 warnings emitted
 [ERROR] cargo check --locked failed for a reason other than a lockfile update.
-[METRIC] elapsed_seconds=324 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=101 (shell function)
+[METRIC] elapsed_seconds=390 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=101 (shell function)
 [FAIL] Backend Cargo Check (automatic lockfile diagnosis and reproducible check) (exit=101)
 
 ========== Backend Rust Formatting ==========
-[METRIC] elapsed_seconds=8.693 user_seconds=7.616 system_seconds=0.493 peak_rss_kb=119084 exit_code=0
+[METRIC] elapsed_seconds=9.051 user_seconds=7.711 system_seconds=0.594 peak_rss_kb=119060 exit_code=0
 [PASS] Backend Rust Formatting
 [INFO] Cargo test debug info: 0
 [INFO] Cargo test codegen units: 16
@@ -1632,6 +382,28 @@ error: could not compile `crai-backend` (bin "crai-backend") due to 58 previous 
 
 ========== Backend Cargo Test (all targets, full suite, locked) ==========
    Compiling crai-backend v0.1.0 (/home/ubuntu/CRAI/backend)
+error[E0425]: cannot find function `now_unix_ms` in this scope
+    --> src/agent_execution.rs:9693:36
+     |
+9693 |             let ended_at_unix_ms = now_unix_ms();
+     |                                    ^^^^^^^^^^^ not found in this scope
+     |
+note: similarly named function `now_unix` defined here
+    --> src/agent_execution.rs:2607:1
+     |
+2607 | fn now_unix() -> i64 {
+     | ^^^^^^^^^^^^^^^^^^^^
+note: function `crate::engineering_intelligence::now_unix_ms` exists but is inaccessible
+    --> src/engineering_intelligence.rs:282:1
+     |
+ 282 | fn now_unix_ms() -> i64 {
+     | ^^^^^^^^^^^^^^^^^^^^^^^ not accessible
+help: a function with a similar name exists
+     |
+9693 -             let ended_at_unix_ms = now_unix_ms();
+9693 +             let ended_at_unix_ms = now_unix();
+     |
+
 warning: unused import: `OptionalExtension`
  --> src/disk_bm25.rs:4:47
   |
@@ -1640,1340 +412,107 @@ warning: unused import: `OptionalExtension`
   |
   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:26
+error[E0658]: use of unstable library feature `str_as_str`
+    --> src/agent_execution.rs:9629:61
      |
-1155 | ...tches!(status, "running" | "completed" | "warning" | "failed") {
-     |           ------  ^^^^^^^^^ expected `String`, found `&str`
-     |           |
-     |           this expression has type `std::string::String`
+9629 |     let stage_budget = execution_stage_budget_seconds(stage.as_str());
+     |                                                             ^^^^^^
      |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
+     = note: see issue #130366 <https://github.com/rust-lang/rust/issues/130366> for more information
 
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:38
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1155 |     if !matches!(status, "running" | "completed" | "warning" | "failed...
-     |                  ------              ^^^^^^^^^^^ expected `String`, found `&str`
-     |                  |
-     |                  this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:52
-     |
-1155 | ...matches!(status, "running" | "completed" | "warning" | "failed") {
-     |             ------                            ^^^^^^^^^ expected `String`, found `&str`
-     |             |
-     |             this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:1155:64
-     |
-1155 | ...hes!(status, "running" | "completed" | "warning" | "failed") {
-     |         ------                                        ^^^^^^^^ expected `String`, found `&str`
-     |         |
-     |         this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-1155 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:26
-     |
-2395 | ...tches!(status, "running" | "completed" | "warning" | "failed") {
-     |           ------  ^^^^^^^^^ expected `String`, found `&str`
-     |           |
-     |           this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:38
-     |
-2395 |     if !matches!(status, "running" | "completed" | "warning" | "failed...
-     |                  ------              ^^^^^^^^^^^ expected `String`, found `&str`
-     |                  |
-     |                  this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:52
-     |
-2395 | ...matches!(status, "running" | "completed" | "warning" | "failed") {
-     |             ------                            ^^^^^^^^^ expected `String`, found `&str`
-     |             |
-     |             this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2395:64
-     |
-2395 | ...hes!(status, "running" | "completed" | "warning" | "failed") {
-     |         ------                                        ^^^^^^^^ expected `String`, found `&str`
-     |         |
-     |         this expression has type `std::string::String`
-     |
-help: consider converting the `String` to a `&str` using `.as_str()`
-     |
-2395 |     if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
-     |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2655:49
-     |
-2655 |     let budget = execution_stage_budget_seconds(stage);
-     |                  ------------------------------ ^^^^^ expected `&str`, found `String`
-     |                  |
-     |                  arguments to this function are incorrect
-     |
-note: function defined here
-    --> src/agent_execution.rs:2635:4
-     |
-2635 | fn execution_stage_budget_seconds(stage: &str) -> i64 {
-     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ -----------
-help: consider borrowing here
-     |
-2655 |     let budget = execution_stage_budget_seconds(&stage);
-     |                                                 +
-
-error[E0308]: mismatched types
-    --> src/agent_execution.rs:2757:49
-     |
-2757 |     let budget = execution_stage_budget_seconds(stage);
-     |                  ------------------------------ ^^^^^ expected `&str`, found `String`
-     |                  |
-     |                  arguments to this function are incorrect
-     |
-note: function defined here
-    --> src/agent_execution.rs:2635:4
-     |
-2635 | fn execution_stage_budget_seconds(stage: &str) -> i64 {
-     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ -----------
-help: consider borrowing here
-     |
-2757 |     let budget = execution_stage_budget_seconds(&stage);
-     |                                                 +
-
-error[E0308]: arguments to this function are incorrect
-    --> src/agent_execution.rs:8067:17
-     |
-8067 |                 persist_agent_role_state(
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^
-8068 |                     &state.agent_db,
-8069 |                     project_id,
-     |                     ---------- expected `String`, found `&str`
-8070 |                     run_id,
-     |                     ------ expected `String`, found `&str`
-8071 |                     AgentRole::Reviewer,
-8072 |                     "post_change_review",
-     |                     -------------------- expected `String`, found `&str`
-8073 |                     all_actions.len(),
-8074 |                     "failed",
-     |                     -------- expected `String`, found `&str`
-8075 |                     &json!({"error":truncate_text(&error,1200)}),
-     |                     -------------------------------------------- expected `Value`, found `&Value`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/agent_execution.rs:8068:21
-     |
-8068 |                     &state.agent_db,
-     |                     ^^^^^^^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/agent_execution.rs:1132:10
-     |
-1132 | async fn persist_agent_role_state(
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^
-1133 |     pool: sqlx::SqlitePool,
-     |     ----------------------
-1134 |     project_id: String,
-     |     ------------------
-1135 |     run_id: String,
-     |     --------------
-1136 |     role: AgentRole,
-1137 |     stage: String,
-     |     -------------
-1138 |     cycle: usize,
-1139 |     status: String,
-     |     --------------
-1140 |     output: Value,
-     |     -------------
-help: consider removing the borrow
-     |
-8068 -                     &state.agent_db,
-8068 +                     state.agent_db,
-     |
-help: try using a conversion method
-     |
-8069 |                     project_id.to_string(),
-     |                               ++++++++++++
-help: try using a conversion method
-     |
-8070 |                     run_id.to_string(),
-     |                           ++++++++++++
-help: try using a conversion method
-     |
-8072 |                     "post_change_review".to_string(),
-     |                                         ++++++++++++
-help: try using a conversion method
-     |
-8074 |                     "failed".to_string(),
-     |                             ++++++++++++
-help: consider removing the borrow
-     |
-8075 -                     &json!({"error":truncate_text(&error,1200)}),
-8075 +                     json!({"error":truncate_text(&error,1200)}),
-     |
-
-error[E0308]: arguments to this function are incorrect
-    --> src/agent_execution.rs:8096:17
-     |
-8096 |                 persist_agent_role_state(
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^
-8097 |                     &state.agent_db,
-8098 |                     project_id,
-     |                     ---------- expected `String`, found `&str`
-8099 |                     run_id,
-     |                     ------ expected `String`, found `&str`
-8100 |                     AgentRole::Tester,
-8101 |                     "post_change_verification_review",
-     |                     --------------------------------- expected `String`, found `&str`
-8102 |                     all_actions.len(),
-8103 |                     "failed",
-     |                     -------- expected `String`, found `&str`
-8104 |                     &json!({"error":truncate_text(&error,1200)}),
-     |                     -------------------------------------------- expected `Value`, found `&Value`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/agent_execution.rs:8097:21
-     |
-8097 |                     &state.agent_db,
-     |                     ^^^^^^^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/agent_execution.rs:1132:10
-     |
-1132 | async fn persist_agent_role_state(
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^
-1133 |     pool: sqlx::SqlitePool,
-     |     ----------------------
-1134 |     project_id: String,
-     |     ------------------
-1135 |     run_id: String,
-     |     --------------
-1136 |     role: AgentRole,
-1137 |     stage: String,
-     |     -------------
-1138 |     cycle: usize,
-1139 |     status: String,
-     |     --------------
-1140 |     output: Value,
-     |     -------------
-help: consider removing the borrow
-     |
-8097 -                     &state.agent_db,
-8097 +                     state.agent_db,
-     |
-help: try using a conversion method
-     |
-8098 |                     project_id.to_string(),
-     |                               ++++++++++++
-help: try using a conversion method
-     |
-8099 |                     run_id.to_string(),
-     |                           ++++++++++++
-help: try using a conversion method
-     |
-8101 |                     "post_change_verification_review".to_string(),
-     |                                                      ++++++++++++
-help: try using a conversion method
-     |
-8103 |                     "failed".to_string(),
-     |                             ++++++++++++
-help: consider removing the borrow
-     |
-8104 -                     &json!({"error":truncate_text(&error,1200)}),
-8104 +                     json!({"error":truncate_text(&error,1200)}),
-     |
-
-error[E0308]: arguments to this function are incorrect
-     --> src/agent_execution.rs:10057:5
-      |
-10057 |       persist_agent_role_state(
-      |       ^^^^^^^^^^^^^^^^^^^^^^^^
-10058 |           &state.agent_db,
-10059 |           project_id,
-      |           ---------- expected `String`, found `&str`
-10060 |           &run_id,
-      |           ------- expected `String`, found `&String`
-10061 |           AgentRole::Architect,
-10062 |           "initial_analysis",
-      |           ------------------ expected `String`, found `&str`
-10063 |           0,
-10064 |           "completed",
-      |           ----------- expected `String`, found `&str`
-10065 | /         &json!({
-10066 | |             "summary":truncate_text(&clean_content,1200),
-10067 | |             "task_id":request_payload.get("crai_active_task_id"),
-10068 | |             "initial_action_count":actions.len(),
-10069 | |             "runtime_identity":runtime_identity,
-10070 | |             "prompt_policy":request_payload.get("crai_prompt_policy")
-10071 | |         }),
-      | |__________- expected `Value`, found `&Value`
-      |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-     --> src/agent_execution.rs:10058:9
-      |
-10058 |         &state.agent_db,
-      |         ^^^^^^^^^^^^^^^
-      = note: expected struct `Pool<_>`
-              found reference `&Pool<_>`
-note: function defined here
-     --> src/agent_execution.rs:1132:10
-      |
- 1132 | async fn persist_agent_role_state(
-      |          ^^^^^^^^^^^^^^^^^^^^^^^^
- 1133 |     pool: sqlx::SqlitePool,
-      |     ----------------------
- 1134 |     project_id: String,
-      |     ------------------
- 1135 |     run_id: String,
-      |     --------------
- 1136 |     role: AgentRole,
- 1137 |     stage: String,
-      |     -------------
- 1138 |     cycle: usize,
- 1139 |     status: String,
-      |     --------------
- 1140 |     output: Value,
-      |     -------------
-help: consider removing the borrow
-      |
-10058 -         &state.agent_db,
-10058 +         state.agent_db,
-      |
-help: try using a conversion method
-      |
-10059 |         project_id.to_string(),
-      |                   ++++++++++++
-help: consider removing the borrow
-      |
-10060 -         &run_id,
-10060 +         run_id,
-      |
-help: try using a conversion method
-      |
-10062 |         "initial_analysis".to_string(),
-      |                           ++++++++++++
-help: try using a conversion method
-      |
-10064 |         "completed".to_string(),
-      |                    ++++++++++++
-help: consider removing the borrow
-      |
-10065 -         &json!({
-10065 +         json!({
-      |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:40:20
-    |
- 40 |         .fetch_all(&pool)
-    |          --------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |          |
-    |          required by a bound introduced by this call
-    |
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_all`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:250:12
-    |
-143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
-246 |     pub async fn fetch_all<'e, 'c: 'e, E>(self, executor: E) -> Result<...
-...
-250 |         E: Executor<'c, Database = DB>,
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_all`
-help: consider removing the leading `&`-reference
-    |
- 40 -         .fetch_all(&pool)
- 40 +         .fetch_all(pool)
-    |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:39:19
-    |
- 39 |       let columns = sqlx::query("PRAGMA table_info(cognitive_experience...
-    |  ___________________^
- 40 | |         .fetch_all(&pool)
-    | |_________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_all`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:250:12
-    |
-143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
-246 |     pub async fn fetch_all<'e, 'c: 'e, E>(self, executor: E) -> Result<...
-...
-250 |         E: Executor<'c, Database = DB>,
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_all`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:41:10
-    |
- 41 |         .await?;
-    |          ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_all`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:250:12
-    |
-143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
-246 |     pub async fn fetch_all<'e, 'c: 'e, E>(self, executor: E) -> Result<...
-...
-250 |         E: Executor<'c, Database = DB>,
-    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_all`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:138:21
-    |
-138 |     .fetch_optional(&pool)
-    |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |      |
-    |      required by a bound introduced by this call
-    |
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-    |
- 79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
-181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> Re...
-...
-184 |         E: 'e + Executor<'c, Database = DB>,
-    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-    |
-138 -     .fetch_optional(&pool)
-138 +     .fetch_optional(pool)
-    |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:135:43
-    |
-135 |       let relation_schema: Option<String> = sqlx::query_scalar(
-    |  ___________________________________________^
-136 | |         "SELECT sql FROM sqlite_master WHERE type='table' AND name='c...
-137 | |     )
-138 | |     .fetch_optional(&pool)
-    | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-    |
- 79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
-181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> Re...
-...
-184 |         E: 'e + Executor<'c, Database = DB>,
-    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-   --> src/cognitive_memory.rs:139:6
-    |
-139 |     .await?;
-    |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-    |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-    |
- 12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
- 13 | | where
- 14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    | |________________________________________________________________^
-    = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-    |
- 79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
-181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> Re...
-...
-184 |         E: 'e + Executor<'c, Database = DB>,
-    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1010:21
-     |
-1010 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1010 -     .fetch_optional(&pool)
-1010 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1005:18
-     |
-1005 |       let source = sqlx::query(
-     |  __________________^
-1006 | |         "SELECT project_id,status,started_at_unix,finished_at_unix
-1007 | |          FROM agent_runs WHERE id=?",
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
 ...    |
-1010 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:251:5
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
+ 251 | /     {
+ 252 | |         executor.fetch_all(self).await
+ 253 | |     }
+     | |_____- this async fn captures a value whose type is not `std::marker::Send`
      |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1011:6
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1011 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1019:21
-     |
-1019 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1019 -     .fetch_optional(&pool)
-1019 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1014:24
-     |
-1014 |       let verification = sqlx::query(
-     |  ________________________^
-1015 | |         "SELECT project_id,status,started_at_unix,finished_at_unix
-1016 | |          FROM agent_runs WHERE id=?",
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
 ...    |
-1019 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:295:5
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
+ 295 | /     {
+ 296 | |         executor.fetch_optional(self).await
+ 297 | |     }
+     | |_____- this async fn captures a value whose type is not `std::marker::Send`
      |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
+     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
 
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1020:6
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1020 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `sqlx::query::Query::<'q, DB, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:294:12
-     |
- 143 | impl<'q, DB, A: Send> Query<'q, DB, A>
-...
- 290 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 294 |         E: Executor<'c, Database = DB>,
-     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'q, DB, A>::fetch_optional`
-
-warning: method call on a diverging inference variable
-    --> src/cognitive_memory.rs:1024:37
-     |
-1024 |     let project_id: String = source.get("project_id");
-     |                                     ^^^
-     |
-     = help: consider providing a type annotation
-     = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
-     = note: for more information, see issue #156047 <https://github.com/rust-lang/rust/issues/156047>
-     = note: `#[warn(method_call_on_diverging_infer_var)]` (part of `#[warn(future_incompatible)]`) on by default
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1024:37
-     |
-1024 |     let project_id: String = source.get("project_id");
-     |                                     ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1024 -     let project_id: String = source.get("project_id");
-1024 +     let project_id: String = source.ge("project_id");
-     |
-
-warning: method call on a diverging inference variable
-    --> src/cognitive_memory.rs:1025:56
-     |
-1025 |     let verification_project_id: String = verification.get("project_id");
-     |                                                        ^^^
-     |
-     = help: consider providing a type annotation
-     = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
-     = note: for more information, see issue #156047 <https://github.com/rust-lang/rust/issues/156047>
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1025:56
-     |
-1025 |     let verification_project_id: String = verification.get("project_id");
-     |                                                        ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1025 -     let verification_project_id: String = verification.get("project_id");
-1025 +     let verification_project_id: String = verification.ge("project_id");
-     |
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1026:40
-     |
-1026 |     let source_status: String = source.get("status");
-     |                                        ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1026 -     let source_status: String = source.get("status");
-1026 +     let source_status: String = source.ge("status");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1026:44
-     |
-1026 |     let source_status: String = source.get("status");
-     |                                 ------     ^^^^^^^^ unreachable expression
-     |                                 |
-     |                                 any code following this expression is unreachable
-     |
-     = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1027:52
-     |
-1027 |     let verification_status: String = verification.get("status");
-     |                                                    ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1027 -     let verification_status: String = verification.get("status");
-1027 +     let verification_status: String = verification.ge("status");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1027:56
-     |
-1027 |     let verification_status: String = verification.get("status");
-     |                                       ------------     ^^^^^^^^ unreachable expression
-     |                                       |
-     |                                       any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1028:38
-     |
-1028 |     let source_started: i64 = source.get("started_at_unix");
-     |                                      ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1028 -     let source_started: i64 = source.get("started_at_unix");
-1028 +     let source_started: i64 = source.ge("started_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1028:42
-     |
-1028 |     let source_started: i64 = source.get("started_at_unix");
-     |                               ------     ^^^^^^^^^^^^^^^^^ unreachable expression
-     |                               |
-     |                               any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1029:47
-     |
-1029 |     let source_finished: Option<i64> = source.get("finished_at_unix");
-     |                                               ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1029 -     let source_finished: Option<i64> = source.get("finished_at_unix");
-1029 +     let source_finished: Option<i64> = source.ge("finished_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1029:51
-     |
-1029 |     let source_finished: Option<i64> = source.get("finished_at_unix");
-     |                                        ------     ^^^^^^^^^^^^^^^^^^ unreachable expression
-     |                                        |
-     |                                        any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1030:50
-     |
-1030 |     let verification_started: i64 = verification.get("started_at_unix");
-     |                                                  ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1030 -     let verification_started: i64 = verification.get("started_at_unix");
-1030 +     let verification_started: i64 = verification.ge("started_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1030:54
-     |
-1030 |     let verification_started: i64 = verification.get("started_at_unix");
-     |                                     ------------     ^^^^^^^^^^^^^^^^^ unreachable expression
-     |                                     |
-     |                                     any code following this expression is unreachable
-
-error[E0599]: no method named `get` found for type `!` in the current scope
-    --> src/cognitive_memory.rs:1031:59
-     |
-1031 |     let verification_finished: Option<i64> = verification.get("finishe...
-     |                                                           ^^^
-     |
-help: there is a method `ge` with a similar name
-     |
-1031 -     let verification_finished: Option<i64> = verification.get("finished_at_unix");
-1031 +     let verification_finished: Option<i64> = verification.ge("finished_at_unix");
-     |
-
-warning: unreachable expression
-    --> src/cognitive_memory.rs:1031:63
-     |
-1031 | ...ption<i64> = verification.get("finished_at_unix");
-     |                 ------------     ^^^^^^^^^^^^^^^^^^ unreachable expression
-     |                 |
-     |                 any code following this expression is unreachable
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1057:21
-     |
-1057 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1057 -     .fetch_optional(&pool)
-1057 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1050:51
-     |
-1050 |       let source_developer_output: Option<String> = sqlx::query_scalar(
-     |  ___________________________________________________^
-1051 | |         "SELECT output_json FROM agent_run_role_states
-1052 | |          WHERE run_id=? AND project_id=? AND role='Developer' AND st...
-1053 | |          ORDER BY updated_at_unix DESC,rowid DESC LIMIT 1",
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
 ...    |
-1056 | |     .bind(&project_id)
-1057 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: src/context_budget.rs:34:98
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1058:6
-     |
-1058 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1072:21
-     |
-1072 |     .fetch_optional(&pool)
-     |      -------------- ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-     |      |
-     |      required by a bound introduced by this call
-     |
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-help: consider removing the leading `&`-reference
-     |
-1072 -     .fetch_optional(&pool)
-1072 +     .fetch_optional(pool)
-     |
-
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1064:43
-     |
-1064 |       let verifier_output: Option<String> = sqlx::query_scalar(
-     |  ___________________________________________^
-1065 | |         "SELECT output_json FROM agent_run_role_states
-1066 | |          WHERE run_id=? AND project_id=? AND role=? AND status='comp...
-1067 | |          ORDER BY updated_at_unix DESC,rowid DESC LIMIT 1",
+  34 |   pub async fn measure_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> Value {
+     |  __________________________________________________________________________________________________-
+  35 | |     let (tokens_with_safety_margin, method) =
+  36 | |         estimate_prompt_tokens(client, runtime_url, payload).await;
+  37 | |     let exact_runtime_tokenizer = method.starts_with("llama.cpp /tokenize");
 ...    |
-1071 | |     .bind(verifier_identity)
-1072 | |     .fetch_optional(&pool)
-     | |__________________________^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+  46 | |     })
+  47 | | }
+     | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
-     |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
-     |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
+     = note: `std::marker::Send` would have to be implemented for the type `&Client`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Client`, for some specific lifetime `'0`
 
-error[E0277]: the trait bound `&&Pool<Sqlite>: Executor<'_>` is not satisfied
-    --> src/cognitive_memory.rs:1073:6
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1548:9
      |
-1073 |     .await
-     |      ^^^^^ the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
+1548 | /         tokio::spawn(async move {
+1549 | |             let user_message = format!(
+1550 | |                 "Execute this independently claimed CRAI Project Tas...
+1551 | |             );
+...    |
+1656 | |         });
+     | |__________^ implementation of `std::marker::Send` is not general enough
      |
-help: the trait `Executor<'_>` is not implemented for `&&Pool<Sqlite>`
-      but it is implemented for `&Pool<_>`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/executor.rs:12:1
+    ::: src/main.rs:7428:50
      |
-  12 | / impl<'p, DB: Database> Executor<'p> for &'_ Pool<DB>
-  13 | | where
-  14 | |     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-     | |________________________________________________________________^
-     = help: for that trait implementation, expected `Pool<_>`, found `&Pool<Sqlite>`
-note: required by a bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-    --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query_scalar.rs:184:17
+7428 |   ) -> Result<Response, (StatusCode, Json<Value>)> {
+     |  __________________________________________________-
+7429 | |     // Keep pool handles owned by this handler future. This avoids c...
+7430 | |     // SQLx executor references borrowed from the Axum state through...
+7431 | |     let agent_db = state.agent_db.clone();
+...    |
+9292 | |     Ok(Json(body).into_response())
+9293 | | }
+     | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-  79 | impl<'q, DB, O, A> QueryScalar<'q, DB, O, A>
-...
- 181 |     pub async fn fetch_optional<'e, 'c: 'e, E>(self, executor: E) -> R...
-...
- 184 |         E: 'e + Executor<'c, Database = DB>,
-     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QueryScalar::<'q, DB, O, A>::fetch_optional`
-
-error[E0277]: can't compare `&std::string::String` with `std::string::String`
-    --> src/cold_archive.rs:1121:21
-     |
-1121 |             } if id == conversation_id => {
-     |                     ^^ no implementation for `&std::string::String == std::string::String`
-     |
-     = help: the trait `PartialEq<std::string::String>` is not implemented for `&std::string::String`
-help: consider dereferencing here
-     |
-1121 |             } if *id == conversation_id => {
-     |                  +
-
-error[E0277]: can't compare `&std::string::String` with `std::string::String`
-    --> src/cold_archive.rs:1132:24
-     |
-1132 |             } if owner == conversation_id => messages.push(record.clon...
-     |                        ^^ no implementation for `&std::string::String == std::string::String`
-     |
-     = help: the trait `PartialEq<std::string::String>` is not implemented for `&std::string::String`
-help: consider dereferencing here
-     |
-1132 |             } if *owner == conversation_id => messages.push(record.clone()),
-     |                  +
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:26
-    |
-360 | ...tches!(status, "completed" | "failed" | "cancelled" | "interrupted") {
-    |           ------  ^^^^^^^^^^^ expected `String`, found `&str`
-    |           |
-    |           this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:40
-    |
-360 | ...s!(status, "completed" | "failed" | "cancelled" | "interrupted") {
-    |       ------                ^^^^^^^^ expected `String`, found `&str`
-    |       |
-    |       this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:51
-    |
-360 | ...matches!(status, "completed" | "failed" | "cancelled" | "interrupted...
-    |             ------                           ^^^^^^^^^^^ expected `String`, found `&str`
-    |             |
-    |             this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-   --> src/engineering_intelligence.rs:360:65
-    |
-360 | ...s!(status, "completed" | "failed" | "cancelled" | "interrupted") {
-    |       ------                                         ^^^^^^^^^^^^^ expected `String`, found `&str`
-    |       |
-    |       this expression has type `std::string::String`
-    |
-help: consider converting the `String` to a `&str` using `.as_str()`
-    |
-360 |     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
-    |                        +++++++++
-
-error[E0308]: mismatched types
-    --> src/main.rs:8316:13
-     |
-8301 |           database::persist_retrieval_run(
-     |           ------------------------------- arguments to this function are incorrect
-...
-8316 | /             query_execution_guard
-8317 | |                 .as_ref()
-8318 | |                 .expect("QueryExecution guard must exist")
-8319 | |                 .owner_instance_id(),
-     | |____________________________________^ expected `String`, found `&str`
-     |
-note: function defined here
-    --> src/database.rs:2039:14
-     |
-2039 | pub async fn persist_retrieval_run(
-     |              ^^^^^^^^^^^^^^^^^^^^^
-...
-2048 |     owner_instance_id: String,
-     |     -------------------------
-help: try using a conversion method
-     |
-8319 |                 .owner_instance_id().to_string(),
-     |                                     ++++++++++++
-
-error[E0308]: mismatched types
-    --> src/main.rs:8868:22
-     |
-8868 |                 Some("runtime_http"),
-     |                 ---- ^^^^^^^^^^^^^^ expected `String`, found `&str`
-     |                 |
-     |                 arguments to this enum variant are incorrect
-     |
-help: the type constructed contains `&'static str` due to the type of the argument passed
-    --> src/main.rs:8868:17
-     |
-8868 |                 Some("runtime_http"),
-     |                 ^^^^^--------------^
-     |                      |
-     |                      this argument influences the type of `Some`
-note: tuple variant defined here
-    --> /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/option.rs:606:4
-help: try using a conversion method
-     |
-8868 |                 Some("runtime_http".to_string()),
-     |                                    ++++++++++++
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:8861:21
-     |
-8861 | ...   let _ = engineering_intelligence::finish_agent_execution_span(
-     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-8862 | ...       &agent_db,
-8863 | ...       span_id,
-     |           ------- expected `String`, found `&String`
-8864 | ...       dispatch_id,
-     |           ----------- expected `String`, found `&String`
-8865 | ...       lease_owner,
-     |           ----------- expected `String`, found `&String`
-8866 | ...       *lease_epoch,
-8867 | ...       "failed",
-     |           -------- expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:8862:17
-     |
-8862 |                 &agent_db,
-     |                 ^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
-help: consider removing the borrow
-     |
-8862 -                 &agent_db,
-8862 +                 agent_db,
-     |
-help: try using a conversion method
-     |
-8863 |                 span_id.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-8864 |                 dispatch_id.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-8865 |                 lease_owner.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-8867 |                 "failed".to_string(),
-     |                         ++++++++++++
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:8894:25
-     |
-8894 | ...et finalized = engineering_intelligence::finish_agent_execution_span(
-     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-8895 | ...   &agent_db,
-8896 | ...   span_id,
-     |       ------- expected `String`, found `&String`
-8897 | ...   dispatch_id,
-     |       ----------- expected `String`, found `&String`
-8898 | ...   lease_owner,
-     |       ----------- expected `String`, found `&String`
-8899 | ...   *lease_epoch,
-8900 | ...   "completed",
-     |       ----------- expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:8895:13
-     |
-8895 |             &agent_db,
-     |             ^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
-help: consider removing the borrow
-     |
-8895 -             &agent_db,
-8895 +             agent_db,
-     |
-help: try using a conversion method
-     |
-8896 |             span_id.to_string(),
-     |                    ++++++++++++
-help: try using a conversion method
-     |
-8897 |             dispatch_id.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-8898 |             lease_owner.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-8900 |             "completed".to_string(),
-     |                        ++++++++++++
-
-error[E0308]: mismatched types
-    --> src/main.rs:5213:13
-     |
-5212 | ...et graph_paths = match crate::knowledge_graph::retrieve_graph_paths(
-     |                           -------------------------------------------- arguments to this function are incorrect
-5213 | ...   agent_db,
-     |       ^^^^^^^^ expected `&Pool<Sqlite>`, found `Pool<Sqlite>`
-     |
-     = note: expected reference `&Pool<_>`
-                   found struct `Pool<_>`
-note: function defined here
-    --> src/knowledge_graph.rs:1423:21
-     |
-1423 | pub(crate) async fn retrieve_graph_paths(
-     |                     ^^^^^^^^^^^^^^^^^^^^
-1424 |     pool: &SqlitePool,
-     |     -----------------
-help: consider borrowing here
-     |
-5213 |             &agent_db,
-     |             +
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:7219:33
-     |
-7219 | ...f let Err(error) = engineering_intelligence::finish_agent_execution_span(
-     |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-7220 | ...   &self.pool,
-7221 | ...   span_id,
-     |       ------- expected `String`, found `&String`
-7222 | ...   dispatch_id,
-     |       ----------- expected `String`, found `&String`
-7223 | ...   lease_owner,
-     |       ----------- expected `String`, found `&String`
-7224 | ...   *lease_epoch,
-7225 | ...   status,
-     |       ------ expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:7220:17
-     |
-7220 |                 &self.pool,
-     |                 ^^^^^^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: expected `Option<String>`, found `Option<&str>`
-    --> src/main.rs:7226:17
-     |
-7226 |                 failure_stage,
-     |                 ^^^^^^^^^^^^^
-     = note: expected enum `Option<std::string::String>`
-                found enum `Option<&str>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
- 358 |     failure_stage: Option<String>,
-     |     -----------------------------
-help: consider removing the borrow
-     |
-7220 -                 &self.pool,
-7220 +                 self.pool,
-     |
-help: try using a conversion method
-     |
-7221 |                 span_id.to_string(),
-     |                        ++++++++++++
-help: try using a conversion method
-     |
-7222 |                 dispatch_id.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-7223 |                 lease_owner.to_string(),
-     |                            ++++++++++++
-help: try using a conversion method
-     |
-7225 |                 status.to_string(),
-     |                       ++++++++++++
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
 error[E0277]: the trait bound `fn(_, Path<_>) -> _ {resume_run}: Handler<_, _>` is not satisfied
    --> src/main.rs:855:18
@@ -2993,95 +532,31 @@ note: required by a bound in `post`
 ...
 445 | top_level_handler_fn!(post, POST);
     | --------------------------------- in this macro invocation
-    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/5496cdb1f510e8df/out/crai_backend.long-type-18397548137183704809.txt'
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/5496cdb1f510e8df/out/crai_backend.long-type-3445368434263161822.txt'
     = note: consider using `--verbose` to print the full type name to the console
     = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0308]: mismatched types
-    --> src/main.rs:7254:26
-     |
-7254 |                     Some("client_stream_cancelled"),
-     |                     ---- ^^^^^^^^^^^^^^^^^^^^^^^^^ expected `String`, found `&str`
-     |                     |
-     |                     arguments to this enum variant are incorrect
-     |
-help: the type constructed contains `&'static str` due to the type of the argument passed
-    --> src/main.rs:7254:21
-     |
-7254 |                     Some("client_stream_cancelled"),
-     |                     ^^^^^-------------------------^
-     |                          |
-     |                          this argument influences the type of `Some`
-note: tuple variant defined here
-    --> /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/option.rs:606:4
-help: try using a conversion method
-     |
-7254 |                     Some("client_stream_cancelled".to_string()),
-     |                                                   ++++++++++++
-
-error[E0308]: arguments to this function are incorrect
-    --> src/main.rs:7247:25
-     |
-7247 | ...   let _ = engineering_intelligence::finish_agent_execution_span(
-     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-7248 | ...       &pool,
-7249 | ...       &span_id,
-     |           -------- expected `String`, found `&String`
-7250 | ...       &dispatch_id,
-     |           ------------ expected `String`, found `&String`
-7251 | ...       &lease_owner,
-     |           ------------ expected `String`, found `&String`
-7252 | ...       lease_epoch,
-7253 | ...       "cancelled",
-     |           ----------- expected `String`, found `&str`
-     |
-note: expected `Pool<Sqlite>`, found `&Pool<Sqlite>`
-    --> src/main.rs:7248:21
-     |
-7248 |                     &pool,
-     |                     ^^^^^
-     = note: expected struct `Pool<_>`
-             found reference `&Pool<_>`
-note: function defined here
-    --> src/engineering_intelligence.rs:351:14
-     |
- 351 | pub async fn finish_agent_execution_span(
-     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
- 352 |     pool: SqlitePool,
-     |     ----------------
- 353 |     span_id: String,
-     |     ---------------
- 354 |     dispatch_id: String,
-     |     -------------------
- 355 |     lease_owner: String,
-     |     -------------------
- 356 |     lease_epoch: i64,
- 357 |     status: String,
-     |     --------------
-help: consider removing the borrow
-     |
-7248 -                     &pool,
-7248 +                     pool,
-     |
-help: consider removing the borrow
-     |
-7249 -                     &span_id,
-7249 +                     span_id,
-     |
-help: consider removing the borrow
-     |
-7250 -                     &dispatch_id,
-7250 +                     dispatch_id,
-     |
-help: consider removing the borrow
-     |
-7251 -                     &lease_owner,
-7251 +                     lease_owner,
-     |
-help: try using a conversion method
-     |
-7253 |                     "cancelled".to_string(),
-     |                                ++++++++++++
+error[E0277]: the trait bound `fn(_, Json<Value>) -> _ {chat}: Handler<_, _>` is not satisfied
+   --> src/main.rs:877:18
+    |
+877 | ...   post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_...
+    |       ---- ^^^^ unsatisfied trait bound
+    |       |
+    |       required by a bound introduced by this call
+    |
+    = help: the trait `Handler<_, _>` is not implemented for fn item `fn(State<_>, Json<Value>) -> _ {chat}`
+    = note: Consider using `#[axum::debug_handler]` to improve the error message
+note: required by a bound in `post`
+   --> /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/axum-0.8.9/src/routing/method_routing.rs:167:16
+    |
+167 |             H: Handler<T, S>,
+    |                ^^^^^^^^^^^^^ required by this bound in `post`
+...
+445 | top_level_handler_fn!(post, POST);
+    | --------------------------------- in this macro invocation
+    = note: the full name for the type has been written to '/home/ubuntu/CRAI/backend/target/debug/build/crai-backend/5496cdb1f510e8df/out/crai_backend.long-type-435324375831680625.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+    = note: this error originates in the macro `top_level_handler_fn` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 warning: unused variable: `pid`
    --> src/pipeline.rs:941:39
@@ -3102,15 +577,20 @@ error: implementation of `std::marker::Send` is not general enough
 2006 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:189:5
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/pool/mod.rs:371:74
      |
- 189 | /     {
- 190 | |         executor.execute(self).await
- 191 | |     }
+ 371 |       pub async fn begin(&self) -> Result<Transaction<'static, DB>, Error> {
+     |  __________________________________________________________________________-
+ 372 | |         Transaction::begin(
+ 373 | |             MaybePoolConnection::PoolConnection(self.acquire().await?),
+ 374 | |             None,
+ 375 | |         )
+ 376 | |         .await
+ 377 | |     }
      | |_____- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&str`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1698:5
@@ -3144,20 +624,20 @@ error: implementation of `std::marker::Send` is not general enough
 2006 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/engineering_intelligence.rs:2914:25
+    ::: src/engineering_intelligence.rs:2890:30
      |
-2914 |   ) -> Result<(), String> {
-     |  _________________________-
-2915 | |     validate_observability_context(pool, project_id, Some(run_id), t...
-2916 | |     if !matches!(
-2917 | |         role,
+2890 |   ) -> Result<(), sqlx::Error> {
+     |  ______________________________-
+2891 | |     if !bounded_text(component, 64)
+2892 | |         || !bounded_text(event_type, 128)
+2893 | |         || !matches!(
 ...    |
-2932 | |     Ok(())
-2933 | | }
+2910 | |     Ok(())
+2911 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
 error: implementation of `std::marker::Send` is not general enough
     --> src/studio_workflow.rs:1698:5
@@ -3170,30 +650,50 @@ error: implementation of `std::marker::Send` is not general enough
 2006 | |     });
      | |______^ implementation of `std::marker::Send` is not general enough
      |
-    ::: src/engineering_intelligence.rs:1422:49
+    ::: /home/ubuntu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.8.6/src/query.rs:189:5
      |
-1422 |   ) -> Result<(usize, &'static str), sqlx::Error> {
-     |  _________________________________________________-
-1423 | |     let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_per...
-1424 | |         .bind(project_id).fetch_optional(pool).await?;
-1425 | |     let Some(policy) = policy else {
+ 189 | /     {
+ 190 | |         executor.execute(self).await
+ 191 | |     }
+     | |_____- this async fn captures a value whose type is not `std::marker::Send`
+     |
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
+
+error: implementation of `std::marker::Send` is not general enough
+    --> src/studio_workflow.rs:1698:5
+     |
+1698 | /     tokio::spawn(async move {
+1699 | |         let worker_db = state.agent_db.clone();
+1700 | |         let worker_id = format!("crai-dag-worker-{}", std::process::...
+1701 | |         let mut ticker = tokio::time::interval(std::time::Duration::...
 ...    |
-1524 | |     Ok((base_capacity, base_reason))
-1525 | | }
+2006 | |     });
+     | |______^ implementation of `std::marker::Send` is not general enough
+     |
+    ::: src/agent_execution.rs:7622:25
+     |
+7622 |   ) -> Result<(), String> {
+     |  _________________________-
+7623 | |     if round_actions.is_empty() {
+7624 | |         return Err("Cannot persist an empty Agent action round".into...
+...    |
+7661 | |     tx.commit().await.map_err(|error| error.to_string())
+7662 | | }
      | |_- this async fn captures a value whose type is not `std::marker::Send`
      |
-     = note: `std::marker::Send` would have to be implemented for the type `&Pool<Sqlite>`
-     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 Pool<Sqlite>`, for some specific lifetime `'0`
+     = note: `std::marker::Send` would have to be implemented for the type `&str`
+     = note: ...but `std::marker::Send` is actually implemented for the type `&'0 str`, for some specific lifetime `'0`
 
-Some errors have detailed explanations: E0277, E0308, E0599.
+Some errors have detailed explanations: E0277, E0425, E0658.
 For more information about an error, try `rustc --explain E0277`.
-warning: `crai-backend` (bin "crai-backend") generated 10 warnings
-error: could not compile `crai-backend` (bin "crai-backend") due to 58 previous errors; 12 warnings emitted
-[METRIC] elapsed_seconds=467.985 user_seconds=76.698 system_seconds=29.711 peak_rss_kb=543992 exit_code=101
+warning: `crai-backend` (bin "crai-backend") generated 2 warnings
+error: could not compile `crai-backend` (bin "crai-backend") due to 13 previous errors; 2 warnings emitted
+[METRIC] elapsed_seconds=436.657 user_seconds=69.905 system_seconds=28.970 peak_rss_kb=563204 exit_code=101
 [FAIL] Backend Cargo Test (all targets, full suite, locked) (exit=101)
 
 ========== Asset Agent Rust Formatting ==========
-[METRIC] elapsed_seconds=1.018 user_seconds=0.349 system_seconds=0.201 peak_rss_kb=45400 exit_code=0
+[METRIC] elapsed_seconds=1.058 user_seconds=0.416 system_seconds=0.206 peak_rss_kb=45264 exit_code=0
 [PASS] Asset Agent Rust Formatting
 
 ========== Asset Agent Cargo Test (all targets, locked) ==========
@@ -3228,7 +728,7 @@ warning: function `prepare_supervisor_async` is never used
      |        ^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: `crai-asset-agent` (bin "crai-asset-agent" test) generated 4 warnings (run `cargo fix --bin "crai-asset-agent" -p crai-asset-agent --tests` to apply 1 suggestion)
-    Finished `test` profile [unoptimized] target(s) in 1.42s
+    Finished `test` profile [unoptimized] target(s) in 1.37s
      Running unittests src/main.rs (asset-agent/target/debug/build/crai-asset-agent/794b85c572712eb7/out/crai_asset_agent-794b85c572712eb7)
 
 running 22 tests
@@ -3255,18 +755,18 @@ test toolchain_policy_tests::glb_validator_rejects_truncated_and_unaligned_chunk
 test toolchain_policy_tests::glb_validator_rejects_unbundled_texture_and_dangling_material_texture ... ok
 test toolchain_policy_tests::toolchain_dispatch_is_an_explicit_allowlist ... ok
 
-test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 
-[METRIC] elapsed_seconds=1.608 user_seconds=0.211 system_seconds=0.278 peak_rss_kb=49328 exit_code=0
+[METRIC] elapsed_seconds=1.586 user_seconds=0.203 system_seconds=0.302 peak_rss_kb=49252 exit_code=0
 [PASS] Asset Agent Cargo Test (all targets, locked)
 
 ========== Game E2E SDK Rust Formatting ==========
-[METRIC] elapsed_seconds=0.238 user_seconds=0.121 system_seconds=0.109 peak_rss_kb=39344 exit_code=0
+[METRIC] elapsed_seconds=0.289 user_seconds=0.148 system_seconds=0.132 peak_rss_kb=39068 exit_code=0
 [PASS] Game E2E SDK Rust Formatting
 
 ========== Game E2E SDK Cargo Test (all targets, locked) ==========
    Compiling crai-game-e2e-sdk v0.1.0 (/home/ubuntu/CRAI/game-e2e-sdk)
-    Finished `test` profile [unoptimized] target(s) in 4.46s
+    Finished `test` profile [unoptimized] target(s) in 4.99s
      Running unittests src/lib.rs (game-e2e-sdk/target/debug/build/crai-game-e2e-sdk/ffd69e20f6b86be0/out/crai_game_e2e_sdk-ffd69e20f6b86be0)
 
 running 12 tests
@@ -3302,21 +802,21 @@ test host_runner_reports_normal_exit_and_exit_code ... ok
 
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
 
-[METRIC] elapsed_seconds=4.838 user_seconds=0.680 system_seconds=1.102 peak_rss_kb=119884 exit_code=0
+[METRIC] elapsed_seconds=5.434 user_seconds=0.788 system_seconds=1.288 peak_rss_kb=120052 exit_code=0
 [PASS] Game E2E SDK Cargo Test (all targets, locked)
 
 ========== Asset Agent Python QA Unit Tests ==========
 ..................
 ----------------------------------------------------------------------
-Ran 18 tests in 0.001s
+Ran 18 tests in 0.041s
 
 OK
-[METRIC] elapsed_seconds=0.255 user_seconds=0.140 system_seconds=0.043 peak_rss_kb=15100 exit_code=0
+[METRIC] elapsed_seconds=0.252 user_seconds=0.148 system_seconds=0.030 peak_rss_kb=15104 exit_code=0
 [PASS] Asset Agent Python QA Unit Tests
 [OK] backend/Cargo.lock unchanged.
 
 ========== OCI Docker Compose Configuration ==========
-[METRIC] elapsed_seconds=0.900 user_seconds=0.233 system_seconds=0.184 peak_rss_kb=31496 exit_code=0
+[METRIC] elapsed_seconds=0.866 user_seconds=0.248 system_seconds=0.234 peak_rss_kb=31684 exit_code=0
 [PASS] OCI Docker Compose Configuration
 
 ========== OCI Frontend Docker Image Build ==========
@@ -3327,81 +827,81 @@ OK
 
 #2 [internal] load build definition from Dockerfile
 #2 transferring dockerfile: 1.08kB 0.0s done
-#2 DONE 0.1s
+#2 DONE 0.0s
 
 #3 [internal] load metadata for docker.io/library/nginx:1.27-alpine
-#3 DONE 2.8s
+#3 DONE 3.1s
 
 #4 [internal] load metadata for docker.io/library/node:22-bookworm-slim
-#4 DONE 2.7s
+#4 DONE 3.1s
 
 #5 [internal] load .dockerignore
 #5 transferring context: 131B 0.0s done
 #5 DONE 0.1s
 
-#6 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#6 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#6 ...
+#6 [internal] load build context
+#6 transferring context: 1.88kB 0.1s done
+#6 DONE 0.2s
 
-#7 [internal] load build context
-#7 transferring context: 1.88kB 0.1s done
-#7 DONE 0.2s
-
-#6 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
-#6 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.3s done
-#6 DONE 0.4s
+#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#7 ...
 
 #8 [frontend-build 1/6] FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.8s done
-#8 DONE 0.9s
+#8 resolve docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb 0.5s done
+#8 DONE 0.5s
 
-#9 [frontend-build 6/6] RUN npm run lint && npm run build
+#7 [frontend-runtime 1/3] FROM docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+#7 resolve docker.io/library/nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 0.4s done
+#7 DONE 0.5s
+
+#9 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
 #9 CACHED
 
-#10 [frontend-build 2/6] WORKDIR /app
+#10 [frontend-build 6/6] RUN npm run lint && npm run build
 #10 CACHED
 
-#11 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
+#11 [frontend-build 4/6] RUN npm ci
 #11 CACHED
 
-#12 [frontend-build 3/6] COPY frontend/package.json frontend/package-lock.json ./
+#12 [frontend-build 5/6] COPY frontend/ ./
 #12 CACHED
 
-#13 [frontend-build 4/6] RUN npm ci
+#13 [frontend-runtime 2/3] COPY --from=frontend-build /app/dist /usr/share/nginx/html
 #13 CACHED
 
-#14 [frontend-build 5/6] COPY frontend/ ./
+#14 [frontend-build 2/6] WORKDIR /app
 #14 CACHED
 
 #15 [frontend-runtime 3/3] COPY nginx.conf /etc/nginx/conf.d/default.conf
 #15 CACHED
 
 #16 exporting to image
+#16 exporting layers
 #16 exporting layers 0.0s done
-#16 exporting manifest sha256:6c834e9b424beeefe8813943102639b47e4d41ceac050dc1eb998cd8ca063d77 done
-#16 exporting config sha256:381ccd587eaf43da0a5fcc29cdc7bf46588e01a7b14f238a7256f3e2fb470cac done
-#16 exporting attestation manifest sha256:06d38b516f4498aa3c2c81b9c9959bf5ec03b3943197f4be5f8d6939845f2f5c
-#16 exporting attestation manifest sha256:06d38b516f4498aa3c2c81b9c9959bf5ec03b3943197f4be5f8d6939845f2f5c 0.0s done
-#16 exporting manifest list sha256:30e1590d4785cafabdd593f51042c94a03702eb7cc7427a298957313bd3dd30d 0.1s done
+#16 exporting manifest sha256:6c834e9b424beeefe8813943102639b47e4d41ceac050dc1eb998cd8ca063d77 0.0s done
+#16 exporting config sha256:381ccd587eaf43da0a5fcc29cdc7bf46588e01a7b14f238a7256f3e2fb470cac
+#16 exporting config sha256:381ccd587eaf43da0a5fcc29cdc7bf46588e01a7b14f238a7256f3e2fb470cac 0.4s done
+#16 exporting attestation manifest sha256:cde9acd64d95eaab76c744c1298d526029e9bb000fde298b3abbfd389a56d234 0.1s done
+#16 exporting manifest list sha256:dad25eee8010ac64afc46e7f5a1d584b98d5564572ab6cf16b39b74e1b6c601f 0.0s done
 #16 naming to docker.io/library/crai-frontend-ui:local done
-#16 unpacking to docker.io/library/crai-frontend-ui:local 0.0s done
-#16 DONE 0.6s
+#16 unpacking to docker.io/library/crai-frontend-ui:local 0.1s done
+#16 DONE 1.0s
 
 #17 resolving provenance for metadata file
 #17 DONE 0.1s
  Image crai-frontend-ui:local Built 
-[METRIC] elapsed_seconds=10.720 user_seconds=0.817 system_seconds=0.579 peak_rss_kb=59748 exit_code=0
+[METRIC] elapsed_seconds=9.586 user_seconds=0.725 system_seconds=0.625 peak_rss_kb=60440 exit_code=0
 [PASS] OCI Frontend Docker Image Build
 
 
 ========== Bash Script Syntax Validation ==========
-[METRIC] elapsed_seconds=9 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=0 (shell function)
+[METRIC] elapsed_seconds=6 user_seconds=unavailable system_seconds=unavailable peak_rss_kb=unavailable exit_code=0 (shell function)
 [PASS] Bash Script Syntax Validation
 [SKIP] PowerShell Script Syntax Validation: pwsh is unavailable on this OCI host; run the Windows acceptance runner on Windows
 
 ========== Git Diff Whitespace Validation ==========
-[METRIC] elapsed_seconds=0.202 user_seconds=0.091 system_seconds=0.037 peak_rss_kb=11740 exit_code=0
+[METRIC] elapsed_seconds=0.263 user_seconds=0.092 system_seconds=0.061 peak_rss_kb=11436 exit_code=0
 [PASS] Git Diff Whitespace Validation
 ==================================================
 CRAI PIPELINE SUMMARY
@@ -3410,7 +910,7 @@ Total steps : 13
 Passed      : 10
 Failed      : 3
 Skipped     : 1
-Local logs  : /home/ubuntu/CRAI/test-logs/20261209_075139_UTC
+Local logs  : /home/ubuntu/CRAI/test-logs/20261209_083822_UTC
 [FAILED] CRAI PIPELINE
 
 [EXIT] test.sh exit code: 1
