@@ -1,17 +1,17 @@
 CRAI Windows Updater
-Run status: SUCCEEDED
-Updated: 2026-12-09T19:49:15.8048382+09:00
+Run status: RESTARTED
+Updated: 2026-12-09T19:49:17.2040665+09:00
 
-========== Update-CRAI-20261209-194913-359.log ==========
+========== Update-CRAI-20261209-194909-375.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261209194913
+시작 시간: 20261209194909
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
 Machine: DESKTOP-NH5J3AF (Microsoft Windows NT 10.0.26300.0)
-호스트 응용 프로그램: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File D:\SaveProject\AI\CRAI\Update-CRAI.ps1 -UpdateOnly
-프로세스 ID: 20964
+호스트 응용 프로그램: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
+프로세스 ID: 6160
 PSVersion: 5.1.26100.10068
 PSEdition: Desktop
 PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10068
@@ -21,27 +21,26 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194913-359.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194909-375.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-
+Unpacking objects: 100% (6/6), 3.21 KiB | 5.00 KiB/s, done.
+From https://gitlab.com/jim186918/CRAI
+ * branch              master     -> FETCH_HEAD
+   67306466..f4b53dac  master     -> origin/master
 [업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
 
 [업데이트 완료] Repository: D:\SaveProject\AI\CRAI
 [현재 버전] HEAD: f4b53dac
-
-[완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.
-
-========== 검증 결과 요약 ==========
-성공: 0; 실패: 0
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194913-359.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194913-359.diagnostics.txt
+[Updater 덮어쓰기 확인] GitLab master의 새 Update-CRAI.ps1을 적용했습니다.
+[안내] Updater 스크립트가 갱신되어 새 버전으로 다시 실행합니다.
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261209194915
+종료 시간: 20261209194913
 **********************
 
-========== Update-CRAI-20261209-194913-359.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-09T19:49:13.4179946+09:00
-Run status: SUCCEEDED
-Finished: 2026-12-09T19:49:15.7873261+09:00
+========== Update-CRAI-20261209-194909-375.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-09T19:49:09.3780786+09:00
+[Updater 덮어쓰기 확인] Update-CRAI.ps1 SHA-256이 변경되어 새 스크립트로 재실행합니다.
+Run status: RESTARTED
+Finished: 2026-12-09T19:49:17.1910573+09:00
