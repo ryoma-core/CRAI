@@ -11101,7 +11101,7 @@ async fn execute_resumable_round(
         )
         .await?;
     }
-    require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
+    require_execution_stage_budget(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
     let mut tx = state
         .agent_db
         .begin()
