@@ -688,7 +688,7 @@ impl Retriever {
         };
 
         let query_vectors = if let Some(provider) = vector_provider {
-            match provider.embed(queries).await {
+            match provider.embed(&queries).await {
                 Ok(vectors) if vectors.len() == queries.len() => Some(vectors),
                 Ok(vectors) => {
                     if capture_trace {
@@ -774,7 +774,7 @@ impl Retriever {
                 .secondary_embedding_provider
                 .as_ref()
                 .expect("usable secondary provider")
-                .embed(queries)
+                .embed(&queries)
                 .await
             {
                 Ok(vectors) if vectors.len() == queries.len() => Some(vectors),

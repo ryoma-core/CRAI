@@ -7476,7 +7476,7 @@ async fn chat(
             )
             .bind(&dispatch_id)
             .bind(project_id)
-            .fetch_optional(&state.agent_db)
+            .fetch_optional(&agent_db)
             .await
             .map_err(|error| {
                 (
@@ -7551,7 +7551,7 @@ async fn chat(
             .bind(&lease_owner)
             .bind(lease_epoch)
             .bind(now)
-            .execute(&state.agent_db)
+            .execute(&agent_db)
             .await
             .map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -7564,7 +7564,7 @@ async fn chat(
                 ));
             }
             let span_id = engineering_intelligence::start_agent_execution_span(
-                &state.agent_db,
+                &agent_db,
                 project_id,
                 &task_id,
                 &dispatch_id,
@@ -7857,7 +7857,7 @@ async fn chat(
 
     if user_query.is_some() {
         let cognitive_context = cognitive_memory::build_context(
-            &state.agent_db,
+            &agent_db,
             user_query.as_deref().unwrap_or_default(),
         )
         .await;
@@ -7976,7 +7976,7 @@ async fn chat(
             .collect::<Vec<_>>()
             .join("\n\n");
         if let Err(error) = memory_lifecycle::store_context(
-            &state.user_db,
+            &user_db,
             query_execution_id
                 .as_deref()
                 .expect("QueryExecution ID was initialized"),
@@ -8021,7 +8021,7 @@ async fn chat(
         let mut archive_fallback_hits = Vec::new();
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
-            match cold_archive::search_archives(&state.user_db, &state.archive_root, &archive_query, 5).await {
+            match cold_archive::search_archives(&user_db, &state.archive_root, &archive_query, 5).await {
                 Ok(hits) => {
                     for hit in hits {
                         let chunk_id = format!("cold-archive:{}:{}", hit.archive_id, hit.message_id);
@@ -8087,7 +8087,7 @@ async fn chat(
             .collect::<Vec<_>>();
         if let Some(run_id) = query_execution_id.as_deref() {
             if let Err(error) = memory_lifecycle::store_retrieval_items(
-                &state.user_db,
+                &user_db,
                 run_id,
                 &working_retrieval_items,
             )
@@ -8118,7 +8118,7 @@ async fn chat(
                 agent_control::require_permission(&state, project_id, "workspace.read", "project")
                     .await?;
                 symbol_search_context = program_analysis::search_project_symbols(
-                    &state.agent_db,
+                    &agent_db,
                     project_id,
                     query,
                     12,
@@ -8213,7 +8213,7 @@ async fn chat(
             })).collect::<Vec<_>>()
         }));
         database::persist_retrieval_run(
-            &state.user_db,
+            &user_db,
             retrieval_run_id
                 .as_deref()
                 .expect("RetrievalRun ID was initialized"),
@@ -8304,7 +8304,7 @@ async fn chat(
                     let saved = sqlx::query(
                         "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
                     ).bind(&request_id).bind(query).bind("{\"trigger\":\"chat_knowledge_gap\"}")
-                     .bind(now).bind(now).execute(&state.agent_db).await;
+                     .bind(now).bind(now).execute(&agent_db).await;
                     if saved.is_ok() {
                         let request = KnowledgeWebSearchRequest {
                             request_id: Some(request_id.clone()),
@@ -8355,7 +8355,7 @@ async fn chat(
             .recommended_channels
             .contains(&"temporal");
         let (acquisition_context, citations) = retrieve_acquisition_context(
-            &state.agent_db,
+            &agent_db,
             query,
             graph_route_selected,
             temporal_route_selected,
@@ -8721,7 +8721,7 @@ async fn chat(
     if !status.is_success() {
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
             let _ = engineering_intelligence::finish_agent_execution_span(
-                &state.agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
+                &agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
                 "failed", Some("runtime_http"),
             ).await;
         }
@@ -8747,7 +8747,7 @@ async fn chat(
 
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
         let finalized = engineering_intelligence::finish_agent_execution_span(
-            &state.agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
+            &agent_db, span_id, dispatch_id, lease_owner, *lease_epoch,
             "completed", None,
         ).await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -8781,7 +8781,7 @@ async fn chat(
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
             let project_id = project_id.as_str();
         if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-            &state.agent_db,
+            &agent_db,
             project_id,
             payload.get("model").and_then(Value::as_str),
             Some(llm_request_latency_ms),
@@ -8916,7 +8916,7 @@ async fn chat(
         .bind(&state.backend_instance_id)
         .bind(guard.owner_instance_id())
         .bind(guard.fencing_token())
-        .execute(&state.user_db)
+        .execute(&user_db)
         .await {
             eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
         }
@@ -8954,7 +8954,7 @@ async fn chat(
         .bind(&state.backend_instance_id)
         .bind(guard.owner_instance_id())
         .bind(guard.fencing_token())
-        .execute(&state.user_db)
+        .execute(&user_db)
         .await {
             eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
         }
@@ -9064,7 +9064,7 @@ async fn chat(
             .await?;
         }
         database::complete_query_execution(
-            &state.user_db,
+            &user_db,
             &query_execution_id,
             &json!({
                 "answer_gate": body.get("crai_answer_gate"),
@@ -9096,7 +9096,7 @@ async fn chat(
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
-        if let Err(error) = memory_lifecycle::release_run(&state.user_db, &query_execution_id).await
+        if let Err(error) = memory_lifecycle::release_run(&user_db, &query_execution_id).await
         {
             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
         }
