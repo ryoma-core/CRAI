@@ -7227,6 +7227,92 @@ impl Drop for StreamingAgentSpanGuard {
     }
 }
 
+struct StreamingLlmMetricsGuard {
+    pool: sqlx::SqlitePool,
+    project_id: Option<String>,
+    model_id: Option<String>,
+    started_at: std::time::Instant,
+    ttft_ms: Option<f64>,
+    queue_wait_ms: Option<f64>,
+    agent_role: Option<String>,
+    task_id: Option<String>,
+    dispatch_id: Option<String>,
+    finalized: bool,
+}
+
+impl StreamingLlmMetricsGuard {
+    async fn finish(&mut self) {
+        if self.finalized {
+            return;
+        }
+        if let Some(project_id) = self.project_id.as_deref() {
+            let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
+            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
+                &self.pool,
+                project_id,
+                self.model_id.as_deref(),
+                Some(latency_ms),
+                None,
+                self.ttft_ms,
+                None,
+                None,
+                self.queue_wait_ms,
+                self.agent_role.as_deref(),
+                self.task_id.as_deref(),
+                self.dispatch_id.as_deref(),
+            )
+            .await
+            {
+                eprintln!("Streaming LLM telemetry persistence failed: {error}");
+            }
+        }
+        self.finalized = true;
+    }
+}
+
+impl Drop for StreamingLlmMetricsGuard {
+    fn drop(&mut self) {
+        if self.finalized {
+            return;
+        }
+        let Some(project_id) = self.project_id.clone() else {
+            self.finalized = true;
+            return;
+        };
+        let pool = self.pool.clone();
+        let model_id = self.model_id.clone();
+        let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
+        let ttft_ms = self.ttft_ms;
+        let queue_wait_ms = self.queue_wait_ms;
+        let agent_role = self.agent_role.clone();
+        let task_id = self.task_id.clone();
+        let dispatch_id = self.dispatch_id.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
+                    &pool,
+                    &project_id,
+                    model_id.as_deref(),
+                    Some(latency_ms),
+                    None,
+                    ttft_ms,
+                    None,
+                    None,
+                    queue_wait_ms,
+                    agent_role.as_deref(),
+                    task_id.as_deref(),
+                    dispatch_id.as_deref(),
+                )
+                .await
+                {
+                    eprintln!("Cancelled streaming LLM telemetry persistence failed: {error}");
+                }
+            });
+        }
+        self.finalized = true;
+    }
+}
+
 fn sse_chunk_has_first_content_delta(buffer: &mut Vec<u8>, chunk: &[u8]) -> bool {
     const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
     buffer.extend_from_slice(chunk);
@@ -8543,74 +8629,54 @@ async fn chat(
     // contract remains unchanged for all callers that omit stream=true.
     if status.is_success() && payload.get("stream").and_then(Value::as_bool) == Some(true) {
         let upstream = response.bytes_stream();
-        let started = llm_request_started;
-        let db = state.agent_db.clone();
-        let project_id = payload.get("project_id").and_then(Value::as_str).map(str::to_string);
-        let model_id = payload.get("model").and_then(Value::as_str).map(str::to_string);
-        let queue_wait_ms = runtime_lease.as_ref().map(|lease| lease.queue_wait_ms() as f64);
-        let agent_role = active_agent_role.clone();
-        let task_id = active_task_id.clone();
-        let dispatch_id = task_dispatch_binding.as_ref().map(|(id, _, _)| id.clone());
+        let metrics_guard = StreamingLlmMetricsGuard {
+            pool: state.agent_db.clone(),
+            project_id: payload.get("project_id").and_then(Value::as_str).map(str::to_string),
+            model_id: payload.get("model").and_then(Value::as_str).map(str::to_string),
+            started_at: llm_request_started,
+            ttft_ms: None,
+            queue_wait_ms: runtime_lease.as_ref().map(|lease| lease.queue_wait_ms() as f64),
+            agent_role: active_agent_role.clone(),
+            task_id: active_task_id.clone(),
+            dispatch_id: task_dispatch_binding.as_ref().map(|(id, _, _)| id.clone()),
+            finalized: false,
+        };
         let span_guard = execution_span_binding.clone().map(|binding| StreamingAgentSpanGuard {
             pool: state.agent_db.clone(), binding: Some(binding), finalized: false,
         });
         // Keep the admission lease alive until the client consumes or cancels
-        // the upstream stream.
+        // the upstream stream. The metrics guard also persists a partial row
+        // when the client drops the stream before upstream completion.
         let lease_guard = runtime_lease;
         let stream = futures_util::stream::unfold(
-            (upstream, Vec::<u8>::new(), None::<f64>, started, db, project_id,
-             model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-             span_guard, lease_guard, false),
-            |(mut upstream, mut buffer, mut ttft_ms, started, db, project_id,
-              model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-              mut span_guard, lease_guard, finished)| async move {
+            (upstream, Vec::<u8>::new(), span_guard, metrics_guard, lease_guard, false),
+            |(mut upstream, mut buffer, mut span_guard, mut metrics_guard, lease_guard, finished)| async move {
                 if finished {
                     return None;
                 }
                 match upstream.next().await {
                     Some(Ok(chunk)) => {
-                        if ttft_ms.is_none()
+                        if metrics_guard.ttft_ms.is_none()
                             && sse_chunk_has_first_content_delta(&mut buffer, &chunk)
                         {
-                            ttft_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                            metrics_guard.ttft_ms =
+                                Some(metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0);
                         }
                         Some((Ok::<_, std::io::Error>(chunk), (
-                            upstream, buffer, ttft_ms, started, db, project_id,
-                            model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-                            span_guard, lease_guard, false
+                            upstream, buffer, span_guard, metrics_guard, lease_guard, false
                         )))
                     }
                     Some(Err(error)) => {
-                        let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
-                        if let Some(project_id) = project_id.as_deref() {
-                            if let Err(persist_error) = engineering_intelligence::record_llm_runtime_metrics(
-                                &db, project_id, model_id.as_deref(), Some(latency_ms),
-                                None, ttft_ms, None, None, queue_wait_ms,
-                                agent_role.as_deref(), task_id.as_deref(), dispatch_id.as_deref()
-                            ).await {
-                                eprintln!("Streaming LLM telemetry persistence failed: {persist_error}");
-                            }
-                        }
+                        metrics_guard.finish().await;
                         if let Some(guard) = span_guard.as_mut() {
                             guard.finish("failed", Some("stream_transport")).await;
                         }
                         Some((Err(std::io::Error::other(error.to_string())), (
-                            upstream, buffer, ttft_ms, started, db, project_id,
-                            model_id, queue_wait_ms, agent_role, task_id, dispatch_id,
-                            span_guard, lease_guard, true
+                            upstream, buffer, span_guard, metrics_guard, lease_guard, true
                         )))
                     }
                     None => {
-                        let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
-                        if let Some(project_id) = project_id.as_deref() {
-                            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-                                &db, project_id, model_id.as_deref(), Some(latency_ms),
-                                None, ttft_ms, None, None, queue_wait_ms,
-                                agent_role.as_deref(), task_id.as_deref(), dispatch_id.as_deref()
-                            ).await {
-                                eprintln!("Streaming LLM telemetry persistence failed: {error}");
-                            }
-                        }
+                        metrics_guard.finish().await;
                         if let Some(guard) = span_guard.as_mut() {
                             guard.finish("completed", None).await;
                         }
