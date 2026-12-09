@@ -7362,8 +7362,12 @@ async fn persist_round_plan(
     }
     let round_json = serde_json::to_string(round_actions).map_err(|error| error.to_string())?;
     let all_json = serde_json::to_string(all_actions).map_err(|error| error.to_string())?;
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, &project_id, &request_payload).await?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
@@ -7406,12 +7410,8 @@ async fn append_round_two_actions(
     if new_actions.is_empty() || !action_budget_allows(all_actions.len(), new_actions.len()) {
         return Err("Additional Agent actions exceed the remaining run budget".into());
     }
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, &project_id, &request_payload).await?;
     let existing = sqlx::query(
         "SELECT actions_json,action_count,status FROM agent_run_rounds
          WHERE run_id=? AND project_id=? AND action_round=2",
