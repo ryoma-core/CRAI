@@ -1555,8 +1555,8 @@ fn terminal_role_recipients(
         let roles = configured
             .as_array()
             .ok_or("Task recipient_roles must be an array")?;
-        if roles.len() > 1 {
-            return Err("Task recipient_roles may contain at most one role; multi-agent fan-out is disabled".into());
+        if roles.len() > 4 {
+            return Err("Task recipient_roles may contain at most four ordered preferences".into());
         }
         let mut recipients = Vec::with_capacity(roles.len());
         for value in roles {
@@ -1575,6 +1575,9 @@ fn terminal_role_recipients(
                 recipients.push(recipient);
             }
         }
+        // Preserve legacy preference arrays without fan-out. The first valid,
+        // unique recipient is the only role dispatched for this transition.
+        recipients.truncate(1);
         return Ok(recipients);
     }
     Ok(match role {
@@ -17017,6 +17020,10 @@ mod dynamic_recipient_tests {
             terminal_role_recipients(AgentRole::Reviewer, None).unwrap(),
             vec!["Tester"]
         );
+        assert_eq!(
+            terminal_role_recipients(AgentRole::Tester, None).unwrap(),
+            vec!["Developer"]
+        );
         assert!(terminal_role_recipients(AgentRole::AssetAgent, None)
             .unwrap()
             .is_empty());
@@ -17024,13 +17031,11 @@ mod dynamic_recipient_tests {
 
     #[test]
     fn task_configuration_can_select_and_deduplicate_recipients() {
-        let details = json!({"recipient_roles":["Tester"]});
+        let details = json!({"recipient_roles":["Tester","Reviewer","Tester"]});
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&details)).unwrap(),
             vec!["Tester"]
         );
-        let fanout = json!({"recipient_roles":["Tester","Reviewer"]});
-        assert!(terminal_role_recipients(AgentRole::Developer, Some(&fanout)).is_err());
         let no_recipients = json!({"recipient_roles":[]});
         assert!(
             terminal_role_recipients(AgentRole::Developer, Some(&no_recipients))

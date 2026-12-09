@@ -15,13 +15,14 @@ Example:
 
 Supported recipients are the closed set `Architect`, `Developer`, `Reviewer`, and `Tester`.
 
-- At most one entry is accepted; multiple recipients are rejected to prevent fan-out.
+- At most four ordered preferences are accepted and duplicate roles are de-duplicated.
+- Only the first unique recipient is dispatched; remaining entries never fan out concurrently.
 - A role cannot receive its own handoff.
 - Unknown roles, non-string entries, and non-array values are rejected.
 - An explicit empty array disables terminal handoff for that task.
 - If the field is absent, the sequential defaults are: Architect to Developer; Developer to Reviewer; Reviewer to Tester; Tester to Developer; Asset Agent has no default recipients.
 
-The recipient policy is read from the task record inside the same transaction that persists the delivery and messages. The existing delivery idempotency key and per-task sequence cursor continue to prevent duplicate terminal fan-out.
+The recipient policy is read from the task record inside the same transaction that persists the delivery and messages. The existing delivery idempotency key and per-task sequence cursor continue to prevent duplicate terminal delivery.
 
 ## Evidence handling
 
@@ -48,9 +49,9 @@ their first-seen order.
 Task metadata may opt into `recipient_policy: "best_fit"`. The current
 closed specialist set is scored deterministically from bounded task metadata
 (`title`, `intent`, `description`, `acceptance_criteria`, `constraints`,
-`domain`, and `specialist_tags`). A clearly higher Reviewer or Tester score
-selects that specialist first; close or weak scores preserve the existing
-Reviewer + Tester fan-out. Explicit `recipient_roles` remains authoritative
+`domain`, and `specialist_tags`). Best-fit selects one recipient only.
+Developer tasks enter the QA chain through Reviewer, then Tester after the
+Reviewer terminal result. Explicit `recipient_roles` remains authoritative
 and is not silently overridden.
 
 Failed specialist output may use a task-scoped `specialist_failover` map, for
@@ -71,10 +72,11 @@ The default specialist handoff is a single-recipient state machine:
 - Reviewer -> Tester
 - Tester -> Developer
 
-A task may configure at most one `recipient_roles` entry. The best-fit policy
-selects one deterministic recipient when scores are ambiguous; it never fans
-out. A configured failover list is a preference order and only its first
-eligible role is dispatched. Reviewer and Tester consultations within an Agent
+A task may configure an ordered `recipient_roles` preference list. Only its
+first unique role is dispatched, preserving legacy configurations without
+parallel fan-out. The best-fit policy also selects one deterministic recipient
+when scores are ambiguous. A configured failover list is a preference order
+and only its first eligible role is dispatched. Reviewer and Tester consultations within an Agent
 Run are also awaited sequentially, even when deployment configuration proves
 that their model runtimes are independent. Runtime independence describes
 evidence provenance, not permission to execute concurrently.

@@ -1643,7 +1643,7 @@ async fn claim_ready_tasks_impl(
         "requested_parallelism":requested,
         "resource_parallelism":resource_parallelism,
         "resource_decision":resource_decision,
-        "max_parallelism":PROJECT_MAX_PARALLEL_AGENT_TASKS,
+        "max_parallelism":GLOBAL_MAX_PARALLEL_AGENT_TASKS,
         "active_count_before_claim":active_count,
         "available_capacity":available_capacity,
         "lease_seconds":INITIAL_DISPATCH_LEASE_SECONDS,
