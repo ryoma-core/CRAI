@@ -2707,13 +2707,17 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
             ));
         }
     }
+    let mut seen_terms = std::collections::HashSet::new();
     let terms: Vec<String> = question
         .split_whitespace()
         .map(|term| {
             term.trim_matches(|c: char| !c.is_alphanumeric())
                 .to_lowercase()
         })
-        .filter(|term| term.chars().count() >= 2)
+        .filter(|term| {
+            let length = term.chars().count();
+            (2..=64).contains(&length) && seen_terms.insert(term.clone())
+        })
         .take(12)
         .collect();
     if !terms.is_empty() {
