@@ -109,7 +109,8 @@ across all projects in the Backend database. The claim path acquires
 `BEGIN IMMEDIATE`, counts unexpired claimed/running dispatch leases globally,
 and claims at most one ready task before releasing the transaction. This
 prevents two project schedulers from simultaneously claiming separate tasks.
-Expired leases, retry backoff, and non-expiring approval waits do not consume
-the active execution slot. The role handoff chain remains serialized inside
+The retry/recovery path applies the same global limit inside its atomic claim
+statement, so recovery cannot bypass single-flight admission. Expired leases,
+retry backoff, and non-expiring approval waits do not consume the active slot. The role handoff chain remains serialized inside
 the selected task. A worker that loses its dispatch lease cancels its in-flight
 Agent Run before another scheduler can reuse the slot.
