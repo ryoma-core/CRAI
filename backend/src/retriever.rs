@@ -638,7 +638,7 @@ impl Retriever {
     /// their already-hybrid rankings with RRF.
     pub async fn search_hybrid_queries(
         &self,
-        queries: &[String],
+        queries: Vec<String>,
         top_k: usize,
     ) -> Vec<RetrievedChunk> {
         self.search_hybrid_queries_impl(queries, top_k, false)
@@ -650,7 +650,7 @@ impl Retriever {
     /// channel-local ranks and native score semantics for audit purposes.
     pub async fn search_hybrid_queries_with_trace(
         &self,
-        queries: &[String],
+        queries: Vec<String>,
         top_k: usize,
     ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
         self.search_hybrid_queries_impl(queries, top_k, true).await
@@ -658,7 +658,7 @@ impl Retriever {
 
     async fn search_hybrid_queries_impl(
         &self,
-        queries: &[String],
+        queries: Vec<String>,
         top_k: usize,
         capture_trace: bool,
     ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
@@ -1070,7 +1070,7 @@ impl Retriever {
         if top_k == 0 || query.trim().is_empty() {
             return Vec::new();
         }
-        self.search_hybrid_queries(&[query.to_string()], top_k)
+        self.search_hybrid_queries(vec![query.to_string()], top_k)
             .await
     }
 

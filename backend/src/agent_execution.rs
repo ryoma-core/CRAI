@@ -5285,24 +5285,15 @@ fn record_followup_context_budget(response: &mut Value, budget: &Value) {
     }
 }
 
-async fn run_tool_followup(
-    state: &AppState,
-    project_id: &str,
-    run_id: &str,
-    request_payload: &Value,
-    previous_answer: &str,
-    action_results: &[Value],
-    current_action_count: usize,
-    role: AgentRole,
-    allow_one_more_action_round: bool,
-) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
+async fn run_tool_followup(state: &AppState, (project_id: String).to_owned(), (run_id: String).to_owned(), (request_payload: Value).to_owned(), (previous_answer: String).to_owned(), (action_results: Vec<Value>).to_owned(), current_action_count: usize, role: AgentRole, allow_one_more_action_round: bool) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
     let result = run_tool_followup_inner(
         state,
-        project_id,
-        run_id,
-        request_payload,
-        previous_answer,
-        action_results,
+        state,
+        &project_id,
+        &run_id,
+        &request_payload,
+        &previous_answer,
+        &action_results,
         current_action_count,
         role,
         allow_one_more_action_round,
@@ -5316,8 +5307,8 @@ async fn run_tool_followup(
         };
         if let Err(persist_error) = persist_agent_role_state_fenced(
             &state.agent_db,
-            project_id,
-            run_id,
+            &project_id,
+            &run_id,
             role,
             stage,
             current_action_count,
@@ -5326,7 +5317,7 @@ async fn run_tool_followup(
                 "error":truncate_text(error,1200),
                 "task_id":request_payload.get("crai_active_task_id").or_else(|| request_payload.get("crai_task_id"))
             }),
-            request_payload,
+            &request_payload,
         )
         .await
         {
@@ -7605,31 +7596,11 @@ async fn run_additional_action_cycles(
         let independent_consultation = specialist_consultation
             && independent_specialist_consultation_enabled(request_payload, &state.runtime_url);
         let (analysis, next_actions, deferred, budget_metadata) = if specialist_consultation {
-            let reviewer_result = run_tool_followup(
-                state,
-                project_id,
-                run_id,
-                request_payload,
-                feedback,
-                results,
-                all_actions.len(),
-                AgentRole::Reviewer,
-                false,
-            )
+            let reviewer_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Reviewer, false)
             .await;
             // QA perspectives are deliberately serialized. Tester starts only
             // after Reviewer has returned and its result is available.
-            let tester_result = run_tool_followup(
-                state,
-                project_id,
-                run_id,
-                request_payload,
-                feedback,
-                results,
-                all_actions.len(),
-                AgentRole::Tester,
-                false,
-            )
+            let tester_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Tester, false)
             .await;
             let (reviewer_result, tester_result) = (reviewer_result, tester_result);
             let independent_consultation_is_complete = independent_consultation_succeeded(
@@ -7704,30 +7675,10 @@ async fn run_additional_action_cycles(
                 "[{reviewer_label} findings]\n{reviewer_feedback}\n\n[{tester_label} findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
                 consensus
             );
-            run_tool_followup(
-                state,
-                project_id,
-                run_id,
-                request_payload,
-                &specialist_feedback,
-                results,
-                all_actions.len(),
-                AgentRole::Developer,
-                true,
-            )
+            run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (&specialist_feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Developer, true)
             .await?
         } else {
-            run_tool_followup(
-                state,
-                project_id,
-                run_id,
-                request_payload,
-                feedback,
-                results,
-                all_actions.len(),
-                AgentRole::additional_cycle(cycle),
-                true,
-            )
+            run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::additional_cycle(cycle), true)
             .await?
         };
         if !budget_metadata.is_null() {
@@ -7812,30 +7763,10 @@ async fn run_additional_action_cycles(
     if !agent_run_cancel_requested(&state.agent_db, project_id, run_id).await? {
         let independent_final_review =
             independent_specialist_consultation_enabled(request_payload, &state.runtime_url);
-        let reviewer_result = run_tool_followup(
-            state,
-            project_id,
-            run_id,
-            request_payload,
-            feedback,
-            results,
-            all_actions.len(),
-            AgentRole::Reviewer,
-            false,
-        )
+        let reviewer_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Reviewer, false)
         .await;
         // Post-change QA also follows the same single-flight sequence.
-        let tester_result = run_tool_followup(
-            state,
-            project_id,
-            run_id,
-            request_payload,
-            feedback,
-            results,
-            all_actions.len(),
-            AgentRole::Tester,
-            false,
-        )
+        let tester_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Tester, false)
         .await;
         let (reviewer_result, tester_result) = (reviewer_result, tester_result);
         let independent_final_review_is_complete = independent_consultation_succeeded(
@@ -9890,17 +9821,7 @@ pub async fn process_chat_response(
             "reason":"Action checkpoint persistence failed; no additional actions were dispatched"
         }));
     } else if !actions.is_empty() && parse_error.is_none() {
-        match run_tool_followup(
-            state,
-            project_id,
-            &run_id,
-            request_payload,
-            &clean_content,
-            &results,
-            actions.len(),
-            AgentRole::Developer,
-            true,
-        )
+        match run_tool_followup(state, (project_id).to_owned(), (&run_id).to_owned(), (request_payload).to_owned(), (&clean_content).to_owned(), (&results).to_owned(), actions.len(), AgentRole::Developer, true)
         .await
         {
             Ok((analysis, next_actions, deferred, budget_metadata)) => {
@@ -10083,17 +10004,7 @@ pub async fn process_chat_response(
                                                             response, budget,
                                                         );
                                                     }
-                                                    match run_tool_followup(
-                                                        state,
-                                                        project_id,
-                                                        &run_id,
-                                                        request_payload,
-                                                        &cycle_feedback,
-                                                        &results,
-                                                        actions.len(),
-                                                        AgentRole::Reviewer,
-                                                        false,
-                                                    )
+                                                    match run_tool_followup(state, (project_id).to_owned(), (&run_id).to_owned(), (request_payload).to_owned(), (&cycle_feedback).to_owned(), (&results).to_owned(), actions.len(), AgentRole::Reviewer, false)
                                                     .await
                                                     {
                                                         Ok((
@@ -10820,8 +10731,8 @@ async fn agent_run_patch_summaries(
 }
 
 async fn hydrate_approved_job_results(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
     results: &mut [Value],
 ) -> Result<(bool, bool), String> {
     let mut found_jobs = false;
@@ -10854,9 +10765,9 @@ async fn hydrate_approved_job_results(
              FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
              WHERE j.id=? AND p.target_project_id=?",
         )
-        .bind(job_id)
-        .bind(project_id)
-        .fetch_optional(pool)
+        .bind(job_id.to_owned())
+        .bind(&project_id)
+        .fetch_optional(&pool)
         .await
         .map_err(|error| error.to_string())?;
         let Some(row) = row else {
@@ -11211,7 +11122,7 @@ pub(crate) async fn resume_run_impl(
     }
     let mut results = stored_results.as_array().cloned().unwrap_or_default();
     let (has_approved_jobs, approved_jobs_terminal) =
-        hydrate_approved_job_results(&state.agent_db, &project_id, &mut results)
+        hydrate_approved_job_results(state.agent_db.clone(), project_id.clone(), &mut results)
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if has_approved_jobs && !approved_jobs_terminal {
@@ -11536,17 +11447,7 @@ pub(crate) async fn resume_run_impl(
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     {
-        match run_tool_followup(
-            &state,
-            &project_id,
-            &run_id,
-            &request_payload,
-            &initial_answer,
-            &results,
-            all_actions.len(),
-            AgentRole::Developer,
-            true,
-        )
+        match run_tool_followup(&state, (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&initial_answer).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Developer, true)
         .await
         {
             Ok((analysis, next_actions, deferred, budget_metadata)) => {
@@ -11701,17 +11602,7 @@ pub(crate) async fn resume_run_impl(
                 let repair_context = format!(
                     "{prior_context}\n\n[CRAI Self-Repair Policy Engine]\nFailure class: {failure_class}. Strategy: {strategy_id}. {strategy_text}\nPrior project outcomes for this failure class:\n{prior_strategy_context}\nPrefer strategies with verified_success history, but re-check current evidence and do not assume a prior fix applies unchanged. Do not repeat an identical patch or retry a deterministic failure without new evidence. Permission/policy failures and cancellation are not solved by code edits. Preserve all approval gates."
                 );
-                match run_tool_followup(
-                    &state,
-                    &project_id,
-                    &run_id,
-                    &request_payload,
-                    &repair_context,
-                    &results,
-                    all_actions.len(),
-                    AgentRole::Developer,
-                    true,
-                )
+                match run_tool_followup(&state, (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&repair_context).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Developer, true)
                 .await
                 {
                     Ok((analysis, next_actions, deferred, budget_metadata)) => {
@@ -11858,17 +11749,7 @@ pub(crate) async fn resume_run_impl(
         tool_feedback.clone()
     };
     if execution_error.is_none() && !cancellation_requested && round2.is_some() {
-        match run_tool_followup(
-            &state,
-            &project_id,
-            &run_id,
-            &request_payload,
-            &tool_feedback,
-            &results,
-            all_actions.len(),
-            AgentRole::Reviewer,
-            false,
-        )
+        match run_tool_followup(&state, (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&tool_feedback).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Reviewer, false)
         .await
         {
             Ok((answer, _, deferred, budget_metadata)) => {
@@ -13166,7 +13047,7 @@ mod tests {
             }),
         ];
         let (found, terminal) =
-            hydrate_approved_job_results(&databases.agent, "toolchain-project", &mut results)
+            hydrate_approved_job_results(databases.agent.clone(), "toolchain-project".to_string(), &mut results)
                 .await
                 .unwrap();
         assert!(found && terminal);
@@ -13254,8 +13135,8 @@ mod tests {
             "result":{"job_id":"toolchain-job-duplicate","approval_required":true}
         })];
         let (found, pending_terminal) = hydrate_approved_job_results(
-            &databases.agent,
-            "toolchain-project",
+            databases.agent.clone(),
+            "toolchain-project".to_string(),
             &mut pending_results,
         )
         .await
@@ -13268,8 +13149,8 @@ mod tests {
             "result":{"job_id":"deleted-job","approval_required":true}
         })];
         let (found, missing_terminal) = hydrate_approved_job_results(
-            &databases.agent,
-            "toolchain-project",
+            databases.agent.clone(),
+            "toolchain-project".to_string(),
             &mut missing_results,
         )
         .await

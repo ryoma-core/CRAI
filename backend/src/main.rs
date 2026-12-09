@@ -7380,6 +7380,11 @@ async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
+    // Keep pool handles owned by this handler future. This avoids carrying
+    // SQLx executor references borrowed from the Axum state through awaits.
+    let agent_db = state.agent_db.clone();
+    let user_db = state.user_db.clone();
+
     // Extract the latest user message before modifying the payload.
     let user_query = payload
         .get("messages")
@@ -7402,10 +7407,11 @@ async fn chat(
     let mut active_agent_role: Option<String> = None;
     let mut task_dispatch_binding: Option<(String, String, String)> = None;
     let mut execution_span_binding: Option<(String, String, String, i64)> = None;
-    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str) {
+    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
+        let project_id = project_id.as_str();
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
             .bind(project_id)
-            .fetch_optional(&state.agent_db)
+            .fetch_optional(&agent_db)
             .await
             .map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -7950,7 +7956,7 @@ async fn chat(
             )
         })?;
         query_execution_guard = Some(database::QueryExecutionGuard::new(
-            &state.user_db,
+            &user_db,
             query_execution_id
                 .as_deref()
                 .expect("QueryExecution ID was initialized"),
@@ -8008,7 +8014,7 @@ async fn chat(
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
         let (mut chunks, retrieval_trace) = retriever
-            .search_hybrid_queries_with_trace(&queries, retrieval_top_k)
+            .search_hybrid_queries_with_trace(queries.clone(), retrieval_top_k)
             .await;
         let archive_fallback_attempted = chunks.len() < 2;
         let mut archive_fallback_hits = Vec::new();
