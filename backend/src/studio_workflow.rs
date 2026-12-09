@@ -1654,9 +1654,12 @@ async fn claim_ready_tasks_impl(
                     .bind(project_for_task.clone())
                     .execute(&mut *failure_tx)
                     .await;
-                    let _ = agent_control::record_event_in_transaction(
-                        &mut *failure_tx,&project_for_task,"agent_task.dispatch_failed",Some(&task_id),
-                        json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message})
+                    let _ = agent_control::record_event_in_transaction_owned(
+                        &mut *failure_tx,
+                        project_for_task.clone(),
+                        "agent_task.dispatch_failed".to_owned(),
+                        Some(task_id.clone()),
+                        json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message}),
                     ).await;
                 }
                 let _ = failure_tx.commit().await;
