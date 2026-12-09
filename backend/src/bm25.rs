@@ -159,11 +159,10 @@ impl Bm25Index {
         let query_term_count = query_terms.len() as f64;
         let normalized_query = normalize_phrase(query);
 
-        let explicit_identifiers: HashSet<String> = query_terms
+        let explicit_identifier_count = query_terms
             .keys()
             .filter(|term| is_explicit_identifier(term))
-            .cloned()
-            .collect();
+            .count();
 
         // Query-wide statistics are invariant for every candidate document.
         // Compute them once instead of repeating HashMap lookups and IDF math
@@ -184,7 +183,7 @@ impl Bm25Index {
                     term.as_str(),
                     query_weight,
                     idf,
-                    explicit_identifiers.contains(term),
+                    is_explicit_identifier(term),
                     document_frequency <= rare_term_threshold,
                 ))
             })
@@ -271,9 +270,9 @@ impl Bm25Index {
             score += coverage * COVERAGE_WEIGHT;
 
             // Reward explicit technical identifier matches.
-            if !explicit_identifiers.is_empty() {
+            if explicit_identifier_count > 0 {
                 let identifier_coverage =
-                    matched_identifiers as f64 / explicit_identifiers.len() as f64;
+                    matched_identifiers as f64 / explicit_identifier_count as f64;
 
                 score += identifier_coverage * IDENTIFIER_WEIGHT;
             }
@@ -350,7 +349,9 @@ pub fn tokenize(text: &str) -> Vec<String> {
         }
 
         let word = buffer.to_lowercase();
-        if word.chars().count() >= 2 {
+        // The Unicode buffer contains only multi-byte Hangul/CJK characters.
+        // Inspect at most two scalar values instead of counting the whole token.
+        if word.chars().take(2).count() == 2 {
             output.push(word.clone());
 
             // Iterate Unicode scalar values directly instead of allocating a
