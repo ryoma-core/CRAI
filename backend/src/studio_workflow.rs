@@ -1849,7 +1849,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .unwrap_or_default()
                     .as_secs() as i64;
                 let active_count: i64 = match worker_db.acquire().await {
-                    Ok(mut connection) => sqlx::query_scalar(
+                    Ok(mut connection) => match sqlx::query_scalar(
                         "SELECT COUNT(*) FROM agent_task_dispatches
                          WHERE status IN ('claimed','running')
                            AND lease_expires_at_unix>=?
@@ -1857,12 +1857,15 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     )
                     .bind(now)
                     .fetch_one(&mut *connection)
-                    .await,
-                    Err(error) => Err(error),
-                } {
-                    Ok(count) => count,
+                    .await {
+                        Ok(count) => count,
+                        Err(error) => {
+                            eprintln!("Persistent DAG worker could not read active capacity for {project_id}: {error}");
+                            continue;
+                        }
+                    },
                     Err(error) => {
-                        eprintln!("Persistent DAG worker could not read active capacity for {project_id}: {error}");
+                        eprintln!("Persistent DAG worker could not acquire capacity connection for {project_id}: {error}");
                         continue;
                     }
                 };
@@ -1907,20 +1910,28 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         continue;
                     }
                 }
-                let recovery_epoch: i64 = match sqlx::query_scalar(
-                    "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
-                ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).fetch_optional(&worker_db).await {
-                    Ok(Some(epoch)) => epoch,
-                    Ok(None) => continue,
+                let recovery_epoch: i64 = match worker_db.acquire().await {
+                    Ok(mut connection) => match sqlx::query_scalar(
+                        "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
+                    ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
+                     .fetch_optional(&mut *connection).await {
+                        Ok(Some(epoch)) => epoch,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            eprintln!("Persistent DAG worker could not read recovery lease epoch for {dispatch_id}: {error}");
+                            continue;
+                        }
+                    },
                     Err(error) => {
-                        eprintln!("Persistent DAG worker could not read recovery lease epoch for {dispatch_id}: {error}");
+                        eprintln!("Persistent DAG worker could not acquire epoch connection for {dispatch_id}: {error}");
                         continue;
                     }
                 };
-                let run_id: String = match sqlx::query_scalar::<_,String>(
-                    "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL AND lease_owner=? AND lease_epoch=? AND status='claimed'"
-                ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).bind(recovery_epoch)
-                 .fetch_optional(&worker_db).await {
+                let run_id: String = match worker_db.acquire().await {
+                    Ok(mut connection) => match sqlx::query_scalar::<_,String>(
+                        "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL AND lease_owner=? AND lease_epoch=? AND status='claimed'"
+                    ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).bind(recovery_epoch)
+                     .fetch_optional(&mut *connection).await {
                     Ok(Some(run_id)) => run_id,
                     Ok(None) => {
                         let reset_now = SystemTime::now()
@@ -1943,6 +1954,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         // is missing. Keep the recovery lease fenced and let a later
                         // scheduler tick retry the read instead of consuming an attempt.
                         eprintln!("Persistent DAG worker could not read Agent Run for recovery dispatch {dispatch_id}: {error}");
+                        continue;
+                    },
+                    Err(error) => {
+                        eprintln!("Persistent DAG worker could not acquire run lookup connection for {dispatch_id}: {error}");
                         continue;
                     }
                 };
