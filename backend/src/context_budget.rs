@@ -31,6 +31,23 @@ async fn runtime_context_size(
         .filter(|value| *value > SAFETY_MARGIN_TOKENS)
 }
 
+pub async fn measure_prompt_tokens_owned(
+    client: Client,
+    runtime_url: String,
+    payload: Value,
+) -> Value {
+    measure_prompt_tokens(&client, &runtime_url, &payload).await
+}
+
+pub async fn apply_owned(
+    client: Client,
+    runtime_url: String,
+    payload: &mut Value,
+    max_tokens: u64,
+) -> Value {
+    apply(&client, &runtime_url, payload, max_tokens).await
+}
+
 pub async fn measure_prompt_tokens(client: &Client, runtime_url: &str, payload: &Value) -> Value {
     let (tokens_with_safety_margin, method) =
         estimate_prompt_tokens(client, runtime_url, payload).await;
