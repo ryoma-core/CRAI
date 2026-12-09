@@ -726,7 +726,7 @@ fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
 
     json!({
         "schema_version":1,
-        "mode":"lease_based_parallel_execution",
+        "mode":"lease_based_single_flight_execution",
         "nodes":tasks.iter().map(|task| json!({
             "task_id":task.id,
             "status":task.status,
@@ -2911,7 +2911,7 @@ mod tests {
         assert_eq!(context["execution_queue"][0]["id"], "task-1");
         assert_eq!(
             context["agent_task_dag"]["mode"],
-            "lease_based_parallel_execution"
+            "lease_based_single_flight_execution"
         );
         assert_eq!(
             context["agent_task_dag"]["immediately_runnable_parallel_group"][0]["task_id"],
@@ -3193,7 +3193,7 @@ mod tests {
         assert!(runnable.iter().any(|task| {
             task["task_id"] == "e" && task["agent_role"] == "Developer"
         }));
-        assert_eq!(dag["mode"], "lease_based_parallel_execution");
+        assert_eq!(dag["mode"], "lease_based_single_flight_execution");
     }
 
     #[test]
