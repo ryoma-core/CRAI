@@ -5774,8 +5774,7 @@ async fn verify_project_claim_semantics(
     let url = format!("{}/v1/chat/completions", reviewer_url.trim_end_matches('/'));
     let review_response = if reviewer_identity_verified && reviewer_independent {
         Some(
-            state
-                .client
+            client
                 .post(url)
                 .timeout(std::time::Duration::from_secs(45))
                 .json(&request)

@@ -3845,7 +3845,7 @@ async fn dispatch_action(
 ) -> Result<Value, String> {
     if action_round == 1
         && matches!(
-            action,
+            &action,
             AgentAction::RunCompilerCheck {}
                 | AgentAction::RequestToolchainJob { .. }
                 | AgentAction::RequestAssetJob { .. }
@@ -3853,8 +3853,8 @@ async fn dispatch_action(
     {
         return Err("Compiler execution and Toolchain Job requests are only allowed after the initial read-only evidence round".into());
     }
-    validate_action(action)?;
-    match action {
+    validate_action(&action)?;
+    match &action {
         AgentAction::InspectProjectFile {
             path,
             offset,
@@ -4119,7 +4119,7 @@ async fn dispatch_action(
                     "Register a local Asset Project directory before requesting a Asset Job".into(),
                 );
             }
-            agent_control::require_permission(state, project_id, "workspace.write", "project")
+            agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.to_owned(), "workspace.write".to_owned(), "project".to_owned())
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -6424,7 +6424,7 @@ async fn run_tool_followup_inner(
         .filter(|value| (30..=240).contains(value))
         .unwrap_or(180);
     let remaining_before_dispatch =
-        execution_stage_budget_remaining(&state.agent_db, project_id, run_id)
+        execution_stage_budget_remaining(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned())
             .await?
             .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
     let timeout_seconds =
@@ -11059,7 +11059,7 @@ async fn execute_resumable_round(
         if agent_run_cancel_requested(&state.agent_db, project_id, run_id).await? {
             return Err("Agent Run cancellation requested by user".into());
         }
-        require_execution_stage_budget(&state.agent_db, project_id, run_id).await?;
+        require_execution_stage_budget(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
         let global_index = offset + index;
         for previous in results
             .iter_mut()

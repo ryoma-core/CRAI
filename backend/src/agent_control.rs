@@ -763,19 +763,19 @@ pub async fn list_audit(
 
 /// Enforces default-deny workspace write permission and appends its audit event
 /// in the same transaction as one-time grant consumption.
-pub async fn require_permission(
+pub fn require_permission(
     state: &AppState,
     project_id: &str,
     capability: &str,
     resource: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    require_permission_with_pool(
-        state.agent_db.clone(),
-        project_id.to_owned(),
-        capability.to_owned(),
-        resource.to_owned(),
-    )
-    .await
+) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
+    let pool = state.agent_db.clone();
+    let project_id = project_id.to_owned();
+    let capability = capability.to_owned();
+    let resource = resource.to_owned();
+    async move {
+        require_permission_with_pool(pool, project_id, capability, resource).await
+    }
 }
 
 pub async fn require_permission_with_pool(
