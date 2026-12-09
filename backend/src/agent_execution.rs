@@ -7785,8 +7785,8 @@ async fn run_additional_action_cycles(
             run_id,
             2,
             round_one_action_count,
-            round_two_actions,
-            all_actions,
+            round_two_actions.to_vec(),
+            all_actions.to_vec(),
             results,
             request_payload,
         )
@@ -9854,8 +9854,8 @@ pub async fn process_chat_response(
                 &run_id,
                 1,
                 0,
-                &actions,
-                &actions,
+                actions.clone(),
+                actions.clone(),
                 &mut results,
                 &request_payload,
             )
@@ -9981,8 +9981,8 @@ pub async fn process_chat_response(
                                 &run_id,
                                 2,
                                 offset,
-                                &round_two_actions,
-                                &actions,
+                                round_two_actions.clone(),
+                                actions.clone(),
                                 &mut results,
                                 &request_payload,
                             )
@@ -10989,22 +10989,29 @@ async fn request_agent_run_cancel(
     Ok(false)
 }
 
-async fn agent_run_cancel_requested(
+fn agent_run_cancel_requested(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     run_id: &str,
-) -> Result<bool, String> {
-    let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
-        "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
-    )
-    .bind(run_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    let requested =
-        requested.ok_or_else(|| "Agent Run disappeared while checking cancellation".to_string())?;
-    Ok(requested.is_some())
+) -> impl std::future::Future<Output = Result<bool, String>> + Send + 'static {
+    // The cancellation probe is used by spawned Agent workers. Capture an owned
+    // pool and identifiers so SQLx does not retain borrowed executor inputs.
+    let pool = pool.clone();
+    let project_id = project_id.to_owned();
+    let run_id = run_id.to_owned();
+    async move {
+        let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let requested = requested
+            .ok_or_else(|| "Agent Run disappeared while checking cancellation".to_string())?;
+        Ok(requested.is_some())
+    }
 }
 
 async fn execute_resumable_round(
@@ -11013,8 +11020,8 @@ async fn execute_resumable_round(
     run_id: &str,
     action_round: usize,
     offset: usize,
-    round_actions: &[AgentAction],
-    all_actions: &[AgentAction],
+    round_actions: Vec<AgentAction>,
+    all_actions: Vec<AgentAction>,
     results: &mut Vec<Value>,
     request_payload: &Value,
 ) -> Result<(), String> {
@@ -11095,7 +11102,7 @@ async fn execute_resumable_round(
             index,
             round_actions.len(),
             action.clone(),
-            all_actions.to_vec(),
+            all_actions.clone(),
             results.clone(),
             request_payload.clone(),
         )
@@ -11505,8 +11512,8 @@ pub(crate) async fn resume_run_impl(
             &run_id,
             1,
             0,
-            actions,
-            &all_actions,
+            actions.to_vec(),
+            all_actions.clone(),
             &mut results,
             &request_payload,
         )
@@ -11594,8 +11601,8 @@ pub(crate) async fn resume_run_impl(
                                 &run_id,
                                 2,
                                 offset,
-                                round2.as_ref().unwrap(),
-                                &all_actions,
+                                round2.as_ref().unwrap().clone(),
+                                all_actions.clone(),
                                 &mut results,
                                 &request_payload,
                             )
@@ -11629,8 +11636,8 @@ pub(crate) async fn resume_run_impl(
                 &run_id,
                 2,
                 offset,
-                actions,
-                &all_actions,
+                actions.to_vec(),
+                all_actions.clone(),
                 &mut results,
                 &request_payload,
             )
@@ -11788,8 +11795,8 @@ pub(crate) async fn resume_run_impl(
                                         &run_id,
                                         2,
                                         offset,
-                                        actions,
-                                        &all_actions,
+                                        actions.to_vec(),
+                                        all_actions.clone(),
                                         &mut results,
                                         &request_payload,
                                     )
