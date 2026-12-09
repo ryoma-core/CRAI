@@ -140,7 +140,7 @@ fn policy_block(context: PromptPolicyContext<'_>, coding_profile: Option<&str>) 
             ids.push("stage.tool-feedback-guardrails@1".into());
             "- Tool feedback stage: base the next decision on actual tool output, preserve action and time budgets, and request only the next bounded operation supported by evidence."
         }
-        "parallel_consultation" => {
+        "independent_consultation" | "parallel_consultation" => {
             ids.push("stage.independent-consultation@1".into());
             "- Independent consultation: assess evidence without borrowing a peer specialist's conclusion."
         }

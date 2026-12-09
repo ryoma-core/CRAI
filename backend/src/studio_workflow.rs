@@ -449,9 +449,9 @@ fn scheduler_cycle_members(
 }
 
 fn scheduler_available_capacity(requested: usize, active: i64) -> usize {
-    const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
+    const GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1;
     let active = usize::try_from(active.max(0)).unwrap_or(usize::MAX);
-    requested.min(PROJECT_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active))
+    requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS.saturating_sub(active))
 }
 
 fn build_agent_task_dag(tasks: &[TaskRecord]) -> Value {
@@ -1236,7 +1236,7 @@ async fn claim_ready_tasks_impl(
                 .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
             return Ok(Json(json!({
                 "project_id":project_id,
-                "scheduler":"durable_dag_parallel_agent_v1",
+                "scheduler":"durable_dag_sequential_agent_v1",
                 "scheduler_enabled":false,
                 "claimed_count":0,
                 "launched_count":0,
@@ -1343,27 +1343,23 @@ async fn claim_ready_tasks_impl(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
+    // This is a global admission gate, not a per-project cap. BEGIN IMMEDIATE
+    // makes the count-and-claim sequence linearizable across project schedulers.
+    // Only live leases occupy the single slot; retry backoff and approval waits
+    // are not active Agent executions.
     let active_count: i64 = sqlx::query_scalar(
-        "SELECT
-            (SELECT COUNT(*) FROM agent_task_dispatches
-             WHERE project_id=? AND status IN ('claimed','running')
-               AND lease_expires_at_unix>=?
-               AND lease_expires_at_unix<9223372036854775807)
-            +
-            (SELECT COUNT(*) FROM agent_task_dispatches
-             WHERE project_id=? AND status='failed' AND agent_run_id IS NOT NULL
-               AND attempt<7 AND retry_after_unix<=?)",
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE status IN ('claimed','running')
+           AND lease_expires_at_unix>=?
+           AND lease_expires_at_unix<9223372036854775807",
     )
-    .bind(&project_id)
-    .bind(now)
-    .bind(&project_id)
     .bind(now)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    const PROJECT_MAX_PARALLEL_AGENT_TASKS: usize = 4;
+    const GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1;
     let available_capacity =
-        scheduler_available_capacity(PROJECT_MAX_PARALLEL_AGENT_TASKS, active_count);
+        scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
     let effective_parallelism =
         scheduler_available_capacity(requested.min(resource_parallelism), active_count);
     let rows = sqlx::query(
@@ -1642,7 +1638,7 @@ async fn claim_ready_tasks_impl(
     }
     Ok(Json(json!({
         "project_id":project_id,
-        "scheduler":"durable_dag_parallel_agent_v1",
+        "scheduler":"durable_dag_sequential_agent_v1",
         "scheduler_enabled":true,
         "requested_parallelism":requested,
         "resource_parallelism":resource_parallelism,
@@ -1655,7 +1651,7 @@ async fn claim_ready_tasks_impl(
         "launched_count":launched_count,
         "claims":claimed,
         "dag":dag,
-        "execution_note":"Each claim starts an independent Agent Run. Task completion remains gated by Patch Batch approval and user verification; only implemented tasks can proceed to user verification."
+        "execution_note":"The DAG scheduler admits one live Agent Task globally across all projects. Each claim starts one Agent Run; task completion remains gated by Patch Batch approval and user verification."
     })))
 }
 
@@ -2409,17 +2405,17 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_capacity_is_bounded_across_repeated_dispatch_requests() {
-        assert_eq!(scheduler_available_capacity(3, 0), 3);
-        assert_eq!(scheduler_available_capacity(4, 2), 2);
-        assert_eq!(scheduler_available_capacity(4, 4), 0);
+    fn scheduler_capacity_enforces_one_global_agent_task() {
+        assert_eq!(scheduler_available_capacity(3, 0), 1);
+        assert_eq!(scheduler_available_capacity(4, 1), 0);
+        assert_eq!(scheduler_available_capacity(4, 2), 0);
         assert_eq!(scheduler_available_capacity(2, 9), 0);
         assert_eq!(scheduler_available_capacity(4, i64::MAX), 0);
-        assert_eq!(scheduler_available_capacity(4, -1), 4);
+        assert_eq!(scheduler_available_capacity(4, -1), 1);
     }
 
     #[tokio::test]
-    async fn scheduler_capacity_excludes_non_expiring_approval_waits() {
+    async fn scheduler_capacity_counts_live_leases_across_projects_and_excludes_approval_waits() {
         use sqlx::sqlite::SqlitePoolOptions;
         let db = SqlitePoolOptions::new()
             .max_connections(1)
@@ -2435,26 +2431,28 @@ mod tests {
                 ('p','running',250),
                 ('p','running',9223372036854775807),
                 ('p','running',99),
-                ('p','claimed',9223372036854775807);",
+                ('p','claimed',9223372036854775807),
+                ('other-project','claimed',300);",
         )
         .execute(&db)
         .await
         .unwrap();
         let active: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_task_dispatches
-             WHERE project_id='p' AND status IN ('claimed','running')
+             WHERE status IN ('claimed','running')
                AND lease_expires_at_unix>=150
                AND lease_expires_at_unix<9223372036854775807",
         )
         .fetch_one(&db)
         .await
         .unwrap();
-        assert_eq!(active, 2);
+        assert_eq!(active, 3, "active work in another project occupies the global slot");
+        assert_eq!(scheduler_available_capacity(4, active), 0);
         db.close().await;
     }
 
     #[tokio::test]
-    async fn scheduler_reserves_slots_for_ready_agent_run_recovery() {
+    async fn scheduler_capacity_does_not_count_retry_backoff_as_active_execution() {
         use sqlx::sqlite::SqlitePoolOptions;
         let db = SqlitePoolOptions::new()
             .max_connections(1)
@@ -2477,22 +2475,17 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let reserved: i64 = sqlx::query_scalar(
-            "SELECT
-                (SELECT COUNT(*) FROM agent_task_dispatches
-                 WHERE project_id='p' AND status IN ('claimed','running')
-                   AND lease_expires_at_unix>=100
-                   AND lease_expires_at_unix<9223372036854775807)
-                +
-                (SELECT COUNT(*) FROM agent_task_dispatches
-                 WHERE project_id='p' AND status='failed' AND agent_run_id IS NOT NULL
-                   AND attempt<7 AND retry_after_unix<=100)",
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_task_dispatches
+             WHERE status IN ('claimed','running')
+               AND lease_expires_at_unix>=100
+               AND lease_expires_at_unix<9223372036854775807",
         )
         .fetch_one(&db)
         .await
         .unwrap();
-        assert_eq!(reserved, 3);
-        assert_eq!(scheduler_available_capacity(4, reserved), 1);
+        assert_eq!(active, 1, "only the live dispatch occupies the global slot");
+        assert_eq!(scheduler_available_capacity(4, active), 0);
         db.close().await;
     }
 

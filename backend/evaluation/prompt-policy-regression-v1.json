@@ -78,7 +78,7 @@
       "id": "AGENT-REVIEWER-001",
       "question": "Rust 코드 구현해 줘",
       "role": "Reviewer",
-      "stage": "parallel_consultation",
+      "stage": "independent_consultation",
       "expected_intent": "code_engineering",
       "required_policy_ids": [
         "role.reviewer@1",
@@ -90,7 +90,7 @@
       "id": "AGENT-TESTER-001",
       "question": "Rust 코드 구현해 줘",
       "role": "Tester",
-      "stage": "parallel_consultation",
+      "stage": "independent_consultation",
       "expected_intent": "code_engineering",
       "required_policy_ids": [
         "role.tester@1",

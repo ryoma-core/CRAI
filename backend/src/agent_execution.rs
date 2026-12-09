@@ -5845,7 +5845,8 @@ fn resolve_prompt_policy_stage<'a>(
             "independent_consultation"
         }
     } else if role == AgentRole::Developer
-        && previous_answer.contains("[Independent Reviewer findings]")
+        && (previous_answer.contains("[Independent Reviewer")
+            || previous_answer.contains("[Reviewer (sequential pass) findings]"))
     {
         "specialist_reconciliation"
     } else if role == AgentRole::Developer
@@ -17055,7 +17056,7 @@ mod dynamic_recipient_tests {
         });
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&integration)).unwrap(),
-            vec!["Tester"]
+            vec!["Reviewer"]
         );
 
         let cross_cutting = json!({
@@ -17064,7 +17065,7 @@ mod dynamic_recipient_tests {
         });
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&cross_cutting)).unwrap(),
-            vec!["Reviewer", "Tester"]
+            vec!["Reviewer"]
         );
     }
 
@@ -17107,7 +17108,7 @@ mod dynamic_recipient_tests {
         });
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&ambiguous)).unwrap(),
-            vec!["Reviewer", "Tester"]
+            vec!["Reviewer"]
         );
         let invalid = json!({"recipient_policy":"random"});
         assert!(terminal_role_recipients(AgentRole::Developer, Some(&invalid)).is_err());

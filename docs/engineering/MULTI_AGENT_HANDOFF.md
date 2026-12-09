@@ -94,3 +94,15 @@ recipient or user intervention rather than triggering parallel retries.
 The shared workspace is a coordination index, not an authority to execute
 commands. Evidence references remain untrusted until resolved and verified by
 the existing evidence pipeline.
+
+
+## Global DAG single-flight admission
+
+The Project Engineering DAG Scheduler admits at most one live Agent Task
+across all projects in the Backend database. The claim path acquires
+`BEGIN IMMEDIATE`, counts unexpired claimed/running dispatch leases globally,
+and claims at most one ready task before releasing the transaction. This
+prevents two project schedulers from simultaneously claiming separate tasks.
+Expired leases, retry backoff, and non-expiring approval waits do not consume
+the active execution slot. The role handoff chain remains serialized inside
+the selected task.
