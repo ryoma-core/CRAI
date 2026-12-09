@@ -4,7 +4,7 @@ use crate::bm25::{
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek},
     path::{Path, PathBuf},
@@ -479,6 +479,59 @@ impl DiskBm25Index {
                 |_| Ok(()),
             )
             .is_ok()
+    }
+
+    /// Validates a bounded batch of ANN candidate IDs with one SQLite query
+    /// per batch instead of acquiring a connection and issuing one query per ID.
+    pub fn contains_chunk_ids(&self, chunk_ids: &[&str]) -> HashSet<String> {
+        const LOOKUP_BATCH_SIZE: usize = 500;
+
+        let mut found = HashSet::with_capacity(chunk_ids.len());
+        if chunk_ids.is_empty() {
+            return found;
+        }
+        let Ok(connection) = self.acquire_connection() else {
+            return found;
+        };
+
+        for batch in chunk_ids.chunks(LOOKUP_BATCH_SIZE) {
+            let placeholders = (1..=batch.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let query = format!(
+                "SELECT chunk_id FROM chunks WHERE chunk_id IN ({placeholders})"
+            );
+            let mut statement = match connection.prepare(&query) {
+                Ok(statement) => statement,
+                Err(error) => {
+                    eprintln!("BM25 batch Chunk ID validation prepare failed: {error}");
+                    continue;
+                }
+            };
+            let rows = match statement.query_map(
+                rusqlite::params_from_iter(batch.iter().copied()),
+                |row| row.get::<_, String>(0),
+            ) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    eprintln!("BM25 batch Chunk ID validation query failed: {error}");
+                    continue;
+                }
+            };
+            for row in rows {
+                match row {
+                    Ok(chunk_id) => {
+                        found.insert(chunk_id);
+                    }
+                    Err(error) => {
+                        eprintln!("BM25 batch Chunk ID validation row failed: {error}");
+                        break;
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Verifies every ANN Chunk ID against the disk-backed BM25 document table.
