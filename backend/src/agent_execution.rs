@@ -5325,7 +5325,7 @@ async fn run_tool_followup(
             "failed",
             &json!({
                 "error":truncate_text(error,1200),
-                "task_id":request_payload.get("crai_active_task_id")
+                "task_id":request_payload.get("crai_active_task_id").or_else(|| request_payload.get("crai_task_id"))
             }),
             request_payload,
         )
@@ -6351,6 +6351,7 @@ async fn run_tool_followup_inner(
     .await?;
     let observability_task_id = request_payload
         .get("crai_active_task_id")
+        .or_else(|| request_payload.get("crai_task_id"))
         .and_then(Value::as_str);
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
         &state.agent_db,
