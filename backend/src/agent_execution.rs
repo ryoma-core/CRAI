@@ -6057,8 +6057,13 @@ async fn run_tool_followup_inner(
         .unwrap_or_default()
         .to_string();
     let experience_query = format!("{} {}", current_question, previous_answer);
-    let experience_context =
-        build_project_experience_context(&state.agent_db, project_id, &experience_query, state.embedding_provider.as_deref()).await;
+    let experience_context = build_project_experience_context(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        experience_query,
+        state.embedding_provider.clone(),
+    )
+    .await;
     let role_state_context = build_agent_role_state_context(
         &state.agent_db,
         project_id,
@@ -12643,7 +12648,7 @@ mod tests {
             .unwrap();
         }
 
-        let first = refresh_project_experience_consolidation(&pool, "project-1")
+        let first = refresh_project_experience_consolidation(pool.clone(), "project-1".to_owned())
             .await
             .unwrap();
         let first_digest: String = sqlx::query_scalar(
@@ -12658,7 +12663,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let second = refresh_project_experience_consolidation(&pool, "project-1")
+        let second = refresh_project_experience_consolidation(pool.clone(), "project-1".to_owned())
             .await
             .unwrap();
         let second_revision: i64 = sqlx::query_scalar(
@@ -12683,7 +12688,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let refreshed = refresh_project_experience_consolidation(&pool, "project-1")
+        let refreshed = refresh_project_experience_consolidation(pool.clone(), "project-1".to_owned())
             .await
             .unwrap();
         let refreshed_digest: String = sqlx::query_scalar(
@@ -18380,7 +18385,7 @@ mod experience_revision_fast_path_tests {
         .execute(&first_pool)
         .await
         .unwrap();
-        let initial = refresh_project_experience_consolidation(&first_pool, "p1")
+        let initial = refresh_project_experience_consolidation(first_pool.clone(), "p1".to_owned())
             .await
             .unwrap();
         assert!(!initial.is_empty());
@@ -18393,7 +18398,7 @@ mod experience_revision_fast_path_tests {
         let writer = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let cached = tokio::time::timeout(
             Duration::from_secs(1),
-            refresh_project_experience_consolidation(&second_pool, "p1"),
+            refresh_project_experience_consolidation(second_pool.clone(), "p1".to_owned()),
         )
         .await
         .expect("unchanged refresh must not wait for SQLite's writer reservation")
