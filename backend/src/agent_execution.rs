@@ -11104,7 +11104,13 @@ async fn execute_resumable_round(
                 object.insert("superseded_on_resume".into(), json!(true));
             }
         }
-        assert_dispatch_lease(state.agent_db.clone(), project_id.to_owned(), request_payload.clone()).await?;
+        assert_dispatch_lease(
+            state.agent_db.clone(),
+            project_id.to_owned(),
+            run_id.to_owned(),
+            request_payload.clone(),
+        )
+        .await?;
         let action_key = format!("{run_id}:{action_round}:{index}");
         let result = match dispatch_action(
             state,
