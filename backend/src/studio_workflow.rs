@@ -1729,7 +1729,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                  WHERE scheduler.enabled=1 AND scheduler.project_id>?
                  ORDER BY scheduler.project_id LIMIT 256",
             )
-            .bind(&project_scan_cursor)
+            .bind(project_scan_cursor.clone())
             .fetch_all(&state.agent_db)
             .await;
 
@@ -1749,7 +1749,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                      WHERE scheduler.enabled=1 AND scheduler.project_id>?
                      ORDER BY scheduler.project_id LIMIT 256",
                 )
-                .bind(&project_scan_cursor)
+                .bind(project_scan_cursor.clone())
                 .fetch_all(&state.agent_db)
                 .await
                 {

@@ -4438,7 +4438,7 @@ pub async fn build_project_code_context(
          LEFT JOIN workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
          WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(CAST(s.analysis_json AS BLOB)) <= 32768
          ORDER BY s.path LIMIT 2048"
-    ).bind(&scan_id).fetch_all(&pool).await {
+    ).bind(scan_id.clone()).fetch_all(&pool).await {
         Ok(rows) => rows,
         Err(_) => return String::new(),
     };
@@ -6984,7 +6984,7 @@ async fn refresh_project_experience_consolidation(
     )
     .bind(project_id.clone())
     .bind(source_count)
-    .bind(&source_digest)
+    .bind(source_digest.clone())
     .bind(snapshot)
     .bind(now_unix())
     .bind(source_revision)
@@ -7084,7 +7084,7 @@ async fn enrich_experience_groups_with_embeddings(
              WHERE project_id=? AND source_digest=? AND model_id=?",
         )
         .bind(project_id.clone())
-        .bind(source_digest)
+        .bind(source_digest.to_owned())
         .bind(provider.model_id().to_owned())
         .fetch_optional(&pool)
         .await
@@ -9351,7 +9351,7 @@ pub(crate) async fn recover_stale_agent_runs(
     const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
     let now = now_unix();
     let cutoff = now.saturating_sub(STALE_AFTER_SECONDS);
-    let message = "Agent Run exceeded the one-hour execution window plus five-minute recovery grace. Completed action checkpoints were preserved. No action was automatically replayed.";
+    let message = "Agent Run exceeded the one-hour execution window plus five-minute recovery grace. Completed action checkpoints were preserved. No action was automatically replayed.".to_owned();
     let mut tx = pool.begin().await?;
     let stale_rows = sqlx::query(
         "SELECT id,updated_at_unix FROM agent_runs
@@ -9371,7 +9371,7 @@ pub(crate) async fn recover_stale_agent_runs(
              error_text=CASE WHEN error_text IS NULL OR error_text='' THEN ? ELSE error_text || char(10) || ? END,
              updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?)
              WHERE id=? AND project_id=? AND status='running' AND updated_at_unix < ?"
-        ).bind(message).bind(message).bind(now).bind(now).bind(run_id.clone()).bind(project_id.clone()).bind(cutoff)
+        ).bind(message.clone()).bind(message.clone()).bind(now).bind(now).bind(run_id.clone()).bind(project_id.clone()).bind(cutoff)
             .execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {
             sqlx::query(
