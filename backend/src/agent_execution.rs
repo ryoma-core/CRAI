@@ -1860,7 +1860,7 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                     let database_record_matches = persisted.is_some_and(
                         |(persisted_locator, persisted_hash, persisted_length, persisted_at, persisted_role)| {
                             persisted_locator == locator
-                                && persisted_role == sender_role
+                                && persisted_role.as_str() == sender_role
                                 && byte_length == Some(*persisted_length)
                                 && verified_at == Some(*persisted_at)
                                 && attestation_hash.as_deref().is_some_and(|digest| {
