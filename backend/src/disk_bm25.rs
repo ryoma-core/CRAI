@@ -15,7 +15,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 const K1: f64 = 1.5;
 const B: f64 = 0.75;
 const COVERAGE_WEIGHT: f64 = 2.0;
@@ -57,6 +57,8 @@ pub struct DiskChunkRecord {
     pub extension: String,
     pub source_size_bytes: u64,
     pub chunk_index: usize,
+    pub category: String,
+    pub subcategory: String,
     pub content: String,
 }
 
@@ -73,7 +75,49 @@ struct ChunkSourceRecord {
     source_size_bytes: u64,
     #[serde(default)]
     chunk_index: usize,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    subcategory: String,
     content: String,
+}
+
+
+fn classify_chunk_metadata(source_path: &str, extension: &str) -> (String, String) {
+    let normalized = source_path.replace('\\\\', "/").to_ascii_lowercase();
+    let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+    let mappings = [
+        ("active_directory", "Identity", "Active Directory"),
+        ("active-directory", "Identity", "Active Directory"),
+        ("entra", "Identity", "Microsoft Entra ID"),
+        ("windows", "Windows", "Operating Systems"),
+        ("win32", "Windows", "Win32 API"),
+        ("ntdll", "Windows", "Windows Internals"),
+        ("kernel", "Systems", "Kernel"),
+        ("linux", "Linux", "Operating Systems"),
+        ("network", "Networking", "Network Engineering"),
+        ("rust", "Rust", "Language"),
+        ("bevy", "Game Development", "Bevy"),
+        ("unreal", "Game Development", "Unreal Engine"),
+        ("cpp", "C++", "Language"),
+        ("c++", "C++", "Language"),
+        ("security", "Security", "Security Engineering"),
+    ];
+    for (needle, category, subcategory) in mappings {
+        if normalized.contains(needle) {
+            return (category.to_string(), subcategory.to_string());
+        }
+    }
+    let fallback = match extension.as_str() {
+        "rs" => ("Rust", "Language"),
+        "cpp" | "cc" | "cxx" | "h" | "hpp" => ("C++", "Language"),
+        "ps1" | "psm1" => ("Windows", "PowerShell"),
+        "py" => ("Python", "Language"),
+        "toml" | "yaml" | "yml" | "json" => ("Configuration", "Structured Data"),
+        "md" | "txt" => ("General", "Documentation"),
+        _ => ("General", "Unclassified"),
+    };
+    (fallback.0.to_string(), fallback.1.to_string())
 }
 
 pub struct DiskBm25Index {
@@ -111,7 +155,7 @@ impl DiskBm25Index {
         // already content-scoped by its parent directory. The full source digest
         // remains validated in SQLite metadata; omit it from the filename to keep
         // Windows paths below MAX_PATH for temporary Knowledge generations.
-        let file_name = "bm25-v3.sqlite";
+        let file_name = "bm25-v4.sqlite";
         let artifact_path = chunks_path
             .parent()
             .ok_or("Chunk source has no parent directory")?
@@ -210,15 +254,25 @@ impl DiskBm25Index {
             .map_err(|e| format!("BM25 cache limit failed: {e}"))?;
         connection.execute_batch(
             "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE chunks(chunk_id TEXT PRIMARY KEY, source_offset INTEGER NOT NULL, source_length INTEGER NOT NULL);
+             CREATE TABLE chunks(
+               chunk_id TEXT PRIMARY KEY,
+               source_offset INTEGER NOT NULL,
+               source_length INTEGER NOT NULL,
+               category TEXT NOT NULL DEFAULT 'General',
+               subcategory TEXT NOT NULL DEFAULT 'Unclassified'
+             );
+             CREATE INDEX chunks_category_subcategory_idx ON chunks(category,subcategory,chunk_id);
              CREATE TABLE documents(
                document_id TEXT PRIMARY KEY,
                document_order INTEGER NOT NULL,
                document_length INTEGER NOT NULL,
                normalized_content TEXT NOT NULL,
                source_offset INTEGER NOT NULL,
-               source_length INTEGER NOT NULL
+               source_length INTEGER NOT NULL,
+               category TEXT NOT NULL DEFAULT 'General',
+               subcategory TEXT NOT NULL DEFAULT 'Unclassified'
              );
+             CREATE INDEX documents_category_subcategory_idx ON documents(category,subcategory,document_order);
              CREATE TABLE postings(
                term TEXT NOT NULL,
                document_id TEXT NOT NULL,
@@ -241,10 +295,10 @@ impl DiskBm25Index {
         let mut total_chunks = 0usize;
         let mut total_length = 0usize;
         let mut insert_chunk = transaction
-            .prepare("INSERT INTO chunks(chunk_id,source_offset,source_length) VALUES(?1,?2,?3)")
+            .prepare("INSERT INTO chunks(chunk_id,source_offset,source_length,category,subcategory) VALUES(?1,?2,?3,?4,?5)")
             .map_err(|e| format!("BM25 Chunk metadata statement failed: {e}"))?;
         let mut insert_document = transaction.prepare(
-            "INSERT INTO documents(document_id,document_order,document_length,normalized_content,source_offset,source_length) VALUES(?1,?2,?3,?4,?5,?6)"
+            "INSERT INTO documents(document_id,document_order,document_length,normalized_content,source_offset,source_length,category,subcategory) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)"
         ).map_err(|e| format!("BM25 document statement failed: {e}"))?;
         let mut insert_posting = transaction
             .prepare("INSERT INTO postings(term,document_id,term_frequency) VALUES(?1,?2,?3)")
@@ -276,8 +330,12 @@ impl DiskBm25Index {
                 .map_err(|e| format!("BM25 invalid Chunk JSON at line {line_number}: {e}"))?;
             let id = record.chunk_id.trim().to_string();
             let content = record.content.as_str();
+            let (derived_category, derived_subcategory) =
+                classify_chunk_metadata(&record.source_path, &record.extension);
+            let category = if record.category.trim().is_empty() { derived_category } else { record.category.trim().to_string() };
+            let subcategory = if record.subcategory.trim().is_empty() { derived_subcategory } else { record.subcategory.trim().to_string() };
             insert_chunk
-                .execute(params![id, source_offset as i64, bytes_read as i64])
+                .execute(params![id, source_offset as i64, bytes_read as i64, category, subcategory])
                 .map_err(|e| {
                     format!("BM25 Chunk metadata insert failed at line {line_number}: {e}")
                 })?;
@@ -302,7 +360,9 @@ impl DiskBm25Index {
                     length as i64,
                     normalize_phrase(content),
                     source_offset as i64,
-                    bytes_read as i64
+                    bytes_read as i64,
+                    category,
+                    subcategory
                 ])
                 .map_err(|e| format!("BM25 document insert failed at line {line_number}: {e}"))?;
             for (term, frequency) in frequencies {
@@ -653,6 +713,10 @@ impl DiskBm25Index {
         let mut line = String::with_capacity((length as usize).min(1024 * 1024));
         file.take(length as u64).read_to_string(&mut line).ok()?;
         let record: ChunkSourceRecord = serde_json::from_str(&line).ok()?;
+        let (derived_category, derived_subcategory) =
+            classify_chunk_metadata(&record.source_path, &record.extension);
+        let category = if record.category.trim().is_empty() { derived_category } else { record.category.trim().to_string() };
+        let subcategory = if record.subcategory.trim().is_empty() { derived_subcategory } else { record.subcategory.trim().to_string() };
         // The source generation is immutable by contract, but verify the
         // requested identity again at the lazy-read boundary. If an operator
         // replaced or truncated chunks.jsonl while this Retriever was alive,
@@ -668,11 +732,21 @@ impl DiskBm25Index {
             extension: record.extension,
             source_size_bytes: record.source_size_bytes,
             chunk_index: record.chunk_index,
+            category,
+            subcategory,
             content: record.content,
         })
     }
 
     pub fn search(&self, query: &str, top_k: usize) -> Vec<SearchResult> {
+        self.search_filtered(query, top_k, None, None)
+    }
+
+    pub fn search_in_category(&self, query: &str, top_k: usize, category: &str, subcategory: Option<&str>) -> Vec<SearchResult> {
+        self.search_filtered(query, top_k, Some(category), subcategory)
+    }
+
+    fn search_filtered(&self, query: &str, top_k: usize, category: Option<&str>, subcategory: Option<&str>) -> Vec<SearchResult> {
         if self.document_count == 0 || top_k == 0 || query.trim().is_empty() {
             return Vec::new();
         }
@@ -780,6 +854,18 @@ impl DiskBm25Index {
             ));
         }
 
+        let mut category_filter_sql = String::new();
+        let mut category_filter_values = Vec::<rusqlite::types::Value>::new();
+        if let Some(category) = category.filter(|value| !value.trim().is_empty()) {
+            category_filter_sql.push_str(" AND d.category = ?");
+            category_filter_values.push(rusqlite::types::Value::Text(category.trim().to_string()));
+        }
+        if let Some(subcategory) = subcategory.filter(|value| !value.trim().is_empty()) {
+            category_filter_sql.push_str(" AND d.subcategory = ?");
+            category_filter_values.push(rusqlite::types::Value::Text(subcategory.trim().to_string()));
+        }
+        values.extend(category_filter_values);
+
         let query_sql = format!(
             "WITH query_terms(term,query_frequency,idf,is_identifier,document_frequency) AS (VALUES {}),
              scored AS (
@@ -796,6 +882,7 @@ impl DiskBm25Index {
                FROM postings p
                JOIN query_terms q ON q.term = p.term
                JOIN documents d ON d.document_id = p.document_id
+               WHERE 1=1 {}
                GROUP BY d.document_id, d.document_order
              )
              SELECT document_id,
@@ -806,7 +893,8 @@ impl DiskBm25Index {
              WHERE base_score > 0.0
              ORDER BY 2 DESC, document_order ASC
              LIMIT ?",
-            value_rows.join(",")
+            value_rows.join(","),
+            category_filter_sql
         );
         values.extend([
             rusqlite::types::Value::Real(K1 + 1.0),
@@ -1309,4 +1397,40 @@ mod tests {
         drop(index);
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn category_metadata_is_indexed_and_filtered_search_is_scoped() {
+        let root = std::env::temp_dir().join(format!("crai-disk-bm25-category-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        let mut file = File::create(&source).unwrap();
+        for (id, category, subcategory, content) in [
+            ("rust", "Rust", "Ownership", "Rust ownership borrowing lifetime"),
+            ("windows", "Windows", "Process", "Windows process handle memory"),
+            ("rust-async", "Rust", "Async", "Rust async runtime future"),
+        ] {
+            writeln!(file, "{}", serde_json::json!({
+                "chunk_id": id, "category": category, "subcategory": subcategory, "content": content
+            })).unwrap();
+        }
+        drop(file);
+        let index = DiskBm25Index::build_for_chunks(&source).unwrap();
+        let rust = index.search_in_category("Rust ownership", 10, "Rust", Some("Ownership"));
+        assert_eq!(rust.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(), vec!["rust"]);
+        let windows = index.search_in_category("Windows process", 10, "Windows", None);
+        assert_eq!(windows.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(), vec!["windows"]);
+        let metadata = index.load_chunk("rust").unwrap();
+        assert_eq!(metadata.category, "Rust");
+        assert_eq!(metadata.subcategory, "Ownership");
+        let connection = index.acquire_connection().unwrap();
+        let index_exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='documents_category_subcategory_idx')",
+            [], |row| row.get(0)
+        ).unwrap();
+        assert!(index_exists);
+        drop(connection);
+        drop(index);
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }

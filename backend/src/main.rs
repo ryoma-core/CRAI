@@ -7941,7 +7941,9 @@ async fn chat(
                         }
                         chunks.push(retriever::RetrievedChunk {
                             chunk_id,
-                            document_id: hit.conversation_id.clone(),
+                            document_id: hit.conversation_id.clone(),            category: "General".to_string(),
+            subcategory: "Unclassified".to_string(),
+
                             source_path: format!("cold-archive://{}/{}", hit.archive_id, hit.conversation_id),
                             extension: "archive".to_string(),
                             source_size_bytes: hit.content.len() as u64,

@@ -83,6 +83,62 @@ async fn ensure_verified_experience_columns(pool: &sqlx::SqlitePool) -> Result<(
     Ok(())
 }
 
+
+/// Tracks source mutations so unchanged experience projections can be reused.
+/// SQLite triggers cover direct SQL writers as well as the HTTP handlers.
+async fn ensure_consolidation_change_tracking(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS cognitive_memory_consolidation_state (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1),
+            consolidated_revision INTEGER NOT NULL DEFAULT 0 CHECK(consolidated_revision>=0),
+            active_revision INTEGER
+         );
+         INSERT OR IGNORE INTO cognitive_memory_consolidation_state
+            (singleton,revision,consolidated_revision,active_revision)
+         VALUES(1,1,0,NULL);"
+    ).execute(pool).await?;
+    let experiences_exist: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cognitive_experiences')"
+    ).fetch_one(pool).await?;
+    if experiences_exist {
+        sqlx::raw_sql(
+            "CREATE TRIGGER IF NOT EXISTS trg_cognitive_experiences_revision_insert
+             AFTER INSERT ON cognitive_experiences BEGIN
+               UPDATE cognitive_memory_consolidation_state SET revision=revision+1 WHERE singleton=1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS trg_cognitive_experiences_revision_update
+             AFTER UPDATE ON cognitive_experiences BEGIN
+               UPDATE cognitive_memory_consolidation_state SET revision=revision+1 WHERE singleton=1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS trg_cognitive_experiences_revision_delete
+             AFTER DELETE ON cognitive_experiences BEGIN
+               UPDATE cognitive_memory_consolidation_state SET revision=revision+1 WHERE singleton=1;
+             END;"
+        ).execute(pool).await?;
+    }
+    let lifecycle_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cognitive_experience_lifecycle_events')"
+    ).fetch_one(pool).await?;
+    if lifecycle_exists {
+        sqlx::raw_sql(
+            "CREATE TRIGGER IF NOT EXISTS trg_cognitive_lifecycle_revision_insert
+             AFTER INSERT ON cognitive_experience_lifecycle_events BEGIN
+               UPDATE cognitive_memory_consolidation_state SET revision=revision+1 WHERE singleton=1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS trg_cognitive_lifecycle_revision_update
+             AFTER UPDATE ON cognitive_experience_lifecycle_events BEGIN
+               UPDATE cognitive_memory_consolidation_state SET revision=revision+1 WHERE singleton=1;
+             END;
+             CREATE TRIGGER IF NOT EXISTS trg_cognitive_lifecycle_revision_delete
+             AFTER DELETE ON cognitive_experience_lifecycle_events BEGIN
+               UPDATE cognitive_memory_consolidation_state SET revision=revision+1 WHERE singleton=1;
+             END;"
+        ).execute(pool).await?;
+    }
+    Ok(())
+}
+
 /// Creates the persistent hierarchical memory index. Experience records remain
 /// the source of truth; these nodes are a rebuildable projection.
 pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
@@ -206,6 +262,7 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     }
+    ensure_consolidation_change_tracking(pool).await?;
     Ok(())
 }
 
@@ -310,6 +367,40 @@ pub async fn consolidate_memories(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let consolidation_state = sqlx::query(
+        "SELECT revision,consolidated_revision,active_revision
+         FROM cognitive_memory_consolidation_state WHERE singleton=1"
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let source_revision: i64 = consolidation_state.get("revision");
+    let consolidated_revision: i64 = consolidation_state.get("consolidated_revision");
+    if request.after_created_at.is_none() && source_revision == consolidated_revision {
+        tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(Json(json!({
+            "consolidated":0,
+            "similarity_pairs_created":0,
+            "pruned_projection":{"memories":0,"categories":0,"tiers":0},
+            "tiers":{},
+            "limit":limit,
+            "has_more":false,
+            "next_cursor":null,
+            "cursor_order":"created_at DESC,id DESC",
+            "skipped":"unchanged",
+            "revision":source_revision,
+            "consolidated_revision":consolidated_revision
+        })));
+    }
+    if request.after_created_at.is_none() {
+        sqlx::query(
+            "UPDATE cognitive_memory_consolidation_state
+             SET active_revision=revision WHERE singleton=1"
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
     let rows = sqlx::query(
         "SELECT id,created_at,category,situation,decision,rationale,outcome,tags_json,confidence,
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
@@ -605,6 +696,20 @@ pub async fn consolidate_memories(
     pruned_memories = pruned_memories.saturating_add(extra_memories);
     pruned_categories = pruned_categories.saturating_add(extra_categories);
     pruned_tiers = pruned_tiers.saturating_add(extra_tiers);
+    if !has_more {
+        sqlx::query(
+            "UPDATE cognitive_memory_consolidation_state
+             SET consolidated_revision=CASE
+                    WHEN active_revision=revision THEN revision
+                    ELSE consolidated_revision
+                 END,
+                 active_revision=NULL
+             WHERE singleton=1"
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
     tx.commit()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -618,6 +723,7 @@ pub async fn consolidate_memories(
         "has_more":has_more,
         "next_cursor":if has_more { next_cursor } else { None },
         "cursor_order":"created_at DESC,id DESC",
+        "revision":source_revision,
         "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"
     })))
 }
@@ -3471,5 +3577,45 @@ mod projection_pruning_tests {
             "projection pruning must not delete source memories"
         );
         pool.close().await;
+    }
+}
+
+
+#[cfg(test)]
+mod consolidation_revision_tests {
+    use super::ensure_consolidation_change_tracking;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn experience_and_lifecycle_mutations_advance_revision_idempotently() {
+        let pool = SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE cognitive_experiences(id TEXT PRIMARY KEY, category TEXT NOT NULL);
+             CREATE TABLE cognitive_experience_lifecycle_events(id TEXT PRIMARY KEY, experience_id TEXT NOT NULL);"
+        ).execute(&pool).await.unwrap();
+        ensure_consolidation_change_tracking(&pool).await.unwrap();
+        let revision = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT revision FROM cognitive_memory_consolidation_state WHERE singleton=1"
+            ).fetch_one(&pool).await.unwrap()
+        };
+        assert_eq!(revision().await, 1);
+        sqlx::query("INSERT INTO cognitive_experiences(id,category) VALUES('e1','Rust')")
+            .execute(&pool).await.unwrap();
+        assert_eq!(revision().await, 2);
+        sqlx::query("UPDATE cognitive_experiences SET category='Windows' WHERE id='e1'")
+            .execute(&pool).await.unwrap();
+        assert_eq!(revision().await, 3);
+        sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id) VALUES('l1','e1')")
+            .execute(&pool).await.unwrap();
+        assert_eq!(revision().await, 4);
+        ensure_consolidation_change_tracking(&pool).await.unwrap();
+        sqlx::query("DELETE FROM cognitive_experience_lifecycle_events WHERE id='l1'")
+            .execute(&pool).await.unwrap();
+        assert_eq!(revision().await, 5);
+        sqlx::query("DELETE FROM cognitive_experiences WHERE id='e1'")
+            .execute(&pool).await.unwrap();
+        assert_eq!(revision().await, 6);
     }
 }

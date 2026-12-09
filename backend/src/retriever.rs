@@ -15,6 +15,8 @@ pub struct RetrievedChunk {
     pub document_id: String,
     pub source_path: String,
     pub extension: String,
+    pub category: String,
+    pub subcategory: String,
     pub source_size_bytes: u64,
     pub chunk_index: usize,
     pub content: String,
@@ -621,6 +623,8 @@ impl Retriever {
             document_id: record.document_id,
             source_path: record.source_path,
             extension: record.extension,
+            category: record.category,
+            subcategory: record.subcategory,
             source_size_bytes: record.source_size_bytes,
             chunk_index: record.chunk_index,
             content: record.content,
@@ -1073,6 +1077,26 @@ impl Retriever {
     pub fn search(&self, query: &str, top_k: usize) -> Vec<RetrievedChunk> {
         self.search_with_embedding(query, top_k, None)
     }
+
+    /// Explicitly scoped lexical lookup; default hybrid retrieval remains cross-domain.
+    pub fn search_in_category(
+        &self,
+        query: &str,
+        top_k: usize,
+        category: &str,
+        subcategory: Option<&str>,
+    ) -> Vec<RetrievedChunk> {
+        let Some(index) = self.index.as_ref() else { return Vec::new(); };
+        index.search_in_category(query, top_k, category, subcategory)
+            .into_iter()
+            .filter_map(|hit| {
+                let mut chunk = self.load_chunk(&hit.document_id)?;
+                chunk.score = hit.score;
+                Some(chunk)
+            })
+            .collect()
+    }
+
 
     fn search_with_embedding(
         &self,
