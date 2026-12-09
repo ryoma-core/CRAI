@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::{
-    path::Path as FsPath,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };

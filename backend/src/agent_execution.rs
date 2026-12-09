@@ -1714,9 +1714,9 @@ async fn verify_inter_agent_evidence_refs_with_trust(
         if matches!(kind, "file" | "artifact") {
             if let Some((sender_role, project_id, run_id, task_id)) = trusted_producer {
                 if let Some(attestation) = item.get("producer_attestation") {
-                    let attestation_hash = attestation.get("sha256").and_then(Value::as_str);
-                    let expected_hash = item.get("sha256").and_then(Value::as_str);
-                    let attestation_id = attestation.get("attestation_id").and_then(Value::as_str);
+                    let attestation_hash = attestation.get("sha256").and_then(Value::as_str).map(str::to_owned);
+                    let expected_hash = item.get("sha256").and_then(Value::as_str).map(str::to_owned);
+                    let attestation_id = attestation.get("attestation_id").and_then(Value::as_str).map(str::to_owned);
                     let byte_length = attestation.get("byte_length").and_then(Value::as_u64);
                     let verified_at = attestation.get("verified_at_unix").and_then(Value::as_i64);
                     let trusted = attestation.get("status").and_then(Value::as_str) == Some("verified")
@@ -1727,8 +1727,8 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                         && attestation_id.is_some_and(|value| !value.is_empty())
                         && byte_length.is_some()
                         && verified_at.is_some_and(|value| value > 0)
-                        && attestation_hash.is_some_and(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                        && expected_hash.is_some_and(|value| attestation_hash.is_some_and(|digest| value.eq_ignore_ascii_case(digest)));
+                        && attestation_hash.as_deref().is_some_and(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                        && expected_hash.as_deref().is_some_and(|value| attestation_hash.as_deref().is_some_and(|digest| value.eq_ignore_ascii_case(digest)));
                     if trusted {
                         if let Some(object) = item.as_object_mut() {
                             object.insert("verification".into(), json!({
@@ -17004,7 +17004,10 @@ mod dynamic_recipient_tests {
 
 #[cfg(test)]
 mod inter_agent_evidence_resolution_tests {
-    use super::{verify_inter_agent_evidence_refs, verify_specialist_findings_evidence};
+    use super::{
+        verify_inter_agent_evidence_refs, verify_inter_agent_evidence_refs_with_trust,
+        verify_specialist_findings_evidence,
+    };
     use serde_json::json;
     use sha2::{Digest, Sha256};
     use sqlx::sqlite::SqlitePoolOptions;
@@ -17054,6 +17057,36 @@ mod inter_agent_evidence_resolution_tests {
         assert_eq!(budget_result[0]["verification"]["status"], "skipped_budget");
 
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn producer_attestation_skips_consumer_hashing_only_for_matching_scope() {
+        let digest = "a".repeat(64);
+        let refs = json!([{
+            "kind":"file","locator":"src/lib.rs","sha256":digest,
+            "producer_attestation":{
+                "attestation_id":"attestation-1","status":"verified",
+                "producer_role":"Developer","project_id":"project-1",
+                "run_id":"run-1","task_id":"task-1","sha256":"a".repeat(64),
+                "byte_length":128,"verified_at_unix":123
+            }
+        }]);
+        let mut bytes = 4096u64;
+        let mut refs_left = 4usize;
+        let trusted = verify_inter_agent_evidence_refs_with_trust(
+            None, refs.clone(), &mut bytes, &mut refs_left,
+            Some(("Developer","project-1","run-1","task-1")),
+        ).await;
+        assert_eq!(trusted[0]["verification"]["status"], "producer_verified");
+        assert_eq!(bytes, 4096, "trusted producer evidence must not consume file-read budget");
+
+        let mut fallback_bytes = 4096u64;
+        let mut fallback_refs = 4usize;
+        let wrong_scope = verify_inter_agent_evidence_refs_with_trust(
+            None, refs, &mut fallback_bytes, &mut fallback_refs,
+            Some(("Reviewer","project-1","run-1","task-1")),
+        ).await;
+        assert_ne!(wrong_scope[0]["verification"]["status"], "producer_verified");
     }
 
     #[tokio::test]
