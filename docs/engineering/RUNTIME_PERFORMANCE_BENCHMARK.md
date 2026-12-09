@@ -115,13 +115,13 @@ This parser check is separate from runtime acceptance. It does not prove that Wi
 
 ## Request-level Agent and admission telemetry
 
-The Backend records a request-level row in `engineering_llm_request_metrics` after a successful non-streaming completion. For requests carrying a validated, live DAG dispatch lease, the row is attributed to the scheduler's persisted `agent_role`, task ID, and dispatch ID. The role is read from `agent_task_dispatches`, not trusted from a caller-supplied role field.
+The Backend records request-level rows in `engineering_llm_request_metrics` for non-streaming completions and explicit SSE streams. A cancelled SSE stream persists elapsed request latency and TTFT when a first content delta was observed; inference latency, completion token count, and tokens/sec remain unknown for that partial row. For requests carrying a validated, live DAG dispatch lease, the row is attributed to the scheduler's persisted `agent_role`, task ID, and dispatch ID. The role is read from `agent_task_dispatches`, not trusted from a caller-supplied role field.
 
 `queue_wait_ms` is measured on the `RuntimeLease` for that request, from admission enqueue until local/shared admission and the local request slot are acquired. It is not the model's inference duration. External runtime URLs that bypass RuntimeManager leave this field unknown.
 
 The resource status response exposes the latest LLM request and up to 100 recent request records, including role and dispatch identity. This enables per-role inference and admission analysis. It does **not** imply per-Agent OS CPU/RAM/VRAM attribution: Agents may share the Backend process and overlap in time. Accurate per-Agent CPU/RAM accounting requires explicit execution spans plus scheduler-aware attribution; VRAM requires runtime-level model/context ownership or native allocator telemetry.
 
-TTFT remains null for the current non-streaming completion path. Do not substitute request latency or prompt prefill time for TTFT. A separate streaming/SSE instrumentation change is required to timestamp the first generated token reliably.
+TTFT remains null for the non-streaming completion path. Explicit `stream: true` requests timestamp the first non-empty content delta. Do not substitute request latency or prompt prefill time for TTFT.
 
 
 ## Guarded runtime calibration comparison
