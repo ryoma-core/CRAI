@@ -1156,7 +1156,7 @@ async fn persist_agent_role_state(
     if !matches!(status, "running" | "completed" | "warning" | "failed") {
         return Err(format!("Unsupported persistent Agent state: {status}"));
     }
-    let encoded = serde_json::to_string(output).map_err(|error| error.to_string())?;
+    let encoded = serde_json::to_string(&output).map_err(|error| error.to_string())?;
     if encoded.len() > 64 * 1024 {
         return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
     }
@@ -1223,13 +1223,13 @@ async fn persist_agent_role_state(
                 let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
                 persist_shared_agent_workspace(
                     &mut tx,
-                    project_id,
+                    &project_id,
                     task_id,
                     role,
-                    stage,
+                    &stage,
                     cycle,
-                    status,
-                    output,
+                    &status,
+                    &output,
                     &planned_recipients,
                     &mut details,
                 )
@@ -2374,8 +2374,8 @@ async fn persist_agent_role_state_fenced(
                 updated_at_unix=excluded.updated_at_unix
              WHERE agent_task_role_states.project_id=excluded.project_id"
         )
-        .bind(run_id).bind(project_id).bind(task_id).bind(role_name).bind(stage)
-        .bind(cycle as i64).bind(status).bind(&encoded).bind(now).bind(now)
+        .bind(run_id.clone()).bind(project_id.clone()).bind(task_id.clone()).bind(role_name).bind(stage.clone())
+        .bind(cycle as i64).bind(status.clone()).bind(encoded.clone()).bind(now).bind(now)
         .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} task state: {error}"))?;
         if task_result.rows_affected() != 1 {
             return Err(format!(
@@ -2387,8 +2387,8 @@ async fn persist_agent_role_state_fenced(
         let encoded_details: Option<String> = sqlx::query_scalar(
             "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
         )
-        .bind(task_id)
-        .bind(project_id)
+        .bind(task_id.clone())
+        .bind(project_id.clone())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| format!("Read shared Agent Workspace for {role_name}: {error}"))?
@@ -2401,13 +2401,13 @@ async fn persist_agent_role_state_fenced(
         let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
         persist_shared_agent_workspace(
             &mut tx,
-            project_id,
-            task_id,
+            &project_id,
+            &task_id,
             role,
-            stage,
+            &stage,
             cycle,
-            status,
-            output,
+            &status,
+            &output,
             &planned_recipients,
             &mut details,
         )
@@ -2415,16 +2415,16 @@ async fn persist_agent_role_state_fenced(
     }
     publish_terminal_role_message(
         &mut tx,
-        project_id,
-        run_id,
-        task_id,
-        dispatch_id,
+        &project_id,
+        &run_id,
+        &task_id,
+        &dispatch_id,
         lease_epoch,
         role,
-        stage,
+        &stage,
         cycle,
-        status,
-        output,
+        &status,
+        &output,
     )
     .await?;
     tx.commit().await.map_err(|error| error.to_string())?;
@@ -6386,14 +6386,14 @@ async fn run_tool_followup_inner(
         let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
         persist_agent_role_state_fenced(
             state.agent_db.clone(),
-            project_id,
-            run_id,
+            project_id.to_owned(),
+            run_id.to_owned(),
             role,
             stage.to_owned(),
             current_action_count,
             "warning".to_owned(),
             json!({"error":error.clone(),"runtime_identity":runtime_identity.clone()}),
-            request_payload,
+            request_payload.clone(),
         )
         .await?;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
