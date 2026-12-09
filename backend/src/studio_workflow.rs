@@ -2192,7 +2192,15 @@ mod tests {
         .unwrap();
 
         assert!(
-            renew_dispatch_lease(db.clone(), "valid".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
+            renew_dispatch_lease(
+                db.clone(),
+                "valid".to_owned(),
+                "p".to_owned(),
+                "owner-a".to_owned(),
+                7,
+                100,
+                300,
+            )
                 .await
                 .unwrap()
         );
@@ -2207,27 +2215,67 @@ mod tests {
             "renewal must never shorten an existing lease"
         );
         assert!(
-            !renew_dispatch_lease(db.clone(), "stale-owner".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
+            !renew_dispatch_lease(
+                db.clone(),
+                "stale-owner".to_owned(),
+                "p".to_owned(),
+                "owner-a".to_owned(),
+                7,
+                100,
+                300,
+            )
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(db.clone(), "stale-epoch".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
+            !renew_dispatch_lease(
+                db.clone(),
+                "stale-epoch".to_owned(),
+                "p".to_owned(),
+                "owner-a".to_owned(),
+                7,
+                100,
+                300,
+            )
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(db.clone(), "expired".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
+            !renew_dispatch_lease(
+                db.clone(),
+                "expired".to_owned(),
+                "p".to_owned(),
+                "owner-a".to_owned(),
+                7,
+                100,
+                300,
+            )
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(db.clone(), "terminal".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
+            !renew_dispatch_lease(
+                db.clone(),
+                "terminal".to_owned(),
+                "p".to_owned(),
+                "owner-a".to_owned(),
+                7,
+                100,
+                300,
+            )
                 .await
                 .unwrap()
         );
         assert!(
-            renew_dispatch_lease(db.clone(), "longer".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
+            renew_dispatch_lease(
+                db.clone(),
+                "longer".to_owned(),
+                "p".to_owned(),
+                "owner-a".to_owned(),
+                7,
+                100,
+                300,
+            )
                 .await
                 .unwrap()
         );
@@ -2787,22 +2835,54 @@ mod tests {
         .unwrap();
 
         assert!(
-            renew_dispatch_lease(db.clone(), "live".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
+            renew_dispatch_lease(
+                db.clone(),
+                "live".to_owned(),
+                "p1".to_owned(),
+                "worker-a".to_owned(),
+                1,
+                150,
+                900,
+            )
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(db.clone(), "expired".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
+            !renew_dispatch_lease(
+                db.clone(),
+                "expired".to_owned(),
+                "p1".to_owned(),
+                "worker-a".to_owned(),
+                1,
+                150,
+                900,
+            )
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(db.clone(), "paused".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
+            !renew_dispatch_lease(
+                db.clone(),
+                "paused".to_owned(),
+                "p1".to_owned(),
+                "worker-a".to_owned(),
+                1,
+                150,
+                900,
+            )
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(db.clone(), "stolen".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
+            !renew_dispatch_lease(
+                db.clone(),
+                "stolen".to_owned(),
+                "p1".to_owned(),
+                "worker-a".to_owned(),
+                1,
+                150,
+                900,
+            )
                 .await
                 .unwrap()
         );
