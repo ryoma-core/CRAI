@@ -1386,7 +1386,7 @@ pub async fn get_resource_status(
     let latest=sqlx::query("SELECT * FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let now = now_unix();
-    let (capacity, reason) = effective_parallelism(&state.agent_db, &project_id, 4, now)
+    let (capacity, reason) = effective_parallelism(state.agent_db.clone(), project_id.clone(), 4, now)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let last_known_row = sqlx::query(
@@ -2509,11 +2509,11 @@ async fn validate_observability_context(
     run_id: Option<String>,
     task_id: Option<String>,
 ) -> Result<(), String> {
-    if let Some(run_id) = run_id {
+    if let Some(run_id) = run_id.as_deref() {
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)",
         )
-        .bind(&run_id)
+        .bind(run_id)
         .bind(&project_id)
         .fetch_one(pool)
         .await
@@ -2522,11 +2522,11 @@ async fn validate_observability_context(
             return Err("Observability run_id does not belong to this project".into());
         }
     }
-    if let Some(task_id) = task_id {
+    if let Some(task_id) = task_id.as_deref() {
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)",
         )
-        .bind(&task_id)
+        .bind(task_id)
         .bind(&project_id)
         .fetch_one(pool)
         .await
@@ -2538,7 +2538,7 @@ async fn validate_observability_context(
     if let (Some(run_id), Some(task_id)) = (run_id, task_id) {
         let linked:i64=sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND task_id=?)"
-        ).bind(&project_id).bind(&run_id).bind(&task_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
         if linked != 1 {
             return Err("Observability task_id is not dispatched by the supplied run_id".into());
         }
@@ -3068,7 +3068,7 @@ mod tests {
                 active_jobs,source,observed_at_unix
              ) VALUES('latest','p',40,60,8192,NULL,1,'test',990)")
             .execute(&pool).await.unwrap();
-        let (capacity, reason) = effective_parallelism(&pool, "p", 4, 1000).await.unwrap();
+        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1000).await.unwrap();
         assert_eq!(capacity, 4);
         assert_eq!(reason, "resources_within_policy");
         sqlx::query("INSERT INTO engineering_resource_samples(
@@ -3076,13 +3076,13 @@ mod tests {
                 active_jobs,source,observed_at_unix
              ) VALUES('critical','p',99,60,8192,NULL,1,'test',1001)")
             .execute(&pool).await.unwrap();
-        let (capacity, reason) = effective_parallelism(&pool, "p", 4, 1001).await.unwrap();
+        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1001).await.unwrap();
         assert_eq!(capacity, 1);
         assert_eq!(reason, "critical_resource_pressure");
-        let (capacity, reason) = effective_parallelism(&pool, "p", 4, 1202).await.unwrap();
+        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1202).await.unwrap();
         assert_eq!(capacity, 4);
         assert_eq!(reason, "telemetry_stale_policy_cap_only");
-        let (capacity, reason) = effective_parallelism(&pool, "missing", 8, 1001)
+        let (capacity, reason) = effective_parallelism(pool.clone(), "missing".to_owned(), 8, 1001)
             .await
             .unwrap();
         assert_eq!(capacity, 4);
@@ -3554,37 +3554,37 @@ mod observability_provenance_tests {
         .unwrap();
 
         assert!(
-            validate_observability_context(&pool, "p1", Some("r1"), Some("t1"))
+            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), Some("t1".to_owned()))
                 .await
                 .is_ok()
         );
         assert!(
-            validate_observability_context(&pool, "p1", Some("r1"), None)
+            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), None)
                 .await
                 .is_ok()
         );
         assert!(
-            validate_observability_context(&pool, "p1", None, Some("t1"))
+            validate_observability_context(pool.clone(), "p1".to_owned(), None, Some("t1".to_owned()))
                 .await
                 .is_ok()
         );
         assert!(
-            validate_observability_context(&pool, "p1", Some("r2"), None)
+            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r2".to_owned()), None)
                 .await
                 .is_err()
         );
         assert!(
-            validate_observability_context(&pool, "p1", None, Some("t2"))
+            validate_observability_context(pool.clone(), "p1".to_owned(), None, Some("t2".to_owned()))
                 .await
                 .is_err()
         );
         assert!(
-            validate_observability_context(&pool, "p1", Some("r1"), Some("t2"))
+            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), Some("t2".to_owned()))
                 .await
                 .is_err()
         );
         assert!(
-            validate_observability_context(&pool, "p1", Some("r1"), Some("t1"))
+            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), Some("t1".to_owned()))
                 .await
                 .is_ok()
         );

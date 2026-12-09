@@ -1131,6 +1131,29 @@ fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
 }
 
 async fn persist_agent_role_state(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    role: AgentRole,
+    stage: &str,
+    cycle: usize,
+    status: &str,
+    output: &Value,
+) -> Result<(), String> {
+    persist_agent_role_state_owned(
+        pool.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        role,
+        stage.to_owned(),
+        cycle,
+        status.to_owned(),
+        output.clone(),
+    )
+    .await
+}
+
+async fn persist_agent_role_state_owned(
     pool: sqlx::SqlitePool,
     project_id: String,
     run_id: String,
@@ -2287,7 +2310,7 @@ async fn persist_agent_role_state_fenced(
             );
         }
         return persist_agent_role_state(
-            pool, project_id, run_id, role, stage, cycle, status, output,
+            &pool, &project_id, &run_id, role, &stage, cycle, &status, &output,
         )
         .await;
     };
@@ -6363,13 +6386,13 @@ async fn run_tool_followup_inner(
         .or_else(|| request_payload.get("crai_task_id"))
         .and_then(Value::as_str);
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
-        &state.agent_db,
-        project_id,
-        run_id,
-        observability_task_id,
-        role.as_str(),
-        "request_started",
-        "info",
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        observability_task_id.map(str::to_owned),
+        role.as_str().to_owned(),
+        "request_started".to_owned(),
+        "info".to_owned(),
         None,
         json!({"runtime_identity":runtime_identity.clone(),"stage":stage}),
     )
@@ -6397,8 +6420,13 @@ async fn run_tool_followup_inner(
         )
         .await?;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-            &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
-            "request_failed","error",Some(0),json!({"error":error,"reason":"runtime_identity_unverified","runtime_identity":runtime_identity.clone()})
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        observability_task_id.map(str::to_owned),
+        role.as_str().to_owned(),
+        "request_failed".to_owned(),
+        "error".to_owned(),Some(0),json!({"error":error,"reason":"runtime_identity_unverified","runtime_identity":runtime_identity.clone()})
         ).await{eprintln!("Agent runtime identity failure event failed: {record_error}");}
         return Err(error);
     }
@@ -6406,13 +6434,13 @@ async fn run_tool_followup_inner(
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         let error = format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
         if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
-            &state.agent_db,
-            project_id,
-            run_id,
-            observability_task_id,
-            role.as_str(),
-            "request_failed",
-            "warning",
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        observability_task_id.map(str::to_owned),
+        role.as_str().to_owned(),
+        "request_failed".to_owned(),
+        "warning".to_owned(),
             Some(0),
             json!({"error":truncate_text(&error,1200),"reason":"context_budget_exceeded"}),
         )
@@ -6470,13 +6498,13 @@ async fn run_tool_followup_inner(
                 .as_millis()
                 .min(i64::MAX as u128) as i64;
             if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
-                &state.agent_db,
-                project_id,
-                run_id,
-                observability_task_id,
-                role.as_str(),
-                "request_failed",
-                "error",
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        observability_task_id.map(str::to_owned),
+        role.as_str().to_owned(),
+        "request_failed".to_owned(),
+        "error".to_owned(),
                 Some(elapsed),
                 json!({"error":truncate_text(&error,1200),"stage":stage}),
             )
@@ -6505,8 +6533,13 @@ async fn run_tool_followup_inner(
             .as_millis()
             .min(i64::MAX as u128) as i64;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-            &state.agent_db,project_id,run_id,observability_task_id,role.as_str(),
-            "request_failed","error",Some(elapsed),json!({"error":error,"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()})
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        observability_task_id.map(str::to_owned),
+        role.as_str().to_owned(),
+        "request_failed".to_owned(),
+        "error".to_owned(),Some(elapsed),json!({"error":error,"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()})
         ).await{eprintln!("Agent runtime observability HTTP failure event failed: {record_error}");}
         return Err(error);
     }
@@ -6515,13 +6548,13 @@ async fn run_tool_followup_inner(
         .as_millis()
         .min(i64::MAX as u128) as i64;
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
-        &state.agent_db,
-        project_id,
-        run_id,
-        observability_task_id,
-        role.as_str(),
-        "request_completed",
-        "info",
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        observability_task_id.map(str::to_owned),
+        role.as_str().to_owned(),
+        "request_completed".to_owned(),
+        "info".to_owned(),
         Some(elapsed),
         json!({"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()}),
     )
