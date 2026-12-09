@@ -7713,13 +7713,13 @@ async fn run_additional_action_cycles(
         );
         *deferred_actions |= deferred;
         if next_actions.is_empty() {
-            persist_run_feedback(state, project_id, run_id, feedback).await?;
+            persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), feedback.to_owned()).await?;
             stopped_early = true;
             break;
         }
         if !action_budget_allows(all_actions.len(), next_actions.len()) {
             *deferred_actions = true;
-            persist_run_feedback(state, project_id, run_id, feedback).await?;
+            persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), feedback.to_owned()).await?;
             results.push(json!({
                 "type":"additional_actions","status":"deferred",
                 "reason":format!("Total action budget is limited to {MAX_TOTAL_ACTIONS} per Agent Run")
@@ -7879,7 +7879,7 @@ async fn run_additional_action_cycles(
             truncate_text(&tester_feedback,6000),
             consensus
         ));
-        persist_run_feedback(state, project_id, run_id, feedback).await?;
+        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), feedback.to_owned()).await?;
     }
     Ok(())
 }
@@ -9110,10 +9110,10 @@ async fn finalize_agent_run(
 }
 
 async fn persist_run_feedback(
-    state: &AppState,
-    project_id: &str,
-    run_id: &str,
-    tool_feedback: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    tool_feedback: String,
 ) -> Result<(), String> {
     let updated = sqlx::query(
         "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
@@ -9123,7 +9123,7 @@ async fn persist_run_feedback(
     .bind(now_unix())
     .bind(run_id)
     .bind(project_id)
-    .execute(&state.agent_db)
+    .execute(&pool)
     .await
     .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
@@ -9377,8 +9377,8 @@ impl AgentOrchestrationSpanGuard {
             return Ok(true);
         }
         let result = crate::engineering_intelligence::finish_agent_execution_span(
-            &self.pool, &self.span_id, &self.dispatch_id, &self.lease_owner,
-            self.lease_epoch, status, failure_stage,
+            self.pool.clone(), self.span_id.clone(), self.dispatch_id.clone(), self.lease_owner.clone(),
+            self.lease_epoch, status.to_owned(), failure_stage.map(str::to_owned),
         ).await?;
         self.finalized = true;
         Ok(result)
@@ -9398,8 +9398,8 @@ impl Drop for AgentOrchestrationSpanGuard {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = crate::engineering_intelligence::finish_agent_execution_span(
-                    &pool, &span_id, &dispatch_id, &lease_owner, lease_epoch,
-                    "interrupted", Some("agent_run_exited_before_finalization"),
+                    pool, span_id, dispatch_id, lease_owner, lease_epoch,
+                    "interrupted".to_owned(), Some("agent_run_exited_before_finalization".to_owned()),
                 ).await;
             });
         }
@@ -9846,7 +9846,7 @@ pub async fn process_chat_response(
                 followup_status = "completed";
                 if next_actions.is_empty() {
                     if let Err(error) =
-                        persist_run_feedback(state, project_id, &run_id, &analysis).await
+                        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
                     {
                         followup_status = "failed";
                         results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
@@ -9859,7 +9859,7 @@ pub async fn process_chat_response(
                     }
                 } else if !action_budget_allows(actions.len(), next_actions.len()) {
                     if let Err(error) =
-                        persist_run_feedback(state, project_id, &run_id, &analysis).await
+                        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
                     {
                         followup_status = "failed";
                         results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
@@ -11528,7 +11528,7 @@ pub(crate) async fn resume_run_impl(
                         deferred_actions = true;
                     }
                     if let Err(error) =
-                        persist_run_feedback(&state, &project_id, &run_id, &analysis).await
+                        persist_run_feedback(&state.agent_db.clone(), &project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
                     {
                         execution_error = Some(error);
                     }
@@ -11640,7 +11640,7 @@ pub(crate) async fn resume_run_impl(
                         tool_feedback = analysis.clone();
                         if next_actions.is_empty() {
                             if let Err(error) =
-                                persist_run_feedback(&state, &project_id, &run_id, &analysis).await
+                                persist_run_feedback(&state.agent_db.clone(), &project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
                             {
                                 execution_error = Some(error);
                             }
@@ -11709,7 +11709,7 @@ pub(crate) async fn resume_run_impl(
                         } else {
                             deferred_actions = true;
                             if let Err(error) =
-                                persist_run_feedback(&state, &project_id, &run_id, &analysis).await
+                                persist_run_feedback(&state.agent_db.clone(), &project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
                             {
                                 execution_error = Some(error);
                             }

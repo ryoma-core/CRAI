@@ -333,13 +333,13 @@ pub async fn start_agent_execution_span(
 }
 
 pub async fn finish_agent_execution_span(
-    pool: &SqlitePool,
-    span_id: &str,
-    dispatch_id: &str,
-    lease_owner: &str,
+    pool: SqlitePool,
+    span_id: String,
+    dispatch_id: String,
+    lease_owner: String,
     lease_epoch: i64,
-    status: &str,
-    failure_stage: Option<&str>,
+    status: String,
+    failure_stage: Option<String>,
 ) -> Result<bool, String> {
     if !matches!(status, "completed" | "failed" | "cancelled" | "interrupted") {
         return Err("Invalid Agent execution span terminal status".into());
@@ -370,7 +370,7 @@ pub async fn finish_agent_execution_span(
     .bind(lease_owner)
     .bind(lease_epoch)
     .bind(now_unix())
-    .execute(pool)
+    .execute(&pool)
     .await
     .map_err(|error| format!("Finalize Agent execution span: {error}"))?;
     Ok(result.rows_affected() == 1)
