@@ -5289,7 +5289,7 @@ async fn await_agent_run_request<F, T>(
     request: F,
 ) -> Result<T, String>
 where
-    F: std::future::Future<Output = Result<T, String>>,
+    F: std::future::Future<Output = Result<T, String>> + Send,
 {
     if agent_run_cancel_requested(pool, project_id, run_id).await? {
         return Err(
