@@ -68,6 +68,7 @@ mod source_filter;
 mod structured_cfg;
 mod studio_workflow;
 mod vector_search;
+mod workspace_manager;
 mod workspace;
 mod workspace_diff;
 mod workspace_evaluation;
