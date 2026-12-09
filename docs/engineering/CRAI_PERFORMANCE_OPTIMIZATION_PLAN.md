@@ -296,3 +296,96 @@ Acceptance:
 - CPU/latency benchmark: 미실행
 
 **현재 상태는 코드 변경만 반영된 상태다. 테스트와 빌드를 진행했다고 표시하지 않는다.**
+
+
+## 9. 2026-12-09 KB Retrieval 및 Agent 호출 경로 분석
+
+기준 HEAD: `1cf490a0f5b25512ee0947b89f55b42d6a3ae079`
+
+### 9.1 Disk BM25 Query Term 통계 조회 최적화
+
+분석 대상: `backend/src/disk_bm25.rs::DiskBm25Index::search`
+
+호출 흐름:
+1. Query tokenize 및 stopword 제거, term frequency 집계
+2. Query phrase 및 identifier/rare-term metadata 계산
+3. SQLite query connection 획득
+4. 각 query term의 document frequency 조회
+5. IDF 계산 및 scoring용 VALUES relation 구성
+6. SQLite가 Posting join, BM25 scoring, 정렬 및 LIMIT 수행
+7. SearchResult 반환 → Retriever의 BM25/ANN fusion → 최종 Chunk lazy load
+
+기존 반복 비용:
+- Query term마다 `SELECT document_frequency FROM term_stats WHERE term=?1`를 별도로 실행했다.
+- Query term이 N개이면 scoring SQL 전에 최대 N개의 SQLite statement가 실행됐다.
+- 해당 조회와 SQL 문자열/파라미터 준비가 connection MutexGuard를 보유한 구간 안에 있어 다른 검색 요청의 connection 대기 시간을 늘릴 가능성이 있었다.
+
+적용 변경:
+- Query term의 순서를 한 번 수집해 통계 조회와 scoring VALUES relation에서 동일하게 사용한다.
+- ordinal이 포함된 CTE와 LEFT JOIN으로 모든 term의 document frequency를 한 번의 SQLite statement에서 조회한다.
+- 누락된 통계는 기존 동작과 동일하게 0으로 취급한다.
+- IDF는 기존과 동일한 Rust 수식으로 계산한다. BM25 점수 SQL, rare-term threshold, identifier/coverage/phrase bonus, 정렬 및 LIMIT은 변경하지 않았다.
+- term entry 수집과 통계 SQL 문자열 구성은 connection 획득 전에 수행해 lock hold 구간에서 불필요한 할당/문자열 조립을 제외했다.
+
+기대 효과:
+- 통계 조회 statement 수를 Query Term 수에 비례하는 N회에서 1회로 줄인다.
+- connection lock을 보유한 상태의 SQLite 왕복 및 준비 비용을 줄인다.
+- 실제 CPU/latency 개선 수치는 benchmark 전까지 미확정이다.
+
+변경 커밋:
+- `6085a66f`: Query Term 통계 조회를 단일 SQLite statement로 batch 처리
+- `1cf490a0`: 통계 조회용 term ordering/SQL 준비를 connection lock 획득 전으로 이동
+
+### 9.2 Retriever 후속 경로에서 확인한 후보
+
+분석 대상: `backend/src/retriever.rs::search_hybrid_queries_impl`
+
+- Planned query별 BM25 검색 실행
+- Primary/Secondary ANN 후보를 수신
+- 각 ANN 후보마다 `DiskBm25Index::contains_chunk_id`를 호출해 active generation ID인지 검증
+- query별 RRF, planned query 간 RRF 수행
+- 최종 후보마다 `load_chunk`로 SQLite byte offset 조회 후 원본 JSONL을 열고 seek/read/deserialize
+
+후속 최적화 후보:
+- ANN 후보별 단건 `contains_chunk_id` 호출을 query/batch 단위 membership 검증으로 합칠 수 있는지 검토한다.
+- 단, stale ANN ID가 RRF 순위를 밀어내지 않도록 fusion 전에 유효성 검증을 유지해야 한다.
+- `load_chunk`의 파일 open/seek/deserialize는 최종 반환 수와 함께 측정하고, batch load가 실제로 이득인지 확인한다.
+- 현재 이 두 항목은 코드 변경하지 않았다.
+
+### 9.3 Agent Execution에서 확인한 후보
+
+분석 대상:
+- `run_tool_followup_inner`
+- `build_project_experience_context`
+- `refresh_project_experience_consolidation`
+- `enrich_experience_groups_with_embeddings`
+- `build_agent_role_state_context`
+- `build_agent_message_bus_context`
+- `verify_inter_agent_evidence_refs`
+
+확인한 반복 비용 후보:
+- `build_project_experience_context`는 호출 때마다 consolidation refresh를 요청한다.
+- `refresh_project_experience_consolidation`은 `BEGIN IMMEDIATE` 트랜잭션 안에서 최근 최대 5,000개 experience row를 읽고 모든 필드를 SHA-256으로 digest한 뒤 기존 snapshot digest와 비교한다. 변경이 없어도 이 검증 경로는 반복된다.
+- `build_agent_message_bus_context`는 최대 20개 메시지를 읽고 evidence reference를 순회한다. 파일/artifact reference마다 canonicalize, metadata 조회, open/read, SHA-256 계산을 수행하며 전체 byte/ref budget을 공유한다.
+- `run_tool_followup_inner`는 request payload 전체를 clone한 뒤 message history trimming, context append, action result compaction, JSON serialization을 수행한다. Reviewer/Tester 병렬 호출에서는 각 호출이 독립 payload를 필요로 할 수 있으므로 단순히 clone을 제거하면 안 된다.
+- `build_agent_role_state_context`는 run-level/task-level DB 조회와 JSON decode/문자열 직렬화를 수행한다. 결과 수는 제한되어 있어 experience refresh/evidence verification보다 우선순위가 낮을 가능성이 있다.
+
+Agent 영역은 아직 수정하지 않았다. 특히 Experience snapshot invalidation은 데이터 변경을 놓치면 오래된 memory를 반환할 수 있고, evidence verification은 path containment, digest pinning, byte/ref budget을 보존해야 한다.
+
+다음 단계 전에 확인할 사항:
+1. `agent_experiences`의 모든 INSERT/UPDATE/DELETE 경로와 관련 schema/index를 조사한다.
+2. Experience source version 또는 변경 marker를 신뢰성 있게 갱신할 수 있는지 확인한다.
+3. 중복 evidence locator가 실제로 발생하는지와 동일 요청 안에서 결과를 안전하게 재사용할 수 있는지 확인한다.
+4. Reviewer/Tester 병렬 실행에서 payload ownership과 request isolation을 보존한다.
+
+### 9.4 이번 변경 검증 상태
+
+- Source edit 및 GitLab read-back: 완료
+- Backend formatting: 미실행
+- Disk BM25 unit tests: 미실행
+- Backend unit/integration tests: 미실행
+- Backend check/release build: 미실행
+- Retrieval golden/regression: 미실행
+- CPU/latency/lock-wait benchmark: 미실행
+
+**위 변경은 소스 반영만 확인했다. 컴파일, 동작 일치, 성능 향상은 아직 검증되지 않았다.**
