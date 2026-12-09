@@ -2191,17 +2191,30 @@ async fn build_agent_message_bus_context(
     // Bound all file reads across the complete recipient context, not per message.
     let mut remaining_evidence_bytes = 8 * 1024 * 1024u64;
     let mut remaining_evidence_refs = 64usize;
-    let attestation_rows = sqlx::query(
+    let message_ids = rows
+        .iter()
+        .map(|row| row.get::<String, _>("id"))
+        .collect::<Vec<_>>();
+    let message_placeholders = std::iter::repeat("?")
+        .take(message_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let attestation_sql = format!(
         "SELECT message_id,attestation_id,artifact_locator,sha256,byte_length,verified_at_unix,producer_role
          FROM agent_evidence_attestations
-         WHERE project_id=? AND run_id=? AND task_id=?",
-    )
-    .bind(project_id)
-    .bind(run_id)
-    .bind(task_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+         WHERE project_id=? AND run_id=? AND task_id=? AND message_id IN ({message_placeholders})"
+    );
+    let mut attestation_query = sqlx::query(&attestation_sql)
+        .bind(project_id)
+        .bind(run_id)
+        .bind(task_id);
+    for message_id in &message_ids {
+        attestation_query = attestation_query.bind(message_id);
+    }
+    let attestation_rows = attestation_query
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
     let mut persisted_attestations_by_message =
         BTreeMap::<String, BTreeMap<String, PersistedProducerAttestation>>::new();
     for attestation_row in attestation_rows {
