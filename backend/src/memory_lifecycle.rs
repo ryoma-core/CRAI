@@ -126,7 +126,9 @@ pub async fn store_retrieval_items(
         }
         let metadata_json =
             serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
-        let content_bytes = i64::try_from(item.content.len())
+        // The legacy content_bytes column accounts for both content and its
+        // serialized metadata so the per-run budget bounds the complete payload.
+        let content_bytes = i64::try_from(item.content.len().saturating_add(metadata_json.len()))
             .map_err(|_| "Working Memory retrieval item exceeds SQLite integer range".to_string())?;
         let previous_bytes: Option<i64> = sqlx::query_scalar(
             "SELECT content_bytes FROM working_memory_retrieval_items
