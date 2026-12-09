@@ -1218,6 +1218,7 @@ async fn persist_agent_role_state(
                     .map(serde_json::from_str::<Value>)
                     .transpose()
                     .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
+                let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
                 persist_shared_agent_workspace(
                     &mut tx,
                     project_id,
@@ -1227,7 +1228,7 @@ async fn persist_agent_role_state(
                     cycle,
                     status,
                     output,
-                    &[],
+                    &planned_recipients,
                     &mut details,
                 )
                 .await?;
@@ -1635,15 +1636,19 @@ async fn persist_shared_agent_workspace(
         .and_then(Value::as_array)
         .map(|items| Value::Array(items.iter().take(16).cloned().collect()))
         .unwrap_or_else(|| json!([]));
-    let next_action = recipients
-        .first()
-        .copied()
-        .map(str::to_string)
-        .unwrap_or_else(|| match status {
-            "running" => "await_role_completion".into(),
-            "failed" => "user_intervention_or_recovery".into(),
-            _ => "none".into()
-        });
+    let next_action = if status == "running" {
+        "await_role_completion".to_string()
+    } else {
+        recipients
+            .first()
+            .copied()
+            .map(str::to_string)
+            .unwrap_or_else(|| if status == "failed" {
+                "user_intervention_or_recovery".into()
+            } else {
+                "none".into()
+            })
+    };
     let section_id = format!("{}:{}:{}", role.as_str(), stage, cycle);
     let section = json!({
         "section_id":section_id,
@@ -1681,25 +1686,35 @@ async fn persist_shared_agent_workspace(
     }
 
     if let Some(next_owner) = recipients.first().copied() {
-        let pending_id = format!("{}:handoff:{}", next_owner, cycle);
-        let pending = json!({
-            "section_id":pending_id,
+        let handoff_id = format!("{}:handoff:{}", next_owner, cycle);
+        let next_status = if status == "running" { "planned" } else { "pending" };
+        let next_action = if status == "running" {
+            "await_current_role_completion"
+        } else {
+            "await_assignment"
+        };
+        let next_section = json!({
+            "section_id":handoff_id,
             "owner":next_owner,
             "stage":"handoff",
             "cycle":cycle,
-            "status":"pending",
-            "summary":format!("Waiting for {} to complete its handoff", role.as_str()),
+            "status":next_status,
+            "summary":if status == "running" {
+                format!("Planned next after {}", role.as_str())
+            } else {
+                format!("Waiting for {} to complete its handoff", role.as_str())
+            },
             "evidence_refs":[],
-            "next_action":"await_assignment",
+            "next_action":next_action,
             "revision":revision,
             "updated_at_unix":now
         });
         if let Some(existing) = sections.iter_mut().find(|item| {
-            item.get("section_id").and_then(Value::as_str) == Some(pending_id.as_str())
+            item.get("section_id").and_then(Value::as_str) == Some(handoff_id.as_str())
         }) {
-            *existing = pending;
+            *existing = next_section;
         } else {
-            sections.push(pending);
+            sections.push(next_section);
         }
     }
     if sections.len() > 64 {
@@ -2395,6 +2410,7 @@ async fn persist_agent_role_state_fenced(
             .map(serde_json::from_str::<Value>)
             .transpose()
             .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
+        let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
         persist_shared_agent_workspace(
             &mut tx,
             project_id,
@@ -2404,7 +2420,7 @@ async fn persist_agent_role_state_fenced(
             cycle,
             status,
             output,
-            &[],
+            &planned_recipients,
             &mut details,
         )
         .await?;
