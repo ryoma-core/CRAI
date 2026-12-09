@@ -1814,7 +1814,7 @@ async fn publish_terminal_role_message(
     Ok(())
 }
 
-type PersistedProducerAttestation = (String, String, u64, i64);
+type PersistedProducerAttestation = (String, String, u64, i64, String);
 
 async fn verify_inter_agent_evidence_refs_with_trust(
     canonical_root: Option<&FsPath>,
@@ -1858,8 +1858,9 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                         .as_deref()
                         .and_then(|id| persisted_attestations.and_then(|items| items.get(id)));
                     let database_record_matches = persisted.is_some_and(
-                        |(persisted_locator, persisted_hash, persisted_length, persisted_at)| {
+                        |(persisted_locator, persisted_hash, persisted_length, persisted_at, persisted_role)| {
                             persisted_locator == locator
+                                && persisted_role == sender_role
                                 && byte_length == Some(*persisted_length)
                                 && verified_at == Some(*persisted_at)
                                 && attestation_hash.as_deref().is_some_and(|digest| {
@@ -2184,46 +2185,52 @@ async fn build_agent_message_bus_context(
     // Bound all file reads across the complete recipient context, not per message.
     let mut remaining_evidence_bytes = 8 * 1024 * 1024u64;
     let mut remaining_evidence_refs = 64usize;
+    let attestation_rows = sqlx::query(
+        "SELECT message_id,attestation_id,artifact_locator,sha256,byte_length,verified_at_unix,producer_role
+         FROM agent_evidence_attestations
+         WHERE project_id=? AND run_id=? AND task_id=?",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .bind(task_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut persisted_attestations_by_message =
+        BTreeMap::<String, BTreeMap<String, PersistedProducerAttestation>>::new();
+    for attestation_row in attestation_rows {
+        let message_id: String = attestation_row.get("message_id");
+        let attestation_id: String = attestation_row.get("attestation_id");
+        let locator: String = attestation_row.get("artifact_locator");
+        let digest: String = attestation_row.get("sha256");
+        let byte_length: i64 = attestation_row.get("byte_length");
+        let verified_at: i64 = attestation_row.get("verified_at_unix");
+        let producer_role: String = attestation_row.get("producer_role");
+        if let Ok(byte_length) = u64::try_from(byte_length) {
+            persisted_attestations_by_message
+                .entry(message_id)
+                .or_default()
+                .insert(
+                    attestation_id,
+                    (locator, digest, byte_length, verified_at, producer_role),
+                );
+        }
+    }
+
     let mut items = Vec::with_capacity(rows.len());
     for row in rows.into_iter().rev() {
         let encoded: String = row.get("evidence_refs_json");
         let references = serde_json::from_str::<Value>(&encoded).unwrap_or(json!([]));
         let message_id: String = row.get("id");
         let sender_role: String = row.get("sender_role");
-        let attestation_rows = sqlx::query(
-            "SELECT attestation_id,artifact_locator,sha256,byte_length,verified_at_unix
-             FROM agent_evidence_attestations
-             WHERE message_id=? AND project_id=? AND run_id=? AND task_id=? AND producer_role=?",
-        )
-        .bind(&message_id)
-        .bind(project_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(&sender_role)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        let mut persisted_attestations = BTreeMap::new();
-        for attestation_row in attestation_rows {
-            let attestation_id: String = attestation_row.get("attestation_id");
-            let locator: String = attestation_row.get("artifact_locator");
-            let digest: String = attestation_row.get("sha256");
-            let byte_length: i64 = attestation_row.get("byte_length");
-            let verified_at: i64 = attestation_row.get("verified_at_unix");
-            if let Ok(byte_length) = u64::try_from(byte_length) {
-                persisted_attestations.insert(
-                    attestation_id,
-                    (locator, digest, byte_length, verified_at),
-                );
-            }
-        }
+        let persisted_attestations = persisted_attestations_by_message.get(&message_id);
         let evidence_refs = verify_inter_agent_evidence_refs_with_trust(
             canonical_root.as_deref(),
             references,
             &mut remaining_evidence_bytes,
             &mut remaining_evidence_refs,
             Some((sender_role.as_str(), project_id, run_id, task_id)),
-            Some(&persisted_attestations),
+            persisted_attestations,
         )
         .await;
         items.push(json!({"message_id":message_id,"sequence":row.get::<i64,_>("sequence"),"sender_role":sender_role,
@@ -17331,7 +17338,7 @@ mod inter_agent_evidence_resolution_tests {
         ).bind(&digest).execute(&pool).await.unwrap();
         let persisted = BTreeMap::from([(
             "attestation-1".to_string(),
-            ("src/lib.rs".to_string(), digest.clone(), 128u64, 123i64),
+            ("src/lib.rs".to_string(), digest.clone(), 128u64, 123i64, "Developer".to_string()),
         )]);
         let refs = json!([{
             "kind":"file","locator":"src/lib.rs","sha256":digest,
