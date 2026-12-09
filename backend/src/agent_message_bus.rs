@@ -58,62 +58,117 @@ const PRODUCER_EVIDENCE_MAX_FILE_BYTES: u64 = 1024 * 1024;
 const PRODUCER_EVIDENCE_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 
 async fn attest_producer_evidence_refs(
-    pool: &sqlx::SqlitePool, project_id: &str, run_id: &str, task_id: &str,
-    producer_role: &str, mut references: Value,
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    task_id: &str,
+    producer_role: &str,
+    mut references: Value,
 ) -> Value {
     let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
-        .bind(project_id).fetch_optional(pool).await.ok().flatten();
-    let root = root_row.and_then(|row| sqlx::Row::try_get::<Option<String>, _>(&row, "root_path").ok().flatten());
-    let canonical_root = match root { Some(path) => tokio::fs::canonicalize(path).await.ok(), None => None };
-    let Some(items) = references.as_array_mut() else { return json!([]); };
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    let root = root_row.and_then(|row| {
+        row.try_get::<Option<String>, _>("root_path")
+            .ok()
+            .flatten()
+    });
+    let canonical_root = match root {
+        Some(path) => tokio::fs::canonicalize(path).await.ok(),
+        None => None,
+    };
+    let Some(items) = references.as_array_mut() else {
+        return json!([]);
+    };
     let mut remaining_bytes = PRODUCER_EVIDENCE_MAX_TOTAL_BYTES;
+
     for item in items.iter_mut() {
         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-        if !matches!(kind, "file" | "artifact") { continue; }
+        if !matches!(kind, "file" | "artifact") {
+            continue;
+        }
         let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
         let attestation_id = Uuid::new_v4().to_string();
         let verified_at = now_unix();
         let mut attestation = json!({
-            "attestation_id":attestation_id,"status":"unverified","producer_role":producer_role,
-            "project_id":project_id,"run_id":run_id,"task_id":task_id,
-            "verified_at_unix":verified_at,"verification_method":"producer_sha256_at_publish"
+            "attestation_id":attestation_id,
+            "status":"unverified",
+            "producer_role":producer_role,
+            "project_id":project_id,
+            "run_id":run_id,
+            "task_id":task_id,
+            "verified_at_unix":verified_at,
+            "verification_method":"producer_sha256_at_publish"
         });
+
         let result = if !crate::agent_execution::valid_relative_path(locator)
-            || crate::agent_execution::sensitive_project_path(locator) {
+            || crate::agent_execution::sensitive_project_path(locator)
+        {
             Err("invalid_or_sensitive_project_path".to_string())
         } else if let Some(root) = canonical_root.as_deref() {
             match tokio::fs::canonicalize(root.join(locator)).await {
-                Ok(path) if path.starts_with(root) && !crate::agent_execution::sensitive_project_path(
-                    &path.strip_prefix(root).unwrap_or(&path).to_string_lossy()) => {
+                Ok(path)
+                    if path.starts_with(root)
+                        && !crate::agent_execution::sensitive_project_path(
+                            &path.strip_prefix(root).unwrap_or(&path).to_string_lossy(),
+                        ) =>
+                {
                     match tokio::fs::metadata(&path).await {
-                        Ok(before) if before.is_file() && before.len() <= PRODUCER_EVIDENCE_MAX_FILE_BYTES
-                            && before.len() <= remaining_bytes => {
+                        Ok(before)
+                            if before.is_file()
+                                && before.len() <= PRODUCER_EVIDENCE_MAX_FILE_BYTES
+                                && before.len() <= remaining_bytes =>
+                        {
                             match tokio::fs::File::open(&path).await {
                                 Ok(file) => {
-                                    let mut reader = file.take(PRODUCER_EVIDENCE_MAX_FILE_BYTES + 1);
+                                    let mut reader =
+                                        file.take(PRODUCER_EVIDENCE_MAX_FILE_BYTES + 1);
                                     let mut bytes = Vec::new();
                                     match reader.read_to_end(&mut bytes).await {
-                                        Ok(_) if bytes.len() as u64 <= PRODUCER_EVIDENCE_MAX_FILE_BYTES
-                                            && bytes.len() as u64 <= remaining_bytes => {
+                                        Ok(_)
+                                            if bytes.len() as u64
+                                                <= PRODUCER_EVIDENCE_MAX_FILE_BYTES
+                                                && bytes.len() as u64 <= remaining_bytes =>
+                                        {
                                             match tokio::fs::metadata(&path).await {
-                                                Ok(after) if after.len() == before.len()
-                                                    && after.len() == bytes.len() as u64
-                                                    && after.modified().ok() == before.modified().ok() => {
-                                                    let actual = hex::encode(Sha256::digest(&bytes));
-                                                    let expected = item.get("sha256").and_then(Value::as_str);
-                                                    if expected.is_some_and(|value| !value.eq_ignore_ascii_case(&actual)) {
+                                                Ok(after)
+                                                    if after.len() == before.len()
+                                                        && after.len() == bytes.len() as u64
+                                                        && after.modified().ok()
+                                                            == before.modified().ok() =>
+                                                {
+                                                    let actual =
+                                                        hex::encode(Sha256::digest(&bytes));
+                                                    let expected =
+                                                        item.get("sha256").and_then(Value::as_str);
+                                                    if expected.is_some_and(|value| {
+                                                        !value.eq_ignore_ascii_case(&actual)
+                                                    }) {
                                                         Err("hash_mismatch".to_string())
                                                     } else {
-                                                        remaining_bytes = remaining_bytes.saturating_sub(bytes.len() as u64);
-                                                        let preview = std::str::from_utf8(&bytes).ok()
-                                                            .map(|text| text.chars().take(2048).collect::<String>());
+                                                        remaining_bytes = remaining_bytes
+                                                            .saturating_sub(bytes.len() as u64);
+                                                        let preview = std::str::from_utf8(&bytes)
+                                                            .ok()
+                                                            .map(|text| {
+                                                                text.chars()
+                                                                    .take(2048)
+                                                                    .collect::<String>()
+                                                            });
                                                         Ok((actual, bytes.len() as u64, preview))
                                                     }
                                                 }
-                                                _ => Err("file_changed_during_verification".to_string()),
+                                                _ => Err(
+                                                    "file_changed_during_verification".to_string()
+                                                ),
                                             }
                                         }
-                                        Ok(_) => Err("file_grew_beyond_evidence_budget".to_string()),
+                                        Ok(_) => Err(
+                                            "file_grew_beyond_evidence_budget".to_string()
+                                        ),
                                         Err(error) => Err(format!("read_failed:{error}")),
                                     }
                                 }
@@ -127,21 +182,34 @@ async fn attest_producer_evidence_refs(
                 Ok(_) => Err("resolved_path_outside_project_or_sensitive".to_string()),
                 Err(error) => Err(format!("file_unavailable:{error}")),
             }
-        } else { Err("project_root_unavailable".to_string()) };
+        } else {
+            Err("project_root_unavailable".to_string())
+        };
+
         match result {
             Ok((digest, byte_length, preview)) => {
-                if let Some(object) = item.as_object_mut() { object.insert("sha256".into(), json!(digest)); }
+                if let Some(object) = item.as_object_mut() {
+                    object.insert("sha256".into(), json!(digest));
+                }
                 attestation["status"] = json!("verified");
                 attestation["sha256"] = json!(digest);
                 attestation["byte_length"] = json!(byte_length);
-                if let Some(preview) = preview { attestation["preview"] = json!(preview); }
+                if let Some(preview) = preview {
+                    attestation["preview"] = json!(preview);
+                }
             }
             Err(reason) => {
-                attestation["status"] = json!(if reason == "hash_mismatch" { "hash_mismatch" } else { "unverified" });
+                attestation["status"] = json!(if reason == "hash_mismatch" {
+                    "hash_mismatch"
+                } else {
+                    "unverified"
+                });
                 attestation["reason"] = json!(reason);
             }
         }
-        if let Some(object) = item.as_object_mut() { object.insert("producer_attestation".into(), attestation); }
+        if let Some(object) = item.as_object_mut() {
+            object.insert("producer_attestation".into(), attestation);
+        }
     }
     references
 }

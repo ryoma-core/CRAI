@@ -1714,22 +1714,40 @@ async fn verify_inter_agent_evidence_refs_with_trust(
         if matches!(kind, "file" | "artifact") {
             if let Some((sender_role, project_id, run_id, task_id)) = trusted_producer {
                 if let Some(attestation) = item.get("producer_attestation") {
-                    let attestation_hash = attestation.get("sha256").and_then(Value::as_str).map(str::to_owned);
-                    let expected_hash = item.get("sha256").and_then(Value::as_str).map(str::to_owned);
-                    let attestation_id = attestation.get("attestation_id").and_then(Value::as_str).map(str::to_owned);
+                    let attestation_hash = attestation
+                        .get("sha256")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let expected_hash = item
+                        .get("sha256")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let attestation_id = attestation
+                        .get("attestation_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                     let byte_length = attestation.get("byte_length").and_then(Value::as_u64);
                     let verified_at = attestation.get("verified_at_unix").and_then(Value::as_i64);
                     let preview = attestation.get("preview").and_then(Value::as_str).map(str::to_owned);
-                    let trusted = attestation.get("status").and_then(Value::as_str) == Some("verified")
-                        && attestation.get("producer_role").and_then(Value::as_str) == Some(sender_role)
-                        && attestation.get("project_id").and_then(Value::as_str) == Some(project_id)
+                    let trusted = attestation.get("status").and_then(Value::as_str)
+                        == Some("verified")
+                        && attestation.get("producer_role").and_then(Value::as_str)
+                            == Some(sender_role)
+                        && attestation.get("project_id").and_then(Value::as_str)
+                            == Some(project_id)
                         && attestation.get("run_id").and_then(Value::as_str) == Some(run_id)
                         && attestation.get("task_id").and_then(Value::as_str) == Some(task_id)
                         && attestation_id.as_deref().is_some_and(|value| !value.is_empty())
                         && byte_length.is_some()
                         && verified_at.is_some_and(|value| value > 0)
-                        && attestation_hash.as_deref().is_some_and(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                        && expected_hash.as_deref().is_some_and(|value| attestation_hash.as_deref().is_some_and(|digest| value.eq_ignore_ascii_case(digest)));
+                        && attestation_hash.as_deref().is_some_and(|value| {
+                            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                        && expected_hash.as_deref().is_some_and(|value| {
+                            attestation_hash
+                                .as_deref()
+                                .is_some_and(|digest| value.eq_ignore_ascii_case(digest))
+                        });
                     if trusted {
                         if let Some(object) = item.as_object_mut() {
                             object.insert("verification".into(), json!({
