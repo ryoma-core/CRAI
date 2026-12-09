@@ -5659,7 +5659,7 @@ async fn verify_project_claim_semantics(
         })
         .collect();
 
-    let fallback_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &state.runtime_url);
+    let fallback_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &runtime_url);
     let reviewer_url =
         configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &fallback_url);
     let fallback_model = request_payload
@@ -5670,7 +5670,7 @@ async fn verify_project_claim_semantics(
     let mut reviewer_model =
         configured_agent_runtime_model("CRAI_AGENT_CITATION_REVIEWER_MODEL", fallback_model);
     let reviewer_identity = probe_agent_runtime(
-        &state.client,
+        &client,
         "citation_reviewer",
         reviewer_url.clone(),
         reviewer_model.clone(),
