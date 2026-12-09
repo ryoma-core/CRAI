@@ -1,5 +1,9 @@
 use serde_json::Value;
 use sqlx::SqlitePool;
+
+const MAX_WORKING_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RETRIEVAL_ITEMS_PER_RUN: usize = 256;
+const MAX_RETRIEVAL_BYTES_PER_RUN: i64 = 8 * 1024 * 1024;
 use std::time::Duration;
 use tokio::time::{interval, MissedTickBehavior};
 
@@ -45,7 +49,13 @@ pub async fn store_context(
     context: &Value,
 ) -> Result<(), String> {
     let encoded = serde_json::to_string(context).map_err(|error| error.to_string())?;
-    let encoded_bytes = i64::try_from(encoded.len()).unwrap_or(i64::MAX);
+    if encoded.len() > MAX_WORKING_CONTEXT_BYTES {
+        return Err(format!(
+            "Working Memory context exceeds the per-run limit of {MAX_WORKING_CONTEXT_BYTES} bytes"
+        ));
+    }
+    let encoded_bytes = i64::try_from(encoded.len())
+        .map_err(|_| "Working Memory context size exceeds SQLite integer range".to_string())?;
     let now = unix_time();
     sqlx::query(
         r#"
@@ -95,13 +105,55 @@ pub async fn store_retrieval_items(
 
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let mut stored = 0usize;
+    let mut item_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id=?",
+    )
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut total_bytes: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(content_bytes),0) FROM working_memory_retrieval_items WHERE run_id=?",
+    )
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+
     for item in items {
         if item.source_kind.trim().is_empty() || item.source_id.trim().is_empty() {
             return Err("Working Memory retrieval items require source_kind and source_id".into());
         }
         let metadata_json =
             serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
-        let content_bytes = i64::try_from(item.content.len()).unwrap_or(i64::MAX);
+        let content_bytes = i64::try_from(item.content.len())
+            .map_err(|_| "Working Memory retrieval item exceeds SQLite integer range".to_string())?;
+        let previous_bytes: Option<i64> = sqlx::query_scalar(
+            "SELECT content_bytes FROM working_memory_retrieval_items
+             WHERE run_id=? AND source_kind=? AND source_id=?",
+        )
+        .bind(run_id)
+        .bind(&item.source_kind)
+        .bind(&item.source_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if let Some(previous) = previous_bytes {
+            total_bytes = total_bytes.saturating_sub(previous).saturating_add(content_bytes);
+        } else {
+            item_count = item_count.saturating_add(1);
+            total_bytes = total_bytes.saturating_add(content_bytes);
+        }
+        if item_count > MAX_RETRIEVAL_ITEMS_PER_RUN as i64 {
+            return Err(format!(
+                "Working Memory retrieval items exceed the per-run limit of {MAX_RETRIEVAL_ITEMS_PER_RUN}"
+            ));
+        }
+        if total_bytes > MAX_RETRIEVAL_BYTES_PER_RUN {
+            return Err(format!(
+                "Working Memory retrieval evidence exceeds the per-run limit of {MAX_RETRIEVAL_BYTES_PER_RUN} bytes"
+            ));
+        }
         sqlx::query(
             r#"INSERT INTO working_memory_retrieval_items
                (run_id, source_kind, source_id, content, metadata_json, content_bytes)
