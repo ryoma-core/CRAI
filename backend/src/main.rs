@@ -7410,9 +7410,13 @@ async fn chat(
     let mut execution_span_binding: Option<(String, String, String, i64)> = None;
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
         // Keep project_id owned across awaits so this handler future remains Send.
+        let mut project_connection = agent_db.acquire().await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Project database connection failed", "details": error.to_string() })),
+        ))?;
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
-            .bind(project_id.to_owned())
-            .fetch_optional(&agent_db)
+            .bind(project_id.clone())
+            .fetch_optional(&mut *project_connection)
             .await
             .map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -7471,13 +7475,17 @@ async fn chat(
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
+            let mut dispatch_connection = agent_db.acquire().await.map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Dispatch database connection failed","details":error.to_string()})),
+            ))?;
             let dispatch = sqlx::query(
                 "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
                  WHERE id=? AND project_id=?",
             )
             .bind(dispatch_id.clone())
-            .bind(project_id.to_owned())
-            .fetch_optional(&agent_db)
+            .bind(project_id.clone())
+            .fetch_optional(&mut *dispatch_connection)
             .await
             .map_err(|error| {
                 (
@@ -7538,6 +7546,10 @@ async fn chat(
                 "stage":"implement","action":"execute_claimed_task",
                 "reason":"Task was explicitly claimed by the durable DAG scheduler"
             });
+            let mut lease_connection = agent_db.acquire().await.map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Dispatch lease connection failed","details":error.to_string()})),
+            ))?;
             let lease_extended = sqlx::query(
                 "UPDATE agent_task_dispatches
                  SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
@@ -7552,7 +7564,7 @@ async fn chat(
             .bind(lease_owner.clone())
             .bind(lease_epoch)
             .bind(now)
-            .execute(&agent_db)
+            .execute(&mut *lease_connection)
             .await
             .map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
