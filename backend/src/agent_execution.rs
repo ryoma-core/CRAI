@@ -1858,7 +1858,13 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                         .as_deref()
                         .and_then(|id| persisted_attestations.and_then(|items| items.get(id)));
                     let database_record_matches = persisted.is_some_and(
-                        |(persisted_locator, persisted_hash, persisted_length, persisted_at, persisted_role)| {
+                        |(
+                            persisted_locator,
+                            persisted_hash,
+                            persisted_length,
+                            persisted_at,
+                            persisted_role,
+                        )| {
                             persisted_locator == locator
                                 && persisted_role.as_str() == sender_role
                                 && byte_length == Some(*persisted_length)
@@ -1877,19 +1883,19 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                     {
                         if let Some(root) = canonical_root {
                             match tokio::fs::canonicalize(root.join(locator)).await {
-                            Ok(path)
-                                if path.starts_with(root)
-                                    && !sensitive_project_path(
-                                        &path.strip_prefix(root).unwrap_or(&path).to_string_lossy(),
-                                    ) =>
-                            {
-                                matches!(
-                                    tokio::fs::metadata(path).await,
-                                    Ok(metadata)
-                                        if metadata.is_file()
-                                            && byte_length == Some(metadata.len())
-                                )
-                            }
+                                Ok(path)
+                                    if path.starts_with(root)
+                                        && !sensitive_project_path(
+                                            &path.strip_prefix(root).unwrap_or(&path).to_string_lossy(),
+                                        ) =>
+                                {
+                                    matches!(
+                                        tokio::fs::metadata(path).await,
+                                        Ok(metadata)
+                                            if metadata.is_file()
+                                                && byte_length == Some(metadata.len())
+                                    )
+                                }
                                 _ => false,
                             }
                         } else {
