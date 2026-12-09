@@ -998,15 +998,15 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
 }
 
 async fn load_task_records(
-    db: &SqlitePool,
-    project_id: &str,
+    db: SqlitePool,
+    project_id: String,
 ) -> Result<Vec<TaskRecord>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, title, status, details_json FROM project_tasks
          WHERE project_id = ? ORDER BY updated_at DESC, id",
     )
-    .bind(project_id)
-    .fetch_all(db)
+    .bind(&project_id)
+    .fetch_all(&db)
     .await?;
 
     Ok(rows
@@ -1031,15 +1031,15 @@ async fn load_task_records(
         .collect())
 }
 
-async fn load_latest_scan(db: &SqlitePool, project_id: &str) -> Result<Option<Value>, sqlx::Error> {
+async fn load_latest_scan(db: SqlitePool, project_id: String) -> Result<Option<Value>, sqlx::Error> {
     let scan = sqlx::query(
         "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
          FROM workspace_scan_runs
          WHERE project_id = ?
          ORDER BY scanned_at_unix DESC, id DESC LIMIT 1",
     )
-    .bind(project_id)
-    .fetch_optional(db)
+    .bind(&project_id)
+    .fetch_optional(&db)
     .await?;
 
     Ok(scan.map(|row| {
@@ -1058,12 +1058,12 @@ async fn load_latest_scan(db: &SqlitePool, project_id: &str) -> Result<Option<Va
 }
 
 pub(crate) async fn build_task_work_package(
-    db: &SqlitePool,
-    project_id: &str,
-    project_name: &str,
-    task_id: &str,
+    db: SqlitePool,
+    project_id: String,
+    project_name: String,
+    task_id: String,
 ) -> Result<Option<Value>, sqlx::Error> {
-    let tasks = load_task_records(db, project_id).await?;
+    let tasks = load_task_records(db, project_id.clone()).await?;
     let Some(task) = tasks.iter().find(|task| task.id == task_id) else {
         return Ok(None);
     };
@@ -1074,24 +1074,24 @@ pub(crate) async fn build_task_work_package(
         "details":task.details
     });
     Ok(Some(build_work_package(
-        project_id,
-        project_name,
+        &project_id,
+        &project_name,
         Some(&value),
     )))
 }
 
 pub(crate) async fn build_agent_work_context(
-    db: &SqlitePool,
-    project_id: &str,
-    project_name: &str,
-    root_path: Option<&str>,
+    db: SqlitePool,
+    project_id: String,
+    project_name: String,
+    root_path: Option<String>,
 ) -> Result<Value, sqlx::Error> {
-    let scan_summary = load_latest_scan(db, project_id).await?;
-    let tasks = load_task_records(db, project_id).await?;
+    let scan_summary = load_latest_scan(db.clone(), project_id.clone()).await?;
+    let tasks = load_task_records(db, project_id.clone()).await?;
     let analysis = analyze_tasks(&tasks);
-    let next = recommend_next(root_path, scan_summary.as_ref(), &analysis);
+    let next = recommend_next(root_path.as_deref(), scan_summary.as_ref(), &analysis);
     let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
-    let work_package = build_work_package(project_id, project_name, selected_task.as_ref());
+    let work_package = build_work_package(&project_id, &project_name, selected_task.as_ref());
     let queue: Vec<Value> = analysis["execution_queue"]
         .as_array()
         .into_iter()
@@ -1766,7 +1766,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
 
             for (project_id, max_parallelism) in projects {
                 if let Err(error) =
-                    crate::agent_execution::recover_stale_agent_runs(&state.agent_db, &project_id)
+                    crate::agent_execution::recover_stale_agent_runs(&state.agent_db, project_id.clone())
                         .await
                 {
                     eprintln!(
@@ -2106,11 +2106,11 @@ pub async fn next_step(
     let root_path: Option<String> = project.get("root_path");
 
     // Both Studio and project Chat use the same DB parsing and scan schema helpers.
-    let tasks = load_task_records(&state.agent_db, &project_id)
+    let tasks = load_task_records(state.agent_db.clone(), project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let task_analysis = analyze_tasks(&tasks);
-    let scan_summary = load_latest_scan(&state.agent_db, &project_id)
+    let scan_summary = load_latest_scan(state.agent_db.clone(), project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -2900,7 +2900,7 @@ mod tests {
                      '{\"goal\":\"Persist player progress\",\"acceptance_criteria\":[\"Save survives restart\"],\"priority\":2}')"
         ).execute(&db).await.unwrap();
 
-        let context = build_agent_work_context(&db, "project-1", "Example Game", Some("/project"))
+        let context = build_agent_work_context(db.clone(), "project-1".to_string(), "Example Game".to_string(), Some("/project".to_string()))
             .await
             .unwrap();
 

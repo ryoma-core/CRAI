@@ -7422,10 +7422,10 @@ async fn chat(
         // the existing project-scoped workspace.read grant.
         agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
         let mut agent_work_context = studio_workflow::build_agent_work_context(
-            &state.agent_db,
-            project_id,
-            &project_name,
-            root_path.as_deref(),
+            state.agent_db.clone(),
+            project_id.to_owned(),
+            project_name.clone(),
+            root_path.clone(),
         )
         .await
         .map_err(|error| {
@@ -7501,10 +7501,10 @@ async fn chat(
                 ));
             }
             let task_package = studio_workflow::build_task_work_package(
-                &state.agent_db,
-                project_id,
-                &project_name,
-                &task_id,
+                state.agent_db.clone(),
+                project_id.to_owned(),
+                project_name.clone(),
+                task_id.clone(),
             )
             .await
             .map_err(|error| {
@@ -7613,7 +7613,7 @@ async fn chat(
                 "*.sln",
             ];
             let mut remaining = PROJECT_MANIFEST_CONTEXT_LIMIT;
-            for name in manifest_names.iter().filter(|name| !name.starts_with('*')) {
+            for name in manifest_names.into_iter().filter(|name| !name.starts_with('*')) {
                 if remaining == 0 {
                     break;
                 }

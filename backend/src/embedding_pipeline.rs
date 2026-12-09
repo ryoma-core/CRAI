@@ -419,8 +419,8 @@ pub async fn build_generation_embeddings(
             let batch_started = Instant::now();
             let first_chunk_id = batch
                 .first()
-                .map(|chunk| chunk.chunk_id.as_str())
-                .unwrap_or("unknown");
+                .map(|chunk| chunk.chunk_id.clone())
+                .unwrap_or_else(|| "unknown".to_string());
             let completed = embed_batch(
                 &provider,
                 &model_id,
@@ -466,8 +466,8 @@ pub async fn build_generation_embeddings(
         let batch_size = batch.len();
         let first_chunk_id = batch
             .first()
-            .map(|chunk| chunk.chunk_id.as_str())
-            .unwrap_or("unknown");
+            .map(|chunk| chunk.chunk_id.clone())
+            .unwrap_or_else(|| "unknown".to_string());
         let completed = embed_batch(
             &provider,
             &model_id,
