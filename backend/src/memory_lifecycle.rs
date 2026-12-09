@@ -29,6 +29,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             content TEXT NOT NULL,
             metadata_json TEXT NOT NULL DEFAULT '{}',
             content_bytes INTEGER NOT NULL CHECK(content_bytes >= 0),
+            metadata_bytes INTEGER NOT NULL DEFAULT 0 CHECK(metadata_bytes >= 0),
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY(run_id, source_kind, source_id)
         );
@@ -36,6 +37,29 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON working_memory_retrieval_items(run_id, created_at);
         DROP INDEX IF EXISTS idx_working_memory_expiry;
         "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // Additive migration for existing temporary retrieval rows. The byte budget
+    // includes metadata as well as content, including rows written by older builds.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('working_memory_retrieval_items')",
+    )
+    .fetch_all(pool)
+    .await?;
+    if !columns.iter().any(|column| column == "metadata_bytes") {
+        sqlx::query(
+            "ALTER TABLE working_memory_retrieval_items
+             ADD COLUMN metadata_bytes INTEGER NOT NULL DEFAULT 0 CHECK(metadata_bytes >= 0)",
+        )
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE working_memory_retrieval_items
+         SET metadata_bytes=length(CAST(metadata_json AS BLOB))
+         WHERE metadata_bytes=0",
     )
     .execute(pool)
     .await?;
@@ -113,7 +137,7 @@ pub async fn store_retrieval_items(
     .await
     .map_err(|error| error.to_string())?;
     let mut total_bytes: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(content_bytes),0) FROM working_memory_retrieval_items WHERE run_id=?",
+        "SELECT COALESCE(SUM(content_bytes + metadata_bytes),0) FROM working_memory_retrieval_items WHERE run_id=?",
     )
     .bind(run_id)
     .fetch_one(&mut *tx)
@@ -126,12 +150,13 @@ pub async fn store_retrieval_items(
         }
         let metadata_json =
             serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
-        // The legacy content_bytes column accounts for both content and its
-        // serialized metadata so the per-run budget bounds the complete payload.
-        let content_bytes = i64::try_from(item.content.len().saturating_add(metadata_json.len()))
-            .map_err(|_| "Working Memory retrieval item exceeds SQLite integer range".to_string())?;
+        let content_bytes = i64::try_from(item.content.len())
+            .map_err(|_| "Working Memory retrieval content exceeds SQLite integer range".to_string())?;
+        let metadata_bytes = i64::try_from(metadata_json.len())
+            .map_err(|_| "Working Memory retrieval metadata exceeds SQLite integer range".to_string())?;
+        let item_bytes = content_bytes.saturating_add(metadata_bytes);
         let previous_bytes: Option<i64> = sqlx::query_scalar(
-            "SELECT content_bytes FROM working_memory_retrieval_items
+            "SELECT content_bytes + metadata_bytes FROM working_memory_retrieval_items
              WHERE run_id=? AND source_kind=? AND source_id=?",
         )
         .bind(run_id)
@@ -141,10 +166,10 @@ pub async fn store_retrieval_items(
         .await
         .map_err(|error| error.to_string())?;
         if let Some(previous) = previous_bytes {
-            total_bytes = total_bytes.saturating_sub(previous).saturating_add(content_bytes);
+            total_bytes = total_bytes.saturating_sub(previous).saturating_add(item_bytes);
         } else {
             item_count = item_count.saturating_add(1);
-            total_bytes = total_bytes.saturating_add(content_bytes);
+            total_bytes = total_bytes.saturating_add(item_bytes);
         }
         if item_count > MAX_RETRIEVAL_ITEMS_PER_RUN as i64 {
             return Err(format!(
@@ -158,12 +183,13 @@ pub async fn store_retrieval_items(
         }
         sqlx::query(
             r#"INSERT INTO working_memory_retrieval_items
-               (run_id, source_kind, source_id, content, metadata_json, content_bytes)
-               VALUES (?, ?, ?, ?, ?, ?)
+               (run_id, source_kind, source_id, content, metadata_json, content_bytes, metadata_bytes)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(run_id, source_kind, source_id) DO UPDATE SET
                  content=excluded.content,
                  metadata_json=excluded.metadata_json,
-                 content_bytes=excluded.content_bytes"#,
+                 content_bytes=excluded.content_bytes,
+                 metadata_bytes=excluded.metadata_bytes"#,
         )
         .bind(run_id)
         .bind(&item.source_kind)
@@ -171,6 +197,7 @@ pub async fn store_retrieval_items(
         .bind(&item.content)
         .bind(metadata_json)
         .bind(content_bytes)
+        .bind(metadata_bytes)
         .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
