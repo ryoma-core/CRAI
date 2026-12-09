@@ -17293,6 +17293,18 @@ mod inter_agent_evidence_resolution_tests {
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
+    fn refs_for_missing_file() -> Value {
+        json!([{
+            "kind":"file","locator":"src/lib.rs","sha256":"a".repeat(64),
+            "producer_attestation":{
+                "attestation_id":"attestation-1","status":"verified",
+                "producer_role":"Developer","project_id":"project-1",
+                "run_id":"run-1","task_id":"task-1","sha256":"a".repeat(64),
+                "byte_length":128,"verified_at_unix":123
+            }
+        }])
+    }
+
     #[tokio::test]
     async fn producer_attestation_requires_database_record_and_existing_file_without_consumer_hashing() {
         use sqlx::sqlite::SqlitePoolOptions;
@@ -17371,6 +17383,19 @@ mod inter_agent_evidence_resolution_tests {
             Some(&missing_database_record),
         ).await;
         assert_ne!(legacy[0]["verification"]["status"], "producer_verified");
+
+        tokio::fs::remove_file(root.join("src/lib.rs")).await.unwrap();
+        let mut missing_file_bytes = 4096u64;
+        let mut missing_file_refs = 4usize;
+        let missing_file = verify_inter_agent_evidence_refs_with_trust(
+            Some(&canonical_root),
+            refs_for_missing_file(),
+            &mut missing_file_bytes,
+            &mut missing_file_refs,
+            Some(("Developer","project-1","run-1","task-1")),
+            Some(&persisted),
+        ).await;
+        assert_ne!(missing_file[0]["verification"]["status"], "producer_verified");
 
         pool.close().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
