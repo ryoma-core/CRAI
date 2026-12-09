@@ -2530,7 +2530,7 @@ fn execution_plan_document() -> Value {
         "version": 1,
         "mode": "bounded_checkpointed_hybrid_roles",
         "role_orchestration": {
-            "execution_model":"hybrid_sequential_and_conditional_parallel_role_calls",
+            "execution_model":"sequential_agent_role_execution",
             "runtime_overrides":[
                 "CRAI_AGENT_ARCHITECT_URL",
                 "CRAI_AGENT_DEVELOPER_URL",
