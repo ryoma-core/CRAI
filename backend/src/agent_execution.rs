@@ -11640,7 +11640,7 @@ pub(crate) async fn resume_run_impl(
                         tool_feedback = analysis.clone();
                         if next_actions.is_empty() {
                             if let Err(error) =
-                                persist_run_feedback(&state.agent_db.clone(), &project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
+                                persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
                             {
                                 execution_error = Some(error);
                             }
@@ -11709,7 +11709,7 @@ pub(crate) async fn resume_run_impl(
                         } else {
                             deferred_actions = true;
                             if let Err(error) =
-                                persist_run_feedback(&state.agent_db.clone(), &project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
+                                persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
                             {
                                 execution_error = Some(error);
                             }
