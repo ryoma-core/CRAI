@@ -243,3 +243,56 @@ Acceptance:
 - [ ] 나머지 hot path별 단계적 최적화
 
 다음 세션에서는 이 문서의 미완료 항목부터 진행한다. 현재 작업 상태는 **코드 변경은 작성했으나 테스트와 빌드는 미진행**이다.
+
+
+## 8. 2026-12-09 안전한 1차 BM25 최적화 진행 기록
+
+기준 변경 전 코드: `34aaba977e97cd9893b05a597d2fb7c0bcce9909`
+현재 코드 변경 커밋:
+- `9dc00d41`: BM25 scoring loop의 invariant 계산을 loop 밖으로 이동
+- `84d97879`: Query/Unicode tokenizer의 불필요한 연산 축소
+
+이번에 적용한 단순 최적화:
+
+1. **문서 길이 정규화 이동**
+   - 기존에는 후보 문서의 document length 및 length ratio를 매칭된 Query Term마다 계산했다.
+   - 이를 후보 문서당 한 번 계산하도록 이동했다.
+   - 검색 점수 공식은 동일하다.
+
+2. **Query repetition weight 사전 계산**
+   - Query Term의 반복 가중치는 문서별로 달라지지 않는다.
+   - Query Term metadata 생성 시 한 번 계산하고 모든 후보 문서에서 재사용한다.
+
+3. **Explicit identifier 집합 제거**
+   - 기존에는 Query Term을 복제해 별도 HashSet을 만들었다.
+   - 동일한 판정 함수를 사용해 identifier 개수를 계산하고, Query Term metadata에 bool을 저장하도록 변경했다.
+   - 별도 HashSet 및 String clone을 제거했다.
+
+4. **Unicode token 최소 길이 검사 단축**
+   - Unicode buffer는 Hangul/CJK 문자만 포함한다.
+   - 전체 scalar count 대신 최대 두 scalar만 확인해 최소 두 글자 여부를 판정한다.
+   - tokenizer의 토큰 생성 규칙은 유지한다.
+
+예상 이점은 후보 문서별 반복 산술 연산 감소, query-term String clone/HashSet allocation 제거, Unicode token 전체 길이 scan 감소다. 실제 CPU 감소율은 측정하지 않았으며 아직 성능 개선을 확정하지 않는다.
+
+### 복잡도가 높아 이번에 보류한 항목과 이유
+
+- **BM25 posting-driven accumulator / top-k selection:** 후보 문서 × Query Term binary search를 posting 기반 누적 방식으로 바꾸면 큰 개선 가능성이 있지만, 점수 누적 순서, 동점 정렬, 부동소수점 합산 순서 및 검색 결과 일치성을 검증해야 한다. Golden test와 benchmark 전에는 변경하지 않는다.
+- **HNSW vector clone / ownership 변경:** index build/load/search의 소유권과 lifetime 경계를 바꿀 수 있다. 큰 메모리 이득 가능성은 있지만 코드 영향 범위가 넓고 동시성·수명 검증이 필요하다.
+- **Workspace Scanner 병렬화:** 파일 I/O와 CPU parser의 병목 비율을 모르는 상태에서 병렬화하면 디스크 경합, CPU saturation, 메모리 peak가 증가할 수 있다. Profile 및 bounded concurrency 설계 전까지 보류한다.
+- **Runtime polling → notification 전환:** polling을 줄일 가능성은 있지만 timeout, cancellation, lost wakeup, fairness 및 distributed lease renewal 동작을 함께 검증해야 한다. 단순 치환하지 않는다.
+- **Agent Execution JSON/clone 대규모 정리:** 17k 라인 규모의 코드에서 데이터 소유권과 side effect 경계가 얽혀 있다. 호출 경로와 lifetime을 추적하지 않은 대량 변경은 피한다.
+- **Disk BM25 SQLite schema/query 변경:** 인덱스 및 transaction 변경은 write amplification, migration, lock contention을 유발할 수 있어 실제 EXPLAIN/benchmark 결과 전까지 보류한다.
+
+### 이번 세션 검증 상태
+
+- Source edits: 완료
+- GitLab commit: 완료
+- Formatting: 미실행
+- Unit tests: 미실행
+- Backend check: 미실행
+- Release build: 미실행
+- Retrieval golden/regression: 미실행
+- CPU/latency benchmark: 미실행
+
+**현재 상태는 코드 변경만 반영된 상태다. 테스트와 빌드를 진행했다고 표시하지 않는다.**
