@@ -9172,8 +9172,8 @@ async fn persist_run_feedback(
     )
     .bind(tool_feedback)
     .bind(now_unix())
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id)
+    .bind(project_id)
     .execute(&state.agent_db)
     .await
     .map_err(|error| error.to_string())?;
@@ -9214,7 +9214,7 @@ async fn guard_dispatch_lease_tx(
     let guarded = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
-    ).bind(dispatch_id).bind(&project_id).bind(owner).bind(epoch).bind(now_unix())
+    ).bind(dispatch_id).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
      .execute(&mut **tx).await.map_err(|error| error.to_string())?;
     if guarded.rows_affected() != 1 {
         return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());
