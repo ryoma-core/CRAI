@@ -7410,7 +7410,7 @@ async fn chat(
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
         let project_id = project_id.as_str();
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
-            .bind(project_id)
+            .bind(project_id.to_owned())
             .fetch_optional(&agent_db)
             .await
             .map_err(|error| (
@@ -7475,7 +7475,7 @@ async fn chat(
                  WHERE id=? AND project_id=?",
             )
             .bind(&dispatch_id)
-            .bind(project_id)
+            .bind(project_id.to_owned())
             .fetch_optional(&agent_db)
             .await
             .map_err(|error| {
@@ -7546,7 +7546,7 @@ async fn chat(
             .bind(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300))
             .bind(now)
             .bind(&dispatch_id)
-            .bind(project_id)
+            .bind(project_id.to_owned())
             .bind(&task_id)
             .bind(&lease_owner)
             .bind(lease_epoch)

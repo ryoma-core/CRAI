@@ -1005,7 +1005,7 @@ async fn load_task_records(
         "SELECT id, title, status, details_json FROM project_tasks
          WHERE project_id = ? ORDER BY updated_at DESC, id",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .fetch_all(&db)
     .await?;
 
@@ -1038,7 +1038,7 @@ async fn load_latest_scan(db: SqlitePool, project_id: String) -> Result<Option<V
          WHERE project_id = ?
          ORDER BY scanned_at_unix DESC, id DESC LIMIT 1",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .fetch_optional(&db)
     .await?;
 
@@ -1126,10 +1126,10 @@ pub(crate) async fn build_agent_work_context(
 }
 
 async fn renew_dispatch_lease(
-    pool: &SqlitePool,
-    dispatch_id: &str,
-    project_id: &str,
-    lease_owner: &str,
+    pool: SqlitePool,
+    dispatch_id: String,
+    project_id: String,
+    lease_owner: String,
     lease_epoch: i64,
     now: i64,
     renewed_until: i64,
@@ -1151,7 +1151,7 @@ async fn renew_dispatch_lease(
     .bind(lease_owner)
     .bind(lease_epoch)
     .bind(now)
-    .execute(pool)
+    .execute(&pool)
     .await?;
     Ok(renewed.rows_affected() == 1)
 }
@@ -1186,7 +1186,7 @@ async fn claim_ready_tasks_impl(
     }
     let requested = requested_raw as usize;
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
-        .bind(&project_id)
+        .bind(project_id.clone())
         .fetch_optional(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -1228,7 +1228,7 @@ async fn claim_ready_tasks_impl(
         let enabled: Option<i64> = sqlx::query_scalar(
             "SELECT enabled FROM agent_project_dag_schedulers WHERE project_id=?",
         )
-        .bind(&project_id)
+        .bind(project_id.clone())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -1256,7 +1256,7 @@ async fn claim_ready_tasks_impl(
                 enabled=1,max_parallelism=excluded.max_parallelism,
                 worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix",
         )
-        .bind(&project_id)
+        .bind(project_id.clone())
         .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
         .bind(&worker_id)
         .bind(now)
@@ -1273,7 +1273,7 @@ async fn claim_ready_tasks_impl(
          WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?
          ORDER BY created_at_unix,id",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .bind(now)
     .fetch_all(&mut *tx)
     .await
@@ -1299,8 +1299,8 @@ async fn claim_ready_tasks_impl(
         .bind(next_status)
         .bind(retry_after)
         .bind(now)
-        .bind(&dispatch_id)
-        .bind(&project_id)
+        .bind(dispatch_id.clone())
+        .bind(project_id.clone())
         .bind(&lease_owner)
         .bind(lease_epoch)
         .bind(now)
@@ -1322,8 +1322,8 @@ async fn claim_ready_tasks_impl(
                    AND agent_run_id IS NULL AND attempt<3 AND updated_at_unix=?
                )",
         )
-        .bind(&project_id)
-        .bind(&project_id)
+        .bind(project_id.clone())
+        .bind(project_id.clone())
         .bind(now)
         .execute(&mut *tx)
         .await
@@ -1337,8 +1337,8 @@ async fn claim_ready_tasks_impl(
                    AND (status='failed' OR (status='expired' AND attempt>=3))
                )",
         )
-        .bind(&project_id)
-        .bind(&project_id)
+        .bind(project_id.clone())
+        .bind(project_id.clone())
         .bind(now)
         .execute(&mut *tx)
         .await
@@ -1375,7 +1375,7 @@ async fn claim_ready_tasks_impl(
            )
          ORDER BY updated_at,id",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .bind(now)
     .fetch_all(&mut *tx)
     .await
@@ -1426,7 +1426,7 @@ async fn claim_ready_tasks_impl(
              WHERE id=? AND project_id=? AND status='planned'",
         )
         .bind(task_id)
-        .bind(&project_id)
+        .bind(project_id.clone())
         .execute(&mut *tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -1435,7 +1435,7 @@ async fn claim_ready_tasks_impl(
         }
         let prior_attempt: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE project_id=? AND task_id=?"
-        ).bind(&project_id).bind(task_id).fetch_one(&mut *tx).await
+        ).bind(project_id.clone()).bind(task_id).fetch_one(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let next_attempt = prior_attempt.checked_add(1).ok_or_else(|| {
             api_error(
@@ -1450,8 +1450,8 @@ async fn claim_ready_tasks_impl(
                 lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
              ) VALUES(?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
         )
-        .bind(&dispatch_id)
-        .bind(&project_id)
+        .bind(dispatch_id.clone())
+        .bind(project_id.clone())
         .bind(task_id)
         .bind(role)
         .bind(next_attempt)
@@ -1575,10 +1575,10 @@ async fn claim_ready_tasks_impl(
                     let renewed_until = now.saturating_add(2 * 60 * 60);
                     if !matches!(
                         renew_dispatch_lease(
-                            &heartbeat_state.agent_db,
-                            &heartbeat_dispatch,
-                            &heartbeat_project,
-                            &heartbeat_owner,
+                            heartbeat_state.agent_db.clone(),
+                            heartbeat_dispatch.clone(),
+                            heartbeat_project.clone(),
+                            heartbeat_owner.clone(),
                             heartbeat_epoch,
                             now,
                             renewed_until
@@ -1622,7 +1622,7 @@ async fn claim_ready_tasks_impl(
                        AND status IN ('claimed','running') AND lease_expires_at_unix>=?",
                 )
                 .bind(now)
-                .bind(&dispatch_id)
+                .bind(dispatch_id.clone())
                 .bind(&project_for_task)
                 .bind(&lease_owner)
                 .bind(lease_epoch)
@@ -1862,13 +1862,13 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                            AND active.lease_expires_at_unix<9223372036854775807
                        ) < ?",
                 )
-                .bind(&recovery_lease_owner)
+                .bind(recovery_lease_owner.clone())
                 .bind(now.saturating_add(2 * 60 * 60))
                 .bind(now)
-                .bind(&dispatch_id)
+                .bind(dispatch_id.clone())
                 .bind(attempt)
                 .bind(now)
-                .bind(&project_id)
+                .bind(project_id.clone())
                 .bind(now)
                 .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
                 .execute(&state.agent_db)
@@ -1883,7 +1883,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 }
                 let recovery_epoch: i64 = match sqlx::query_scalar(
                     "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
-                ).bind(&dispatch_id).bind(&recovery_lease_owner).fetch_optional(&state.agent_db).await {
+                ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).fetch_optional(&state.agent_db).await {
                     Ok(Some(epoch)) => epoch,
                     Ok(None) => continue,
                     Err(error) => {
@@ -1893,7 +1893,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 };
                 let run_id: String = match sqlx::query_scalar::<_,String>(
                     "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL AND lease_owner=? AND lease_epoch=? AND status='claimed'"
-                ).bind(&dispatch_id).bind(&recovery_lease_owner).bind(recovery_epoch)
+                ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).bind(recovery_epoch)
                  .fetch_optional(&state.agent_db).await {
                     Ok(Some(run_id)) => run_id,
                     Ok(None) => {
@@ -1905,8 +1905,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                             "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                              retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                              WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
-                        ).bind(reset_now).bind(reset_now).bind(reset_now).bind(&dispatch_id)
-                         .bind(&recovery_lease_owner).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
+                        ).bind(reset_now).bind(reset_now).bind(reset_now).bind(dispatch_id.clone())
+                         .bind(recovery_lease_owner.clone()).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
                         if let Err(error) = reset {
                             eprintln!("Persistent DAG worker could not reset dispatch {dispatch_id} without a resumable run: {error}");
                         }
@@ -1938,10 +1938,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         let renewed_until = now.saturating_add(2 * 60 * 60);
                         if !matches!(
                             renew_dispatch_lease(
-                                &heartbeat_state.agent_db,
-                                &heartbeat_dispatch,
-                                &heartbeat_project,
-                                &heartbeat_owner,
+                            heartbeat_state.agent_db.clone(),
+                            heartbeat_dispatch.clone(),
+                            heartbeat_project.clone(),
+                            heartbeat_owner.clone(),
                                 heartbeat_epoch,
                                 now,
                                 renewed_until
@@ -1971,7 +1971,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                          retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                          WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
-                    ).bind(now).bind(now).bind(now).bind(&dispatch_id).bind(&recovery_lease_owner)
+                    ).bind(now).bind(now).bind(now).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
                      .bind(recovery_epoch).bind(now).execute(&state.agent_db).await;
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
                         let _ = sqlx::query(
@@ -1979,7 +1979,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                              WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
                                AND status='in_progress'",
                         )
-                        .bind(&dispatch_id)
+                        .bind(dispatch_id.clone())
                         .execute(&state.agent_db)
                         .await;
                     }
@@ -2007,7 +2007,7 @@ pub async fn get_dag_scheduler_status(
         "SELECT enabled,max_parallelism,worker_id,updated_at_unix
          FROM agent_project_dag_schedulers WHERE project_id=?",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2020,7 +2020,7 @@ pub async fn get_dag_scheduler_status(
          AND status IN ('claimed','running') AND lease_expires_at_unix>=?
          AND lease_expires_at_unix<9223372036854775807",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .bind(now_unix)
     .fetch_one(&state.agent_db)
     .await
@@ -2037,7 +2037,7 @@ pub async fn get_dag_scheduler_status(
     let planned_tasks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2068,7 +2068,7 @@ pub async fn stop_dag_scheduler(
          WHERE project_id=?",
     )
     .bind(now)
-    .bind(&project_id)
+    .bind(project_id.clone())
     .execute(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2076,7 +2076,7 @@ pub async fn stop_dag_scheduler(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
          AND status IN ('claimed','running')",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2096,7 +2096,7 @@ pub async fn next_step(
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
 
     let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
-        .bind(&project_id)
+        .bind(project_id.clone())
         .fetch_optional(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -2192,7 +2192,7 @@ mod tests {
         .unwrap();
 
         assert!(
-            renew_dispatch_lease(&db, "valid", "p", "owner-a", 7, 100, 300)
+            renew_dispatch_lease(db.clone(), "valid".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
                 .await
                 .unwrap()
         );
@@ -2207,27 +2207,27 @@ mod tests {
             "renewal must never shorten an existing lease"
         );
         assert!(
-            !renew_dispatch_lease(&db, "stale-owner", "p", "owner-a", 7, 100, 300)
+            !renew_dispatch_lease(db.clone(), "stale-owner".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(&db, "stale-epoch", "p", "owner-a", 7, 100, 300)
+            !renew_dispatch_lease(db.clone(), "stale-epoch".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(&db, "expired", "p", "owner-a", 7, 100, 300)
+            !renew_dispatch_lease(db.clone(), "expired".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(&db, "terminal", "p", "owner-a", 7, 100, 300)
+            !renew_dispatch_lease(db.clone(), "terminal".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
                 .await
                 .unwrap()
         );
         assert!(
-            renew_dispatch_lease(&db, "longer", "p", "owner-a", 7, 100, 300)
+            renew_dispatch_lease(db.clone(), "longer".to_owned(), "p".to_owned(), "owner-a".to_owned(), 7, 100, 300)
                 .await
                 .unwrap()
         );
@@ -2787,22 +2787,22 @@ mod tests {
         .unwrap();
 
         assert!(
-            renew_dispatch_lease(&db, "live", "p1", "worker-a", 1, 150, 900)
+            renew_dispatch_lease(db.clone(), "live".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(&db, "expired", "p1", "worker-a", 1, 150, 900)
+            !renew_dispatch_lease(db.clone(), "expired".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(&db, "paused", "p1", "worker-a", 1, 150, 900)
+            !renew_dispatch_lease(db.clone(), "paused".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
                 .await
                 .unwrap()
         );
         assert!(
-            !renew_dispatch_lease(&db, "stolen", "p1", "worker-a", 1, 150, 900)
+            !renew_dispatch_lease(db.clone(), "stolen".to_owned(), "p1".to_owned(), "worker-a".to_owned(), 1, 150, 900)
                 .await
                 .unwrap()
         );

@@ -152,9 +152,9 @@ pub(crate) async fn persist_shared_agent_workspace(
     let updated = sqlx::query(
         "UPDATE project_tasks SET details_json=? WHERE id=? AND project_id=?"
     )
-    .bind(&encoded)
-    .bind(task_id)
-    .bind(project_id)
+    .bind(encoded)
+    .bind(task_id.to_owned())
+    .bind(project_id.to_owned())
     .execute(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;

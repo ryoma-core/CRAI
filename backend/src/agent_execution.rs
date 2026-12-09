@@ -321,7 +321,7 @@ async fn build_agent_role_state_context(
          ORDER BY updated_at_unix DESC,role,stage LIMIT 8",
     )
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(exclude_role.as_str())
     .bind(&persisted_exclude_stage)
     .bind(exclude_cycle as i64)
@@ -367,8 +367,8 @@ async fn build_agent_role_state_context(
              ORDER BY updated_at_unix DESC,role,stage LIMIT 12",
         )
         .bind(project_id)
-        .bind(run_id)
-        .bind(task_id)
+        .bind(run_id.to_owned())
+        .bind(task_id.to_owned())
         .bind(exclude_role.as_str())
         .bind(exclude_stage)
         .bind(exclude_cycle as i64)
@@ -405,7 +405,7 @@ async fn build_agent_role_state_context(
         if let Ok(Some(encoded)) = sqlx::query_scalar::<_, Option<String>>(
             "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
         )
-        .bind(task_id)
+        .bind(task_id.to_owned())
         .bind(project_id)
         .fetch_optional(pool)
         .await
@@ -1373,8 +1373,8 @@ async fn load_specialist_history(
                AND updated_at_unix>=?
              ORDER BY updated_at_unix DESC LIMIT 200",
         )
-        .bind(project_id)
-        .bind(role)
+        .bind(project_id.to_owned())
+        .bind(role.to_owned())
         .bind(cutoff)
         .fetch_all(&mut **tx)
         .await
@@ -1643,8 +1643,8 @@ async fn publish_terminal_role_message(
     let task_details: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?",
     )
-    .bind(task_id)
-    .bind(project_id)
+    .bind(task_id.to_owned())
+    .bind(project_id.to_owned())
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| e.to_string())?
@@ -1698,14 +1698,14 @@ async fn publish_terminal_role_message(
         (id,run_id,task_id,dispatch_id,sender_role,stage,cycle,status,message_id,created_at_unix)
         VALUES(?,?,?,?,?,?,?,?,NULL,?)",
     )
-    .bind(&delivery_id)
-    .bind(run_id)
-    .bind(task_id)
-    .bind(dispatch_id)
+    .bind(delivery_id.clone())
+    .bind(run_id.to_owned())
+    .bind(task_id.to_owned())
+    .bind(dispatch_id.to_owned())
     .bind(role.as_str())
-    .bind(stage)
+    .bind(stage.to_owned())
     .bind(cycle as i64)
-    .bind(status)
+    .bind(status.to_owned())
     .bind(now_unix())
     .execute(&mut **tx)
     .await
@@ -1768,12 +1768,12 @@ async fn publish_terminal_role_message(
     for recipient in recipients {
         let sequence:i64=sqlx::query_scalar("INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
             VALUES(?,?,1) ON CONFLICT(run_id,task_id) DO UPDATE SET last_sequence=last_sequence+1 RETURNING last_sequence")
-            .bind(run_id).bind(task_id).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
+            .bind(run_id.to_owned()).bind(task_id.to_owned()).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
         let id = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO agent_inter_messages
             (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-            .bind(&id).bind(project_id).bind(run_id).bind(task_id).bind(dispatch_id).bind(lease_epoch)
+            .bind(&id).bind(project_id).bind(run_id.to_owned()).bind(task_id.to_owned()).bind(dispatch_id.to_owned()).bind(lease_epoch)
             .bind(sequence).bind(role.as_str()).bind(recipient).bind(if status=="failed"{"finding"}else{"handoff"})
             .bind(&body).bind(Value::Array(refs.clone()).to_string()).bind(now_unix())
             .execute(&mut **tx).await.map_err(|e|e.to_string())?;
@@ -1808,7 +1808,7 @@ async fn publish_terminal_role_message(
     if let Some(primary_id) = primary_message_id {
         sqlx::query("UPDATE agent_inter_message_deliveries SET message_id=? WHERE id=?")
             .bind(primary_id)
-            .bind(&delivery_id)
+            .bind(delivery_id.clone())
             .execute(&mut **tx)
             .await
             .map_err(|e| e.to_string())?;
@@ -2166,8 +2166,8 @@ async fn build_agent_message_bus_context(
         ORDER BY sequence DESC LIMIT 20",
     )
     .bind(project_id)
-    .bind(run_id)
-    .bind(task_id)
+    .bind(run_id.to_owned())
+    .bind(task_id.to_owned())
     .bind(role.as_str())
     .fetch_all(pool)
     .await
@@ -2208,8 +2208,8 @@ async fn build_agent_message_bus_context(
     );
     let mut attestation_query = sqlx::query(&attestation_sql)
         .bind(project_id)
-        .bind(run_id)
-        .bind(task_id);
+        .bind(run_id.to_owned())
+        .bind(task_id.to_owned());
     for message_id in &message_ids {
         attestation_query = attestation_query.bind(message_id);
     }
@@ -2339,7 +2339,7 @@ async fn persist_agent_role_state_fenced(
     if !matches!(status, "running" | "completed" | "warning" | "failed") {
         return Err(format!("Unsupported persistent Agent state: {status}"));
     }
-    let encoded = serde_json::to_string(output).map_err(|error| error.to_string())?;
+    let encoded = serde_json::to_string(&output).map_err(|error| error.to_string())?;
     if encoded.len() > 64 * 1024 {
         return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
     }
@@ -2611,7 +2611,7 @@ async fn set_execution_stage(
     .bind(now)
     .bind(now.saturating_add(budget))
     .bind(now)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
     .execute(pool)
     .await
@@ -2627,10 +2627,10 @@ async fn set_execution_stage(
              updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?"
     )
-    .bind(stage).bind(stage).bind(stage).bind(stage)
-    .bind(stage).bind(budget).bind(stage).bind(now)
-    .bind(stage).bind(now.saturating_add(budget))
-    .bind(now).bind(run_id).bind(project_id)
+    .bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned())
+    .bind(stage.to_owned()).bind(budget).bind(stage.to_owned()).bind(now)
+    .bind(stage.to_owned()).bind(now.saturating_add(budget))
+    .bind(now).bind(run_id.to_owned()).bind(project_id)
     .execute(pool).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run execution state is missing".into());
@@ -2676,7 +2676,7 @@ async fn set_execution_stage_fenced(
          WHERE id=? AND project_id=? AND status='running' AND lease_owner=?
            AND lease_epoch=? AND lease_expires_at_unix>=?",
     )
-    .bind(dispatch_id)
+    .bind(dispatch_id.to_owned())
     .bind(project_id)
     .bind(owner)
     .bind(epoch)
@@ -2707,7 +2707,7 @@ async fn set_execution_stage_fenced(
     .bind(now)
     .bind(now.saturating_add(budget))
     .bind(now)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
     .execute(&mut *tx)
     .await
@@ -2723,10 +2723,10 @@ async fn set_execution_stage_fenced(
              updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?"
     )
-    .bind(stage).bind(stage).bind(stage).bind(stage)
-    .bind(stage).bind(budget).bind(stage).bind(now)
-    .bind(stage).bind(now.saturating_add(budget))
-    .bind(now).bind(run_id).bind(project_id)
+    .bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned())
+    .bind(stage.to_owned()).bind(budget).bind(stage.to_owned()).bind(now)
+    .bind(stage.to_owned()).bind(now.saturating_add(budget))
+    .bind(now).bind(run_id.to_owned()).bind(project_id)
     .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run execution state is missing".into());
@@ -2747,7 +2747,7 @@ async fn execution_stage_budget_remaining(
          WHERE s.run_id=? AND s.project_id=?",
     )
     .bind(MAX_AGENT_RUN_DURATION_SECONDS)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
     .fetch_optional(&pool)
     .await
@@ -3913,7 +3913,7 @@ async fn dispatch_action(
                  WHERE project_id=? AND run_id=? AND action_key=?",
             )
             .bind(project_id)
-            .bind(run_id)
+            .bind(run_id.to_owned())
             .bind(&action_key)
             .fetch_optional(&state.agent_db)
             .await
@@ -4020,7 +4020,7 @@ async fn dispatch_action(
             )
             .bind(Uuid::new_v4().to_string())
             .bind(project_id)
-            .bind(run_id)
+            .bind(run_id.to_owned())
             .bind(&action_key)
             .bind(&asset_project_id)
             .bind(&job_id)
@@ -4056,7 +4056,7 @@ async fn dispatch_action(
                  WHERE project_id=? AND run_id=? AND action_key=?",
             )
             .bind(project_id)
-            .bind(run_id)
+            .bind(run_id.to_owned())
             .bind(&action_key)
             .fetch_optional(&state.agent_db)
             .await
@@ -4160,7 +4160,7 @@ async fn dispatch_action(
             )
             .bind(Uuid::new_v4().to_string())
             .bind(project_id)
-            .bind(run_id)
+            .bind(run_id.to_owned())
             .bind(&action_key)
             .bind(&asset_project_id)
             .bind(&job_id)
@@ -4221,7 +4221,7 @@ async fn dispatch_action(
                  (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
                  VALUES(?,?,?,?,?,?)",
             )
-            .bind(run_id)
+            .bind(run_id.to_owned())
             .bind(project_id)
             .bind(batch_id)
             .bind(action_round as i64)
@@ -4367,7 +4367,7 @@ async fn persist_action_experiences(
              ON CONFLICT(id) DO UPDATE SET
                 action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
                 confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
-        ).bind(id).bind(project_id).bind(run_id).bind(action_name(action)).bind(outcome)
+        ).bind(id).bind(project_id).bind(run_id.to_owned()).bind(action_name(action)).bind(outcome)
             .bind(summary).bind(confidence).bind(now_unix()).execute(pool).await;
     }
 }
@@ -7381,14 +7381,14 @@ async fn persist_round_plan(
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
-    ).bind(all_json).bind(tool_feedback).bind(now_unix()).bind(run_id).bind(project_id)
+    ).bind(all_json).bind(tool_feedback).bind(now_unix()).bind(run_id.to_owned()).bind(project_id)
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting a new action round".into());
     }
     let existing_plan = sqlx::query_scalar::<_,String>(
         "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=?"
-    ).bind(run_id).bind(project_id).bind(action_round as i64)
+    ).bind(run_id.to_owned()).bind(project_id).bind(action_round as i64)
         .fetch_optional(&mut *tx).await.map_err(|error|error.to_string())?;
     if existing_plan
         .as_deref()
@@ -7401,7 +7401,7 @@ async fn persist_round_plan(
             "INSERT INTO agent_run_rounds
              (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
              VALUES(?,?,?,?,?,'planned',?,?)"
-        ).bind(run_id).bind(project_id).bind(action_round as i64).bind(round_json)
+        ).bind(run_id.to_owned()).bind(project_id).bind(action_round as i64).bind(round_json)
             .bind(round_actions.len() as i64).bind(now_unix()).bind(now_unix())
             .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     }
@@ -8068,7 +8068,7 @@ async fn repair_attempt_count(
         "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
     )
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .fetch_one(&pool)
     .await
     .map_err(|error| error.to_string())
@@ -8581,7 +8581,7 @@ async fn record_repair_strategy_outcomes(
     .bind(&verification_evidence_json)
     .bind(&verification_evidence_sha256)
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -8596,7 +8596,7 @@ async fn record_repair_strategy_outcomes(
     let rows = sqlx::query(
         "SELECT attempt_id,failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
          WHERE project_id=? AND run_id=? AND outcome='pending'"
-    ).bind(project_id).bind(run_id).fetch_all(&mut *tx).await.map_err(|error|error.to_string())?;
+    ).bind(project_id).bind(run_id.to_owned()).fetch_all(&mut *tx).await.map_err(|error|error.to_string())?;
     for row in rows {
         let attempt_id: String = row.get("attempt_id");
         let failure_class: String = row.get("failure_class");
@@ -8607,7 +8607,7 @@ async fn record_repair_strategy_outcomes(
              SET outcome=?,outcome_summary=?,verification_evidence_json=?,verification_evidence_sha256=?,updated_at_unix=?
              WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
         ).bind(outcome).bind(&summary).bind(&verification_evidence_json).bind(&verification_evidence_sha256)
-         .bind(now_unix()).bind(&attempt_id).bind(project_id).bind(run_id)
+         .bind(now_unix()).bind(&attempt_id).bind(project_id).bind(run_id.to_owned())
          .execute(&mut *tx).await
          .map_err(|error|error.to_string())?;
         if updated.rows_affected() != 1 {
@@ -8740,18 +8740,18 @@ async fn claim_repair_attempt(
     )
     .bind(&attempt_id)
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(error_fingerprint)
     .bind(truncate_text(error_summary, 1200))
     .bind(now)
     .bind(project_id)
-    .bind(run_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
+    .bind(run_id.to_owned())
     .bind(project_id)
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(error_fingerprint)
     .execute(&mut *tx)
     .await
@@ -8764,7 +8764,7 @@ async fn claim_repair_attempt(
         "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
     )
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -8779,7 +8779,7 @@ async fn claim_repair_attempt(
     )
     .bind(Uuid::new_v4().to_string())
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(&attempt_id)
     .bind(now)
     .bind(now)
@@ -8792,7 +8792,7 @@ async fn claim_repair_attempt(
          WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
     )
     .bind(now)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
     .execute(&mut *tx)
     .await
@@ -8805,7 +8805,7 @@ async fn claim_repair_attempt(
         "INSERT INTO agent_repair_strategy_attempts
          (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix)
          VALUES(?,?,?,?,?,?,'pending','',?)"
-    ).bind(&attempt_id).bind(project_id).bind(run_id).bind(failure_class)
+    ).bind(&attempt_id).bind(project_id).bind(run_id.to_owned()).bind(failure_class)
      .bind(strategy_id).bind(strategy_text).bind(now)
      .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
@@ -8859,7 +8859,7 @@ async fn finalize_agent_run(
              WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
         )
-        .bind(dispatch_id)
+        .bind(dispatch_id.to_owned())
         .bind(&project_id)
         .bind(&run_id)
         .bind(lease_owner)
@@ -9044,7 +9044,7 @@ async fn finalize_agent_run(
                AND lease_owner=? AND lease_epoch=?",
         )
         .bind(dispatch_status).bind(dispatch_status).bind(now)
-        .bind(dispatch_id).bind(&project_id).bind(&run_id).bind(lease_owner).bind(lease_epoch)
+        .bind(dispatch_id.to_owned()).bind(&project_id).bind(&run_id).bind(lease_owner).bind(lease_epoch)
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
         if dispatch_update.rows_affected() != 1 {
             return Err("Task dispatch fencing token changed during finalization".into());
@@ -9063,7 +9063,7 @@ async fn finalize_agent_run(
                    AND project_id=? AND status='in_progress'",
             )
             .bind(task_status)
-            .bind(dispatch_id)
+            .bind(dispatch_id.to_owned())
             .bind(&project_id)
             .bind(&project_id)
             .execute(&mut *tx)
@@ -9126,7 +9126,7 @@ async fn persist_run_feedback(
     )
     .bind(tool_feedback)
     .bind(now_unix())
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
     .execute(&pool)
     .await
@@ -9168,7 +9168,7 @@ async fn guard_dispatch_lease_tx(
     let guarded = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
-    ).bind(dispatch_id).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
+    ).bind(dispatch_id.to_owned()).bind(project_id).bind(owner).bind(epoch).bind(now_unix())
      .execute(&mut **tx).await.map_err(|error| error.to_string())?;
     if guarded.rows_affected() != 1 {
         return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());
@@ -9176,9 +9176,9 @@ async fn guard_dispatch_lease_tx(
     Ok(())
 }
 async fn assert_dispatch_lease(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    request_payload: &Value,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    request_payload: Value,
 ) -> Result<(), String> {
     if request_payload
         .get("crai_task_dispatch_id")
@@ -9188,7 +9188,7 @@ async fn assert_dispatch_lease(
         return Ok(());
     }
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+    guard_dispatch_lease_tx(&mut tx, &project_id, &request_payload).await?;
     tx.commit().await.map_err(|error| error.to_string())
 }
 
@@ -9268,14 +9268,14 @@ async fn persist_action_checkpoint(
              updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?",
     )
-    .bind(stage)
+    .bind(stage.to_owned())
     .bind(action_round as i64)
     .bind((action_index + 1) as i64)
-    .bind(stage)
+    .bind(stage.to_owned())
     .bind(stage_budget)
-    .bind(stage)
+    .bind(stage.to_owned())
     .bind(stage_now)
-    .bind(stage)
+    .bind(stage.to_owned())
     .bind(stage_now.saturating_add(stage_budget))
     .bind(stage_now)
     .bind(run_id.clone())
@@ -9623,9 +9623,9 @@ pub async fn process_chat_response(
         .bind(&run_id)
         .bind(now.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
         .bind(now)
-        .bind(dispatch_id)
+        .bind(dispatch_id.to_owned())
         .bind(project_id)
-        .bind(task_id)
+        .bind(task_id.to_owned())
         .bind(lease_owner)
         .bind(lease_epoch)
         .bind(now)
@@ -9682,7 +9682,7 @@ pub async fn process_chat_response(
                  ORDER BY started_at_unix_ms DESC LIMIT 1
              ) AND agent_run_id IS NULL",
         )
-        .bind(&run_id).bind(project_id).bind(dispatch_id).bind(owner).bind(epoch)
+        .bind(&run_id).bind(project_id).bind(dispatch_id.to_owned()).bind(owner).bind(epoch)
         .execute(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if linked.rows_affected() != 1 {
@@ -10339,7 +10339,7 @@ async fn agent_run_has_pending_patch(
         )",
     )
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .fetch_one(conn)
     .await
     .map_err(|error| error.to_string())
@@ -10367,7 +10367,7 @@ async fn claim_verification_check(
     )
     .bind(check_id)
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(attached_at_unix)
     .execute(conn)
     .await?;
@@ -10726,7 +10726,7 @@ async fn agent_run_patch_summaries(
          WHERE l.project_id=? AND l.run_id=? ORDER BY l.created_at_unix",
     )
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .fetch_all(pool)
     .await
     .map_err(|error| error.to_string())?;
@@ -10840,7 +10840,7 @@ async fn claim_agent_run_resume(
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
          WHERE id=? AND project_id=? AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
-    ).bind(now).bind(run_id).bind(project_id)
+    ).bind(now).bind(run_id.to_owned()).bind(project_id)
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
@@ -10856,7 +10856,7 @@ async fn claim_agent_run_resume(
     )
     .bind(now)
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -10889,7 +10889,7 @@ async fn request_agent_run_cancel(
     )
     .bind(requested_at_unix)
     .bind(requested_at_unix)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
     .execute(&mut *tx)
     .await
@@ -10928,7 +10928,7 @@ fn agent_run_cancel_requested(
         let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
             "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
         )
-        .bind(run_id)
+        .bind(run_id.to_owned())
         .bind(project_id)
         .fetch_optional(&pool)
         .await
@@ -10960,7 +10960,7 @@ async fn execute_resumable_round(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
     )
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(project_id)
     .bind(action_round as i64)
     .fetch_all(&state.agent_db)
@@ -10980,7 +10980,7 @@ async fn execute_resumable_round(
         guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
-        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id).bind(project_id)
+        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.to_owned()).bind(project_id)
          .execute(&mut *tx).await.map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;
     }
@@ -11002,7 +11002,7 @@ async fn execute_resumable_round(
                 object.insert("superseded_on_resume".into(), json!(true));
             }
         }
-        assert_dispatch_lease(&state.agent_db, project_id, request_payload).await?;
+        assert_dispatch_lease(state.agent_db.clone(), project_id.to_owned(), request_payload.clone()).await?;
         let action_key = format!("{run_id}:{action_round}:{index}");
         let result = match dispatch_action(
             state,
@@ -11042,7 +11042,7 @@ async fn execute_resumable_round(
     guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
-    ).bind(now_unix()).bind(run_id).bind(project_id).bind(action_round as i64)
+    ).bind(now_unix()).bind(run_id.to_owned()).bind(project_id).bind(action_round as i64)
      .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
@@ -11111,8 +11111,8 @@ pub(crate) async fn resume_run_impl(
                 actions_json,result_json,error_text,cancel_requested_at_unix
          FROM agent_runs WHERE id=? AND project_id=?",
     )
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
@@ -11248,7 +11248,7 @@ pub(crate) async fn resume_run_impl(
             let expected_epoch: i64 = sqlx::query_scalar(
                 "SELECT lease_epoch FROM agent_task_dispatches
                  WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?"
-            ).bind(&dispatch_id).bind(&project_id).bind(&run_id).bind(lease_owner)
+            ).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.to_owned())
              .fetch_optional(&mut *dispatch_tx).await
              .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
              .ok_or_else(||api_error(StatusCode::CONFLICT,"Recovery dispatch lease no longer exists"))?;
@@ -11257,8 +11257,8 @@ pub(crate) async fn resume_run_impl(
                  lease_expires_at_unix=?,updated_at_unix=?
                  WHERE id=? AND project_id=? AND agent_run_id=?
                    AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?"
-            ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(&dispatch_id)
-             .bind(&project_id).bind(&run_id).bind(lease_owner).bind(expected_epoch).bind(now)
+            ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
+             .bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.to_owned()).bind(expected_epoch).bind(now)
              .execute(&mut *dispatch_tx).await
         } else {
             let lease_owner = format!("resume:{}:{}",run_id,Uuid::new_v4());
@@ -11270,8 +11270,8 @@ pub(crate) async fn resume_run_impl(
                        status IN ('failed','awaiting_approval')
                        OR (status='running' AND lease_expires_at_unix=9223372036854775807)
                    )"
-            ).bind(&lease_owner).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(&dispatch_id)
-             .bind(&project_id).bind(&run_id).execute(&mut *dispatch_tx).await;
+            ).bind(lease_owner.to_owned()).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
+             .bind(project_id.clone()).bind(run_id.clone()).execute(&mut *dispatch_tx).await;
             resume_lease_owner = Some(lease_owner);
             linked
         }.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
@@ -11283,10 +11283,10 @@ pub(crate) async fn resume_run_impl(
             "SELECT lease_epoch FROM agent_task_dispatches
              WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?",
         )
-        .bind(&dispatch_id)
-        .bind(&project_id)
-        .bind(&run_id)
-        .bind(resume_lease_owner.as_deref().unwrap_or_default())
+        .bind(dispatch_id.to_owned())
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .bind(resume_lease_owner.clone().unwrap_or_default())
         .fetch_one(&mut *dispatch_tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -11296,9 +11296,9 @@ pub(crate) async fn resume_run_impl(
              WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
                AND project_id=? AND status IN ('failed','in_progress')",
         )
-        .bind(&dispatch_id)
-        .bind(&project_id)
-        .bind(&project_id)
+        .bind(dispatch_id.to_owned())
+        .bind(project_id.clone())
+        .bind(project_id.clone())
         .execute(&mut *dispatch_tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -11331,8 +11331,8 @@ pub(crate) async fn resume_run_impl(
         "SELECT action_round,actions_json,action_count
          FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round",
     )
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -11386,7 +11386,7 @@ pub(crate) async fn resume_run_impl(
                 "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                  retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                  WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
-            ).bind(now).bind(now).bind(now).bind(dispatch_id).bind(&project_id).bind(lease_owner)
+            ).bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.to_owned())
              .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0)).bind(now)
              .execute(&state.agent_db).await;
             if matches!(reset,Ok(result) if result.rows_affected()==1) {
@@ -11394,7 +11394,7 @@ pub(crate) async fn resume_run_impl(
                     "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                      WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
                        AND project_id=? AND status='in_progress'"
-                ).bind(dispatch_id).bind(&project_id).bind(&project_id)
+                ).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(project_id.clone())
                  .execute(&state.agent_db).await;
             }
         }
@@ -17791,7 +17791,7 @@ pub async fn submit_arbitration_label(
          ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1",
     )
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -17852,7 +17852,7 @@ pub async fn submit_arbitration_label(
     )
     .bind(&id)
     .bind(project_id)
-    .bind(run_id)
+    .bind(run_id.to_owned())
     .bind(finding_id)
     .bind(&payload.expected_decision)
     .bind(&actual_decision)
