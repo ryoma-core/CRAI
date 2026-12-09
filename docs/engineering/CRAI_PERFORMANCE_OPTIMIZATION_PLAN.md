@@ -389,3 +389,36 @@ Agent 영역은 아직 수정하지 않았다. 특히 Experience snapshot invali
 - CPU/latency/lock-wait benchmark: 미실행
 
 **위 변경은 소스 반영만 확인했다. 컴파일, 동작 일치, 성능 향상은 아직 검증되지 않았다.**
+
+
+### 9.5 Agent Evidence Reference Ownership 최적화
+
+분석 대상: `verify_inter_agent_evidence_refs` 및 `verify_specialist_findings_evidence`
+
+호출 경로:
+- Message Bus context: DB의 `evidence_refs_json`을 `Value`로 파싱한 뒤 verifier에 소유권을 넘긴다.
+- Specialist findings: finding 내부의 `evidence_refs`를 검증한 뒤 동일 finding에 검증 결과를 다시 기록한다.
+
+기존 비용:
+- verifier는 입력 `Value`의 각 reference object를 `clone()`한 다음 별도의 `Vec<Value>`에 담았다.
+- Specialist findings caller도 `evidence_refs` 전체를 `cloned()`한 후 verifier 결과로 원래 필드를 덮어썼다.
+- 두 caller 모두 원본 reference 배열을 이후 별도로 재사용하지 않으므로 이 복사는 불필요했다.
+
+적용 변경:
+- verifier가 전달받은 `Value`를 소유한 상태에서 배열을 제한된 reference 수만큼 truncate하고 각 항목에 verification 결과를 직접 삽입한다.
+- Specialist findings caller는 `evidence_refs`를 object에서 remove해 소유권을 verifier에 넘기고, 검증 완료 후 같은 위치에 결과를 다시 삽입한다.
+- 별도 reference object clone 및 결과 Vec materialization을 제거했다.
+- path canonicalization, sensitive path 거부, digest 검증, file size limit, 전체 byte/ref budget, 처리 순서 및 출력 구조는 유지하도록 변경했다.
+
+기대 효과:
+- Message Bus context에서 reference 수에 비례하던 JSON Value clone 및 추가 Vec allocation을 제거한다.
+- Specialist findings에서도 reference array 전체 clone을 제거한다.
+- 파일 read/hash 자체는 줄이지 않는다. 동일 파일 reference 재사용은 consistency와 budget 의미를 추가 검토한 후 별도 판단한다.
+
+변경 커밋:
+- `314615e0`: Agent evidence reference in-place enrichment
+
+검증 상태:
+- Source edit 및 GitLab read-back: 확인 필요
+- Formatting, unit tests, backend check/build: 미실행
+- Evidence path/digest/budget regression: 미실행
