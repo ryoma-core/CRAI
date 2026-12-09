@@ -7,7 +7,7 @@ The Backend stores the assembled system context for each QueryExecution as run-s
 ## Lifecycle
 
 - Working Memory is associated with its QueryExecution ID and optional conversation/session ID.
-- Each QueryExecution context is bounded to 4 MiB of serialized JSON. Retrieval evidence is bounded to 256 items and 8 MiB of combined content plus serialized metadata per run. These are size budgets, not time-to-live expiry.
+- Working Memory has no application-level per-run limit on serialized context size, retrieval item count, or retrieval payload size. Agents are not failed merely because a logical workload exceeds an arbitrary quota. Actual database, filesystem, process-memory, and SQLite integer/storage constraints still apply.
 - Working Memory is deleted for that exact QueryExecution after the answer has been successfully persisted.
 - Concurrent executions in the same session remain isolated because deletion is scoped by QueryExecution ID.
 - Errors or abandoned executions do not trigger time-based deletion. Working Memory remains until the corresponding QueryExecution becomes terminal or explicitly releases it.
@@ -18,13 +18,13 @@ The Backend stores the assembled system context for each QueryExecution as run-s
 
 Working Memory is temporary execution state, not a source of truth. Session history remains in the existing conversation/message tables. A new request reconstructs its context from conversation history and current retrieval results rather than depending on a previous execution's Working Memory.
 
-The legacy `expires_at_unix` column is retained for compatibility with existing User DB files, but it is not used for expiry. New rows set it to the maximum signed 64-bit value. The expiry index is removed. `context_bytes` records the serialized context size and enforces the 4 MiB per-run budget.
+The legacy `expires_at_unix` column is retained for compatibility with existing User DB files, but it is not used for expiry. New rows set it to the maximum signed 64-bit value. The expiry index is removed. `context_bytes` records the serialized context size for observability; it does not enforce a per-run quota.
 
 Deleting a run's row makes its SQLite pages reusable but does not guarantee immediate shrinkage of the database file. WAL checkpointing helps manage WAL growth where readers permit it. Physical database compaction remains an explicit maintenance operation.
 
 ## Validation
 
-Unit tests cover QueryExecution-scoped deletion, the 4 MiB context budget, the 256-item retrieval budget, atomic rollback when a retrieval batch exceeds its budget, and the absence of time-based expiry.
+Unit tests cover QueryExecution-scoped deletion, large context and retrieval payload persistence without application-level per-run quotas, idempotent evidence upserts, and the absence of time-based expiry.
 
 
 ## Query-scoped retrieval evidence
@@ -38,10 +38,11 @@ execution context, not a second Knowledge source of truth.
 The composite key `(run_id, source_kind, source_id)` makes retries idempotent.
 The foreign key uses `ON DELETE CASCADE`, so releasing one QueryExecution removes
 only that execution's temporary evidence. Concurrent executions remain isolated.
-The combined content and serialized metadata payload is bounded to 8 MiB and 256
-items per run. A batch that would exceed either limit is rejected atomically, so
-no partial subset is committed. The read API supports context reassembly and
-diagnostics without mutating the source.
+There is no application-level cap on the number of evidence items or their combined
+content and serialized metadata size. Evidence writes remain transactional and
+idempotent. Storage exhaustion and database errors are surfaced as infrastructure
+failures rather than translated into arbitrary workload-quota rejections. The read
+API supports context reassembly and diagnostics without mutating the source.
 
 Archive Retrieval will use the same run-scoped item contract with
 `source_kind = archive_message` (or another explicit archive record kind). Archive

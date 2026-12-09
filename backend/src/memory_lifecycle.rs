@@ -3,13 +3,9 @@ use sqlx::SqlitePool;
 use std::time::Duration;
 use tokio::time::{interval, MissedTickBehavior};
 
-const MAX_WORKING_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_RETRIEVAL_ITEMS_PER_RUN: usize = 256;
-const MAX_RETRIEVAL_BYTES_PER_RUN: i64 = 8 * 1024 * 1024;
-
 pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // Keep the legacy expiry columns so existing User DB files remain compatible.
-    // They are not used for TTL expiry; explicit byte budgets bound each run.
+    // They are not used for TTL expiry; Working Memory has no per-run workload quota.
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS working_memory_entries (
@@ -50,11 +46,6 @@ pub async fn store_context(
     context: &Value,
 ) -> Result<(), String> {
     let encoded = serde_json::to_string(context).map_err(|error| error.to_string())?;
-    if encoded.len() > MAX_WORKING_CONTEXT_BYTES {
-        return Err(format!(
-            "Working Memory context exceeds the per-run limit of {MAX_WORKING_CONTEXT_BYTES} bytes"
-        ));
-    }
     let encoded_bytes = i64::try_from(encoded.len())
         .map_err(|_| "Working Memory context size exceeds SQLite integer range".to_string())?;
     let now = unix_time();
@@ -106,58 +97,6 @@ pub async fn store_retrieval_items(
 
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let mut stored = 0usize;
-    let mut item_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id=?",
-    )
-    .bind(run_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut total_bytes: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(content_bytes + length(CAST(metadata_json AS BLOB))),0) FROM working_memory_retrieval_items WHERE run_id=?",
-    )
-    .bind(run_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-
-    for item in items {
-        if item.source_kind.trim().is_empty() || item.source_id.trim().is_empty() {
-            return Err("Working Memory retrieval items require source_kind and source_id".into());
-        }
-        let metadata_json =
-            serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
-        let content_bytes = i64::try_from(item.content.len())
-            .map_err(|_| "Working Memory retrieval content exceeds SQLite integer range".to_string())?;
-        let metadata_bytes = i64::try_from(metadata_json.len())
-            .map_err(|_| "Working Memory retrieval metadata exceeds SQLite integer range".to_string())?;
-        let item_bytes = content_bytes.saturating_add(metadata_bytes);
-        let previous_bytes: Option<i64> = sqlx::query_scalar(
-            "SELECT content_bytes + length(CAST(metadata_json AS BLOB)) FROM working_memory_retrieval_items
-             WHERE run_id=? AND source_kind=? AND source_id=?",
-        )
-        .bind(run_id)
-        .bind(&item.source_kind)
-        .bind(&item.source_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
-        if let Some(previous) = previous_bytes {
-            total_bytes = total_bytes.saturating_sub(previous).saturating_add(item_bytes);
-        } else {
-            item_count = item_count.saturating_add(1);
-            total_bytes = total_bytes.saturating_add(item_bytes);
-        }
-        if item_count > MAX_RETRIEVAL_ITEMS_PER_RUN as i64 {
-            return Err(format!(
-                "Working Memory retrieval items exceed the per-run limit of {MAX_RETRIEVAL_ITEMS_PER_RUN}"
-            ));
-        }
-        if total_bytes > MAX_RETRIEVAL_BYTES_PER_RUN {
-            return Err(format!(
-                "Working Memory retrieval evidence exceeds the per-run limit of {MAX_RETRIEVAL_BYTES_PER_RUN} bytes"
-            ));
-        }
         sqlx::query(
             r#"INSERT INTO working_memory_retrieval_items
                (run_id, source_kind, source_id, content, metadata_json, content_bytes)
@@ -448,79 +387,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_working_context_is_rejected_without_persistence() {
+    async fn working_context_accepts_large_payloads_without_a_per_run_quota() {
         let pool = test_pool().await;
-        let oversized = json!({"context":"x".repeat(MAX_WORKING_CONTEXT_BYTES + 1)});
-        let error = store_context(&pool, "oversized-run", None, &oversized)
-            .await
-            .unwrap_err();
-        assert!(error.contains("per-run limit"));
-
-        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM working_memory_entries")
-            .fetch_one(&pool)
+        let large_context = json!({"context":"x".repeat(5 * 1024 * 1024)});
+        store_context(&pool, "large-run", None, &large_context)
             .await
             .unwrap();
-        assert_eq!(remaining, 0);
+
+        let stored_bytes: i64 = sqlx::query_scalar(
+            "SELECT context_bytes FROM working_memory_entries WHERE run_id='large-run'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(stored_bytes > 4 * 1024 * 1024);
     }
 
     #[tokio::test]
-    async fn retrieval_item_count_budget_rolls_back_the_complete_batch() {
+    async fn retrieval_evidence_accepts_more_than_the_previous_item_and_byte_budgets() {
         let pool = test_pool().await;
-        store_context(&pool, "bounded-run", None, &json!({"context":"bounded"}))
+        store_context(&pool, "unbounded-run", None, &json!({"context":"unbounded"}))
             .await
             .unwrap();
-        let items = (0..=MAX_RETRIEVAL_ITEMS_PER_RUN)
+        let items = (0..300)
             .map(|index| RetrievalMemoryItem {
                 source_kind: "knowledge_chunk".into(),
                 source_id: format!("chunk-{index}"),
-                content: "evidence".into(),
-                metadata: json!({}),
+                content: "evidence".repeat(4096),
+                metadata: json!({"payload":"metadata".repeat(1024)}),
             })
             .collect::<Vec<_>>();
 
-        let error = store_retrieval_items(&pool, "bounded-run", &items)
-            .await
-            .unwrap_err();
-        assert!(error.contains("per-run limit"));
-
+        assert_eq!(
+            store_retrieval_items(&pool, "unbounded-run", &items).await.unwrap(),
+            300
+        );
         let stored: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id='bounded-run'",
+            "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id='unbounded-run'",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(stored, 0, "budget rejection must roll back all item writes");
+        assert_eq!(stored, 300);
     }
 
     #[tokio::test]
-    async fn retrieval_metadata_counts_toward_the_per_run_byte_budget() {
-        let pool = test_pool().await;
-        store_context(&pool, "metadata-budget-run", None, &json!({"context":"bounded"}))
-            .await
-            .unwrap();
-        let item = RetrievalMemoryItem {
-            source_kind: "knowledge_chunk".into(),
-            source_id: "large-metadata".into(),
-            content: "small content".into(),
-            metadata: json!({"payload":"x".repeat(MAX_RETRIEVAL_BYTES_PER_RUN as usize)}),
-        };
-
-        let error = store_retrieval_items(&pool, "metadata-budget-run", &[item])
-            .await
-            .unwrap_err();
-        assert!(error.contains("per-run limit"));
-
-        let stored: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id='metadata-budget-run'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(stored, 0);
-    }
-
-    #[tokio::test]
-    async fn working_context_respects_byte_budget_without_time_based_expiry() {
+    async fn working_context_persists_large_payloads_without_time_based_expiry() {
         let pool = test_pool().await;
         let large_context = json!({"context":"x".repeat(1024 * 1024)});
         store_context(&pool, "large-run", None, &large_context)
