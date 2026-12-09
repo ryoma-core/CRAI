@@ -461,3 +461,45 @@ Agent 영역은 아직 수정하지 않았다. 특히 Experience snapshot invali
 - CPU/latency/lock-wait/allocation benchmark: 미실행
 
 **현재는 소스 변경과 GitLab 저장 여부만 확인된 상태다. 컴파일 및 기능/성능 검증은 아직 수행하지 않았다.**
+
+
+### 9.8 Embedding Pipeline Batch Content Ownership 최적화
+
+분석 대상: `build_generation_embeddings`, `build_generation_secondary_embeddings`, `embed_batch`
+
+호출 흐름:
+- Chunk JSONL을 한 줄씩 읽고 이전 Embedding Store에 존재하지 않는 Chunk를 bounded batch에 보관한다.
+- Batch flush 시 `embed_batch`가 provider 입력용 `Vec<String>`을 만들고 Embedding 요청을 수행한다.
+- 반환된 vector와 Chunk ID를 `EmbeddingRecord`로 묶어 checkpoint에 먼저 저장한 다음 live store에 upsert한다.
+- 성공한 batch는 caller가 즉시 `clear()`하고 실패하면 현재 Sync가 오류로 종료된다.
+
+기존 반복 비용:
+- `embed_batch`는 각 Chunk의 `content`를 `clone()`해 provider 입력용 `Vec<String>`을 만들었다.
+- 요청이 진행되는 동안 원본 batch와 복제된 텍스트가 동시에 살아 있어 batch content 메모리가 중복됐다.
+- 성공 후 원본 batch는 바로 clear되며, 실패 시 caller는 pipeline을 종료하므로 원본 content를 재사용하지 않는다.
+
+적용 변경:
+- `embed_batch`가 mutable batch를 받도록 변경했다.
+- provider 입력 문자열은 `std::mem::take(&mut chunk.content)`로 원본 String buffer의 소유권을 이동해 구성한다.
+- Chunk ID는 records/checkpoint 생성에 필요하므로 유지한다.
+- Primary/Secondary embedding 경로의 모든 batch flush 호출을 mutable batch 전달로 변경했다.
+- provider retry 동안 이동된 `texts`가 유지되며, retry가 종료될 때까지 동일 입력을 재사용한다.
+- checkpoint 저장 후 store upsert 순서는 변경하지 않았다.
+
+세 단계 검토:
+1. **함수 내부:** content는 provider 입력 외에 사용되지 않으며 String clone이 불필요했다.
+2. **호출자:** 성공하면 즉시 batch를 비우고 실패하면 pipeline이 종료되어 content를 되돌려 사용할 경로가 없다.
+3. **후속 작업:** retry는 `texts`를 계속 사용하므로 입력이 보존되고, durable checkpoint 및 store upsert 순서는 그대로다.
+
+기대 효과:
+- Batch 크기에 비례하는 content String deep clone과 중복 buffer를 제거한다.
+- Provider 요청 중 batch content의 중복 메모리 점유를 줄인다.
+- 실제 RSS/CPU 개선은 benchmark 전까지 미확정이다.
+
+변경 커밋:
+- `6a47b0fc`: Chunk content buffer를 embedding request로 move
+
+검증 상태:
+- Source edit 및 GitLab read-back: 확인
+- Formatting/unit tests/backend check/build: 미실행
+- Embedding checkpoint/retry/resume regression: 미실행
