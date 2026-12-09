@@ -1179,14 +1179,14 @@ pub async fn effective_parallelism(
     now: i64,
 ) -> Result<(usize, &'static str), sqlx::Error> {
     let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb FROM engineering_resource_policies WHERE project_id=?")
-        .bind(project_id).fetch_optional(pool).await?;
+        .bind(&project_id).fetch_optional(&pool).await?;
     let Some(policy) = policy else {
         let latest = sqlx::query(
             "SELECT observed_at_unix,diagnosis_json FROM engineering_resource_samples
              WHERE project_id=?
                AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
              ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-        ).bind(project_id).fetch_optional(pool).await?;
+        ).bind(&project_id).fetch_optional(&pool).await?;
         if let Some(row) = latest {
             let observed: i64 = row.get("observed_at_unix");
             let fresh = now.saturating_sub(observed) <= 120 && observed <= now + 30;
@@ -1205,7 +1205,7 @@ pub async fn effective_parallelism(
         return Ok((requested.min(4), "resource_policy_not_configured"));
     };
     let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
-        .bind(project_id).fetch_optional(pool).await?;
+        .bind(&project_id).fetch_optional(&pool).await?;
     let sample = latest.as_ref().map(|r| (
         r.get("cpu_percent"), r.get("memory_percent"), r.get("free_memory_mb"),
         r.get("gpu_memory_percent"), r.get("active_jobs"),
@@ -1229,7 +1229,7 @@ pub async fn effective_parallelism(
          WHERE project_id=?
            AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
          ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-    ).bind(project_id).fetch_optional(pool).await?;
+    ).bind(&project_id).fetch_optional(&pool).await?;
     let diagnosis_time = diagnosis_latest.as_ref().map(|row| row.get::<i64,_>("observed_at_unix"));
     let diagnosis_fresh = diagnosis_time.is_some_and(|t| now.saturating_sub(t) <= 120 && t <= now + 30);
     let diagnosis = diagnosis_latest.as_ref()
@@ -2515,7 +2515,7 @@ async fn validate_observability_context(
         )
         .bind(run_id)
         .bind(&project_id)
-        .fetch_one(pool)
+        .fetch_one(&pool)
         .await
         .map_err(|e| e.to_string())?;
         if exists != 1 {
@@ -2528,7 +2528,7 @@ async fn validate_observability_context(
         )
         .bind(task_id)
         .bind(&project_id)
-        .fetch_one(pool)
+        .fetch_one(&pool)
         .await
         .map_err(|e| e.to_string())?;
         if exists != 1 {
@@ -2538,7 +2538,7 @@ async fn validate_observability_context(
     if let (Some(run_id), Some(task_id)) = (run_id, task_id) {
         let linked:i64=sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND task_id=?)"
-        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(&pool).await.map_err(|e|e.to_string())?;
         if linked != 1 {
             return Err("Observability task_id is not dispatched by the supplied run_id".into());
         }
@@ -2597,12 +2597,12 @@ pub async fn record_agent_runtime_event(
         task_id.clone(),
     ).await?;
     if !matches!(
-        role,
+        role.as_str(),
         "Architect" | "Developer" | "Reviewer" | "Tester" | "AssetAgent"
     ) || !matches!(
-        event_type,
+        event_type.as_str(),
         "request_started" | "request_completed" | "request_failed"
-    ) || !matches!(severity, "info" | "warning" | "error")
+    ) || !matches!(severity.as_str(), "info" | "warning" | "error")
         || duration_ms.is_some_and(|value| value < 0)
         || details.to_string().len() > 16 * 1024
     {
@@ -2611,7 +2611,7 @@ pub async fn record_agent_runtime_event(
     sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id).bind(task_id)
         .bind(format!("agent_runtime.{role}")).bind(event_type).bind(severity).bind(duration_ms)
-        .bind(details.to_string()).bind(now_unix()).execute(pool).await.map_err(|e|e.to_string())?;
+        .bind(details.to_string()).bind(now_unix()).execute(&pool).await.map_err(|e|e.to_string())?;
     Ok(())
 }
 
@@ -2665,7 +2665,7 @@ pub async fn record_scheduler_observation(
     };
     let details = json!({"requested_parallelism":requested,"effective_parallelism":effective,"resource_decision":decision,"claimed_count":claimed});
     sqlx::query("INSERT INTO engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES(?,?,'resource_scheduler','dispatch_capacity_decided',?,?,?)")
-        .bind(id).bind(project_id).bind(severity).bind(details.to_string()).bind(now).execute(pool).await?;
+        .bind(id).bind(project_id).bind(severity).bind(details.to_string()).bind(now).execute(&pool).await?;
     Ok(())
 }
 
@@ -3135,7 +3135,7 @@ mod tests {
         assert_eq!(row.get::<String,_>("status"),"running");
         assert_eq!(row.get::<Option<i64>,_>("ended_at_unix_ms"),None);
         let current = finish_agent_execution_span(
-            &pool,&span,"dispatch-1","worker-a",7,"completed",None
+            pool.clone(),span.clone(),"dispatch-1".to_owned(),"worker-a".to_owned(),7,"completed".to_owned(),None
         ).await.unwrap();
         assert!(current);
         let row = sqlx::query("SELECT status,duration_ms FROM agent_execution_spans WHERE span_id=?")
@@ -3617,26 +3617,26 @@ mod agent_runtime_observability_tests {
         ).execute(&pool).await.unwrap();
 
         record_agent_runtime_event(
-            &pool,
-            "p1",
-            "run-1",
-            Some("task-1"),
-            "Reviewer",
-            "request_started",
-            "info",
+            pool.clone(),
+            "p1".to_owned(),
+            "run-1".to_owned(),
+            Some("task-1".to_owned()),
+            "Reviewer".to_owned(),
+            "request_started".to_owned(),
+            "info".to_owned(),
             None,
             json!({"model":"reviewer-model"}),
         )
         .await
         .unwrap();
         record_agent_runtime_event(
-            &pool,
-            "p1",
-            "run-1",
-            Some("task-1"),
-            "Reviewer",
-            "request_completed",
-            "info",
+            pool.clone(),
+            "p1".to_owned(),
+            "run-1".to_owned(),
+            Some("task-1".to_owned()),
+            "Reviewer".to_owned(),
+            "request_completed".to_owned(),
+            "info".to_owned(),
             Some(1250),
             json!({"http_status":200}),
         )
@@ -3655,13 +3655,13 @@ mod agent_runtime_observability_tests {
         assert_eq!(rows[1].get::<Option<i64>, _>("duration_ms"), Some(1250));
 
         assert!(record_agent_runtime_event(
-            &pool,
-            "p1",
-            "run-1",
-            Some("task-foreign"),
-            "Reviewer",
-            "request_completed",
-            "info",
+            pool.clone(),
+            "p1".to_owned(),
+            "run-1".to_owned(),
+            Some("task-foreign".to_owned()),
+            "Reviewer".to_owned(),
+            "request_completed".to_owned(),
+            "info".to_owned(),
             Some(1),
             json!({})
         )
