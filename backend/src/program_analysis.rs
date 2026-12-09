@@ -1082,9 +1082,9 @@ pub fn serialize_workspace_analysis(
 /// Searches the latest indexed semantic workspace snapshot for symbol definitions.
 /// Results are bounded and ranked locally; this does not execute source code.
 pub async fn search_project_symbols(
-    pool: &SqlitePool,
-    project_id: &str,
-    query: &str,
+    pool: SqlitePool,
+    project_id: String,
+    query: String,
     limit: usize,
 ) -> Result<Value, String> {
     let query_terms = query
@@ -1100,7 +1100,7 @@ pub async fn search_project_symbols(
         "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
     )
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await
     .map_err(|error| error.to_string())?;
     let Some(scan_id) = scan_id else {
@@ -1111,7 +1111,7 @@ pub async fn search_project_symbols(
         "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
     )
     .bind(&scan_id)
-    .fetch_all(pool)
+    .fetch_all(&pool)
     .await
     .map_err(|error| error.to_string())?;
 

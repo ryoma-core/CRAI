@@ -2037,15 +2037,15 @@ pub async fn create_query_execution(
 }
 
 pub async fn persist_retrieval_run(
-    pool: &SqlitePool,
-    id: &str,
-    query_execution_id: &str,
-    generation_id: Option<&str>,
-    strategy: &str,
+    pool: SqlitePool,
+    id: String,
+    query_execution_id: String,
+    generation_id: Option<String>,
+    strategy: String,
     top_k: usize,
-    metadata: &Value,
-    backend_instance_id: &str,
-    owner_instance_id: &str,
+    metadata: Value,
+    backend_instance_id: String,
+    owner_instance_id: String,
     fencing_token: i64,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -2055,10 +2055,10 @@ pub async fn persist_retrieval_run(
             top_k, status, metadata_json)
            VALUES (?, ?, 'cr-retrieval-run/1.0.0', ?, ?, ?, 'completed', ?)"#,
     )
-    .bind(id)
-    .bind(query_execution_id)
-    .bind(generation_id)
-    .bind(strategy)
+    .bind(id.clone())
+    .bind(query_execution_id.clone())
+    .bind(generation_id.clone())
+    .bind(strategy.clone())
     .bind(top_k as i64)
     .bind(metadata.to_string())
     .execute(&mut *tx)
@@ -2071,14 +2071,10 @@ pub async fn persist_retrieval_run(
                    (retrieval_run_id, query_index, channel, chunk_id, rank, score, distance)
                    VALUES (?, ?, ?, ?, ?, ?, ?)"#,
             )
-            .bind(id)
+            .bind(id.clone())
             .bind(hit.get("query_index").and_then(Value::as_u64).unwrap_or(0) as i64)
-            .bind(
-                hit.get("channel")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown"),
-            )
-            .bind(hit.get("chunk_id").and_then(Value::as_str).unwrap_or(""))
+            .bind(hit.get("channel").and_then(Value::as_str).unwrap_or("unknown").to_owned())
+            .bind(hit.get("chunk_id").and_then(Value::as_str).unwrap_or("").to_owned())
             .bind(hit.get("rank").and_then(Value::as_u64).unwrap_or(0) as i64)
             .bind(hit.get("score").and_then(Value::as_f64))
             .bind(hit.get("distance").and_then(Value::as_f64))
@@ -2087,9 +2083,9 @@ pub async fn persist_retrieval_run(
         }
     }
     if let Some(reasons) = metadata.get("fallback_reasons").and_then(Value::as_array) {
-        for reason in reasons.iter().filter_map(Value::as_str) {
+        for reason in reasons.iter().filter_map(Value::as_str).map(str::to_owned) {
             sqlx::query("INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)")
-                .bind(id)
+                .bind(id.clone())
                 .bind(reason)
                 .execute(&mut *tx)
                 .await?;
@@ -2098,9 +2094,9 @@ pub async fn persist_retrieval_run(
     let transitioned = sqlx::query(
         "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
     )
-    .bind(query_execution_id)
-    .bind(backend_instance_id)
-    .bind(owner_instance_id)
+    .bind(query_execution_id.clone())
+    .bind(backend_instance_id.clone())
+    .bind(owner_instance_id.clone())
     .bind(fencing_token)
     .execute(&mut *tx)
     .await?;
@@ -2156,11 +2152,11 @@ pub async fn link_execution_records_to_message(
 }
 
 pub async fn complete_query_execution(
-    pool: &SqlitePool,
-    id: &str,
-    outcome: &Value,
-    backend_instance_id: &str,
-    owner_instance_id: &str,
+    pool: SqlitePool,
+    id: String,
+    outcome: Value,
+    backend_instance_id: String,
+    owner_instance_id: String,
     fencing_token: i64,
 ) -> Result<(), sqlx::Error> {
     let result = sqlx::query(
@@ -2171,7 +2167,7 @@ pub async fn complete_query_execution(
     .bind(backend_instance_id)
     .bind(owner_instance_id)
     .bind(fencing_token)
-    .execute(pool)
+    .execute(&pool)
     .await?;
     if result.rows_affected() != 1 {
         return Err(sqlx::Error::RowNotFound);
@@ -2369,15 +2365,15 @@ mod tests {
             "fallback_reasons": ["ANN unavailable"]
         });
         persist_retrieval_run(
-            &databases.user,
-            "rr-1",
-            "qe-1",
-            Some("generation-1"),
-            "multi_query_hybrid_rrf",
+            databases.user.clone(),
+            "rr-1".to_owned(),
+            "qe-1".to_owned(),
+            Some("generation-1".to_owned()),
+            "multi_query_hybrid_rrf".to_owned(),
             20,
-            &metadata,
-            "backend-test-instance",
-            "execution-owner-1",
+            metadata.clone(),
+            "backend-test-instance".to_owned(),
+            "execution-owner-1".to_owned(),
             fencing_token,
         )
         .await
@@ -2390,11 +2386,11 @@ mod tests {
                 .unwrap();
         assert_eq!(query_status, "retrieved");
         complete_query_execution(
-            &databases.user,
-            "qe-1",
-            &serde_json::json!({ "answer_gate": "accepted" }),
-            "backend-test-instance",
-            "execution-owner-1",
+            databases.user.clone(),
+            "qe-1".to_owned(),
+            serde_json::json!({ "answer_gate": "accepted" }),
+            "backend-test-instance".to_owned(),
+            "execution-owner-1".to_owned(),
             fencing_token,
         )
         .await

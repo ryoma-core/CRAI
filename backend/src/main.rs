@@ -3050,7 +3050,7 @@ async fn search_acquired_knowledge(
     {
         let mut separated = builder.separated(", ");
         for term in &terms {
-            separated.push_bind(term);
+            separated.push_bind(term.clone());
         }
     }
     builder.push(
@@ -5073,8 +5073,8 @@ async fn runtime_status(
 }
 
 async fn retrieve_acquisition_context(
-    agent_db: &sqlx::SqlitePool,
-    query: &str,
+    agent_db: sqlx::SqlitePool,
+    query: String,
     include_graph_evidence: bool,
     include_temporal_evidence: bool,
 ) -> (String, Vec<Value>) {
@@ -5098,12 +5098,12 @@ async fn retrieve_acquisition_context(
     {
         let mut separated = builder.separated(", ");
         for term in terms.iter().take(64) {
-            separated.push_bind(term);
+            separated.push_bind(term.clone());
         }
     }
     builder
         .push(") GROUP BY t.artifact_id ORDER BY matched_terms DESC, lexical_score DESC LIMIT 5");
-    let rows = match builder.build().fetch_all(agent_db).await {
+    let rows = match builder.build().fetch_all(&agent_db).await {
         Ok(rows) => rows,
         Err(error) => {
             eprintln!("Acquisition retrieval skipped: {error}");
@@ -7269,18 +7269,18 @@ impl StreamingLlmMetricsGuard {
         };
         Some(runtime.spawn(async move {
             if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-                &pool,
-                &project_id,
-                model_id.as_deref(),
+                pool,
+                project_id,
+                model_id,
                 Some(latency_ms),
                 None,
                 ttft_ms,
                 None,
                 None,
                 queue_wait_ms,
-                agent_role.as_deref(),
-                task_id.as_deref(),
-                dispatch_id.as_deref(),
+                agent_role,
+                task_id,
+                dispatch_id,
             )
             .await
             {
@@ -7564,14 +7564,14 @@ async fn chat(
                 ));
             }
             let span_id = engineering_intelligence::start_agent_execution_span(
-                &agent_db,
-                project_id,
-                &task_id,
-                &dispatch_id,
-                agent_run_id.as_deref(),
-                "agent_llm_invocation",
-                &dispatch_agent_role,
-                &lease_owner,
+                agent_db.clone(),
+                project_id.to_owned(),
+                task_id.clone(),
+                dispatch_id.clone(),
+                agent_run_id.clone(),
+                "agent_llm_invocation".to_owned(),
+                dispatch_agent_role.clone(),
+                lease_owner.clone(),
                 lease_epoch,
             )
             .await
@@ -7857,8 +7857,8 @@ async fn chat(
 
     if user_query.is_some() {
         let cognitive_context = cognitive_memory::build_context(
-            &agent_db,
-            user_query.as_deref().unwrap_or_default(),
+            agent_db.clone(),
+            user_query.clone().unwrap_or_default(),
         )
         .await;
         if !cognitive_context.is_empty() {
@@ -7976,12 +7976,10 @@ async fn chat(
             .collect::<Vec<_>>()
             .join("\n\n");
         if let Err(error) = memory_lifecycle::store_context(
-            &user_db,
-            query_execution_id
-                .as_deref()
-                .expect("QueryExecution ID was initialized"),
-            payload.get("conversation_id").and_then(Value::as_str),
-            &json!({
+            user_db.clone(),
+            query_execution_id.clone().expect("QueryExecution ID was initialized"),
+            payload.get("conversation_id").and_then(Value::as_str).map(str::to_owned),
+            json!({
                 "system_context": working_context,
                 "reasoning_plan": dynamic_reasoning_plan
             }),
@@ -8087,9 +8085,9 @@ async fn chat(
             .collect::<Vec<_>>();
         if let Some(run_id) = query_execution_id.as_deref() {
             if let Err(error) = memory_lifecycle::store_retrieval_items(
-                &user_db,
-                run_id,
-                &working_retrieval_items,
+                user_db.clone(),
+                run_id.to_owned(),
+                working_retrieval_items,
             )
             .await
             {
@@ -8118,9 +8116,9 @@ async fn chat(
                 agent_control::require_permission(&state, project_id, "workspace.read", "project")
                     .await?;
                 symbol_search_context = program_analysis::search_project_symbols(
-                    &agent_db,
-                    project_id,
-                    query,
+                    agent_db.clone(),
+                    project_id.to_owned(),
+                    query.to_owned(),
                     12,
                 )
                 .await
@@ -8213,20 +8211,14 @@ async fn chat(
             })).collect::<Vec<_>>()
         }));
         database::persist_retrieval_run(
-            &user_db,
-            retrieval_run_id
-                .as_deref()
-                .expect("RetrievalRun ID was initialized"),
-            query_execution_id
-                .as_deref()
-                .expect("QueryExecution ID was initialized"),
-            retriever.generation_id(),
-            "multi_query_hybrid_rrf",
+            user_db.clone(),
+            retrieval_run_id.clone().expect("RetrievalRun ID was initialized"),
+            query_execution_id.clone().expect("QueryExecution ID was initialized"),
+            retriever.generation_id().map(str::to_owned),
+            "multi_query_hybrid_rrf".to_owned(),
             retrieval_top_k,
-            retrieval_run_metadata
-                .as_ref()
-                .expect("RetrievalRun metadata was initialized"),
-            &state.backend_instance_id,
+            retrieval_run_metadata.clone().expect("RetrievalRun metadata was initialized"),
+            state.backend_instance_id.clone(),
             query_execution_guard
                 .as_ref()
                 .expect("QueryExecution guard must exist")
@@ -8355,8 +8347,8 @@ async fn chat(
             .recommended_channels
             .contains(&"temporal");
         let (acquisition_context, citations) = retrieve_acquisition_context(
-            &agent_db,
-            query,
+            agent_db.clone(),
+            query.to_owned(),
             graph_route_selected,
             temporal_route_selected,
         )
@@ -8781,18 +8773,18 @@ async fn chat(
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
             let project_id = project_id.as_str();
         if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-            &agent_db,
-            project_id,
-            payload.get("model").and_then(Value::as_str),
+            agent_db.clone(),
+            project_id.to_owned(),
+            payload.get("model").and_then(Value::as_str).map(str::to_owned),
             Some(llm_request_latency_ms),
             llm_inference_latency_ms,
             None,
             llm_tokens_per_second,
             completion_tokens,
             runtime_lease.as_ref().map(|lease| lease.queue_wait_ms() as f64),
-            active_agent_role.as_deref(),
-            active_task_id.as_deref(),
-            task_dispatch_binding.as_ref().map(|(dispatch_id, _, _)| dispatch_id.as_str()),
+            active_agent_role.clone(),
+            active_task_id.clone(),
+            task_dispatch_binding.as_ref().map(|(dispatch_id, _, _)| dispatch_id.clone()),
         )
         .await
         {
@@ -9064,20 +9056,20 @@ async fn chat(
             .await?;
         }
         database::complete_query_execution(
-            &user_db,
-            &query_execution_id,
-            &json!({
+            user_db.clone(),
+            query_execution_id.clone(),
+            json!({
                 "answer_gate": body.get("crai_answer_gate"),
                 "semantic_verification": body.pointer("/crai_grounding/semantic_verification"),
                 "evidence_status": body.pointer("/crai_evidence_flow/status"),
                 "evidence_contract_validation": evidence_contract_validation,
                 "evidence_envelope": body.get("crai_evidence_flow")
             }),
-            &state.backend_instance_id,
+            state.backend_instance_id.clone(),
             query_execution_guard
                 .as_ref()
                 .expect("QueryExecution guard must exist")
-                .owner_instance_id(),
+                .owner_instance_id().to_owned(),
             query_execution_guard
                 .as_ref()
                 .expect("QueryExecution guard must exist")
@@ -9096,7 +9088,7 @@ async fn chat(
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
-        if let Err(error) = memory_lifecycle::release_run(&user_db, &query_execution_id).await
+        if let Err(error) = memory_lifecycle::release_run(user_db.clone(), query_execution_id.clone()).await
         {
             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
         }

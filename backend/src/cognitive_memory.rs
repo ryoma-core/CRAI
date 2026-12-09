@@ -37,7 +37,7 @@ async fn ensure_verified_experience_columns(pool: &sqlx::SqlitePool) -> Result<(
         return Ok(());
     }
     let columns = sqlx::query("PRAGMA table_info(cognitive_experiences)")
-        .fetch_all(pool)
+        .fetch_all(&pool)
         .await?;
     let mut existing = columns
         .iter()
@@ -135,7 +135,7 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     let relation_schema: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='cognitive_memory_relations'",
     )
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await?;
     if relation_schema
         .as_deref()
@@ -1007,7 +1007,7 @@ async fn validate_verified_experience_provenance(
          FROM agent_runs WHERE id=?",
     )
     .bind(source_run_id)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "Source Agent Run does not exist".to_string())?;
@@ -1016,7 +1016,7 @@ async fn validate_verified_experience_provenance(
          FROM agent_runs WHERE id=?",
     )
     .bind(verification_run_id)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "Verification Agent Run does not exist".to_string())?;
@@ -1054,7 +1054,7 @@ async fn validate_verified_experience_provenance(
     )
     .bind(source_run_id)
     .bind(&project_id)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await
     .map_err(|error| error.to_string())?;
     let source_developer_output = source_developer_output
@@ -1069,7 +1069,7 @@ async fn validate_verified_experience_provenance(
     .bind(verification_run_id)
     .bind(&project_id)
     .bind(verifier_identity)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await
     .map_err(|error| error.to_string())?;
     let verifier_output = verifier_output
@@ -2679,13 +2679,13 @@ mod verification_weight_tests {
 }
 
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
-pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
+pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
     let mut sections = Vec::<String>::new();
     if let Ok(Some(row)) = sqlx::query(
         "SELECT personality_json, philosophy_json, communication_json, boundaries_json
          FROM cognitive_profiles WHERE id = 'default'",
     )
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await
     {
         let mut profile = serde_json::Map::new();
@@ -2749,7 +2749,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 retrieval_query = retrieval_query.bind(term.clone());
             }
         }
-        if let Ok(rows) = retrieval_query.fetch_all(pool).await {
+        if let Ok(rows) = retrieval_query.fetch_all(&pool).await {
             let mut ranked = Vec::<(f64, String, String)>::new();
             for row in rows {
                 let id: String = row.get("id");
@@ -2809,7 +2809,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                     "SELECT id FROM cognitive_memory_nodes WHERE source_experience_id=?",
                 )
                 .bind(selected_id)
-                .fetch_optional(pool)
+                .fetch_optional(&pool)
                 .await
                 .ok()
                 .flatten();
@@ -2832,7 +2832,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                 )
                 .bind(&source_node_id)
                 .bind(selected_id)
-                .fetch_all(pool)
+                .fetch_all(&pool)
                 .await;
                 let Ok(related_rows) = related_rows else { continue };
                 for row in related_rows {

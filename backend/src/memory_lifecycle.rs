@@ -40,10 +40,10 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 }
 
 pub async fn store_context(
-    pool: &SqlitePool,
-    run_id: &str,
-    session_id: Option<&str>,
-    context: &Value,
+    pool: SqlitePool,
+    run_id: String,
+    session_id: Option<String>,
+    context: Value,
 ) -> Result<(), String> {
     let encoded = serde_json::to_string(context).map_err(|error| error.to_string())?;
     let encoded_bytes = i64::try_from(encoded.len())
@@ -67,7 +67,7 @@ pub async fn store_context(
     .bind(encoded_bytes)
     .bind(now)
     .bind(i64::MAX)
-    .execute(pool)
+    .execute(&pool)
     .await
     .map_err(|error| error.to_string())?;
     Ok(())
@@ -87,9 +87,9 @@ pub struct RetrievalMemoryItem {
 /// key makes retries idempotent, while the FK guarantees release_run removes
 /// every temporary evidence row for exactly that QueryExecution.
 pub async fn store_retrieval_items(
-    pool: &SqlitePool,
-    run_id: &str,
-    items: &[RetrievalMemoryItem],
+    pool: SqlitePool,
+    run_id: String,
+    items: Vec<RetrievalMemoryItem>,
 ) -> Result<usize, String> {
     if items.is_empty() {
         return Ok(0);
@@ -118,10 +118,10 @@ pub async fn store_retrieval_items(
                  metadata_json=excluded.metadata_json,
                  content_bytes=excluded.content_bytes"#,
         )
-        .bind(run_id)
-        .bind(&item.source_kind)
-        .bind(&item.source_id)
-        .bind(&item.content)
+        .bind(run_id.clone())
+        .bind(item.source_kind)
+        .bind(item.source_id)
+        .bind(item.content)
         .bind(metadata_json)
         .bind(content_bytes)
         .execute(&mut *tx)
@@ -174,10 +174,10 @@ pub async fn load_retrieval_items(
         .collect()
 }
 
-pub async fn release_run(pool: &SqlitePool, run_id: &str) -> Result<u64, sqlx::Error> {
+pub async fn release_run(pool: SqlitePool, run_id: String) -> Result<u64, sqlx::Error> {
     let result = sqlx::query("DELETE FROM working_memory_entries WHERE run_id = ?")
         .bind(run_id)
-        .execute(pool)
+        .execute(&pool)
         .await?;
     Ok(result.rows_affected())
 }

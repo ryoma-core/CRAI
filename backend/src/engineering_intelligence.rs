@@ -272,14 +272,14 @@ fn now_unix_ms() -> i64 {
 }
 
 pub async fn start_agent_execution_span(
-    pool: &SqlitePool,
-    project_id: &str,
-    task_id: &str,
-    dispatch_id: &str,
-    agent_run_id: Option<&str>,
-    span_kind: &str,
-    agent_role: &str,
-    lease_owner: &str,
+    pool: SqlitePool,
+    project_id: String,
+    task_id: String,
+    dispatch_id: String,
+    agent_run_id: Option<String>,
+    span_kind: String,
+    agent_role: String,
+    lease_owner: String,
     lease_epoch: i64,
 ) -> Result<String, String> {
     if !bounded_text(project_id, 128)
@@ -307,23 +307,23 @@ pub async fn start_agent_execution_span(
               AND lease_expires_at_unix>=? AND status IN ('claimed','running')
          )",
     )
-    .bind(&span_id)
-    .bind(project_id)
-    .bind(task_id)
-    .bind(dispatch_id)
-    .bind(agent_run_id)
-    .bind(span_kind)
-    .bind(agent_role)
-    .bind(lease_owner)
+    .bind(span_id.clone())
+    .bind(project_id.clone())
+    .bind(task_id.clone())
+    .bind(dispatch_id.clone())
+    .bind(agent_run_id.clone())
+    .bind(span_kind.clone())
+    .bind(agent_role.clone())
+    .bind(lease_owner.clone())
     .bind(lease_epoch)
     .bind(now_unix_ms())
-    .bind(dispatch_id)
-    .bind(project_id)
-    .bind(task_id)
-    .bind(lease_owner)
+    .bind(dispatch_id.clone())
+    .bind(project_id.clone())
+    .bind(task_id.clone())
+    .bind(lease_owner.clone())
     .bind(lease_epoch)
     .bind(now)
-    .execute(pool)
+    .execute(&pool)
     .await
     .map_err(|error| format!("Persist Agent execution span: {error}"))?;
     if result.rows_affected() != 1 {
@@ -1311,18 +1311,18 @@ pub async fn get_resource_samples(
 }
 
 pub async fn record_llm_runtime_metrics(
-    pool: &SqlitePool,
-    project_id: &str,
-    model_id: Option<&str>,
+    pool: SqlitePool,
+    project_id: String,
+    model_id: Option<String>,
     request_latency_ms: Option<f64>,
     inference_latency_ms: Option<f64>,
     ttft_ms: Option<f64>,
     tokens_per_second: Option<f64>,
     completion_tokens: Option<i64>,
     queue_wait_ms: Option<f64>,
-    agent_role: Option<&str>,
-    task_id: Option<&str>,
-    dispatch_id: Option<&str>,
+    agent_role: Option<String>,
+    task_id: Option<String>,
+    dispatch_id: Option<String>,
 ) -> Result<(), String> {
     let metrics = [
         request_latency_ms,
@@ -1344,7 +1344,7 @@ pub async fn record_llm_runtime_metrics(
          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(Uuid::new_v4().to_string())
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(model_id.map(|value| value.chars().take(128).collect::<String>()))
     .bind(request_latency_ms)
     .bind(inference_latency_ms)
@@ -1356,7 +1356,7 @@ pub async fn record_llm_runtime_metrics(
     .bind(task_id.map(|value| value.chars().take(128).collect::<String>()))
     .bind(dispatch_id.map(|value| value.chars().take(128).collect::<String>()))
     .bind(now)
-    .execute(pool)
+    .execute(&pool)
     .await
     .map_err(|error| format!("LLM runtime telemetry insert failed: {error}"))?;
     sqlx::query(
@@ -1369,10 +1369,10 @@ pub async fn record_llm_runtime_metrics(
             )
          )",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(now.saturating_sub(7 * 24 * 60 * 60))
-    .bind(project_id)
-    .execute(pool)
+    .bind(project_id.clone())
+    .execute(&pool)
     .await
     .map_err(|error| format!("LLM runtime telemetry retention failed: {error}"))?;
     Ok(())
@@ -3109,7 +3109,7 @@ mod tests {
             "INSERT INTO agent_task_dispatches VALUES('dispatch-1','p','task-1','claimed','worker-a',7,9999999999)"
         ).execute(&pool).await.unwrap();
         let span = start_agent_execution_span(
-            &pool,"p","task-1","dispatch-1",Some("run-1"),"agent_orchestration","Developer","worker-a",7
+            pool.clone(),"p".to_owned(),"task-1".to_owned(),"dispatch-1".to_owned(),Some("run-1".to_owned()),"agent_orchestration".to_owned(),"Developer".to_owned(),"worker-a".to_owned(),7
         ).await.unwrap();
         let stale = finish_agent_execution_span(
             pool.clone(),span.clone(),"dispatch-1".to_owned(),"worker-a".to_owned(),6,"completed".to_owned(),None
@@ -3862,18 +3862,18 @@ mod resource_intelligence_tests {
         ).execute(&pool).await.unwrap();
 
         record_llm_runtime_metrics(
-            &pool,
-            "project-a",
-            Some("qwen-local"),
+            pool.clone(),
+            "project-a".to_owned(),
+            Some("qwen-local".to_owned()),
             Some(1200.0),
             Some(900.0),
             None,
             Some(42.0),
             Some(38),
             Some(125.0),
-            Some("reviewer"),
-            Some("task-17"),
-            Some("dispatch-23"),
+            Some("reviewer".to_owned()),
+            Some("task-17".to_owned()),
+            Some("dispatch-23".to_owned()),
         ).await.unwrap();
 
         let row = sqlx::query(

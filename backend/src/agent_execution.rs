@@ -9701,8 +9701,8 @@ pub async fn process_chat_response(
                 let role = request_payload.get("crai_agent_role").and_then(Value::as_str)
                     .unwrap_or("Developer");
                 let span_id = crate::engineering_intelligence::start_agent_execution_span(
-                    &state.agent_db, project_id, task_id, dispatch_id, Some(&run_id),
-                    "agent_orchestration", role, owner, epoch,
+                    state.agent_db.clone(), project_id.to_owned(), task_id.to_owned(), dispatch_id.to_owned(), Some(run_id.clone()),
+                    "agent_orchestration".to_owned(), role.to_owned(), owner.to_owned(), epoch,
                 ).await.map_err(|error| api_error(StatusCode::CONFLICT, error))?;
                 Some(AgentOrchestrationSpanGuard {
                     pool: state.agent_db.clone(),
