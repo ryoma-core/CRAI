@@ -9146,10 +9146,18 @@ async fn finalize_agent_run(
     .await
     .map_err(|error| error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
-        &mut *tx,project_id,"agent_run.finalized",Some(run_id),
+        &mut *tx,
+        &project_id,
+        "agent_run.finalized",
+        Some(&run_id),
         json!({
-            "run_id":run_id,"status":status.as_str(),"cancelled":cancelled,
-            "action_count":serde_json::from_str::<Value>(actions_json).ok().and_then(|value|value.as_array().map(Vec::len)).unwrap_or(0),
+            "run_id":run_id,
+            "status":status.as_str(),
+            "cancelled":cancelled,
+            "action_count":serde_json::from_str::<Value>(&actions_json)
+                .ok()
+                .and_then(|value| value.as_array().map(Vec::len))
+                .unwrap_or(0),
             "result_count":results.len()
         })
     ).await {
