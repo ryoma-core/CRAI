@@ -9193,6 +9193,22 @@ async fn persist_run_feedback(
     Ok(())
 }
 
+fn apply_dispatch_lease_identity(
+    request_payload: &mut Value,
+    lease_owner: &str,
+    lease_epoch: i64,
+) -> Result<(), String> {
+    if lease_owner.trim().is_empty() || lease_epoch < 1 {
+        return Err("Resumed dispatch lease identity is invalid".into());
+    }
+    let payload = request_payload
+        .as_object_mut()
+        .ok_or_else(|| "Resumed Agent Run context must be a JSON object".to_string())?;
+    payload.insert("crai_task_lease_owner".to_owned(), json!(lease_owner));
+    payload.insert("crai_task_lease_epoch".to_owned(), json!(lease_epoch));
+    Ok(())
+}
+
 async fn guard_dispatch_lease_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     project_id: &str,
@@ -11376,7 +11392,16 @@ pub(crate) async fn resume_run_impl(
         .fetch_one(&mut *dispatch_tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        request_payload["crai_task_lease_epoch"] = json!(resume_epoch);
+        let resumed_lease_owner = resume_lease_owner
+            .as_deref()
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::CONFLICT,
+                    "Resumed task dispatch has no lease owner token",
+                )
+            })?;
+        apply_dispatch_lease_identity(&mut request_payload, resumed_lease_owner, resume_epoch)
+            .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
         sqlx::query(
             "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
              WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
@@ -18620,5 +18645,63 @@ mod stale_agent_span_recovery_tests {
             span.get::<String, _>("failure_stage"),
             "stale_agent_run_recovery"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod resumed_dispatch_identity_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn resumed_dispatch_owner_and_epoch_replace_stale_request_identity() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                agent_run_id TEXT NOT NULL, status TEXT NOT NULL, lease_owner TEXT NOT NULL,
+                lease_epoch INTEGER NOT NULL, lease_expires_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches
+             (id,project_id,task_id,agent_run_id,status,lease_owner,lease_epoch,lease_expires_at_unix,updated_at_unix)
+             VALUES('dispatch-1','project-1','task-1','run-1','running','resume:run-1:new',8,4102444800,1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut payload = json!({
+            "crai_task_dispatch_id":"dispatch-1",
+            "crai_task_id":"task-1",
+            "crai_task_lease_owner":"worker-before-resume",
+            "crai_task_lease_epoch":7
+        });
+        apply_dispatch_lease_identity(&mut payload, "resume:run-1:new", 8).unwrap();
+
+        assert_eq!(
+            payload.get("crai_task_lease_owner").and_then(Value::as_str),
+            Some("resume:run-1:new")
+        );
+        assert_eq!(
+            payload.get("crai_task_lease_epoch").and_then(Value::as_i64),
+            Some(8)
+        );
+
+        let mut tx = pool.begin().await.unwrap();
+        guard_dispatch_lease_tx(&mut tx, "project-1", "run-1", &payload)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
     }
 }
