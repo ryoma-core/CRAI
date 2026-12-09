@@ -152,3 +152,23 @@ failure outcomes remain separate groups, and the resulting context is advisory
 rather than an instruction or a guarantee that a past outcome will recur.
 Persistent semantic clustering, contradiction resolution, and cross-project
 memory remain future work.
+
+
+## Category-first experience retrieval
+
+Experience retrieval now applies lexical relevance filtering in SQLite before
+loading experience rows into application memory. Query terms are matched against
+the existing category, tags, situation, decision, rationale, and outcome fields;
+the newest 128 matching active experiences form the bounded candidate set, from
+which the existing confidence, provenance, tier, and retention scoring selects
+the final examples. Persisted similarity relations are still expanded only
+from selected experiences.
+
+The existing category field is the taxonomy key. Producers should use a
+bounded hierarchical path such as `rust/windows-internals`,
+`game-development/bevy/character-controller`, or
+`systems/active-directory/replication`. This keeps the existing SQLite schema
+and category projection compatible while separating unrelated domains before
+similarity consolidation. Categories should be specific enough to isolate
+unrelated work; tags provide secondary retrieval terms rather than replacing
+the category path.

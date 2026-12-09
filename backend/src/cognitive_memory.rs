@@ -2718,7 +2718,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
         .take(12)
         .collect();
     if !terms.is_empty() {
-        if let Ok(rows) = sqlx::query(
+        let mut retrieval_sql = String::from(
             "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence,
                     source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
                     verified_at_unix,verification_status,
@@ -2728,9 +2728,25 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
                SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
                WHERE lifecycle.experience_id=cognitive_experiences.id
                ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-             ),'quarantined')='active'
-             ORDER BY created_at DESC, id LIMIT 500"
-        ).fetch_all(pool).await {
+             ),'quarantined')='active' AND ("
+        );
+        for (index, _) in terms.iter().enumerate() {
+            if index > 0 {
+                retrieval_sql.push_str(" OR ");
+            }
+            retrieval_sql.push_str(
+                "(instr(lower(category),?)>0 OR instr(lower(tags_json),?)>0 OR instr(lower(situation),?)>0 OR instr(lower(decision),?)>0 OR instr(lower(rationale),?)>0 OR instr(lower(outcome),?)>0)"
+            );
+        }
+        retrieval_sql.push_str(") ORDER BY created_at DESC,id LIMIT 128");
+        let mut retrieval_query = sqlx::query(&retrieval_sql);
+        for term in &terms {
+            let term = term.to_lowercase();
+            for _ in 0..6 {
+                retrieval_query = retrieval_query.bind(&term);
+            }
+        }
+        if let Ok(rows) = retrieval_query.fetch_all(pool).await {
             let mut ranked = Vec::<(f64, String, String)>::new();
             for row in rows {
                 let id: String = row.get("id");

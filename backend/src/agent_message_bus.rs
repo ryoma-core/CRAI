@@ -305,10 +305,38 @@ pub async fn send_message(
     validate_evidence_refs(&input.evidence_refs)
         .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
 
+    // A message is a set of evidence objects, not a list of repeated reads.
+    // Keep the first identical locator and reject conflicting expected digests.
+    let mut normalized_refs = input.evidence_refs;
+    if let Some(items) = normalized_refs.as_array_mut() {
+        let mut seen = std::collections::BTreeMap::<(String, String), Option<String>>::new();
+        let mut deduplicated = Vec::with_capacity(items.len());
+        for item in items.drain(..) {
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+            let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
+            if matches!(kind, "file" | "artifact") {
+                let key = (kind.to_string(), locator.to_string());
+                let digest = item.get("sha256").and_then(Value::as_str).map(str::to_ascii_lowercase);
+                if let Some(previous) = seen.get(&key) {
+                    if previous != &digest {
+                        return Err(err(
+                            StatusCode::BAD_REQUEST,
+                            format!("Conflicting SHA-256 values for duplicate evidence locator: {locator}"),
+                        ));
+                    }
+                    continue;
+                }
+                seen.insert(key, digest);
+            }
+            deduplicated.push(item);
+        }
+        *items = deduplicated;
+    }
+
     // Hash files before acquiring SQLite's writer reservation. The authoritative
     // lease is still revalidated inside BEGIN IMMEDIATE before publication.
     let producer_evidence_refs = attest_producer_evidence_refs(
-        &state.agent_db, &project_id, &run_id, &input.task_id, &input.sender_role, input.evidence_refs,
+        &state.agent_db, &project_id, &run_id, &input.task_id, &input.sender_role, normalized_refs,
     ).await;
     let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| items.iter()
         .filter(|item| item.pointer("/producer_attestation/status").and_then(Value::as_str) == Some("verified")).count());

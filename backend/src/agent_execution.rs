@@ -401,6 +401,27 @@ async fn build_agent_role_state_context(
             }
         }
     }
+    if let Some(task_id) = task_id {
+        if let Ok(Some(encoded)) = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
+        )
+        .bind(task_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        {
+            if let Some(encoded) = encoded {
+                if let Ok(details) = serde_json::from_str::<Value>(&encoded) {
+                    if let Some(workspace) = details.get("_agent_workspace") {
+                        entries.push(format!(
+                            "{{\\"scope\\":\\"shared_workspace\\",\\"document\\":{}}}",
+                            serde_json::to_string(workspace).unwrap_or_else(|_| "null".into())
+                        ));
+                    }
+                }
+            }
+        }
+    }
     if entries.is_empty() {
         return String::new();
     }
@@ -1354,9 +1375,10 @@ fn best_fit_specialist_recipients(
     task_details: Option<&Value>,
 ) -> Vec<&'static str> {
     let candidates: &[AgentRole] = match role {
-        AgentRole::Developer => &[AgentRole::Reviewer, AgentRole::Tester],
+        AgentRole::Developer => &[AgentRole::Reviewer],
         AgentRole::Architect => &[AgentRole::Developer],
-        AgentRole::Reviewer | AgentRole::Tester => &[AgentRole::Developer],
+        AgentRole::Reviewer => &[AgentRole::Tester],
+        AgentRole::Tester => &[AgentRole::Developer],
         AgentRole::AssetAgent => &[],
     };
     if candidates.len() <= 1 {
@@ -1381,7 +1403,9 @@ fn best_fit_specialist_recipients(
     if best_score >= 2 && best_score >= second_score.saturating_add(2) {
         vec![best_role.as_str()]
     } else {
-        candidates.iter().map(|candidate| candidate.as_str()).collect()
+        // Ambiguous tasks still select one deterministic first reviewer.
+        // A second specialist is dispatched only after the first terminal result.
+        vec![candidates[0].as_str()]
     }
 }
 
@@ -1474,6 +1498,8 @@ fn configured_specialist_failover(
         let candidate = AgentRole::from_scheduler_name(target).unwrap_or(AgentRole::Developer);
         Reverse(specialist_history_bonus(candidate, task_details))
     });
+    // A failover chain is a preference list, not a fan-out list.
+    resolved.truncate(1);
     Ok(Some(resolved))
 }
 
@@ -1500,8 +1526,8 @@ fn terminal_role_recipients(
         let roles = configured
             .as_array()
             .ok_or("Task recipient_roles must be an array")?;
-        if roles.len() > 4 {
-            return Err("Task recipient_roles may contain at most four roles".into());
+        if roles.len() > 1 {
+            return Err("Task recipient_roles may contain at most one role; multi-agent fan-out is disabled".into());
         }
         let mut recipients = Vec::with_capacity(roles.len());
         for value in roles {
@@ -1524,10 +1550,117 @@ fn terminal_role_recipients(
     }
     Ok(match role {
         AgentRole::Architect => vec!["Developer"],
-        AgentRole::Developer => vec!["Reviewer", "Tester"],
-        AgentRole::Reviewer | AgentRole::Tester => vec!["Developer"],
+        AgentRole::Developer => vec!["Reviewer"],
+        AgentRole::Reviewer => vec!["Tester"],
+        AgentRole::Tester => vec!["Developer"],
         AgentRole::AssetAgent => Vec::new(),
     })
+}
+
+
+/// Updates the task's single shared Agent Workspace document. Agent role outputs
+/// are immutable evidence; this backend-owned projection is the single-writer
+/// status board read by every subsequent role invocation.
+async fn persist_shared_agent_workspace(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    project_id: &str,
+    task_id: &str,
+    role: AgentRole,
+    stage: &str,
+    cycle: usize,
+    status: &str,
+    output: &Value,
+    recipients: &[&'static str],
+    details: &mut Option<Value>,
+) -> Result<(), String> {
+    let mut document = details.take().unwrap_or_else(|| json!({}));
+    let object = document
+        .as_object_mut()
+        .ok_or("Task details must be a JSON object to maintain the shared Agent Workspace")?;
+    let workspace = object
+        .entry("_agent_workspace".to_string())
+        .or_insert_with(|| json!({"version":1,"revision":0,"sections":[]}));
+    if !workspace.is_object() {
+        return Err("Task _agent_workspace must be a JSON object".into());
+    }
+    if !workspace.get("sections").is_some_and(Value::is_array) {
+        workspace["sections"] = json!([]);
+    }
+
+    let now = now_unix();
+    let revision = workspace
+        .get("revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let summary = output
+        .get("summary")
+        .and_then(Value::as_str)
+        .or_else(|| output.get("error").and_then(Value::as_str))
+        .or_else(|| output.get("reason").and_then(Value::as_str))
+        .unwrap_or("No summary was recorded.");
+    let evidence_refs = output
+        .get("evidence_refs")
+        .and_then(Value::as_array)
+        .map(|items| Value::Array(items.iter().take(16).cloned().collect()))
+        .unwrap_or_else(|| json!([]));
+    let next_action = recipients
+        .first()
+        .copied()
+        .map(str::to_string)
+        .unwrap_or_else(|| if status == "failed" { "user_intervention_or_recovery".into() } else { "none".into() });
+    let section_id = format!("{}:{}:{}", role.as_str(), stage, cycle);
+    let section = json!({
+        "section_id":section_id,
+        "owner":role.as_str(),
+        "stage":stage,
+        "cycle":cycle,
+        "status":match status {
+            "completed" => "completed",
+            "warning" => "review_required",
+            "failed" => "blocked",
+            other => other
+        },
+        "summary":truncate_text(summary, 2000),
+        "evidence_refs":evidence_refs,
+        "next_action":next_action,
+        "revision":revision,
+        "updated_at_unix":now
+    });
+    let sections = workspace
+        .get_mut("sections")
+        .and_then(Value::as_array_mut)
+        .ok_or("Task _agent_workspace.sections must be an array")?;
+    if let Some(existing) = sections.iter_mut().find(|item| {
+        item.get("section_id").and_then(Value::as_str) == Some(section_id.as_str())
+    }) {
+        *existing = section;
+    } else {
+        sections.push(section);
+    }
+    if sections.len() > 64 {
+        let excess = sections.len() - 64;
+        sections.drain(0..excess);
+    }
+    workspace["version"] = json!(1);
+    workspace["revision"] = json!(revision);
+    workspace["updated_at_unix"] = json!(now);
+
+    let encoded = document.to_string();
+    let updated = sqlx::query(
+        "UPDATE project_tasks SET details_json=? WHERE id=? AND project_id=?"
+    )
+    .bind(&encoded)
+    .bind(task_id)
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Task disappeared while updating its shared Agent Workspace".into());
+    }
+    *details = Some(document);
+    Ok(())
 }
 
 async fn publish_terminal_role_message(
@@ -1580,6 +1713,19 @@ async fn publish_terminal_role_message(
             recipients = failover;
         }
     }
+    persist_shared_agent_workspace(
+        tx,
+        project_id,
+        task_id,
+        role,
+        stage,
+        cycle,
+        status,
+        output,
+        &recipients,
+        &mut parsed_details,
+    )
+    .await?;
     if recipients.is_empty() {
         return Ok(());
     }
@@ -5634,7 +5780,7 @@ fn resolve_prompt_policy_stage<'a>(
                 "post_change_verification_review"
             }
         } else {
-            "parallel_consultation"
+            "independent_consultation"
         }
     } else if role == AgentRole::Developer
         && previous_answer.contains("[Independent Reviewer findings]")
@@ -7271,7 +7417,7 @@ pub(crate) fn model_fingerprints_are_independent(
         && !reviewer.eq_ignore_ascii_case(tester)
 }
 
-fn parallel_specialist_consultation_enabled(
+fn independent_specialist_consultation_enabled(
     request_payload: &Value,
     fallback_runtime_url: &str,
 ) -> bool {
@@ -7283,7 +7429,7 @@ fn parallel_specialist_consultation_enabled(
         .unwrap_or_default();
     let reviewer_hash = std::env::var("CRAI_AGENT_REVIEWER_MODEL_SHA256").unwrap_or_default();
     let tester_hash = std::env::var("CRAI_AGENT_TESTER_MODEL_SHA256").unwrap_or_default();
-    parallel_specialist_consultation_enabled_with_fingerprints(
+    independent_specialist_consultation_enabled_with_fingerprints(
         request_payload,
         fallback_runtime_url,
         &primary_hash,
@@ -7292,7 +7438,7 @@ fn parallel_specialist_consultation_enabled(
     )
 }
 
-fn parallel_specialist_consultation_enabled_with_fingerprints(
+fn independent_specialist_consultation_enabled_with_fingerprints(
     request_payload: &Value,
     fallback_runtime_url: &str,
     primary_hash: &str,
@@ -7338,65 +7484,38 @@ async fn run_additional_action_cycles(
             break;
         }
         let specialist_consultation = cycle == 0;
-        let parallel_consultation = specialist_consultation
-            && parallel_specialist_consultation_enabled(request_payload, &state.runtime_url);
+        let independent_consultation = specialist_consultation
+            && independent_specialist_consultation_enabled(request_payload, &state.runtime_url);
         let (analysis, next_actions, deferred, budget_metadata) = if specialist_consultation {
-            let (reviewer_result, tester_result) = if parallel_consultation {
-                tokio::join!(
-                    run_tool_followup(
-                        state,
-                        project_id,
-                        run_id,
-                        request_payload,
-                        feedback,
-                        results,
-                        all_actions.len(),
-                        AgentRole::Reviewer,
-                        false
-                    ),
-                    run_tool_followup(
-                        state,
-                        project_id,
-                        run_id,
-                        request_payload,
-                        feedback,
-                        results,
-                        all_actions.len(),
-                        AgentRole::Tester,
-                        false
-                    )
-                )
-            } else {
-                // A shared runtime cannot infer concurrently, but still receives two
-                // separate role-scoped requests so both evidence perspectives exist.
-                let reviewer = run_tool_followup(
-                    state,
-                    project_id,
-                    run_id,
-                    request_payload,
-                    feedback,
-                    results,
-                    all_actions.len(),
-                    AgentRole::Reviewer,
-                    false,
-                )
-                .await;
-                let tester = run_tool_followup(
-                    state,
-                    project_id,
-                    run_id,
-                    request_payload,
-                    feedback,
-                    results,
-                    all_actions.len(),
-                    AgentRole::Tester,
-                    false,
-                )
-                .await;
-                (reviewer, tester)
-            };
+            let reviewer_result = run_tool_followup(
+                state,
+                project_id,
+                run_id,
+                request_payload,
+                feedback,
+                results,
+                all_actions.len(),
+                AgentRole::Reviewer,
+                false,
+            )
+            .await;
+            // QA perspectives are deliberately serialized. Tester starts only
+            // after Reviewer has returned and its result is available.
+            let tester_result = run_tool_followup(
+                state,
+                project_id,
+                run_id,
+                request_payload,
+                feedback,
+                results,
+                all_actions.len(),
+                AgentRole::Tester,
+                false,
+            )
+            .await;
+            let (reviewer_result, tester_result) = (reviewer_result, tester_result);
             let independent_consultation_is_complete = independent_consultation_succeeded(
-                parallel_consultation,
+                independent_consultation,
                 reviewer_result.is_ok(),
                 tester_result.is_ok(),
             );
@@ -7408,7 +7527,7 @@ async fn run_additional_action_cycles(
                     record_agent_role_step(
                         results,
                         AgentRole::Reviewer,
-                        "parallel_consultation",
+                        "independent_consultation",
                         Some(cycle + 1),
                         &text,
                     );
@@ -7417,7 +7536,7 @@ async fn run_additional_action_cycles(
                 Err(error) => {
                     results.push(
                         json!({"type":"agent_role_step","status":"warning","result":{
-                            "role":"Reviewer","stage":"parallel_consultation","cycle":cycle+1,
+                            "role":"Reviewer","stage":"independent_consultation","cycle":cycle+1,
                             "error":truncate_text(&error,1200)
                         }}),
                     );
@@ -7432,7 +7551,7 @@ async fn run_additional_action_cycles(
                     record_agent_role_step(
                         results,
                         AgentRole::Tester,
-                        "parallel_consultation",
+                        "independent_consultation",
                         Some(cycle + 1),
                         &text,
                     );
@@ -7441,7 +7560,7 @@ async fn run_additional_action_cycles(
                 Err(error) => {
                     results.push(
                         json!({"type":"agent_role_step","status":"warning","result":{
-                            "role":"Tester","stage":"parallel_consultation","cycle":cycle+1,
+                            "role":"Tester","stage":"independent_consultation","cycle":cycle+1,
                             "error":truncate_text(&error,1200)
                         }}),
                     );
@@ -7453,15 +7572,15 @@ async fn run_additional_action_cycles(
             let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
             consensus["independent_runtime_consultation"] =
                 json!(independent_consultation_is_complete);
-            let reviewer_label = if parallel_consultation {
-                "Independent Reviewer"
+            let reviewer_label = if independent_consultation {
+                "Independent Reviewer (sequential)"
             } else {
-                "Reviewer (shared runtime, sequential pass)"
+                "Reviewer (sequential pass)"
             };
-            let tester_label = if parallel_consultation {
-                "Independent Tester"
+            let tester_label = if independent_consultation {
+                "Independent Tester (sequential)"
             } else {
-                "Tester (shared runtime, sequential pass)"
+                "Tester (sequential pass)"
             };
             let specialist_feedback=format!(
                 "[{reviewer_label} findings]\n{reviewer_feedback}\n\n[{tester_label} findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
@@ -7569,66 +7688,40 @@ async fn run_additional_action_cycles(
         }));
     }
 
-    // Re-run both independent perspectives after Developer follow-up actions.
+    // Re-run QA perspectives sequentially after Developer follow-up actions.
     // The first consultation reviews the pre-change state; this gate reviews the
     // resulting state and never emits additional write actions.
     if !agent_run_cancel_requested(&state.agent_db, project_id, run_id).await? {
-        let parallel_final_review =
-            parallel_specialist_consultation_enabled(request_payload, &state.runtime_url);
-        let (reviewer_result, tester_result) = if parallel_final_review {
-            tokio::join!(
-                run_tool_followup(
-                    state,
-                    project_id,
-                    run_id,
-                    request_payload,
-                    feedback,
-                    results,
-                    all_actions.len(),
-                    AgentRole::Reviewer,
-                    false
-                ),
-                run_tool_followup(
-                    state,
-                    project_id,
-                    run_id,
-                    request_payload,
-                    feedback,
-                    results,
-                    all_actions.len(),
-                    AgentRole::Tester,
-                    false
-                )
-            )
-        } else {
-            let reviewer = run_tool_followup(
-                state,
-                project_id,
-                run_id,
-                request_payload,
-                feedback,
-                results,
-                all_actions.len(),
-                AgentRole::Reviewer,
-                false,
-            )
-            .await;
-            let tester = run_tool_followup(
-                state,
-                project_id,
-                run_id,
-                request_payload,
-                feedback,
-                results,
-                all_actions.len(),
-                AgentRole::Tester,
-                false,
-            )
-            .await;
-            (reviewer, tester)
-        };
+        let independent_final_review =
+            independent_specialist_consultation_enabled(request_payload, &state.runtime_url);
+        let reviewer_result = run_tool_followup(
+            state,
+            project_id,
+            run_id,
+            request_payload,
+            feedback,
+            results,
+            all_actions.len(),
+            AgentRole::Reviewer,
+            false,
+        )
+        .await;
+        // Post-change QA also follows the same single-flight sequence.
+        let tester_result = run_tool_followup(
+            state,
+            project_id,
+            run_id,
+            request_payload,
+            feedback,
+            results,
+            all_actions.len(),
+            AgentRole::Tester,
+            false,
+        )
+        .await;
+        let (reviewer_result, tester_result) = (reviewer_result, tester_result);
         let independent_final_review_is_complete = independent_consultation_succeeded(
-            parallel_final_review,
+            independent_final_review,
             reviewer_result.is_ok(),
             tester_result.is_ok(),
         );
@@ -12302,7 +12395,7 @@ mod tests {
         let empty: Vec<Value> = Vec::new();
         assert_eq!(
             resolve_prompt_policy_stage(AgentRole::Reviewer, false, "", &empty, "final_synthesis"),
-            "parallel_consultation"
+            "independent_consultation"
         );
         let completed_cycle = vec![json!({"type":"agent_followup_cycle","status":"completed"})];
         assert_eq!(
@@ -14469,7 +14562,7 @@ mod tests {
             AgentRole::Reviewer.runtime_url_for_request(&multi_routes, "http://127.0.0.1:8081"),
             "http://127.0.0.1:8084"
         );
-        assert!(parallel_specialist_consultation_enabled_with_fingerprints(
+        assert!(independent_specialist_consultation_enabled_with_fingerprints(
             &routes,
             "http://127.0.0.1:8081",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -14486,7 +14579,7 @@ mod tests {
         assert!(!AgentRole::Reviewer.has_persisted_runtime_route(&json!({
             "crai_agent_runtime_urls":{"reviewer":"  "}
         })));
-        assert!(!parallel_specialist_consultation_enabled(
+        assert!(!independent_specialist_consultation_enabled(
             &shared_routes,
             "http://127.0.0.1:8081"
         ));
@@ -14984,7 +15077,7 @@ mod tests {
         let reviewer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let tester = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         assert!(
-            !parallel_specialist_consultation_enabled_with_fingerprints(
+            !independent_specialist_consultation_enabled_with_fingerprints(
                 &payload,
                 "http://127.0.0.1:8081",
                 primary,
@@ -15005,7 +15098,7 @@ mod tests {
                 "tester":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
             }
         });
-        assert!(parallel_specialist_consultation_enabled_with_fingerprints(
+        assert!(independent_specialist_consultation_enabled_with_fingerprints(
             &independent,
             "http://127.0.0.1:8081",
             primary,
@@ -15013,7 +15106,7 @@ mod tests {
             tester
         ));
         assert!(
-            !parallel_specialist_consultation_enabled_with_fingerprints(
+            !independent_specialist_consultation_enabled_with_fingerprints(
                 &independent,
                 "http://127.0.0.1:8081",
                 primary,
@@ -15023,7 +15116,7 @@ mod tests {
             "identical model weights must not be treated as independent"
         );
         assert!(
-            !parallel_specialist_consultation_enabled_with_fingerprints(
+            !independent_specialist_consultation_enabled_with_fingerprints(
                 &independent,
                 "http://127.0.0.1:8081",
                 "caller-controlled",
@@ -15038,7 +15131,7 @@ mod tests {
             "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8081/","tester":"http://127.0.0.1:8083"},
             "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"}
         });
-        assert!(!parallel_specialist_consultation_enabled_with_fingerprints(
+        assert!(!independent_specialist_consultation_enabled_with_fingerprints(
             &reviewer_reuses_primary_runtime,
             "http://127.0.0.1:8081",
             primary,
@@ -15467,8 +15560,8 @@ mod tests {
                 PRIMARY KEY(run_id,role,stage,cycle)
             );
             INSERT INTO agent_run_role_states VALUES
-            ('r','p','Reviewer','parallel_consultation',1,'completed','{"summary":"Found a null dereference","task_id":"task-42"}',1,1,10),
-            ('r','p','Tester','parallel_consultation',1,'warning','{"error":"Test worker timed out","task_id":"task-42"}',1,1,11),
+            ('r','p','Reviewer','independent_consultation',1,'completed','{"summary":"Found a null dereference","task_id":"task-42"}',1,1,10),
+            ('r','p','Tester','independent_consultation',1,'warning','{"error":"Test worker timed out","task_id":"task-42"}',1,1,11),
             ('other-run','p','Architect','initial_analysis',0,'completed','{"summary":"Must not leak"}',1,1,12);
             "#
         ).execute(&db).await.unwrap();
@@ -15492,7 +15585,7 @@ mod tests {
             "p",
             "r",
             AgentRole::Reviewer,
-            "parallel_consultation",
+            "independent_consultation",
             1,
             Some("task-42"),
         )
@@ -16208,7 +16301,7 @@ mod tests {
             "p",
             "r",
             AgentRole::Reviewer,
-            "parallel_consultation",
+            "independent_consultation",
             1,
             "running",
             &json!({"dispatch":"parallel"}),
@@ -16220,7 +16313,7 @@ mod tests {
             "p",
             "r",
             AgentRole::Reviewer,
-            "parallel_consultation",
+            "independent_consultation",
             1,
             "completed",
             &json!({"summary":"review complete"}),
@@ -16232,7 +16325,7 @@ mod tests {
             "p",
             "r",
             AgentRole::Tester,
-            "parallel_consultation",
+            "independent_consultation",
             1,
             "completed",
             &json!({"summary":"tests assessed"}),
@@ -16268,7 +16361,7 @@ mod tests {
             "p",
             "r",
             AgentRole::Reviewer,
-            "parallel_consultation",
+            "independent_consultation",
             1,
             "unknown",
             &json!({})
@@ -16280,7 +16373,7 @@ mod tests {
             "different-project",
             "r",
             AgentRole::Reviewer,
-            "parallel_consultation",
+            "independent_consultation",
             1,
             "completed",
             &json!({"summary":"must not overwrite"})
@@ -16292,7 +16385,7 @@ mod tests {
             "p",
             "r",
             AgentRole::Reviewer,
-            "parallel_consultation",
+            "independent_consultation",
             1,
             "completed",
             &json!({"oversized":"x".repeat(65*1024)})
@@ -16851,7 +16944,7 @@ mod dynamic_recipient_tests {
     fn default_recipient_policy_preserves_existing_fanout() {
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, None).unwrap(),
-            vec!["Reviewer", "Tester"]
+            vec!["Reviewer"]
         );
         assert_eq!(
             terminal_role_recipients(AgentRole::Architect, None).unwrap(),
@@ -16871,7 +16964,7 @@ mod dynamic_recipient_tests {
         let details = json!({"recipient_roles":["Tester","Reviewer","Tester"]});
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&details)).unwrap(),
-            vec!["Tester", "Reviewer"]
+            vec!["Tester"]
         );
         let no_recipients = json!({"recipient_roles":[]});
         assert!(
@@ -16938,7 +17031,7 @@ mod dynamic_recipient_tests {
         });
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&small_sample)).unwrap(),
-            vec!["Reviewer","Tester"]
+            vec!["Reviewer"]
         );
     }
 

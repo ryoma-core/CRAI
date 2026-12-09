@@ -61,3 +61,36 @@ only for failed outcomes. The fallback receives the failure finding and its
 evidence references; this is a handoff for reassessment, not an automatic
 replay of the failed specialist's side effects or an assertion that the
 fallback completed the original work.
+
+
+## Sequential orchestration and shared Agent Workspace
+
+The default specialist handoff is a single-recipient state machine:
+
+- Architect -> Developer
+- Developer -> Reviewer
+- Reviewer -> Tester
+- Tester -> Developer
+
+A task may configure at most one `recipient_roles` entry. The best-fit policy
+selects one deterministic recipient when scores are ambiguous; it never fans
+out. A configured failover list is a preference order and only its first
+eligible role is dispatched. Reviewer and Tester consultations within an Agent
+Run are also awaited sequentially, even when deployment configuration proves
+that their model runtimes are independent. Runtime independence describes
+evidence provenance, not permission to execute concurrently.
+
+Each task carries one backend-managed `_agent_workspace` document inside its
+existing `project_tasks.details_json` field. This reuses the existing storage
+contract and does not require a schema migration or a mutable filesystem file.
+Agents read the same bounded document through their task context. Only the
+backend terminal-state transaction updates it. Sections are keyed by role,
+stage, and cycle and include owner, status, summary, evidence references,
+next action, revision, and update time. The document retains at most 64
+sections; immutable role-state and inter-agent message records remain the
+audit evidence. A failed role is marked blocked and routes to one recovery
+recipient or user intervention rather than triggering parallel retries.
+
+The shared workspace is a coordination index, not an authority to execute
+commands. Evidence references remain untrusted until resolved and verified by
+the existing evidence pipeline.
