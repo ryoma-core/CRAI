@@ -652,20 +652,57 @@ impl DiskBm25Index {
         // each term against its on-disk Posting list and performs scoring,
         // sorting and LIMIT on disk. Candidate document IDs are never collected
         // into a process-sized HashMap.
+        // Keep one stable term order for both the batched statistics lookup and
+        // the scoring VALUES relation. The previous implementation executed one
+        // SQLite statement per query term while holding this connection lock.
+        let query_term_entries = query_terms.iter().collect::<Vec<_>>();
+        let stats_rows = (1..=query_term_entries.len())
+            .map(|index| format!("({},?{})", index - 1, index))
+            .collect::<Vec<_>>();
+        let stats_sql = format!(
+            "WITH query_terms(ordinal,term) AS (VALUES {}) \
+             SELECT COALESCE(stats.document_frequency,0) \
+             FROM query_terms q \
+             LEFT JOIN term_stats stats ON stats.term=q.term \
+             ORDER BY q.ordinal",
+            stats_rows.join(",")
+        );
+        let mut stats_statement = match connection.prepare(&stats_sql) {
+            Ok(statement) => statement,
+            Err(error) => {
+                eprintln!("Disk BM25 term-stat query preparation failed: {error}");
+                return Vec::new();
+            }
+        };
+        let document_frequencies = match stats_statement
+            .query_map(
+                rusqlite::params_from_iter(
+                    query_term_entries.iter().map(|(term, _)| term.as_str()),
+                ),
+                |row| row.get::<_, i64>(0),
+            )
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        {
+            Ok(frequencies) if frequencies.len() == query_term_entries.len() => frequencies,
+            Ok(frequencies) => {
+                eprintln!(
+                    "Disk BM25 term-stat count mismatch: expected {}, received {}",
+                    query_term_entries.len(),
+                    frequencies.len()
+                );
+                return Vec::new();
+            }
+            Err(error) => {
+                eprintln!("Disk BM25 term-stat query failed: {error}");
+                return Vec::new();
+            }
+        };
+        drop(stats_statement);
+
         let mut values = Vec::<rusqlite::types::Value>::with_capacity(query_terms.len() * 5 + 16);
         let mut value_rows = Vec::with_capacity(query_terms.len());
-        for (term, frequency) in &query_terms {
-            let df = connection
-                .query_row(
-                    "SELECT document_frequency FROM term_stats WHERE term=?1",
-                    [term],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-                .max(0) as usize;
+        for ((term, frequency), df) in query_term_entries.into_iter().zip(document_frequencies) {
+            let df = df.max(0) as usize;
             let total = self.document_count as f64;
             let idf = if total > 0.0 {
                 (1.0 + (total - df as f64 + 0.5) / (df as f64 + 0.5)).ln()
