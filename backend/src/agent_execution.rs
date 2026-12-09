@@ -1871,8 +1871,11 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                     // present in the authoritative DB row for this exact message.
                     // It checks the artifact path and recorded length, but never
                     // reopens the file contents or recomputes SHA-256 on this path.
-                    let artifact_exists = if let Some(root) = canonical_root {
-                        match tokio::fs::canonicalize(root.join(locator)).await {
+                    let artifact_exists = if valid_relative_path(locator)
+                        && !sensitive_project_path(locator)
+                    {
+                        if let Some(root) = canonical_root {
+                            match tokio::fs::canonicalize(root.join(locator)).await {
                             Ok(path)
                                 if path.starts_with(root)
                                     && !sensitive_project_path(
@@ -1886,7 +1889,10 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                                             && byte_length == Some(metadata.len())
                                 )
                             }
-                            _ => false,
+                                _ => false,
+                            }
+                        } else {
+                            false
                         }
                     } else {
                         false
