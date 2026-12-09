@@ -1,11 +1,11 @@
 CRAI Windows Updater
 Run status: FAILED
-Updated: 2026-12-09T20:09:40.7160648+09:00
+Updated: 2026-12-09T20:09:58.0512095+09:00
 
-========== Update-CRAI-20261209-200937-426.log ==========
+========== Update-CRAI-20261209-200954-785.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261209200937
+시작 시간: 20261209200954
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,28 +21,28 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200937-426.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200954-785.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-remote: Enumerating objects: 9, done.
-remote: Counting objects: 100% (9/9), done.
-remote: Compressing objects: 100% (6/6), done.
-remote: Total 6 (delta 4), reused 0 (delta 0), pack-reused 0 (from 0)
-Unpacking objects: 100% (6/6), 1019 bytes | 1024 bytes/s, done.
+remote: Enumerating objects: 5, done.
+remote: Counting objects: 100% (5/5), done.
+remote: Compressing objects: 100% (3/3), done.
+remote: Total 3 (delta 2), reused 0 (delta 0), pack-reused 0 (from 0)
+Unpacking objects: 100% (3/3), 463 bytes | 4.00 KiB/s, done.
 From https://gitlab.com/jim186918/CRAI
  * branch              master     -> FETCH_HEAD
-   d6015241..5f1bb19f  master     -> origin/master
+   5f1bb19f..301d8139  master     -> origin/master
 경고: Cargo.lock 변경 사항을 발견했습니다. 업데이트 전 로컬 사본을 백업하고 원격 기준 파일로 정리합니다.
 
 PS>종료 오류(git.exe): "기본 설정 변수 "ErrorActionPreference" 또는 일반 매개 변수가 Stop으로 설정되어 있으므로 실행 중인 명령이 중지되었습니다. error: pathspec 'asset-agent/Cargo.lock' did not match any file(s) known to git"
 [오류] error: pathspec 'asset-agent/Cargo.lock' did not match any file(s) known to git
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200937-426.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200937-426.diagnostics.txt
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200954-785.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200954-785.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261209200940
+종료 시간: 20261209200957
 **********************
 
-========== Update-CRAI-20261209-200937-426.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-09T20:09:37.4367964+09:00
+========== Update-CRAI-20261209-200954-785.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-09T20:09:54.7970180+09:00
 Run status: FAILED
-Finished: 2026-12-09T20:09:40.7035584+09:00
+Finished: 2026-12-09T20:09:58.0396933+09:00
