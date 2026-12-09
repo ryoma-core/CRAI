@@ -503,6 +503,19 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             ON agent_inter_messages(project_id,run_id,task_id,sequence);
         CREATE INDEX IF NOT EXISTS idx_agent_inter_messages_recipient
             ON agent_inter_messages(project_id,run_id,recipient_role,created_at_unix DESC);
+        CREATE TABLE IF NOT EXISTS agent_evidence_attestations (
+            attestation_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL, task_id TEXT NOT NULL,
+            producer_role TEXT NOT NULL CHECK(producer_role IN ('Architect','Developer','Reviewer','Tester')),
+            artifact_locator TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+            byte_length INTEGER NOT NULL CHECK(byte_length >= 0), verified_at_unix INTEGER NOT NULL,
+            FOREIGN KEY(message_id) REFERENCES agent_inter_messages(id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY(run_id) REFERENCES agent_runs(id) ON DELETE CASCADE,
+            FOREIGN KEY(task_id) REFERENCES project_tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_evidence_attestations_scope
+            ON agent_evidence_attestations(project_id,run_id,task_id,producer_role,artifact_locator);
         CREATE TABLE IF NOT EXISTS agent_inter_message_cursors (
             run_id TEXT NOT NULL, task_id TEXT NOT NULL,
             last_sequence INTEGER NOT NULL CHECK(last_sequence >= 0),

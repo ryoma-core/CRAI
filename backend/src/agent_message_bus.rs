@@ -8,9 +8,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::{
+    path::Path as FsPath,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -50,6 +53,95 @@ fn authorize(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
 
 fn valid_role(role: &str) -> bool {
     matches!(role, "Architect" | "Developer" | "Reviewer" | "Tester")
+}
+
+const PRODUCER_EVIDENCE_MAX_FILE_BYTES: u64 = 1024 * 1024;
+const PRODUCER_EVIDENCE_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
+async fn attest_producer_evidence_refs(
+    pool: &sqlx::SqlitePool, project_id: &str, run_id: &str, task_id: &str,
+    producer_role: &str, mut references: Value,
+) -> Value {
+    let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(project_id).fetch_optional(pool).await.ok().flatten();
+    let root = root_row.and_then(|row| sqlx::Row::try_get::<Option<String>, _>(&row, "root_path").ok().flatten());
+    let canonical_root = match root { Some(path) => tokio::fs::canonicalize(path).await.ok(), None => None };
+    let Some(items) = references.as_array_mut() else { return json!([]); };
+    let mut remaining_bytes = PRODUCER_EVIDENCE_MAX_TOTAL_BYTES;
+    for item in items.iter_mut() {
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        if !matches!(kind, "file" | "artifact") { continue; }
+        let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
+        let attestation_id = Uuid::new_v4().to_string();
+        let verified_at = now_unix();
+        let mut attestation = json!({
+            "attestation_id":attestation_id,"status":"unverified","producer_role":producer_role,
+            "project_id":project_id,"run_id":run_id,"task_id":task_id,
+            "verified_at_unix":verified_at,"verification_method":"producer_sha256_at_publish"
+        });
+        let result = if !crate::agent_execution::valid_relative_path(locator)
+            || crate::agent_execution::sensitive_project_path(locator) {
+            Err("invalid_or_sensitive_project_path".to_string())
+        } else if let Some(root) = canonical_root.as_deref() {
+            match tokio::fs::canonicalize(root.join(locator)).await {
+                Ok(path) if path.starts_with(root) && !crate::agent_execution::sensitive_project_path(
+                    &path.strip_prefix(root).unwrap_or(&path).to_string_lossy()) => {
+                    match tokio::fs::metadata(&path).await {
+                        Ok(before) if before.is_file() && before.len() <= PRODUCER_EVIDENCE_MAX_FILE_BYTES
+                            && before.len() <= remaining_bytes => {
+                            match tokio::fs::File::open(&path).await {
+                                Ok(file) => {
+                                    let mut reader = file.take(PRODUCER_EVIDENCE_MAX_FILE_BYTES + 1);
+                                    let mut bytes = Vec::new();
+                                    match reader.read_to_end(&mut bytes).await {
+                                        Ok(_) if bytes.len() as u64 <= PRODUCER_EVIDENCE_MAX_FILE_BYTES
+                                            && bytes.len() as u64 <= remaining_bytes => {
+                                            match tokio::fs::metadata(&path).await {
+                                                Ok(after) if after.len() == before.len()
+                                                    && after.len() == bytes.len() as u64
+                                                    && after.modified().ok() == before.modified().ok() => {
+                                                    let actual = hex::encode(Sha256::digest(&bytes));
+                                                    let expected = item.get("sha256").and_then(Value::as_str);
+                                                    if expected.is_some_and(|value| !value.eq_ignore_ascii_case(&actual)) {
+                                                        Err("hash_mismatch".to_string())
+                                                    } else {
+                                                        remaining_bytes = remaining_bytes.saturating_sub(bytes.len() as u64);
+                                                        Ok((actual, bytes.len() as u64))
+                                                    }
+                                                }
+                                                _ => Err("file_changed_during_verification".to_string()),
+                                            }
+                                        }
+                                        Ok(_) => Err("file_grew_beyond_evidence_budget".to_string()),
+                                        Err(error) => Err(format!("read_failed:{error}")),
+                                    }
+                                }
+                                Err(error) => Err(format!("open_failed:{error}")),
+                            }
+                        }
+                        Ok(_) => Err("file_missing_or_over_budget".to_string()),
+                        Err(error) => Err(format!("metadata_failed:{error}")),
+                    }
+                }
+                Ok(_) => Err("resolved_path_outside_project_or_sensitive".to_string()),
+                Err(error) => Err(format!("file_unavailable:{error}")),
+            }
+        } else { Err("project_root_unavailable".to_string()) };
+        match result {
+            Ok((digest, byte_length)) => {
+                if let Some(object) = item.as_object_mut() { object.insert("sha256".into(), json!(digest)); }
+                attestation["status"] = json!("verified");
+                attestation["sha256"] = json!(digest);
+                attestation["byte_length"] = json!(byte_length);
+            }
+            Err(reason) => {
+                attestation["status"] = json!(if reason == "hash_mismatch" { "hash_mismatch" } else { "unverified" });
+                attestation["reason"] = json!(reason);
+            }
+        }
+        if let Some(object) = item.as_object_mut() { object.insert("producer_attestation".into(), attestation); }
+    }
+    references
 }
 
 pub(crate) fn validate_evidence_refs(value: &Value) -> Result<(), &'static str> {
@@ -197,6 +289,11 @@ pub async fn send_message(
             "Dispatch lease expired or was reassigned; stale message rejected",
         ));
     }
+    let producer_evidence_refs = attest_producer_evidence_refs(
+        &state.agent_db, &project_id, &run_id, &input.task_id, &input.sender_role, input.evidence_refs,
+    ).await;
+    let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| items.iter()
+        .filter(|item| item.pointer("/producer_attestation/status").and_then(Value::as_str) == Some("verified")).count());
     let sequence: i64 = sqlx::query_scalar(
         "INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
          VALUES(?,?,1)
@@ -211,7 +308,7 @@ pub async fn send_message(
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let id = Uuid::new_v4().to_string();
     let created = now_unix();
-    let refs_json = input.evidence_refs.to_string();
+    let refs_json = producer_evidence_refs.to_string();
     sqlx::query(
         "INSERT INTO agent_inter_messages
          (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
@@ -223,12 +320,30 @@ pub async fn send_message(
     .bind(&input.body).bind(&refs_json).bind(created)
     .execute(&mut *tx).await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Some(items) = producer_evidence_refs.as_array() {
+        for item in items {
+            let Some(attestation) = item.get("producer_attestation") else { continue; };
+            if attestation.get("status").and_then(Value::as_str) != Some("verified") { continue; }
+            sqlx::query("INSERT INTO agent_evidence_attestations
+                (attestation_id,message_id,project_id,run_id,task_id,producer_role,artifact_locator,sha256,byte_length,verified_at_unix)
+                VALUES(?,?,?,?,?,?,?,?,?,?)")
+                .bind(attestation.get("attestation_id").and_then(Value::as_str).unwrap_or_default())
+                .bind(&id).bind(&project_id).bind(&run_id).bind(&input.task_id).bind(&input.sender_role)
+                .bind(item.get("locator").and_then(Value::as_str).unwrap_or_default())
+                .bind(attestation.get("sha256").and_then(Value::as_str).unwrap_or_default())
+                .bind(attestation.get("byte_length").and_then(Value::as_i64).unwrap_or(0))
+                .bind(attestation.get("verified_at_unix").and_then(Value::as_i64).unwrap_or(created))
+                .execute(&mut *tx).await
+                .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        }
+    }
     crate::agent_control::record_event_in_transaction(
         &mut *tx, &project_id, "agent.message_published", Some(&id),
         json!({"run_id":run_id,"task_id":input.task_id,"sequence":sequence,
             "sender_role":input.sender_role,"recipient_role":input.recipient_role,
             "message_type":input.message_type,"dispatch_id":input.dispatch_id,
-            "lease_epoch":input.lease_epoch,"evidence_ref_count":input.evidence_refs.as_array().map(Vec::len).unwrap_or(0)})
+            "lease_epoch":input.lease_epoch,"evidence_ref_count":producer_evidence_refs.as_array().map(Vec::len).unwrap_or(0),
+            "producer_attested_count":evidence_attested_count})
     ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     tx.commit()
         .await
@@ -236,7 +351,7 @@ pub async fn send_message(
     Ok(Json(
         json!({"message_id":id,"project_id":project_id,"run_id":run_id,
         "task_id":input.task_id,"sequence":sequence,"status":"published",
-        "immutable":true,"lease_fenced":true}),
+        "immutable":true,"lease_fenced":true,"producer_attested_count":evidence_attested_count}),
     ))
 }
 
