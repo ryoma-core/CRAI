@@ -503,3 +503,38 @@ Agent 영역은 아직 수정하지 않았다. 특히 Experience snapshot invali
 - Source edit 및 GitLab read-back: 확인
 - Formatting/unit tests/backend check/build: 미실행
 - Embedding checkpoint/retry/resume regression: 미실행
+
+
+### 9.9 DAG Task Unlock Impact 반복 계산 제거
+
+분석 대상: `build_agent_task_dag` 및 `task_unlock_impact`
+
+기존 경로:
+- Topological wave 정렬의 sort comparator에서 `task_unlock_impact`를 양쪽 task에 대해 호출했다.
+- 해당 함수는 매 호출마다 전체 Task 목록을 순회하고 각 후보의 `details` JSON에서 dependency 배열을 다시 파싱했다.
+- Comparator는 정렬 과정에서 여러 번 호출되므로 동일한 Task의 unlock impact가 반복 계산됐다.
+- 즉시 실행 가능 Task 목록을 만들 때도 각 Task마다 같은 전체 탐색을 다시 수행했다.
+
+적용 변경:
+- `task_unlock_impacts`를 추가해 Task 목록을 한 번 순회하며 pending dependent 수를 `BTreeMap`에 사전 계산한다.
+- 각 dependent의 dependency 목록은 해당 계산 중 한 번 파싱하고, `BTreeSet`으로 중복 dependency를 제거한다.
+- 기존 의미를 유지한다: dependent 상태는 `planned` 또는 `in_progress`, 자기 자신에 대한 dependency는 제외하며, 동일 dependent가 같은 task를 여러 번 참조해도 한 번만 센다.
+- Topological wave sort와 immediate-ready 정렬은 사전 계산된 map에서 O(log N) lookup만 수행한다.
+- 정렬 tie-break 및 task priority 기준은 변경하지 않았다.
+
+세 단계 검토:
+1. **함수 내부:** comparator 내부에서 전체 Task scan과 JSON dependency parsing을 반복하던 구조를 확인했다.
+2. **데이터 의미:** 중복 dependency와 self-dependency를 기존 `any()` 의미와 동일하게 처리하도록 계산했다.
+3. **후속 경로:** wave sort와 immediate-ready group이 동일한 사전 계산값을 사용하므로 정렬 기준이 달라지지 않는다.
+
+기대 효과:
+- sort comparator 호출 횟수에 비례하던 O(N) 전체 scan 및 JSON parse를 제거한다.
+- unlock impact 계산을 전체 dependency edge 수에 비례하는 단일 pass로 제한한다.
+- 실제 scheduler latency 개선은 benchmark 전까지 미확정이다.
+
+변경 커밋:
+- `5f760797` 이전 HEAD 이후 추가된 DAG optimization commit은 GitLab read-back에서 확인 후 이 항목에 기록한다.
+
+보류:
+- `claim_ready_tasks_impl`의 lease claim, dispatch insert, audit persistence는 transaction atomicity와 lease epoch fencing이 결합되어 있다. 현재는 per-task SQL/JSON 비용을 발견했지만, claim/attempt/dispatch/audit의 원자성 검증 없이 batch SQL로 합치지 않는다.
+- Persistent worker의 project scan 및 stale-run recovery도 fairness/cursor/recovery ordering이 포함되어 있어 단순 polling 변경은 보류한다.
