@@ -2336,12 +2336,14 @@ async fn persist_agent_role_state_fenced(
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let lease = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
-         WHERE id=? AND project_id=? AND task_id=? AND status='running' AND lease_owner=?
-           AND lease_epoch=? AND lease_expires_at_unix>=?",
+         WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
+           AND status='running' AND lease_owner=? AND lease_epoch=?
+           AND lease_expires_at_unix>=?",
     )
     .bind(dispatch_id.clone())
     .bind(project_id.clone())
     .bind(task_id.clone())
+    .bind(run_id.clone())
     .bind(lease_owner.clone())
     .bind(lease_epoch)
     .bind(now_unix())
@@ -16964,7 +16966,7 @@ mod inter_agent_dispatch_fence_tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
-    async fn role_checkpoint_rejects_dispatch_bound_to_another_task() {
+    async fn role_checkpoint_rejects_dispatch_bound_to_another_task_or_run() {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -16973,7 +16975,8 @@ mod inter_agent_dispatch_fence_tests {
         sqlx::query(
             "CREATE TABLE agent_task_dispatches(
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
-                status TEXT NOT NULL, lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
+                agent_run_id TEXT NOT NULL, status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
                 lease_expires_at_unix INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL
             )",
         )
@@ -16982,20 +16985,20 @@ mod inter_agent_dispatch_fence_tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO agent_task_dispatches
-             (id,project_id,task_id,status,lease_owner,lease_epoch,lease_expires_at_unix,updated_at_unix)
-             VALUES('dispatch-1','project-1','task-expected','running','worker-1',7,4102444800,1)"
+             (id,project_id,task_id,agent_run_id,status,lease_owner,lease_epoch,lease_expires_at_unix,updated_at_unix)
+             VALUES('dispatch-1','project-1','task-expected','run-expected','running','worker-1',7,4102444800,1)"
         ).execute(&pool).await.unwrap();
 
-        let request = json!({
+        let mut request = json!({
             "crai_task_dispatch_id":"dispatch-1",
             "crai_task_id":"task-attacker",
             "crai_task_lease_owner":"worker-1",
             "crai_task_lease_epoch":7
         });
-        let error = persist_agent_role_state_fenced(
+        let task_mismatch = persist_agent_role_state_fenced(
             pool.clone(),
             "project-1".to_owned(),
-            "run-1".to_owned(),
+            "run-expected".to_owned(),
             AgentRole::Developer,
             "implementation".to_owned(),
             0,
@@ -17005,7 +17008,24 @@ mod inter_agent_dispatch_fence_tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("lease expired or was reassigned"));
+        assert!(task_mismatch.contains("lease expired or was reassigned"));
+
+        request["crai_task_id"] = json!("task-expected");
+        let run_mismatch = persist_agent_role_state_fenced(
+            pool.clone(),
+            "project-1".to_owned(),
+            "run-attacker".to_owned(),
+            AgentRole::Developer,
+            "implementation".to_owned(),
+            0,
+            "completed".to_owned(),
+            json!({"summary":"must not persist","task_id":"task-expected"}),
+            request,
+        )
+        .await
+        .unwrap_err();
+        assert!(run_mismatch.contains("lease expired or was reassigned"));
+
         let state_table_exists: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_role_states'"
         ).fetch_one(&pool).await.unwrap();
