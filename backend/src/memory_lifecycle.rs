@@ -97,6 +97,17 @@ pub async fn store_retrieval_items(
 
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let mut stored = 0usize;
+
+    for item in items {
+        if item.source_kind.trim().is_empty() || item.source_id.trim().is_empty() {
+            return Err("Working Memory retrieval items require source_kind and source_id".into());
+        }
+
+        let metadata_json =
+            serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
+        let content_bytes = i64::try_from(item.content.len())
+            .map_err(|_| "Working Memory retrieval content exceeds SQLite integer range".to_string())?;
+
         sqlx::query(
             r#"INSERT INTO working_memory_retrieval_items
                (run_id, source_kind, source_id, content, metadata_json, content_bytes)

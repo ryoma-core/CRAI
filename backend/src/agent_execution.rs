@@ -414,7 +414,7 @@ async fn build_agent_role_state_context(
                 if let Ok(details) = serde_json::from_str::<Value>(&encoded) {
                     if let Some(workspace) = details.get("_agent_workspace") {
                         entries.push(format!(
-                            "{{\\"scope\\":\\"shared_workspace\\",\\"document\\":{}}}",
+                            "{{\"scope\":\"shared_workspace\",\"document\":{}}}",
                             serde_json::to_string(workspace).unwrap_or_else(|_| "null".into())
                         ));
                     }
