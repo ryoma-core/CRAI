@@ -1777,6 +1777,10 @@ async fn publish_terminal_role_message(
             recipients = failover;
         }
     }
+    // Specialist history is a transient routing input, not user task metadata.
+    if let Some(details) = parsed_details.as_mut().and_then(Value::as_object_mut) {
+        details.remove("_specialist_history");
+    }
     if recipients.is_empty() {
         persist_shared_agent_workspace(
             tx,
