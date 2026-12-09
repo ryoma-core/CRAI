@@ -1865,6 +1865,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 .bind(&dispatch_id)
                 .bind(attempt)
                 .bind(now)
+                .bind(&project_id)
                 .bind(now)
                 .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
                 .execute(&state.agent_db)
