@@ -1719,6 +1719,7 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                     let attestation_id = attestation.get("attestation_id").and_then(Value::as_str).map(str::to_owned);
                     let byte_length = attestation.get("byte_length").and_then(Value::as_u64);
                     let verified_at = attestation.get("verified_at_unix").and_then(Value::as_i64);
+                    let preview = attestation.get("preview").and_then(Value::as_str).map(str::to_owned);
                     let trusted = attestation.get("status").and_then(Value::as_str) == Some("verified")
                         && attestation.get("producer_role").and_then(Value::as_str) == Some(sender_role)
                         && attestation.get("project_id").and_then(Value::as_str) == Some(project_id)
@@ -1738,7 +1739,8 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                                 "producer_role":sender_role,
                                 "verified_at_unix":verified_at,
                                 "attestation_id":attestation_id,
-                                "verification_method":"producer_sha256_at_publish"
+                                "verification_method":"producer_sha256_at_publish",
+                                "preview":preview
                             }));
                         }
                         continue;

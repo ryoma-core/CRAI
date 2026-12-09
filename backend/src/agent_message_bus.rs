@@ -105,7 +105,9 @@ async fn attest_producer_evidence_refs(
                                                         Err("hash_mismatch".to_string())
                                                     } else {
                                                         remaining_bytes = remaining_bytes.saturating_sub(bytes.len() as u64);
-                                                        Ok((actual, bytes.len() as u64))
+                                                        let preview = std::str::from_utf8(&bytes).ok()
+                                                            .map(|text| text.chars().take(2048).collect::<String>());
+                                                        Ok((actual, bytes.len() as u64, preview))
                                                     }
                                                 }
                                                 _ => Err("file_changed_during_verification".to_string()),
@@ -127,11 +129,12 @@ async fn attest_producer_evidence_refs(
             }
         } else { Err("project_root_unavailable".to_string()) };
         match result {
-            Ok((digest, byte_length)) => {
+            Ok((digest, byte_length, preview)) => {
                 if let Some(object) = item.as_object_mut() { object.insert("sha256".into(), json!(digest)); }
                 attestation["status"] = json!("verified");
                 attestation["sha256"] = json!(digest);
                 attestation["byte_length"] = json!(byte_length);
+                if let Some(preview) = preview { attestation["preview"] = json!(preview); }
             }
             Err(reason) => {
                 attestation["status"] = json!(if reason == "hash_mismatch" { "hash_mismatch" } else { "unverified" });
