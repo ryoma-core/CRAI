@@ -1203,6 +1203,35 @@ async fn persist_agent_role_state(
             ));
         }
         if let Some(task_id) = task_id {
+            if status == "running" {
+                let encoded_details: Option<String> = sqlx::query_scalar(
+                    "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
+                )
+                .bind(task_id)
+                .bind(project_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| format!("Read shared Agent Workspace for {role_name}: {error}"))?
+                .flatten();
+                let mut details = encoded_details
+                    .as_deref()
+                    .map(serde_json::from_str::<Value>)
+                    .transpose()
+                    .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
+                persist_shared_agent_workspace(
+                    &mut tx,
+                    project_id,
+                    task_id,
+                    role,
+                    stage,
+                    cycle,
+                    status,
+                    output,
+                    &[],
+                    &mut details,
+                )
+                .await?;
+            }
             let task_result = sqlx::query(
                 "INSERT INTO agent_task_role_states
                  (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
@@ -1608,7 +1637,11 @@ async fn persist_shared_agent_workspace(
         .first()
         .copied()
         .map(str::to_string)
-        .unwrap_or_else(|| if status == "failed" { "user_intervention_or_recovery".into() } else { "none".into() });
+        .unwrap_or_else(|| match status {
+            "running" => "await_role_completion".into(),
+            "failed" => "user_intervention_or_recovery".into(),
+            _ => "none".into()
+        });
     let section_id = format!("{}:{}:{}", role.as_str(), stage, cycle);
     let section = json!({
         "section_id":section_id,
@@ -1631,12 +1664,41 @@ async fn persist_shared_agent_workspace(
         .get_mut("sections")
         .and_then(Value::as_array_mut)
         .ok_or("Task _agent_workspace.sections must be an array")?;
-    if let Some(existing) = sections.iter_mut().find(|item| {
+    let existing_index = sections.iter().rposition(|item| {
         item.get("section_id").and_then(Value::as_str) == Some(section_id.as_str())
-    }) {
-        *existing = section;
+            || (item.get("owner").and_then(Value::as_str) == Some(role.as_str())
+                && matches!(
+                    item.get("status").and_then(Value::as_str),
+                    Some("planned" | "pending" | "assigned")
+                ))
+    });
+    if let Some(index) = existing_index {
+        sections[index] = section;
     } else {
         sections.push(section);
+    }
+
+    if let Some(next_owner) = recipients.first().copied() {
+        let pending_id = format!("{}:handoff:{}", next_owner, cycle);
+        let pending = json!({
+            "section_id":pending_id,
+            "owner":next_owner,
+            "stage":"handoff",
+            "cycle":cycle,
+            "status":"pending",
+            "summary":format!("Waiting for {} to complete its handoff", role.as_str()),
+            "evidence_refs":[],
+            "next_action":"await_assignment",
+            "revision":revision,
+            "updated_at_unix":now
+        });
+        if let Some(existing) = sections.iter_mut().find(|item| {
+            item.get("section_id").and_then(Value::as_str) == Some(pending_id.as_str())
+        }) {
+            *existing = pending;
+        } else {
+            sections.push(pending);
+        }
     }
     if sections.len() > 64 {
         let excess = sections.len() - 64;

@@ -9,14 +9,13 @@ Example:
 ```json
 {
   "agent_role": "Developer",
-  "recipient_roles": ["Reviewer", "Tester"]
+  "recipient_roles": ["Reviewer"]
 }
 ```
 
 Supported recipients are the closed set `Architect`, `Developer`, `Reviewer`, and `Tester`.
 
-- At most four entries are accepted.
-- Duplicate entries are de-duplicated while preserving their first-seen order.
+- At most one entry is accepted; multiple recipients are rejected to prevent fan-out.
 - A role cannot receive its own handoff.
 - Unknown roles, non-string entries, and non-array values are rejected.
 - An explicit empty array disables terminal handoff for that task.
@@ -87,8 +86,9 @@ Agents read the same bounded document through their task context. Only the
 backend terminal-state transaction updates it. Sections are keyed by role,
 stage, and cycle and include owner, status, summary, evidence references,
 next action, revision, and update time. The document retains at most 64
-sections; immutable role-state and inter-agent message records remain the
-audit evidence. A failed role is marked blocked and routes to one recovery
+sections and records planned/pending handoffs, running work, completed work,
+review-required work, and blocked work. Immutable role-state and inter-agent
+message records remain the audit evidence. A failed role is marked blocked and routes to one recovery
 recipient or user intervention rather than triggering parallel retries.
 
 The shared workspace is a coordination index, not an authority to execute
