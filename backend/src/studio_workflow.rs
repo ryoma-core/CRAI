@@ -1170,6 +1170,7 @@ async fn claim_ready_tasks_impl(
     payload: Value,
     enforce_user_permission: bool,
 ) -> ApiResult {
+    let agent_db = state.agent_db.clone();
     if enforce_user_permission {
         agent_control::require_permission(&state, &project_id, "workspace.write", "project")
             .await?;
@@ -1187,7 +1188,7 @@ async fn claim_ready_tasks_impl(
     let requested = requested_raw as usize;
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
         .bind(project_id.clone())
-        .fetch_optional(&state.agent_db)
+        .fetch_optional(&agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
@@ -1209,7 +1210,7 @@ async fn claim_ready_tasks_impl(
     let expires = now.saturating_add(INITIAL_DISPATCH_LEASE_SECONDS);
     let (resource_parallelism, resource_decision) =
         crate::engineering_intelligence::effective_parallelism(
-            &state.agent_db,
+            &agent_db,
             &project_id,
             requested,
             now,
@@ -1492,7 +1493,7 @@ async fn claim_ready_tasks_impl(
     // The scheduler only starts work after the explicit claim API call.
     let launched_count = claimed.len();
     if let Err(error) = crate::engineering_intelligence::record_scheduler_observation(
-        &state.agent_db,
+        &agent_db,
         &project_id,
         requested,
         effective_parallelism,
@@ -1691,6 +1692,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
     }
 
     tokio::spawn(async move {
+        let worker_db = state.agent_db.clone();
         let worker_id = format!("crai-dag-worker-{}", std::process::id());
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1721,7 +1723,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .unwrap_or_default()
                     .as_secs() as i64,
             )
-            .execute(&state.agent_db)
+            .execute(&worker_db)
             .await;
             let projects = sqlx::query_as::<_, (String, i64)>(
                 "SELECT scheduler.project_id,scheduler.max_parallelism
@@ -1730,7 +1732,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                  ORDER BY scheduler.project_id LIMIT 256",
             )
             .bind(project_scan_cursor.clone())
-            .fetch_all(&state.agent_db)
+            .fetch_all(&worker_db)
             .await;
 
             let mut projects = match projects {
@@ -1750,7 +1752,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                      ORDER BY scheduler.project_id LIMIT 256",
                 )
                 .bind(project_scan_cursor.clone())
-                .fetch_all(&state.agent_db)
+                .fetch_all(&worker_db)
                 .await
                 {
                     Ok(projects) => projects,
@@ -1813,7 +1815,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .unwrap_or_default()
                     .as_secs() as i64,
             )
-            .fetch_all(&state.agent_db)
+            .fetch_all(&worker_db)
             .await;
             let resumable = match resumable {
                 Ok(rows) => rows,
@@ -1834,7 +1836,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                        AND lease_expires_at_unix<9223372036854775807",
                 )
                 .bind(now)
-                .fetch_one(&state.agent_db)
+                .fetch_one(&worker_db)
                 .await
                 {
                     Ok(count) => count,
@@ -1871,7 +1873,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 .bind(project_id.clone())
                 .bind(now)
                 .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
-                .execute(&state.agent_db)
+                .execute(&worker_db)
                 .await;
                 match claimed {
                     Ok(result) if result.rows_affected() == 1 => {}
@@ -1883,7 +1885,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 }
                 let recovery_epoch: i64 = match sqlx::query_scalar(
                     "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
-                ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).fetch_optional(&state.agent_db).await {
+                ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).fetch_optional(&worker_db).await {
                     Ok(Some(epoch)) => epoch,
                     Ok(None) => continue,
                     Err(error) => {
@@ -1894,7 +1896,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 let run_id: String = match sqlx::query_scalar::<_,String>(
                     "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL AND lease_owner=? AND lease_epoch=? AND status='claimed'"
                 ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).bind(recovery_epoch)
-                 .fetch_optional(&state.agent_db).await {
+                 .fetch_optional(&worker_db).await {
                     Ok(Some(run_id)) => run_id,
                     Ok(None) => {
                         let reset_now = SystemTime::now()
@@ -1906,7 +1908,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                              retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                              WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
                         ).bind(reset_now).bind(reset_now).bind(reset_now).bind(dispatch_id.clone())
-                         .bind(recovery_lease_owner.clone()).bind(recovery_epoch).bind(reset_now).execute(&state.agent_db).await;
+                         .bind(recovery_lease_owner.clone()).bind(recovery_epoch).bind(reset_now).execute(&worker_db).await;
                         if let Err(error) = reset {
                             eprintln!("Persistent DAG worker could not reset dispatch {dispatch_id} without a resumable run: {error}");
                         }
@@ -1972,7 +1974,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                          retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                          WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
                     ).bind(now).bind(now).bind(now).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
-                     .bind(recovery_epoch).bind(now).execute(&state.agent_db).await;
+                     .bind(recovery_epoch).bind(now).execute(&worker_db).await;
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
                         let _ = sqlx::query(
                             "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
@@ -1980,7 +1982,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                                AND status='in_progress'",
                         )
                         .bind(dispatch_id.clone())
-                        .execute(&state.agent_db)
+                        .execute(&worker_db)
                         .await;
                     }
                     eprintln!(
