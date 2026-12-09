@@ -2682,17 +2682,27 @@ async fn set_execution_stage_fenced(
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
     else {
-        if request_payload
-            .get("crai_task_id")
-            .and_then(Value::as_str)
-            .is_some()
-        {
+        let has_task_identity = ["crai_task_id", "crai_active_task_id"]
+            .iter()
+            .any(|key| {
+                request_payload
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|task_id| !task_id.trim().is_empty())
+            });
+        if has_task_identity {
             return Err(
                 "Task-scoped execution stage update is missing its dispatch lease identity".into(),
             );
         }
         return set_execution_stage(pool.clone(), project_id.clone(), run_id.clone(), stage.clone()).await;
     };
+    let task_id = request_payload
+        .get("crai_task_id")
+        .or_else(|| request_payload.get("crai_active_task_id"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Execution stage update has no task identity".to_string())?;
     let owner = request_payload
         .get("crai_task_lease_owner")
         .and_then(Value::as_str)
@@ -2706,11 +2716,14 @@ async fn set_execution_stage_fenced(
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let guard = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
-         WHERE id=? AND project_id=? AND status='running' AND lease_owner=?
-           AND lease_epoch=? AND lease_expires_at_unix>=?",
+         WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
+           AND status='running' AND lease_owner=? AND lease_epoch=?
+           AND lease_expires_at_unix>=?",
     )
     .bind(dispatch_id.to_owned())
     .bind(project_id.clone())
+    .bind(task_id.to_owned())
+    .bind(run_id.clone())
     .bind(owner.to_owned())
     .bind(epoch)
     .bind(now_unix())
@@ -7420,7 +7433,7 @@ async fn persist_round_plan(
         .begin()
         .await
         .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+    guard_dispatch_lease_tx(&mut tx, project_id, run_id, request_payload).await?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
@@ -7464,7 +7477,7 @@ async fn append_round_two_actions(
         return Err("Additional Agent actions exceed the remaining run budget".into());
     }
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, &project_id, &request_payload).await?;
+    guard_dispatch_lease_tx(&mut tx, &project_id, &run_id, &request_payload).await?;
     let existing = sqlx::query(
         "SELECT actions_json,action_count,status FROM agent_run_rounds
          WHERE run_id=? AND project_id=? AND action_round=2",
@@ -9183,21 +9196,32 @@ async fn persist_run_feedback(
 async fn guard_dispatch_lease_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     project_id: &str,
+    run_id: &str,
     request_payload: &Value,
 ) -> Result<(), String> {
     let Some(dispatch_id) = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
     else {
-        if request_payload
-            .get("crai_task_id")
-            .and_then(Value::as_str)
-            .is_some()
-        {
+        let has_task_identity = ["crai_task_id", "crai_active_task_id"]
+            .iter()
+            .any(|key| {
+                request_payload
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|task_id| !task_id.trim().is_empty())
+            });
+        if has_task_identity {
             return Err("Task-scoped DAG mutation is missing its dispatch lease identity".into());
         }
         return Ok(());
     };
+    let task_id = request_payload
+        .get("crai_task_id")
+        .or_else(|| request_payload.get("crai_active_task_id"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Dispatch lease guard has no task identity".to_string())?;
     let owner = request_payload
         .get("crai_task_lease_owner")
         .and_then(Value::as_str)
@@ -9210,8 +9234,10 @@ async fn guard_dispatch_lease_tx(
         .ok_or_else(|| "Dispatch lease guard has no positive epoch".to_string())?;
     let guarded = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
-         WHERE id=? AND project_id=? AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
-    ).bind(dispatch_id.to_owned()).bind(project_id.to_owned()).bind(owner.to_owned()).bind(epoch).bind(now_unix())
+         WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
+           AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+    ).bind(dispatch_id.to_owned()).bind(project_id.to_owned()).bind(task_id.to_owned())
+     .bind(run_id.to_owned()).bind(owner.to_owned()).bind(epoch).bind(now_unix())
      .execute(&mut **tx).await.map_err(|error| error.to_string())?;
     if guarded.rows_affected() != 1 {
         return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());
@@ -9221,6 +9247,7 @@ async fn guard_dispatch_lease_tx(
 async fn assert_dispatch_lease(
     pool: sqlx::SqlitePool,
     project_id: String,
+    run_id: String,
     request_payload: Value,
 ) -> Result<(), String> {
     if request_payload
@@ -9231,7 +9258,7 @@ async fn assert_dispatch_lease(
         return Ok(());
     }
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, &project_id, &request_payload).await?;
+    guard_dispatch_lease_tx(&mut tx, &project_id, &run_id, &request_payload).await?;
     tx.commit().await.map_err(|error| error.to_string())
 }
 
@@ -9260,7 +9287,7 @@ async fn persist_action_checkpoint(
         .map(|result| compact_action_result(result, &mut checkpoint_budget).to_string())
         .unwrap_or_else(|| "null".to_string());
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, &project_id, &request_payload).await?;
+    guard_dispatch_lease_tx(&mut tx, &project_id, &run_id, &request_payload).await?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_run_checkpoints
          (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
@@ -11020,7 +11047,7 @@ async fn execute_resumable_round(
             .begin()
             .await
             .map_err(|error| error.to_string())?;
-        guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+        guard_dispatch_lease_tx(&mut tx, project_id, run_id, request_payload).await?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
         ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.to_owned()).bind(project_id)
@@ -11082,7 +11109,7 @@ async fn execute_resumable_round(
         .begin()
         .await
         .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+    guard_dispatch_lease_tx(&mut tx, project_id, run_id, request_payload).await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
     ).bind(now_unix()).bind(run_id.to_owned()).bind(project_id).bind(action_round as i64)
