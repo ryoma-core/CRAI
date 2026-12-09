@@ -9259,12 +9259,12 @@ async fn persist_action_checkpoint(
     results: Vec<Value>,
     request_payload: Value,
 ) -> Result<(), String> {
-    let action_type = action_name(action).to_string();
+    let action_type = action_name(&action).to_string();
     let action_value = serde_json::to_value(action).map_err(|error| error.to_string())?;
     let action_json = serde_json::to_string(&summarize_action_value(&action_value))
         .map_err(|error| error.to_string())?;
-    let actions_json = serde_json::to_string(actions).map_err(|error| error.to_string())?;
-    let results_json = serde_json::to_string(&compact_action_results(results))
+    let actions_json = serde_json::to_string(&actions).map_err(|error| error.to_string())?;
+    let results_json = serde_json::to_string(&compact_action_results(&results))
         .map_err(|error| error.to_string())?;
     let mut checkpoint_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
     let result_json = results
