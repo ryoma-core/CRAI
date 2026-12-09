@@ -2743,7 +2743,7 @@ pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
         for term in &terms {
             let term = term.to_lowercase();
             for _ in 0..6 {
-                retrieval_query = retrieval_query.bind(&term);
+                retrieval_query = retrieval_query.bind(term.clone());
             }
         }
         if let Ok(rows) = retrieval_query.fetch_all(pool).await {

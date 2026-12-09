@@ -315,7 +315,7 @@ pub async fn send_message(
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
             let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
             if matches!(kind, "file" | "artifact") {
-                let key = (String::new(), locator.to_string());
+                let key = (kind.to_string(), locator.to_string());
                 let digest = item.get("sha256").and_then(Value::as_str).map(str::to_ascii_lowercase);
                 if let Some(previous) = seen.get(&key) {
                     if previous != &digest {

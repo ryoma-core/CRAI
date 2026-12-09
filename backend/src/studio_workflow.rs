@@ -1562,9 +1562,11 @@ async fn claim_ready_tasks_impl(
             let heartbeat_project = project_for_task.clone();
             let heartbeat_owner = lease_owner.clone();
             let heartbeat_epoch = lease_epoch;
+            let (lease_lost_tx, lease_lost_rx) = tokio::sync::oneshot::channel::<()>();
             let heartbeat = tokio::spawn(async move {
+                let mut lease_lost_tx = Some(lease_lost_tx);
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
@@ -1583,12 +1585,23 @@ async fn claim_ready_tasks_impl(
                         .await,
                         Ok(true)
                     ) {
+                        // A worker that lost its lease must stop generating before
+                        // another scheduler is allowed to use the global slot.
+                        if let Some(sender) = lease_lost_tx.take() {
+                            let _ = sender.send(());
+                        }
                         break;
                     }
                 }
             });
-            let chat_result = crate::chat(State(state_for_task.clone()), Json(request)).await;
+            let chat_result = tokio::select! {
+                result = crate::chat(State(state_for_task.clone()), Json(request)) => Some(result),
+                _ = lease_lost_rx => None,
+            };
             heartbeat.abort();
+            let Some(chat_result) = chat_result else {
+                return;
+            };
             if let Err((status, Json(error))) = chat_result {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)

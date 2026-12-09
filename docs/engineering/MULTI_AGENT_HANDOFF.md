@@ -84,11 +84,11 @@ evidence provenance, not permission to execute concurrently.
 Each task carries one backend-managed `_agent_workspace` document inside its
 existing `project_tasks.details_json` field. This reuses the existing storage
 contract and does not require a schema migration or a mutable filesystem file.
-Agents read the same bounded document through their task context. Only the
-backend terminal-state transaction updates it. Sections are keyed by role,
+Agents read the same bounded document through their task context. Backend
+role-state transactions update it atomically for running and terminal states. Sections are keyed by role,
 stage, and cycle and include owner, status, summary, evidence references,
 next action, revision, and update time. The document retains at most 64
-sections and records planned/pending handoffs, running work, completed work,
+sections and records pending handoffs, running work, completed work,
 review-required work, and blocked work. Immutable role-state and inter-agent
 message records remain the audit evidence. A failed role is marked blocked and routes to one recovery
 recipient or user intervention rather than triggering parallel retries.
@@ -107,4 +107,5 @@ and claims at most one ready task before releasing the transaction. This
 prevents two project schedulers from simultaneously claiming separate tasks.
 Expired leases, retry backoff, and non-expiring approval waits do not consume
 the active execution slot. The role handoff chain remains serialized inside
-the selected task.
+the selected task. A worker that loses its dispatch lease cancels its in-flight
+Agent Run before another scheduler can reuse the slot.
