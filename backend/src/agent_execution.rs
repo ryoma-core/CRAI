@@ -9343,7 +9343,7 @@ async fn persist_action_checkpoint(
     } else {
         "action_round_2"
     };
-    let stage_budget = execution_stage_budget_seconds(stage.as_str());
+    let stage_budget = execution_stage_budget_seconds(stage);
     let stage_now = now_unix();
     sqlx::query(
         "UPDATE agent_run_execution_state
