@@ -18519,14 +18519,14 @@ mod dag_lease_identity_regression_tests {
     async fn execution_stage_fence_rejects_dispatch_bound_to_another_run_or_task() {
         let pool = dispatch_pool().await;
 
-        for payload in [
-            lease_payload("task-expected"),
-            lease_payload("task-attacker"),
+        for (run_id, payload) in [
+            ("run-attacker", lease_payload("task-expected")),
+            ("run-expected", lease_payload("task-attacker")),
         ] {
             let error = set_execution_stage_fenced(
                 pool.clone(),
                 "project-1".to_owned(),
-                "run-attacker".to_owned(),
+                run_id.to_owned(),
                 "action_round_1".to_owned(),
                 &payload,
             )
