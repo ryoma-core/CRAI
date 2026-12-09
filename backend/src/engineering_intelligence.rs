@@ -3940,3 +3940,74 @@ mod resource_intelligence_tests {
             .contains(&json!("apply_llm_admission_control")));
     }
 }
+
+
+#[cfg(test)]
+mod agent_span_run_identity_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn span_creation_rejects_dispatch_bound_to_another_run() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                agent_run_id TEXT, status TEXT NOT NULL, lease_owner TEXT NOT NULL,
+                lease_epoch INTEGER NOT NULL, lease_expires_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE agent_execution_spans(
+                span_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                dispatch_id TEXT NOT NULL, agent_run_id TEXT, span_kind TEXT NOT NULL,
+                agent_role TEXT NOT NULL, lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
+                status TEXT NOT NULL, started_at_unix_ms INTEGER NOT NULL
+            );
+            INSERT INTO agent_task_dispatches
+                (id,project_id,task_id,agent_run_id,status,lease_owner,lease_epoch,lease_expires_at_unix)
+            VALUES('dispatch-1','project-1','task-1','run-expected','running','worker-1',7,4102444800);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let rejected = start_agent_execution_span(
+            pool.clone(),
+            "project-1".to_owned(),
+            "task-1".to_owned(),
+            "dispatch-1".to_owned(),
+            Some("run-attacker".to_owned()),
+            "agent_orchestration".to_owned(),
+            "Developer".to_owned(),
+            "worker-1".to_owned(),
+            7,
+        )
+        .await;
+        assert!(rejected.is_err());
+
+        let created = start_agent_execution_span(
+            pool.clone(),
+            "project-1".to_owned(),
+            "task-1".to_owned(),
+            "dispatch-1".to_owned(),
+            Some("run-expected".to_owned()),
+            "agent_orchestration".to_owned(),
+            "Developer".to_owned(),
+            "worker-1".to_owned(),
+            7,
+        )
+        .await
+        .unwrap();
+        let persisted_run: String = sqlx::query_scalar(
+            "SELECT agent_run_id FROM agent_execution_spans WHERE span_id=?",
+        )
+        .bind(created)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(persisted_run, "run-expected");
+    }
+}
