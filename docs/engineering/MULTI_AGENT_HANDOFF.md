@@ -20,7 +20,7 @@ Supported recipients are the closed set `Architect`, `Developer`, `Reviewer`, an
 - A role cannot receive its own handoff.
 - Unknown roles, non-string entries, and non-array values are rejected.
 - An explicit empty array disables terminal handoff for that task.
-- If the field is absent, the existing defaults remain: Architect to Developer; Developer to Reviewer and Tester; Reviewer or Tester to Developer; Asset Agent has no default recipients.
+- If the field is absent, the sequential defaults are: Architect to Developer; Developer to Reviewer; Reviewer to Tester; Tester to Developer; Asset Agent has no default recipients.
 
 The recipient policy is read from the task record inside the same transaction that persists the delivery and messages. The existing delivery idempotency key and per-task sequence cursor continue to prevent duplicate terminal fan-out.
 

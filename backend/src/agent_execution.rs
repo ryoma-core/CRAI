@@ -16941,7 +16941,7 @@ mod dynamic_recipient_tests {
     use serde_json::json;
 
     #[test]
-    fn default_recipient_policy_preserves_existing_fanout() {
+    fn default_recipient_policy_dispatches_one_role_at_a_time() {
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, None).unwrap(),
             vec!["Reviewer"]
@@ -16952,7 +16952,7 @@ mod dynamic_recipient_tests {
         );
         assert_eq!(
             terminal_role_recipients(AgentRole::Reviewer, None).unwrap(),
-            vec!["Developer"]
+            vec!["Tester"]
         );
         assert!(terminal_role_recipients(AgentRole::AssetAgent, None)
             .unwrap()
@@ -16961,11 +16961,13 @@ mod dynamic_recipient_tests {
 
     #[test]
     fn task_configuration_can_select_and_deduplicate_recipients() {
-        let details = json!({"recipient_roles":["Tester","Reviewer","Tester"]});
+        let details = json!({"recipient_roles":["Tester"]});
         assert_eq!(
             terminal_role_recipients(AgentRole::Developer, Some(&details)).unwrap(),
             vec!["Tester"]
         );
+        let fanout = json!({"recipient_roles":["Tester","Reviewer"]});
+        assert!(terminal_role_recipients(AgentRole::Developer, Some(&fanout)).is_err());
         let no_recipients = json!({"recipient_roles":[]});
         assert!(
             terminal_role_recipients(AgentRole::Developer, Some(&no_recipients))
@@ -17083,7 +17085,7 @@ mod dynamic_recipient_tests {
         });
         assert_eq!(
             configured_specialist_failover(AgentRole::Reviewer, Some(&details)).unwrap(),
-            Some(vec!["Tester","Architect"])
+            Some(vec!["Tester"])
         );
     }
 
