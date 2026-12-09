@@ -7437,14 +7437,14 @@ async fn persist_round_plan(
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
-    ).bind(all_json).bind(tool_feedback).bind(now_unix()).bind(run_id.to_owned()).bind(project_id)
+    ).bind(all_json).bind(tool_feedback.map(str::to_owned)).bind(now_unix()).bind(run_id.to_owned()).bind(project_id.to_owned())
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting a new action round".into());
     }
     let existing_plan = sqlx::query_scalar::<_,String>(
         "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=?"
-    ).bind(run_id.to_owned()).bind(project_id).bind(action_round as i64)
+    ).bind(run_id.to_owned()).bind(project_id.to_owned()).bind(action_round as i64)
         .fetch_optional(&mut *tx).await.map_err(|error|error.to_string())?;
     if existing_plan
         .as_deref()
@@ -7457,7 +7457,7 @@ async fn persist_round_plan(
             "INSERT INTO agent_run_rounds
              (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
              VALUES(?,?,?,?,?,'planned',?,?)"
-        ).bind(run_id.to_owned()).bind(project_id).bind(action_round as i64).bind(round_json)
+        ).bind(run_id.to_owned()).bind(project_id.to_owned()).bind(action_round as i64).bind(round_json)
             .bind(round_actions.len() as i64).bind(now_unix()).bind(now_unix())
             .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     }
@@ -9407,7 +9407,7 @@ pub(crate) async fn recover_stale_agent_runs(
         if updated.rows_affected() == 1 {
             // A process crash bypasses the in-process span guard's Drop handler.
             // Close every still-running span in the same recovery transaction.
-            let ended_at_unix_ms = now_unix_ms();
+            let ended_at_unix_ms = now_unix().saturating_mul(1_000);
             sqlx::query(
                 "UPDATE agent_execution_spans
                  SET status='interrupted',ended_at_unix_ms=?,
