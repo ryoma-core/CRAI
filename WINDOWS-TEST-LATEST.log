@@ -1,11 +1,11 @@
 CRAI Windows Updater
 Run status: FAILED
-Updated: 2026-12-09T20:05:59.8416036+09:00
+Updated: 2026-12-09T20:07:44.7657002+09:00
 
-========== Update-CRAI-20261209-194923-045.log ==========
+========== Update-CRAI-20261209-200741-373.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261209194923
+시작 시간: 20261209200741
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
@@ -21,390 +21,31 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194923-045.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200741-373.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-
-[업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
-
-
-[업데이트 완료] Repository: D:\SaveProject\AI\CRAI
-[현재 버전] HEAD: 3370adb7
-
-========== CRAI 검증 메뉴 ==========
-   1) 전체 검증 테스트
-   2) Backend Rust 형식 검사
-   3) Backend 의존성 갱신 및 cargo check
-   4) Backend 단위 테스트
-   5) Backend Release 빌드
-   6) Asset Agent Python 테스트
-   7) Asset Agent Rust 형식 검사
-   8) Asset Agent Rust 테스트
-   9) Asset Agent Rust 검사
-  10) Frontend npm ci 설치
-  11) Frontend Lint 검사
-  12) Frontend 배포용 빌드
-  0) 업데이트만 실행 (검증 생략)
+remote: Enumerating objects: 13, done.
+remote: Counting objects: 100% (13/13), done.
+remote: Compressing objects: 100% (8/8), done.
+remote: Total 8 (delta 5), reused 0 (delta 0), pack-reused 0 (from 0)
+Unpacking objects: 100% (8/8), 5.91 KiB | 12.00 KiB/s, done.
+From https://gitlab.com/jim186918/CRAI
+ * branch              master     -> FETCH_HEAD
+   3370adb7..9551dab0  master     -> origin/master
+경고: Cargo.lock 변경 사항을 발견했습니다. 업데이트 전 로컬 사본을 백업하고 원격 기준 파일로 정리합니다.
 
 
-[검증 대상] BackendFormat, BackendDependencyRefresh, BackendUnit, BackendRelease, AssetPython, AssetRustFormat, AssetRustTest, AssetRustCheck, FrontendInstall, FrontendLint, FrontendBuild
 
-========== 검증: Backend Rust 형식 검사 ==========
-Backend Rust 형식 검사: 실패 (종료 코드 1)
-
-========== 검증: Backend 의존성 확인 및 cargo check ==========
-Backend 의존성 확인 및 cargo check: 실패 (종료 코드 101)
-
-========== 검증: Backend 단위 테스트 ==========
-Backend 단위 테스트: 실패 (종료 코드 101)
-
-========== 검증: Backend Release 빌드 ==========
-Backend Release 빌드: 실패 (종료 코드 101)
-
-========== 검증: Asset Agent Python 테스트 ==========
-Asset Agent Python 테스트: 성공 (종료 코드 0)
-
-========== 검증: Asset Agent Rust 형식 검사 ==========
-Asset Agent Rust 형식 검사: 성공 (종료 코드 0)
-
-========== 검증: Asset Agent Rust 테스트 ==========
-Asset Agent Rust 테스트: 성공 (종료 코드 0)
-
-========== 검증: Asset Agent Rust 검사 ==========
-Asset Agent Rust 검사: 성공 (종료 코드 0)
-
-========== 검증: Frontend npm ci 설치 ==========
-Frontend npm ci 설치: 성공 (종료 코드 0)
-
-========== 검증: Frontend Lint 검사 ==========
-Frontend Lint 검사: 성공 (종료 코드 0)
-
-========== 검증: Frontend 배포용 빌드 ==========
-Frontend 배포용 빌드: 성공 (종료 코드 0)
-
-========== 검증 결과 요약 ==========
-
-Name                               Status ExitCode
-----                               ------ --------
-Backend Rust 형식 검사             FAIL          1
-Backend 의존성 확인 및 cargo check FAIL        101
-Backend 단위 테스트                FAIL        101
-Backend Release 빌드               FAIL        101
-Asset Agent Python 테스트          PASS          0
-Asset Agent Rust 형식 검사         PASS          0
-Asset Agent Rust 테스트            PASS          0
-Asset Agent Rust 검사              PASS          0
-Frontend npm ci 설치               PASS          0
-Frontend Lint 검사                 PASS          0
-Frontend 배포용 빌드               PASS          0
-
-
-성공: 7; 실패: 4
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194923-045.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194923-045.diagnostics.txt
+PS>종료 오류(git.exe): "기본 설정 변수 "ErrorActionPreference" 또는 일반 매개 변수가 Stop으로 설정되어 있으므로 실행 중인 명령이 중지되었습니다. error: pathspec 'asset-agent/Cargo.lock' did not match any file(s) known to git"
+[오류] error: pathspec 'asset-agent/Cargo.lock' did not match any file(s) known to git
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200741-373.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-200741-373.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261209200559
+종료 시간: 20261209200744
 **********************
 
-========== Update-CRAI-20261209-194923-045.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-09T19:49:23.0484345+09:00
- [2026-12-09 19:49:28] Backend Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path backend/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-21f1c51d34444b3eb6b01fca4d958a2f.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-21f1c51d34444b3eb6b01fca4d958a2f.stderr.tmp
---- STDOUT ---
---- STDERR ---
-error: mismatched closing delimiter: `)`
-    --> \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs:1709:29
-     |
-1709 |     tokio::spawn(async move {
-     |                 -           ^ unclosed delimiter
-     |                 |
-     |                 closing delimiter possibly meant for this
-...
-2052 |     });
-     |      ^ mismatched closing delimiter
-
-Error writing files: failed to resolve mod `studio_workflow`: cannot parse \\?\D:\SaveProject\AI\CRAI\backend\src\studio_workflow.rs
-
-Result: FAIL (exit 1)
- [2026-12-09 19:49:33] Backend 의존성 확인 및 cargo check Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path backend/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-f68ec7f6d394433b9320560fb9ea528c.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-f68ec7f6d394433b9320560fb9ea528c.stderr.tmp
---- STDOUT ---
---- STDERR ---
-    Checking crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
-error: mismatched closing delimiter: `)`
-    --> src\studio_workflow.rs:1709:29
-     |
-1709 |     tokio::spawn(async move {
-     |                 -           ^ unclosed delimiter
-     |                 |
-     |                 closing delimiter possibly meant for this
-...
-2052 |     });
-     |      ^ mismatched closing delimiter
-
-error: could not compile `crai-backend` (bin "crai-backend") due to 1 previous error
-
-Result: FAIL (exit 101)
- [2026-12-09 19:49:44] Backend 단위 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path backend/Cargo.toml --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-6f82a2b4405741b7b6612e6217154796.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-6f82a2b4405741b7b6612e6217154796.stderr.tmp
---- STDOUT ---
---- STDERR ---
-   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
-error: mismatched closing delimiter: `)`
-    --> src\studio_workflow.rs:1709:29
-     |
-1709 |     tokio::spawn(async move {
-     |                 -           ^ unclosed delimiter
-     |                 |
-     |                 closing delimiter possibly meant for this
-...
-2052 |     });
-     |      ^ mismatched closing delimiter
-
-error: could not compile `crai-backend` (bin "crai-backend" test) due to 1 previous error
-warning: build failed, waiting for other jobs to finish...
-error: could not compile `crai-backend` (bin "crai-backend") due to 1 previous error
-
-Result: FAIL (exit 101)
- [2026-12-09 19:49:54] Backend Release 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe build --manifest-path backend/Cargo.toml --release --locked stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-27d0fbe793c44ac28220aa396c4a0a00.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-27d0fbe793c44ac28220aa396c4a0a00.stderr.tmp
---- STDOUT ---
---- STDERR ---
-   Compiling crai-backend v0.1.0 (D:\SaveProject\AI\CRAI\backend)
-error: mismatched closing delimiter: `)`
-    --> src\studio_workflow.rs:1709:29
-     |
-1709 |     tokio::spawn(async move {
-     |                 -           ^ unclosed delimiter
-     |                 |
-     |                 closing delimiter possibly meant for this
-...
-2052 |     });
-     |      ^ mismatched closing delimiter
-
-error: could not compile `crai-backend` (bin "crai-backend") due to 1 previous error
-
-Result: FAIL (exit 101)
- [2026-12-09 19:50:03] Asset Agent Python 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\AppData\Local\Programs\Python\Launcher\py.exe -3 -m unittest discover -s asset-agent/tests -v stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-2deb0c19292e46fa95843dc5aaadb75f.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-2deb0c19292e46fa95843dc5aaadb75f.stderr.tmp
---- STDOUT ---
---- STDERR ---
-test_boolean_is_not_accepted_as_a_geometry_count (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_boolean_is_not_accepted_as_a_geometry_count) ... ok
-test_estimate_accounts_for_positions_normals_uvs_and_indices (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_estimate_accounts_for_positions_normals_uvs_and_indices) ... ok
-test_index_width_is_explicit (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_index_width_is_explicit) ... ok
-test_invalid_index_width_is_rejected (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_invalid_index_width_is_rejected) ... ok
-test_negative_counts_are_rejected (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_negative_counts_are_rejected) ... ok
-test_uv_bytes_are_zero_without_uv_layer (test_asset_geometry_budget.GeometryBudgetEstimateTests.test_uv_bytes_are_zero_without_uv_layer) ... ok
-test_boolean_budget_is_rejected (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_boolean_budget_is_rejected) ... ok
-test_empty_budget_is_not_reported_as_a_pass (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_empty_budget_is_not_reported_as_a_pass) ... ok
-test_exceeding_configured_budget_is_a_warning_not_a_mutation (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_exceeding_configured_budget_is_a_warning_not_a_mutation) ... ok
-test_missing_budget_is_not_reported_as_a_pass (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_missing_budget_is_not_reported_as_a_pass) ... ok
-test_per_object_triangle_budget_identifies_the_heaviest_mesh (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_per_object_triangle_budget_identifies_the_heaviest_mesh) ... ok
-test_unknown_budget_key_is_rejected (test_asset_geometry_budget.GeometryBudgetPolicyTests.test_unknown_budget_key_is_rejected) ... ok
-test_foot_sliding (test_asset_quality_metrics.AssetQualityMetricsTests.test_foot_sliding) ... ok
-test_lod_triangle_reduction (test_asset_quality_metrics.AssetQualityMetricsTests.test_lod_triangle_reduction) ... ok
-test_skin_weight_metrics (test_asset_quality_metrics.AssetQualityMetricsTests.test_skin_weight_metrics) ... ok
-test_triangle_overlap_area_identical (test_asset_quality_metrics.AssetQualityMetricsTests.test_triangle_overlap_area_identical) ... ok
-test_uv_overlap_detects_duplicate_island (test_asset_quality_metrics.AssetQualityMetricsTests.test_uv_overlap_detects_duplicate_island) ... ok
-test_uv_overlap_ignores_adjacent_topology (test_asset_quality_metrics.AssetQualityMetricsTests.test_uv_overlap_ignores_adjacent_topology) ... ok
-
-----------------------------------------------------------------------
-Ran 18 tests in 0.005s
-
-OK
-
-Result: PASS (exit 0)
- [2026-12-09 19:50:04] Asset Agent Rust 형식 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe fmt --manifest-path asset-agent/Cargo.toml -- --check stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-f2a531e4ef10438dbe1a6cfe193d4215.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-f2a531e4ef10438dbe1a6cfe193d4215.stderr.tmp
---- STDOUT ---
---- STDERR ---
-Result: PASS (exit 0)
- [2026-12-09 19:50:05] Asset Agent Rust 테스트 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe test --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-38da606799664031b6de4a230dd049a2.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-38da606799664031b6de4a230dd049a2.stderr.tmp
---- STDOUT ---
-
-running 33 tests
-test agent_authentication_tests::revoked_or_unauthorized_agent_credentials_are_terminal ... ok
-test toolchain_policy_tests::data_uri_base64_requires_canonical_padding_bits ... ok
-test toolchain_policy_tests::blender_bevy_pipeline_accepts_only_supported_generation_stages ... ok
-test toolchain_policy_tests::game_e2e_harness_ignores_comments_strings_and_ignored_tests ... ok
-test credential_protection_tests::dpapi_rejects_corrupted_ciphertext ... ok
-test toolchain_policy_tests::game_e2e_rejects_constant_and_self_comparison_assertions ... ok
-test toolchain_policy_tests::game_e2e_visual_qa_requires_capture_and_image_assertions ... ok
-test toolchain_policy_tests::glb_validator_accepts_valid_v2_json_container_and_rejects_length_mismatch ... ok
-test toolchain_policy_tests::glb_validator_rejects_orphan_binary_chunk ... ok
-test toolchain_policy_tests::glb_validator_rejects_truncated_and_unaligned_chunks ... ok
-test toolchain_policy_tests::glb_validator_rejects_invalid_binary_chunk_padding ... ok
-test toolchain_policy_tests::glb_validator_rejects_malformed_or_length_mismatched_data_uris ... ok
-test toolchain_policy_tests::toolchain_dispatch_is_an_explicit_allowlist ... ok
-test toolchain_policy_tests::glb_validator_rejects_unbundled_texture_and_dangling_material_texture ... ok
-test credential_protection_tests::dpapi_credential_envelope_round_trips_for_current_user ... ok
-test toolchain_policy_tests::glb_validator_rejects_ambiguous_image_sources ... ok
-test windows_dpapi_tests::dpapi_ciphertext_cannot_be_parsed_as_plaintext_json ... ok
-test windows_dpapi_tests::current_user_dpapi_round_trip_protects_agent_credentials ... ok
-test toolchain_policy_tests::glb_validator_rejects_missing_buffer_view_index_and_bad_alignment ... ok
-test windows_job::platform::tests::strict_sandbox_mode_fails_closed_on_windows ... ok
-test windows_job::platform::tests::supervisor_launcher_is_only_available_in_required_mode ... ok
-test toolchain_policy_tests::content_addressed_glb_store_rejects_untrusted_digest_paths ... ok
-test protected_config_migration_atomically_replaces_an_existing_file ... ok
-test toolchain_policy_tests::game_e2e_harness_rejects_missing_runtime_coverage ... ok
-test toolchain_policy_tests::game_e2e_harness_requires_startup_scene_input_and_interaction_tests ... ok
-test toolchain_policy_tests::game_e2e_harness_discovery_rejects_oversized_sources ... ok
-test toolchain_policy_tests::concurrent_content_addressed_publication_never_exposes_partial_files ... ok
-test toolchain_policy_tests::content_addressed_glb_store_reuses_existing_digest ... ok
-test windows_job::platform::tests::suspended_child_receives_configured_windows_job_object_limits ... ok
-test windows_job::platform::tests::closing_job_guard_terminates_the_contained_worker_process ... ok
-test windows_job::platform::tests::job_object_enforces_a_finite_memory_limit_against_worker_allocation ... ok
-test windows_job::platform::tests::job_object_rejects_a_child_when_active_process_limit_is_exceeded ... ok
-test windows_job::platform::tests::job_object_cpu_hard_cap_throttles_a_parallel_worker ... ok
-
-test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.71s
-
-
---- STDERR ---
-    Updating crates.io index
-     Locking 159 packages to highest compatible versions
-      Adding dirs v6.0.0 (available: v7.0.0)
-      Adding generic-array v0.14.7 (available: v0.14.9)
-      Adding reqwest v0.12.28 (available: v0.13.5)
-      Adding rfd v0.17.2 (available: v0.18.0)
-      Adding sha2 v0.10.9 (available: v0.11.3)
- Downloading crates ...
-  Downloaded getrandom v0.4.4
-  Downloaded find-msvc-tools v0.1.17
-  Downloaded http v1.6.0
-  Downloaded hyper v1.13.1
-  Downloaded cc v1.13.0
-  Downloaded memchr v2.8.4
-  Downloaded pin-project-lite v0.2.19
-  Downloaded rand v0.10.5
-  Downloaded rustc-hash v2.1.4
-  Downloaded rustls v0.23.48
-  Downloaded serde_derive v1.0.230
-  Downloaded serde v1.0.230
-  Downloaded serde_core v1.0.230
-  Downloaded serde_json v1.0.157
-  Downloaded sync_wrapper v1.0.3
-  Downloaded windows-link v0.101.0
-  Downloaded windows-sys v0.101.0
-   Compiling pin-project-lite v0.2.19
-   Compiling find-msvc-tools v0.1.17
-   Compiling serde_core v1.0.230
-   Compiling rustls v0.23.48
-   Compiling windows-sys v0.61.2
-   Compiling http v1.6.0
-   Compiling serde v1.0.230
-   Compiling sync_wrapper v1.0.3
-   Compiling serde_json v1.0.157
-   Compiling getrandom v0.4.4
-   Compiling windows-link v0.101.0
-   Compiling memchr v2.8.4
-   Compiling serde_derive v1.0.230
-   Compiling windows-sys v0.101.0
-   Compiling futures-util v0.3.34
-   Compiling tracing v0.1.44
-   Compiling cc v1.13.0
-   Compiling http-body v1.1.0
-   Compiling uuid v1.29.3
-   Compiling http-body-util v0.1.5
-   Compiling dirs-sys v0.5.0
-   Compiling ring v0.17.14
-   Compiling dirs v6.0.0
-   Compiling socket2 v0.6.5
-   Compiling mio v1.2.5
-   Compiling rfd v0.17.2
-   Compiling serde_urlencoded v0.7.1
-   Compiling tokio v1.54.1
-   Compiling rustls-webpki v0.103.17
-   Compiling hyper v1.13.1
-   Compiling tower v0.5.3
-   Compiling tokio-rustls v0.26.6
-   Compiling hyper-util v0.1.21
-   Compiling tower-http v0.6.11
-   Compiling hyper-rustls v0.27.10
-   Compiling reqwest v0.12.28
-   Compiling crai-asset-agent v0.1.0 (D:\SaveProject\AI\CRAI\asset-agent)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.48s
-     Running unittests src\main.rs (asset-agent\target\debug\build\crai-asset-agent/c16a4752b3b3cb00\out\crai_asset_agent-c16a4752b3b3cb00.exe)
-
-Result: PASS (exit 0)
- [2026-12-09 20:05:27] Asset Agent Rust 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Users\jackB\.cargo\bin\cargo.exe check --manifest-path asset-agent/Cargo.toml stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-f71ac44e98eb4e8c97e5dd85ae321176.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-f71ac44e98eb4e8c97e5dd85ae321176.stderr.tmp
---- STDOUT ---
---- STDERR ---
-    Checking pin-project-lite v0.2.19
-    Checking windows-sys v0.61.2
-    Checking http v1.6.0
-    Checking sync_wrapper v1.0.3
-    Checking windows-link v0.101.0
-    Checking serde_core v1.0.230
-    Checking memchr v2.8.4
-    Checking getrandom v0.4.4
-    Checking ring v0.17.14
-    Checking futures-util v0.3.34
-    Checking tracing v0.1.44
-    Checking windows-sys v0.101.0
-    Checking uuid v1.29.3
-    Checking http-body v1.1.0
-    Checking http-body-util v0.1.5
-    Checking rustls-webpki v0.103.17
-    Checking rustls v0.23.48
-    Checking dirs-sys v0.5.0
-    Checking serde v1.0.230
-    Checking serde_json v1.0.157
-    Checking dirs v6.0.0
-    Checking serde_urlencoded v0.7.1
-    Checking mio v1.2.5
-    Checking socket2 v0.6.5
-    Checking rfd v0.17.2
-    Checking tokio v1.54.1
-    Checking hyper v1.13.1
-    Checking tower v0.5.3
-    Checking tokio-rustls v0.26.6
-    Checking tower-http v0.6.11
-    Checking hyper-util v0.1.21
-    Checking hyper-rustls v0.27.10
-    Checking reqwest v0.12.28
-    Checking crai-asset-agent v0.1.0 (D:\SaveProject\AI\CRAI\asset-agent)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.90s
-
-Result: PASS (exit 0)
- [2026-12-09 20:05:35] Frontend npm ci 설치 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd ci --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-adb1a88fac634f66bd430efeb3051270.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-adb1a88fac634f66bd430efeb3051270.stderr.tmp
---- STDOUT ---
-
-added 161 packages, and audited 162 packages in 14s
-
-42 packages are looking for funding
-  run `npm fund` for details
-
-2 vulnerabilities (1 low, 1 critical)
-
-To address all issues, run:
-  npm audit fix
-
-Run `npm audit` for details.
-
---- STDERR ---
-Result: PASS (exit 0)
- [2026-12-09 20:05:50] Frontend Lint 검사 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run lint --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-dd41ef28b0df4e18861d6cdce315113b.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-dd41ef28b0df4e18861d6cdce315113b.stderr.tmp
---- STDOUT ---
-
-> frontend@0.0.0 lint
-> eslint .
-
-
---- STDERR ---
-Result: PASS (exit 0)
- [2026-12-09 20:05:56] Frontend 배포용 빌드 Working directory: D:\SaveProject\AI\CRAI Command: C:\Program Files\nodejs\npm.cmd run build --prefix frontend stdout: C:\Users\jackB\AppData\Local\CRAI\logs\check-30b7e82d217640549dbeeddc8e5d532e.stdout.tmp stderr: C:\Users\jackB\AppData\Local\CRAI\logs\check-30b7e82d217640549dbeeddc8e5d532e.stderr.tmp
---- STDOUT ---
-
-> frontend@0.0.0 build
-> tsc -b && vite build
-
-[36mvite v8.3.6 [32mbuilding client environment for production...[36m[39m
-transforming...
-??32 modules transformed.
-rendering chunks...
-computing gzip size...
-dist/index.html                   0.62 kB ??gzip:   0.35 kB
-dist/assets/index-GUgw62wT.css   76.60 kB ??gzip:  13.95 kB
-dist/assets/index-cg-n9fni.js   449.47 kB ??gzip: 125.08 kB
-
-[32m??built in 252ms[39m
-
---- STDERR ---
-Result: PASS (exit 0)
+========== Update-CRAI-20261209-200741-373.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-09T20:07:41.3840131+09:00
+[CARGO-LOCK-BACKUP] backend/Cargo.lock -> C:\Users\jackB\AppData\Local\CRAI\logs\cargo-lock-backup-20261209-200741-373\backend\Cargo.lock; tracked=True
 Run status: FAILED
-Finished: 2026-12-09T20:05:59.8270921+09:00
+Finished: 2026-12-09T20:07:44.7536914+09:00
