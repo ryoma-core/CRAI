@@ -1621,7 +1621,11 @@ async fn claim_ready_tasks_impl(
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("DAG task Agent Run failed before a terminal response");
-                let mut failure_tx = match state_for_task.agent_db.begin().await {
+                let mut failure_connection = match state_for_task.agent_db.acquire().await {
+                    Ok(connection) => connection,
+                    Err(_) => return,
+                };
+                let mut failure_tx = match (&mut *failure_connection).begin().await {
                     Ok(tx) => tx,
                     Err(_) => return,
                 };
@@ -1938,12 +1942,16 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs() as i64;
-                        let reset = sqlx::query(
-                            "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                             retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                             WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
-                        ).bind(reset_now).bind(reset_now).bind(reset_now).bind(dispatch_id.clone())
-                         .bind(recovery_lease_owner.clone()).bind(recovery_epoch).bind(reset_now).execute(&worker_db).await;
+                        let reset = match worker_db.acquire().await {
+                            Ok(mut connection) => sqlx::query(
+                                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                                 retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+                                 WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
+                            ).bind(reset_now).bind(reset_now).bind(reset_now).bind(dispatch_id.clone())
+                             .bind(recovery_lease_owner.clone()).bind(recovery_epoch).bind(reset_now)
+                             .execute(&mut *connection).await,
+                            Err(error) => Err(error),
+                        };
                         if let Err(error) = reset {
                             eprintln!("Persistent DAG worker could not reset dispatch {dispatch_id} without a resumable run: {error}");
                         }
@@ -2008,21 +2016,26 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs() as i64;
-                    let failed = sqlx::query(
-                        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                         retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                         WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
-                    ).bind(now).bind(now).bind(now).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
-                     .bind(recovery_epoch).bind(now).execute(&worker_db).await;
+                    let failed = match worker_db.acquire().await {
+                        Ok(mut connection) => sqlx::query(
+                            "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                             retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+                             WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
+                        ).bind(now).bind(now).bind(now).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
+                         .bind(recovery_epoch).bind(now).execute(&mut *connection).await,
+                        Err(error) => Err(error),
+                    };
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
-                        let _ = sqlx::query(
-                            "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                             WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
-                               AND status='in_progress'",
-                        )
-                        .bind(dispatch_id.clone())
-                        .execute(&worker_db)
-                        .await;
+                        if let Ok(mut connection) = worker_db.acquire().await {
+                            let _ = sqlx::query(
+                                "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                                 WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
+                                   AND status='in_progress'",
+                            )
+                            .bind(dispatch_id.clone())
+                            .execute(&mut *connection)
+                            .await;
+                        }
                     }
                     eprintln!(
                         "Persistent DAG worker could not resume dispatch {}: HTTP {}: {}",
