@@ -170,7 +170,7 @@ impl Bm25Index {
         // inside the candidate-by-term scoring loop.
         let total_documents = self.documents.len() as f64;
         let rare_term_threshold = (self.documents.len() / 100).max(2);
-        let query_term_stats: Vec<(&str, usize, f64, bool, bool)> = query_terms
+        let query_term_stats: Vec<(&str, f64, f64, bool, bool)> = query_terms
             .iter()
             .filter_map(|(term, frequency)| {
                 let document_frequency = self.inverted_index.get(term)?.len();
@@ -178,9 +178,11 @@ impl Bm25Index {
                     + (total_documents - document_frequency as f64 + 0.5)
                         / (document_frequency as f64 + 0.5))
                     .ln();
+                let query_weight =
+                    1.0 + ((*frequency as f64 - 1.0).min(2.0) * 0.15);
                 Some((
                     term.as_str(),
-                    *frequency,
+                    query_weight,
                     idf,
                     explicit_identifiers.contains(term),
                     document_frequency <= rare_term_threshold,
@@ -206,11 +208,19 @@ impl Bm25Index {
 
         for document_index in candidate_indices {
             let indexed = &self.documents[document_index];
+            let doc_len = indexed.document_length as f64;
+            let length_ratio = if self.average_document_length > 0.0 {
+                doc_len / self.average_document_length
+            } else {
+                0.0
+            };
+            let length_normalization = 1.0 - self.b + self.b * length_ratio;
+
             let mut score = 0.0;
             let mut matched_terms = 0usize;
             let mut matched_identifiers = 0usize;
 
-            for &(term, query_frequency, idf, is_explicit_identifier, is_rare_term) in
+            for &(term, query_weight, idf, is_explicit_identifier, is_rare_term) in
                 &query_term_stats
             {
                 let tf = self
@@ -235,15 +245,7 @@ impl Bm25Index {
                 }
 
                 let tf = tf as f64;
-                let doc_len = indexed.document_length as f64;
-
-                let length_ratio = if self.average_document_length > 0.0 {
-                    doc_len / self.average_document_length
-                } else {
-                    0.0
-                };
-
-                let denominator = tf + self.k1 * (1.0 - self.b + self.b * length_ratio);
+                let denominator = tf + self.k1 * length_normalization;
 
                 let bm25 = if denominator > 0.0 {
                     idf * (tf * (self.k1 + 1.0)) / denominator
@@ -251,9 +253,7 @@ impl Bm25Index {
                     0.0
                 };
 
-                // Query repetition has a small effect, not unlimited influence.
-                let query_weight = 1.0 + ((query_frequency as f64 - 1.0).min(2.0) * 0.15);
-
+                // Query repetition weight was precomputed once per query term.
                 score += bm25 * query_weight;
 
                 // Rare terms are useful signals, but never hard filters.
