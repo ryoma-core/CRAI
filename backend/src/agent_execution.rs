@@ -6490,6 +6490,10 @@ async fn ensure_agent_experience_revision_tracking(
         "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
          SELECT project_id,1 FROM agent_experiences GROUP BY project_id"
     ).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+         SELECT project_id,1 FROM agent_experience_consolidations"
+    ).execute(&mut *tx).await?;
 
     sqlx::raw_sql(
         "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_insert
@@ -17920,5 +17924,72 @@ mod agent_runtime_pool_lease_tests {
             .await
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+}
+
+
+#[cfg(test)]
+mod experience_revision_fast_path_tests {
+    use super::refresh_project_experience_consolidation;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn unchanged_snapshot_reads_without_waiting_for_sqlite_writer_slot() {
+        let path = std::env::temp_dir().join(format!(
+            "crai-experience-revision-{}.sqlite",
+            Uuid::new_v4()
+        ));
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let first_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_experiences(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,action_type TEXT NOT NULL,
+                outcome TEXT NOT NULL,summary TEXT NOT NULL,confidence REAL NOT NULL,
+                created_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE agent_experience_consolidations(
+                project_id TEXT PRIMARY KEY,source_count INTEGER NOT NULL,
+                source_digest TEXT NOT NULL,consolidated_json TEXT NOT NULL,
+                consolidated_at_unix INTEGER NOT NULL
+             );
+             INSERT INTO agent_experiences
+                (id,project_id,action_type,outcome,summary,confidence,created_at_unix)
+             VALUES('e1','p1','build','passed','completed build',0.9,1);"
+        )
+        .execute(&first_pool)
+        .await
+        .unwrap();
+        let initial = refresh_project_experience_consolidation(&first_pool, "p1")
+            .await
+            .unwrap();
+        assert!(!initial.is_empty());
+
+        let second_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let writer = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let cached = tokio::time::timeout(
+            Duration::from_secs(1),
+            refresh_project_experience_consolidation(&second_pool, "p1"),
+        )
+        .await
+        .expect("unchanged refresh must not wait for SQLite's writer reservation")
+        .unwrap();
+        assert_eq!(cached, initial);
+        writer.rollback().await.unwrap();
+
+        second_pool.close().await;
+        first_pool.close().await;
+        let _ = std::fs::remove_file(path);
     }
 }
