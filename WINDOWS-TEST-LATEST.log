@@ -1,17 +1,17 @@
 CRAI Windows Updater
-Run status: FAILED
-Updated: 2026-12-09T19:44:50.0043415+09:00
+Run status: SUCCEEDED
+Updated: 2026-12-09T19:49:15.8048382+09:00
 
-========== Update-CRAI-20261209-194442-980.log ==========
+========== Update-CRAI-20261209-194913-359.log ==========
 ﻿**********************
 Windows PowerShell 기록 시작
-시작 시간: 20261209194443
+시작 시간: 20261209194913
 사용자 이름: DESKTOP-NH5J3AF\jackB
 RunAs 사용자: DESKTOP-NH5J3AF\jackB
 구성 이름: 
 Machine: DESKTOP-NH5J3AF (Microsoft Windows NT 10.0.26300.0)
-호스트 응용 프로그램: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
-프로세스 ID: 6160
+호스트 응용 프로그램: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File D:\SaveProject\AI\CRAI\Update-CRAI.ps1 -UpdateOnly
+프로세스 ID: 20964
 PSVersion: 5.1.26100.10068
 PSEdition: Desktop
 PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10068
@@ -21,34 +21,27 @@ WSManStackVersion: 3.0
 PSRemotingProtocolVersion: 2.3
 SerializationVersion: 1.1.0.1
 **********************
-기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194442-980.log입니다.
+기록이 시작되었습니다. 출력 파일은 C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194913-359.log입니다.
 [업데이트] GitLab master에서 최신 변경 사항을 가져옵니다...
-remote: Enumerating objects: 914, done.
-remote: Counting objects: 100% (542/542), done.
-remote: Compressing objects: 100% (538/538), done.
-remote: Total 914 (delta 406), reused 3 (delta 3), pack-reused 372 (from 1)
-Receiving objects: 100% (914/914), 1.33 MiB | 1.08 MiB/s, done.
-Resolving deltas: 100% (678/678), completed with 3 local objects.
-From https://gitlab.com/jim186918/CRAI
- * branch              master     -> FETCH_HEAD
-   2cc846a8..67306466  master     -> origin/master
-경고: Cargo.lock 변경 사항을 발견했습니다. 해당 파일은 보존하며 reset 또는 clean으로 삭제하지 않습니다.
+
 [업데이트] 로컬 master를 origin/master까지 안전하게 Fast-forward 합니다...
 
-Updating 2cc846a8..67306466
-error: Your local changes to the following files would be overwritten by merge:
-        backend/Cargo.lock
-Please commit your changes or stash them before you merge.
-Aborting
-[오류] Fast-forward 업데이트에 실패했습니다. 로컬 변경 사항은 삭제하지 않았습니다.
-요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194442-980.log
-상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194442-980.diagnostics.txt
+
+[업데이트 완료] Repository: D:\SaveProject\AI\CRAI
+[현재 버전] HEAD: f4b53dac
+
+[완료] Repository 업데이트를 마쳤습니다. 검증 테스트는 실행하지 않았습니다.
+
+========== 검증 결과 요약 ==========
+성공: 0; 실패: 0
+요약 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194913-359.log
+상세 진단 로그: C:\Users\jackB\AppData\Local\CRAI\logs\Update-CRAI-20261209-194913-359.diagnostics.txt
 **********************
 Windows PowerShell 기록 끝
-종료 시간: 20261209194449
+종료 시간: 20261209194915
 **********************
 
-========== Update-CRAI-20261209-194442-980.diagnostics.txt ==========
-﻿CRAI validation diagnostics | 2026-12-09T19:44:43.0483028+09:00
-Run status: FAILED
-Finished: 2026-12-09T19:44:49.9836221+09:00
+========== Update-CRAI-20261209-194913-359.diagnostics.txt ==========
+﻿CRAI validation diagnostics | 2026-12-09T19:49:13.4179946+09:00
+Run status: SUCCEEDED
+Finished: 2026-12-09T19:49:15.7873261+09:00
