@@ -546,7 +546,7 @@ async fn archive_one_conversation(pool: &SqlitePool, root: PathBuf, conversation
 
     let archive_id = Uuid::new_v4().to_string();
     let relative = archive_file_name(&archive_id);
-    let final_path = safe_archive_path(root, &relative)?;
+    let final_path = safe_archive_path(&root, &relative)?;
     let staging = root.join(format!(".staging-{archive_id}"));
     {
         let mut file = OpenOptions::new().write(true).create_new(true).open(&staging)

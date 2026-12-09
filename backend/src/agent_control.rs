@@ -713,7 +713,7 @@ pub async fn record_event_as(
         };
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             &mut *tx,
-            &project_id,
+            project_id,
             crate::cross_system_ledger::EventIngestRequest {
                 source: source.into(),
                 event_type: event_type.to_string(),
@@ -822,14 +822,14 @@ pub async fn require_permission_with_pool(
         &project_id,
         "permission.consumed",
         Some(&grant_id),
-        json!({"capability":capability,"resource":resource,"one_time":one_time!=0,"consumed_at_unix":consumed_at}),
+        json!({"capability":&capability,"resource":&resource,"one_time":one_time!=0,"consumed_at_unix":consumed_at}),
     )
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if one_time != 0 {
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             &mut *tx,
-            project_id,
+            &project_id,
             crate::cross_system_ledger::EventIngestRequest {
                 source: "policy".into(),
                 event_type: "policy.permission.consumed".into(),
@@ -838,9 +838,9 @@ pub async fn require_permission_with_pool(
                 actor: Some("policy-engine".into()),
                 occurred_at_unix: Some(consumed_at),
                 payload: json!({
-                    "grant_id": grant_id,
-                    "capability": capability,
-                    "resource": resource,
+                    "grant_id": &grant_id,
+                    "capability": &capability,
+                    "resource": &resource,
                     "one_time": true,
                     "consumed_at_unix": consumed_at
                 }),

@@ -4213,7 +4213,7 @@ async fn run_answer_benchmark_repeated(
     Json(request): Json<RepeatedAnswerBenchmarkRunRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let output = answer_benchmark::run_repeated(
-        &client,
+        &state.client,
         request.dataset,
         request.model_ids,
         request.repeats,
@@ -4578,7 +4578,7 @@ async fn agent_runtime_matrix(State(state): State<Arc<AppState>>) -> Json<Value>
         configured_agent_runtime_url("CRAI_AGENT_ARCHITECT_URL", &state.runtime_url);
     let developer_url =
         configured_agent_runtime_url("CRAI_AGENT_DEVELOPER_URL", &state.runtime_url);
-    let reviewer_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &runtime_url);
+    let reviewer_url = configured_agent_runtime_url("CRAI_AGENT_REVIEWER_URL", &state.runtime_url);
     let tester_url = configured_agent_runtime_url("CRAI_AGENT_TESTER_URL", &state.runtime_url);
     let citation_url =
         configured_agent_runtime_url("CRAI_AGENT_CITATION_REVIEWER_URL", &reviewer_url);
