@@ -8513,16 +8513,16 @@ async fn chat(
         );
         match baseline_build {
             Ok(()) => {
-                let baseline = context_budget::measure_prompt_tokens(
-                    &state.client,
-                    &chat_runtime_url,
-                    &baseline_payload,
+                let baseline = context_budget::measure_prompt_tokens_owned(
+                    state.client.clone(),
+                    chat_runtime_url.clone(),
+                    baseline_payload.clone(),
                 )
                 .await;
-                let compact = context_budget::measure_prompt_tokens(
-                    &state.client,
-                    &chat_runtime_url,
-                    &payload,
+                let compact = context_budget::measure_prompt_tokens_owned(
+                    state.client.clone(),
+                    chat_runtime_url.clone(),
+                    payload.clone(),
                 )
                 .await;
                 json!({
@@ -8540,9 +8540,9 @@ async fn chat(
     } else {
         json!({"enabled":false,"reason":"Set CRAI_PROMPT_POLICY_COMPARE=1 to compare both prompts with the active runtime tokenizer."})
     };
-    let mut context_budget = context_budget::apply(
-        &state.client,
-        &chat_runtime_url,
+    let mut context_budget = context_budget::apply_owned(
+        state.client.clone(),
+        chat_runtime_url.clone(),
         &mut payload,
         effective_tokens,
     )
