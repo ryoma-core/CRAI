@@ -89,10 +89,10 @@ physical file. The Workspace Manager is deliberately a deterministic backend
 single-writer service rather than another LLM role, so updates are atomic and
 do not depend on a model behaving correctly. Agents read the same bounded
 document through their task context. Backend role-state transactions update
-it atomically for running and terminal states. Sections are keyed by role,
-stage, and cycle and include owner, status, summary, evidence references,
-next action, revision, and update time. The document retains at most 64 sections and records pending handoffs, running
-work, completed work, review-required work, and blocked work. Immutable role-state and inter-agent
+it atomically for running and terminal states. Sections are tracked by owner and cycle, with the current stage, status,
+summary, evidence references, next action, revision, and update time. The
+workspace records planned and pending handoffs, running work, completed work,
+review-required work, and blocked work, retaining at most 64 sections. Immutable role-state and inter-agent
 message records remain the audit evidence. A failed role is marked blocked and
 routes to one recovery recipient or user intervention rather than triggering
 parallel retries.
