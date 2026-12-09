@@ -11528,7 +11528,7 @@ pub(crate) async fn resume_run_impl(
                         deferred_actions = true;
                     }
                     if let Err(error) =
-                        persist_run_feedback(&state.agent_db.clone(), &project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
+                        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
                     {
                         execution_error = Some(error);
                     }

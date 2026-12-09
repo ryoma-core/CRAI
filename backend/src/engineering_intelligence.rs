@@ -366,8 +366,8 @@ pub async fn finish_agent_execution_span(
     .bind(dispatch_id)
     .bind(lease_owner)
     .bind(lease_epoch)
-    .bind(dispatch_id)
-    .bind(lease_owner)
+    .bind(dispatch_id.clone())
+    .bind(lease_owner.clone())
     .bind(lease_epoch)
     .bind(now_unix())
     .execute(&pool)
@@ -3112,14 +3112,14 @@ mod tests {
             &pool,"p","task-1","dispatch-1",Some("run-1"),"agent_orchestration","Developer","worker-a",7
         ).await.unwrap();
         let stale = finish_agent_execution_span(
-            &pool,&span,"dispatch-1","worker-a",6,"completed",None
+            pool.clone(),span.clone(),"dispatch-1".to_owned(),"worker-a".to_owned(),6,"completed".to_owned(),None
         ).await.unwrap();
         assert!(!stale);
         sqlx::query(
             "UPDATE agent_task_dispatches SET lease_owner='worker-b',lease_epoch=8 WHERE id='dispatch-1'"
         ).execute(&pool).await.unwrap();
         let reclaimed = finish_agent_execution_span(
-            &pool,&span,"dispatch-1","worker-a",7,"completed",None
+            pool.clone(),span.clone(),"dispatch-1".to_owned(),"worker-a".to_owned(),7,"completed".to_owned(),None
         ).await.unwrap();
         assert!(!reclaimed);
         sqlx::query(
