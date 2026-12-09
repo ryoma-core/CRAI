@@ -431,7 +431,7 @@ pub async fn run(
             RetrievalMode::PlannedHybrid => {
                 let plan = crate::query_planner::QueryPlan::from_question(&case.question);
                 retriever
-                    .search_hybrid_queries(&plan.queries, candidate_k)
+                    .search_hybrid_queries(plan.queries, candidate_k)
                     .await
             }
         };

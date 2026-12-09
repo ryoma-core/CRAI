@@ -8021,7 +8021,7 @@ async fn chat(
         let mut archive_fallback_hits = Vec::new();
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
-            match cold_archive::search_archives(&user_db, &state.archive_root, &archive_query, 5).await {
+            match cold_archive::search_archives(user_db.clone(), state.archive_root.clone(), archive_query, 5).await {
                 Ok(hits) => {
                     for hit in hits {
                         let chunk_id = format!("cold-archive:{}:{}", hit.archive_id, hit.message_id);

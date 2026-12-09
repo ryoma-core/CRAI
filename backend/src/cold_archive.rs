@@ -706,9 +706,9 @@ async fn list_archives(pool: &SqlitePool) -> Result<Vec<ArchiveSummary>,String> 
     })).collect()
 }
 
-pub(crate) async fn search_archives(pool:&SqlitePool,root:&FsPath,query:&str,limit:usize)
+pub(crate) async fn search_archives(pool:SqlitePool,root:PathBuf,query:String,limit:usize)
     -> Result<Vec<ArchiveSearchHit>,String> {
-    let terms=search_terms(query);
+    let terms=search_terms(&query);
     if terms.is_empty(){return Ok(Vec::new());}
     let marks=std::iter::repeat("?").take(terms.len()).collect::<Vec<_>>().join(",");
     let sql=format!(r#"
@@ -722,7 +722,7 @@ pub(crate) async fn search_archives(pool:&SqlitePool,root:&FsPath,query:&str,lim
     "#);
     let mut q=sqlx::query(&sql);
     for term in &terms { q=q.bind(term); }
-    let rows=q.bind((limit.clamp(1,MAX_SEARCH_HITS)*4) as i64).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    let rows=q.bind((limit.clamp(1,MAX_SEARCH_HITS)*4) as i64).fetch_all(&pool).await.map_err(|e|e.to_string())?;
     let mut by_archive:HashMap<String,Vec<(String,String,usize)>>=HashMap::new();
     let mut titles=HashMap::new();
     for row in rows {
@@ -742,7 +742,7 @@ pub(crate) async fn search_archives(pool:&SqlitePool,root:&FsPath,query:&str,lim
     });
     let mut hits=Vec::new();
     for (archive_id,candidates) in archive_candidates.into_iter().take(MAX_SEARCH_ARCHIVES) {
-        let (payload,archive_hash)=match load_archive_bytes(pool,root,&archive_id).await {
+        let (payload,archive_hash)=match load_archive_bytes(&pool,&root,&archive_id).await {
             Ok(value)=>value,
             Err(error)=>{
                 eprintln!("Cold Archive retrieval skipped corrupt/unavailable archive {archive_id}: {error}");
@@ -899,7 +899,7 @@ pub async fn search(State(state):State<std::sync::Arc<crate::AppState>>,Query(qu
     if query.q.len() > 2048 {
         return Err(api_error(StatusCode::BAD_REQUEST,"Cold Archive search query exceeds 2048 bytes"));
     }
-    search_archives(&state.user_db,&state.archive_root,&query.q,8).await.map(Json)
+    search_archives(state.user_db.clone(),state.archive_root.clone(),query.q,8).await.map(Json)
         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))
 }
 pub async fn compact(
@@ -1030,7 +1030,7 @@ mod tests{
             .fetch_one(&pool).await.unwrap();
         assert_eq!(retrieval_link_after_archive, None);
 
-        let hits = search_archives(&pool, &root, "Rust systems", 5).await.unwrap();
+        let hits = search_archives(pool.clone(), root.clone(), "Rust systems".to_string(), 5).await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message_id, "m1");
         assert_eq!(hits[0].conversation_id, "c1");
@@ -1107,7 +1107,7 @@ mod tests{
             "SELECT COUNT(*) FROM cold_archive_terms WHERE archive_id=? AND term='recover'",
         ).bind(&archive_id).fetch_one(&pool).await.unwrap();
         assert_eq!(recovered_terms, 1);
-        let hits = search_archives(&pool, &root, "recover catalog", 5).await.unwrap();
+        let hits = search_archives(pool.clone(), root.clone(), "recover catalog".to_string(), 5).await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].conversation_id, "c-orphan");
         assert_eq!(relative, archive_file_name(&archive_id));
