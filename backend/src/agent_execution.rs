@@ -1777,20 +1777,20 @@ async fn publish_terminal_role_message(
             recipients = failover;
         }
     }
-    persist_shared_agent_workspace(
-        tx,
-        project_id,
-        task_id,
-        role,
-        stage,
-        cycle,
-        status,
-        output,
-        &recipients,
-        &mut parsed_details,
-    )
-    .await?;
     if recipients.is_empty() {
+        persist_shared_agent_workspace(
+            tx,
+            project_id,
+            task_id,
+            role,
+            stage,
+            cycle,
+            status,
+            output,
+            &recipients,
+            &mut parsed_details,
+        )
+        .await?;
         return Ok(());
     }
     let delivery_id = Uuid::new_v4().to_string();
@@ -1814,6 +1814,21 @@ async fn publish_terminal_role_message(
     if inserted.rows_affected() == 0 {
         return Ok(());
     }
+    // Publish the shared workspace projection only for a newly accepted
+    // delivery so duplicate terminal callbacks remain idempotent.
+    persist_shared_agent_workspace(
+        tx,
+        project_id,
+        task_id,
+        role,
+        stage,
+        cycle,
+        status,
+        output,
+        &recipients,
+        &mut parsed_details,
+    )
+    .await?;
     let encoded = serde_json::to_string(output).unwrap_or_else(|_| "{}".into());
     let body = if encoded.len() <= 16 * 1024 {
         encoded
