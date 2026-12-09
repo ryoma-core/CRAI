@@ -1766,7 +1766,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
 
             for (project_id, max_parallelism) in projects {
                 if let Err(error) =
-                    crate::agent_execution::recover_stale_agent_runs(&state.agent_db, project_id.clone())
+                    crate::agent_execution::recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
                         .await
                 {
                     eprintln!(

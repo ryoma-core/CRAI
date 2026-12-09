@@ -7586,10 +7586,10 @@ async fn chat(
         );
         project_context.push('\n');
         let experience_context = agent_execution::build_project_experience_context(
-            &state.agent_db,
-            project_id,
-            user_query.as_deref().unwrap_or_default(),
-            state.embedding_provider.as_deref(),
+            state.agent_db.clone(),
+            project_id.to_owned(),
+            user_query.clone().unwrap_or_default(),
+            state.embedding_provider.clone(),
         )
         .await;
         project_context.push_str(&experience_context);
@@ -7666,15 +7666,15 @@ async fn chat(
                     })
                     .unwrap_or(false);
                 let project_embedding_provider = if project_code_embeddings_enabled {
-                    state.embedding_provider.as_deref()
+                    state.embedding_provider.clone()
                 } else {
                     None
                 };
                 let semantic_context = agent_execution::build_project_code_context(
-                    &state.agent_db,
-                    project_id,
-                    &root,
-                    query,
+                    state.agent_db.clone(),
+                    project_id.to_owned(),
+                    root.clone(),
+                    query.to_owned(),
                     project_embedding_provider,
                 )
                 .await;

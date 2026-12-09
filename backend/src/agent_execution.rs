@@ -3952,7 +3952,7 @@ async fn dispatch_action(
             }
 
             let (_, pending_patch, _, _) =
-                agent_run_patch_state(&state.agent_db, project_id, run_id).await?;
+                agent_run_patch_state(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
             if pending_patch {
                 return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
             }
@@ -4095,7 +4095,7 @@ async fn dispatch_action(
             }
 
             let (_, pending_patch, _, _) =
-                agent_run_patch_state(&state.agent_db, project_id, run_id).await?;
+                agent_run_patch_state(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
             if pending_patch {
                 return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
             }
@@ -4398,11 +4398,11 @@ fn lexical_score(haystack: &str, terms: &[String]) -> usize {
 /// dependencies rank candidate files; source excerpts are then read from the
 /// canonical project root and remain explicitly untrusted input.
 pub async fn build_project_code_context(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    canonical_root: &std::path::Path,
-    question: &str,
-    embedding_provider: Option<&dyn EmbeddingProvider>,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    canonical_root: PathBuf,
+    question: String,
+    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
 ) -> String {
     let retrieval_query: String = question.chars().take(4096).collect();
     let terms = query_terms(&retrieval_query);
@@ -4413,7 +4413,7 @@ pub async fn build_project_code_context(
     let scan = match sqlx::query(
         "SELECT id,root_path,truncated,scan_errors,total_files FROM workspace_scan_runs WHERE project_id=?
          ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
-    ).bind(project_id).fetch_optional(pool).await {
+    ).bind(project_id.clone()).fetch_optional(&pool).await {
         Ok(value) => value,
         Err(_) => return String::new(),
     };
@@ -4438,7 +4438,7 @@ pub async fn build_project_code_context(
          LEFT JOIN workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
          WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(CAST(s.analysis_json AS BLOB)) <= 32768
          ORDER BY s.path LIMIT 2048"
-    ).bind(&scan_id).fetch_all(pool).await {
+    ).bind(&scan_id).fetch_all(&pool).await {
         Ok(rows) => rows,
         Err(_) => return String::new(),
     };
@@ -6854,8 +6854,8 @@ async fn ensure_agent_experience_revision_tracking(
 }
 
 async fn refresh_project_experience_consolidation(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
 ) -> Result<Vec<Value>, sqlx::Error> {
     ensure_agent_experience_revision_tracking(pool).await?;
 
@@ -6870,8 +6870,8 @@ async fn refresh_project_experience_consolidation(
          LEFT JOIN agent_experience_consolidations consolidation
            ON consolidation.project_id=requested.project_id"
     )
-    .bind(project_id)
-    .fetch_one(pool)
+    .bind(project_id.clone())
+    .fetch_one(&pool)
     .await?;
     let current_revision: i64 = cached.get("current_revision");
     let cached_revision: Option<i64> = cached.try_get("source_revision").ok().flatten();
@@ -6890,14 +6890,14 @@ async fn refresh_project_experience_consolidation(
     let source_revision: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)"
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .fetch_one(&mut *tx)
     .await?;
     let existing_snapshot = sqlx::query(
         "SELECT source_revision,consolidated_json
          FROM agent_experience_consolidations WHERE project_id=?"
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(existing) = existing_snapshot {
@@ -6917,7 +6917,7 @@ async fn refresh_project_experience_consolidation(
          WHERE project_id=?
          ORDER BY created_at_unix DESC,id DESC LIMIT 5000",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .fetch_all(&mut *tx)
     .await?;
 
@@ -6946,7 +6946,7 @@ async fn refresh_project_experience_consolidation(
     let existing = sqlx::query_scalar::<_, String>(
         "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -6954,7 +6954,7 @@ async fn refresh_project_experience_consolidation(
         let snapshot = sqlx::query_scalar::<_, String>(
             "SELECT consolidated_json FROM agent_experience_consolidations WHERE project_id=?",
         )
-        .bind(project_id)
+        .bind(project_id.clone())
         .fetch_one(&mut *tx)
         .await?;
         if let Ok(groups) = serde_json::from_str::<Vec<Value>>(&snapshot) {
@@ -6977,7 +6977,7 @@ async fn refresh_project_experience_consolidation(
             consolidated_at_unix=excluded.consolidated_at_unix,
             source_revision=excluded.source_revision",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(source_count)
     .bind(&source_digest)
     .bind(snapshot)
@@ -7052,10 +7052,10 @@ fn consolidate_experience_observations(
 
 
 async fn enrich_experience_groups_with_embeddings(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
     groups: &mut [Value],
-    provider: &dyn EmbeddingProvider,
+    provider: Arc<dyn EmbeddingProvider>,
 ) -> Result<(), String> {
     const MAX_EMBEDDING_OBSERVATIONS: usize = 1000;
     const EMBEDDING_BATCH_SIZE: usize = 32;
@@ -7068,8 +7068,8 @@ async fn enrich_experience_groups_with_embeddings(
     let source_digest = sqlx::query_scalar::<_, String>(
         "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
     )
-    .bind(project_id)
-    .fetch_optional(pool)
+    .bind(project_id.clone())
+    .fetch_optional(&pool)
     .await
     .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?;
 
@@ -7078,10 +7078,10 @@ async fn enrich_experience_groups_with_embeddings(
             "SELECT clusters_json FROM agent_experience_embedding_consolidations
              WHERE project_id=? AND source_digest=? AND model_id=?",
         )
-        .bind(project_id)
+        .bind(project_id.clone())
         .bind(source_digest)
-        .bind(provider.model_id())
-        .fetch_optional(pool)
+        .bind(provider.model_id().to_owned())
+        .fetch_optional(&pool)
         .await
         .map_err(|error| format!("Experience embedding cache query failed: {error}"))?;
         if let Some(cached) = cached {
@@ -7116,9 +7116,9 @@ async fn enrich_experience_groups_with_embeddings(
         "SELECT action_type,outcome,summary FROM agent_experiences
          WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
-    .fetch_all(pool)
+    .fetch_all(&pool)
     .await
     .map_err(|error| format!("Experience embedding source query failed: {error}"))?;
     if rows.is_empty() { return Ok(()); }
@@ -7234,12 +7234,12 @@ async fn enrich_experience_groups_with_embeddings(
                 clusters_json=excluded.clusters_json,
                 created_at_unix=excluded.created_at_unix",
         )
-        .bind(project_id)
+        .bind(project_id.clone())
         .bind(source_digest)
-        .bind(provider.model_id())
+        .bind(provider.model_id().to_owned())
         .bind(&encoded)
         .bind(now_unix())
-        .execute(pool)
+        .execute(&pool)
         .await
         .map_err(|error| format!("Experience embedding cache persistence failed: {error}"))?;
     }
@@ -7247,17 +7247,17 @@ async fn enrich_experience_groups_with_embeddings(
 }
 
 pub async fn build_project_experience_context(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    question: &str,
-    embedding_provider: Option<&dyn EmbeddingProvider>,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    question: String,
+    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
 ) -> String {
     let memory_query: String = question.chars().take(2048).collect();
     let terms = query_terms(&memory_query);
     if terms.is_empty() {
         return String::new();
     }
-    let mut groups = match refresh_project_experience_consolidation(pool, project_id).await {
+    let mut groups = match refresh_project_experience_consolidation(pool.clone(), project_id.clone()).await {
         Ok(groups) => groups,
         Err(error) => {
             eprintln!("Project Experience Memory consolidation refresh failed: {error}");
@@ -7266,8 +7266,8 @@ pub async fn build_project_experience_context(
                  FROM agent_experiences
                  WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 100",
             )
-            .bind(project_id)
-            .fetch_all(pool)
+            .bind(project_id.clone())
+            .fetch_all(&pool)
             .await
             else {
                 return String::new();
@@ -7290,10 +7290,10 @@ pub async fn build_project_experience_context(
             }
             if let Some(provider) = embedding_provider {
                 if let Err(error) = enrich_experience_groups_with_embeddings(
-                    pool,
-                    project_id,
+                    pool.clone(),
+                    project_id.clone(),
                     &mut examples,
-                    provider,
+                    provider.clone(),
                 )
                 .await
                 {
@@ -7308,7 +7308,7 @@ pub async fn build_project_experience_context(
     };
     if let Some(provider) = embedding_provider {
         if let Err(error) =
-            enrich_experience_groups_with_embeddings(pool, project_id, &mut groups, provider).await
+            enrich_experience_groups_with_embeddings(pool.clone(), project_id.clone(), &mut groups, provider.clone()).await
         {
             eprintln!("Project Experience Memory embedding clustering unavailable; lexical fallback retained: {error}");
         }
@@ -7362,12 +7362,8 @@ async fn persist_round_plan(
     }
     let round_json = serde_json::to_string(round_actions).map_err(|error| error.to_string())?;
     let all_json = serde_json::to_string(all_actions).map_err(|error| error.to_string())?;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(&mut tx, &project_id, &request_payload).await?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
@@ -7399,13 +7395,13 @@ async fn persist_round_plan(
 }
 
 async fn append_round_two_actions(
-    state: &AppState,
-    project_id: &str,
-    run_id: &str,
-    new_actions: &[AgentAction],
-    all_actions: &[AgentAction],
-    tool_feedback: &str,
-    request_payload: &Value,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    new_actions: Vec<AgentAction>,
+    all_actions: Vec<AgentAction>,
+    tool_feedback: String,
+    request_payload: Value,
 ) -> Result<(Vec<AgentAction>, Vec<AgentAction>), String> {
     if new_actions.is_empty() || !action_budget_allows(all_actions.len(), new_actions.len()) {
         return Err("Additional Agent actions exceed the remaining run budget".into());
@@ -7420,8 +7416,8 @@ async fn append_round_two_actions(
         "SELECT actions_json,action_count,status FROM agent_run_rounds
          WHERE run_id=? AND project_id=? AND action_round=2",
     )
-    .bind(run_id)
-    .bind(project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| error.to_string())?
@@ -7452,10 +7448,10 @@ async fn append_round_two_actions(
          WHERE id=? AND project_id=? AND status='running'",
     )
     .bind(&all_json)
-    .bind(tool_feedback)
+    .bind(tool_feedback.clone())
     .bind(now_unix())
-    .bind(run_id)
-    .bind(project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -7466,7 +7462,7 @@ async fn append_round_two_actions(
         "UPDATE agent_run_rounds SET actions_json=?,action_count=?,status='planned',updated_at_unix=?
          WHERE run_id=? AND project_id=? AND action_round=2"
     ).bind(round_json).bind(combined_round.len() as i64).bind(now_unix())
-        .bind(run_id).bind(project_id).execute(&mut *tx).await.map_err(|error|error.to_string())?;
+        .bind(run_id.clone()).bind(project_id.clone()).execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated_round.rows_affected() != 1 {
         return Err("Could not extend the persisted second-round action plan".into());
     }
@@ -7767,13 +7763,13 @@ async fn run_additional_action_cycles(
             break;
         }
         let (combined_round, combined_all) = append_round_two_actions(
-            state,
-            project_id,
-            run_id,
-            &next_actions,
-            all_actions,
-            feedback,
-            request_payload,
+            state.agent_db.clone(),
+            project_id.to_owned(),
+            run_id.to_owned(),
+            next_actions.clone(),
+            all_actions.to_vec(),
+            feedback.to_owned(),
+            request_payload.clone(),
         )
         .await?;
         *round_two_actions = combined_round;
@@ -9253,9 +9249,9 @@ async fn persist_action_checkpoint(
     action_round: usize,
     action_index: usize,
     action_count: usize,
-    action: &AgentAction,
-    actions: &[AgentAction],
-    results: &[Value],
+    action: AgentAction,
+    actions: Vec<AgentAction>,
+    results: Vec<Value>,
     request_payload: Value,
 ) -> Result<(), String> {
     let action_type = action_name(action).to_string();
@@ -9277,7 +9273,7 @@ async fn persist_action_checkpoint(
          (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
          VALUES(?,?,?,?,?,?,?,?,?)"
     )
-    .bind(Uuid::new_v4().to_string()).bind(&run_id).bind(&project_id)
+    .bind(Uuid::new_v4().to_string()).bind(run_id.clone()).bind(project_id.clone())
     .bind(action_round as i64).bind(action_index as i64).bind(action_type)
     .bind(action_json).bind(result_json).bind(now_unix())
     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
@@ -9288,8 +9284,8 @@ async fn persist_action_checkpoint(
     .bind(actions_json)
     .bind(results_json)
     .bind(now_unix())
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -9301,7 +9297,7 @@ async fn persist_action_checkpoint(
     let round_update = sqlx::query(
         "UPDATE agent_run_rounds SET status=CASE WHEN ?+1>=action_count THEN 'completed' ELSE 'running' END,updated_at_unix=?
          WHERE run_id=? AND project_id=? AND action_round=?"
-    ).bind(action_index as i64).bind(now_unix()).bind(&run_id).bind(&project_id)
+    ).bind(action_index as i64).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
         .bind(action_round as i64).execute(&mut *tx).await.map_err(|error| error.to_string())?;
     if round_update.rows_affected() != 1 {
         return Err("Agent action checkpoint has no persisted round plan".into());
@@ -9332,8 +9328,8 @@ async fn persist_action_checkpoint(
     .bind(stage)
     .bind(stage_now.saturating_add(stage_budget))
     .bind(stage_now)
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -9344,7 +9340,7 @@ async fn persist_action_checkpoint(
 }
 
 pub(crate) async fn recover_stale_agent_runs(
-    pool: &sqlx::SqlitePool,
+    pool: sqlx::SqlitePool,
     project_id: String,
 ) -> Result<u64, sqlx::Error> {
     const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
@@ -9357,7 +9353,7 @@ pub(crate) async fn recover_stale_agent_runs(
          WHERE project_id=? AND status='running' AND updated_at_unix < ?
          ORDER BY updated_at_unix,id",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .bind(cutoff)
     .fetch_all(&mut *tx)
     .await?;
@@ -9370,19 +9366,19 @@ pub(crate) async fn recover_stale_agent_runs(
              error_text=CASE WHEN error_text IS NULL OR error_text='' THEN ? ELSE error_text || char(10) || ? END,
              updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?)
              WHERE id=? AND project_id=? AND status='running' AND updated_at_unix < ?"
-        ).bind(message).bind(message).bind(now).bind(now).bind(&run_id).bind(&project_id).bind(cutoff)
+        ).bind(message).bind(message).bind(now).bind(now).bind(run_id.clone()).bind(project_id.clone()).bind(cutoff)
             .execute(&mut *tx).await?;
         if updated.rows_affected() == 1 {
             sqlx::query(
                 "UPDATE agent_task_dispatches SET status='failed',lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?,
                  retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                  WHERE project_id=? AND agent_run_id=? AND status IN ('claimed','running')"
-            ).bind(now).bind(now).bind(now).bind(&project_id).bind(&run_id).execute(&mut *tx).await?;
+            ).bind(now).bind(now).bind(now).bind(project_id.clone()).bind(run_id.clone()).execute(&mut *tx).await?;
             sqlx::query(
                 "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                  WHERE project_id=? AND status='in_progress'
                    AND id IN (SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND status='failed')"
-            ).bind(&project_id).bind(&project_id).bind(&run_id).execute(&mut *tx).await?;
+            ).bind(project_id.clone()).bind(project_id.clone()).bind(run_id.clone()).execute(&mut *tx).await?;
             agent_control::record_event_in_transaction(
                 &mut *tx,
                 &project_id,
@@ -9409,7 +9405,7 @@ pub async fn recover_stale_runs(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let recovered = recover_stale_agent_runs(&state.agent_db, project_id.clone())
+    let recovered = recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
@@ -10159,7 +10155,7 @@ pub async fn process_chat_response(
     }
 
     let (has_patch_links, pending_patch, applied_patch, rejected_patch) =
-        match agent_run_patch_state(&state.agent_db, project_id, &run_id).await {
+        match agent_run_patch_state(state.agent_db.clone(), project_id.to_owned(), run_id.clone()).await {
             Ok(state) => state,
             Err(error) => {
                 results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
@@ -10761,18 +10757,18 @@ pub async fn attach_verification(
 }
 
 async fn agent_run_patch_state(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
 ) -> Result<(bool, bool, bool, bool), String> {
     let rows = sqlx::query(
         "SELECT b.status FROM agent_run_patch_batches l
          JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
          WHERE l.project_id=? AND l.run_id=?",
     )
-    .bind(project_id)
-    .bind(run_id)
-    .fetch_all(pool)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .fetch_all(&pool)
     .await
     .map_err(|error| error.to_string())?;
     let has_links = !rows.is_empty();
@@ -10799,9 +10795,9 @@ async fn agent_run_patch_summaries(
          JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
          WHERE l.project_id=? AND l.run_id=? ORDER BY l.created_at_unix",
     )
-    .bind(project_id)
-    .bind(run_id)
-    .fetch_all(pool)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .fetch_all(&pool)
     .await
     .map_err(|error| error.to_string())?;
     Ok(rows
@@ -10854,7 +10850,7 @@ async fn hydrate_approved_job_results(
              WHERE j.id=? AND p.target_project_id=?",
         )
         .bind(job_id)
-        .bind(project_id)
+        .bind(project_id.clone())
         .fetch_optional(pool)
         .await
         .map_err(|error| error.to_string())?;
@@ -10914,7 +10910,7 @@ async fn claim_agent_run_resume(
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
          WHERE id=? AND project_id=? AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
-    ).bind(now).bind(run_id).bind(project_id)
+    ).bind(now).bind(run_id.clone()).bind(project_id.clone())
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
@@ -10929,8 +10925,8 @@ async fn claim_agent_run_resume(
          WHERE project_id=? AND run_id=? AND status IN ('interrupted','awaiting_approval')",
     )
     .bind(now)
-    .bind(project_id)
-    .bind(run_id)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -10963,8 +10959,8 @@ async fn request_agent_run_cancel(
     )
     .bind(requested_at_unix)
     .bind(requested_at_unix)
-    .bind(run_id)
-    .bind(project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -10996,8 +10992,8 @@ async fn agent_run_cancel_requested(
     let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
     )
-    .bind(run_id)
-    .bind(project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
@@ -11027,8 +11023,8 @@ async fn execute_resumable_round(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
     )
-    .bind(run_id)
-    .bind(project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .bind(action_round as i64)
     .fetch_all(&state.agent_db)
     .await
@@ -11047,7 +11043,7 @@ async fn execute_resumable_round(
         guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
-        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id).bind(project_id)
+        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
          .execute(&mut *tx).await.map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;
     }
@@ -11093,9 +11089,9 @@ async fn execute_resumable_round(
             action_round,
             index,
             round_actions.len(),
-            action,
-            all_actions,
-            results,
+            action.clone(),
+            all_actions.to_vec(),
+            results.clone(),
             request_payload.clone(),
         )
         .await?;
@@ -11109,7 +11105,7 @@ async fn execute_resumable_round(
     guard_dispatch_lease_tx(&mut tx, project_id, request_payload).await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
-    ).bind(now_unix()).bind(run_id).bind(project_id).bind(action_round as i64)
+    ).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone()).bind(action_round as i64)
      .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
@@ -11169,7 +11165,7 @@ pub(crate) async fn resume_run_impl(
         agent_control::require_permission(&state, &project_id, "workspace.write", "project")
             .await?;
     }
-    recover_stale_agent_runs(&state.agent_db, project_id.clone())
+    recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -11265,7 +11261,7 @@ pub(crate) async fn resume_run_impl(
     }
     let can_resume_approval = if current_status == "awaiting_approval" {
         let (_, pending_patch, applied_patch, _) =
-            agent_run_patch_state(&state.agent_db, &project_id, &run_id)
+            agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
                 .await
                 .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         !pending_patch && ((has_approved_jobs && approved_jobs_terminal) || applied_patch)
@@ -11647,7 +11643,7 @@ pub(crate) async fn resume_run_impl(
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     {
         let (_, _, _, rejected_patch) =
-            match agent_run_patch_state(&state.agent_db, &project_id, &run_id).await {
+            match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await {
                 Ok(state) => state,
                 Err(error) => {
                     execution_error = Some(error);
@@ -11740,13 +11736,13 @@ pub(crate) async fn resume_run_impl(
                             let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
                             if round2.is_some() {
                                 match append_round_two_actions(
-                                    &state,
-                                    &project_id,
-                                    &run_id,
-                                    &next_actions,
-                                    &all_actions,
-                                    &analysis,
-                                    &request_payload,
+                                    state.agent_db.clone(),
+                                    project_id.clone(),
+                                    run_id.clone(),
+                                    next_actions.clone(),
+                                    all_actions.clone(),
+                                    analysis.clone(),
+                                    request_payload.clone(),
                                 )
                                 .await
                                 {
@@ -11908,7 +11904,7 @@ pub(crate) async fn resume_run_impl(
     }));
 
     let (has_patch_links, pending_patch, applied_patch, rejected_patch) =
-        match agent_run_patch_state(&state.agent_db, &project_id, &run_id).await {
+        match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await {
             Ok(state) => state,
             Err(error) => {
                 results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
@@ -12107,7 +12103,7 @@ pub async fn get_run(
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    recover_stale_agent_runs(&state.agent_db, project_id.clone())
+    recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query("SELECT id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,repair_attempted,cancel_requested_at_unix,started_at_unix,updated_at_unix,finished_at_unix,(SELECT COUNT(*) FROM agent_run_repair_attempts ra WHERE ra.run_id=agent_runs.id AND ra.project_id=agent_runs.project_id) AS repair_attempt_count FROM agent_runs WHERE id=? AND project_id=?")
@@ -12945,7 +12941,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            agent_run_patch_state(&databases.agent, "scope-b", "scope-run")
+            agent_run_patch_state(databases.agent.clone(), "scope-b".to_owned(), "scope-run".to_owned())
                 .await
                 .unwrap(),
             (false, false, false, false)
@@ -13793,7 +13789,7 @@ mod tests {
         ).bind(stale_time).execute(&databases.agent).await.unwrap();
 
         assert_eq!(
-            recover_stale_agent_runs(&databases.agent, "recovery-project".to_string())
+            recover_stale_agent_runs(databases.agent.clone(), "recovery-project".to_string())
                 .await
                 .unwrap(),
             1
@@ -13840,7 +13836,7 @@ mod tests {
         .unwrap();
         assert_eq!(recovery_events, 1);
         assert_eq!(
-            recover_stale_agent_runs(&databases.agent, "recovery-project".to_string())
+            recover_stale_agent_runs(databases.agent.clone(), "recovery-project".to_string())
                 .await
                 .unwrap(),
             0
@@ -13906,7 +13902,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            recover_stale_agent_runs(&restarted.agent, "restart-project".to_string())
+            recover_stale_agent_runs(restarted.agent.clone(), "restart-project".to_string())
                 .await
                 .unwrap(),
             1
@@ -13949,7 +13945,7 @@ mod tests {
         );
         assert_eq!(events, 1);
         assert_eq!(
-            recover_stale_agent_runs(&restarted.agent, "restart-project".to_string())
+            recover_stale_agent_runs(restarted.agent.clone(), "restart-project".to_string())
                 .await
                 .unwrap(),
             0
@@ -13991,7 +13987,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            recover_stale_agent_runs(&databases.agent, "stale-audit-project".to_string())
+            recover_stale_agent_runs(databases.agent.clone(), "stale-audit-project".to_string())
                 .await
                 .is_err()
         );
@@ -14007,7 +14003,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            recover_stale_agent_runs(&databases.agent, "stale-audit-project".to_string())
+            recover_stale_agent_runs(databases.agent.clone(), "stale-audit-project".to_string())
                 .await
                 .unwrap(),
             1
