@@ -1086,7 +1086,9 @@ impl Retriever {
         category: &str,
         subcategory: Option<&str>,
     ) -> Vec<RetrievedChunk> {
-        let Some(index) = self.index.as_ref() else { return Vec::new(); };
+        let Some(index) = self.index.as_ref() else {
+            return Vec::new();
+        };
         index.search_in_category(query, top_k, category, subcategory)
             .into_iter()
             .filter_map(|hit| {

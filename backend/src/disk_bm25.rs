@@ -84,7 +84,7 @@ struct ChunkSourceRecord {
 
 
 fn classify_chunk_metadata(source_path: &str, extension: &str) -> (String, String) {
-    let normalized = source_path.replace('\\\\', "/").to_ascii_lowercase();
+    let normalized = source_path.replace('\\', "/").to_ascii_lowercase();
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
     let mappings = [
         ("active_directory", "Identity", "Active Directory"),
@@ -332,10 +332,24 @@ impl DiskBm25Index {
             let content = record.content.as_str();
             let (derived_category, derived_subcategory) =
                 classify_chunk_metadata(&record.source_path, &record.extension);
-            let category = if record.category.trim().is_empty() { derived_category } else { record.category.trim().to_string() };
-            let subcategory = if record.subcategory.trim().is_empty() { derived_subcategory } else { record.subcategory.trim().to_string() };
+            let category = if record.category.trim().is_empty() {
+                derived_category
+            } else {
+                record.category.trim().to_string()
+            };
+            let subcategory = if record.subcategory.trim().is_empty() {
+                derived_subcategory
+            } else {
+                record.subcategory.trim().to_string()
+            };
             insert_chunk
-                .execute(params![id, source_offset as i64, bytes_read as i64, category, subcategory])
+                .execute(params![
+                    id,
+                    source_offset as i64,
+                    bytes_read as i64,
+                    category,
+                    subcategory
+                ])
                 .map_err(|e| {
                     format!("BM25 Chunk metadata insert failed at line {line_number}: {e}")
                 })?;
@@ -715,8 +729,16 @@ impl DiskBm25Index {
         let record: ChunkSourceRecord = serde_json::from_str(&line).ok()?;
         let (derived_category, derived_subcategory) =
             classify_chunk_metadata(&record.source_path, &record.extension);
-        let category = if record.category.trim().is_empty() { derived_category } else { record.category.trim().to_string() };
-        let subcategory = if record.subcategory.trim().is_empty() { derived_subcategory } else { record.subcategory.trim().to_string() };
+        let category = if record.category.trim().is_empty() {
+            derived_category
+        } else {
+            record.category.trim().to_string()
+        };
+        let subcategory = if record.subcategory.trim().is_empty() {
+            derived_subcategory
+        } else {
+            record.subcategory.trim().to_string()
+        };
         // The source generation is immutable by contract, but verify the
         // requested identity again at the lazy-read boundary. If an operator
         // replaced or truncated chunks.jsonl while this Retriever was alive,
@@ -742,11 +764,23 @@ impl DiskBm25Index {
         self.search_filtered(query, top_k, None, None)
     }
 
-    pub fn search_in_category(&self, query: &str, top_k: usize, category: &str, subcategory: Option<&str>) -> Vec<SearchResult> {
+    pub fn search_in_category(
+        &self,
+        query: &str,
+        top_k: usize,
+        category: &str,
+        subcategory: Option<&str>,
+    ) -> Vec<SearchResult> {
         self.search_filtered(query, top_k, Some(category), subcategory)
     }
 
-    fn search_filtered(&self, query: &str, top_k: usize, category: Option<&str>, subcategory: Option<&str>) -> Vec<SearchResult> {
+    fn search_filtered(
+        &self,
+        query: &str,
+        top_k: usize,
+        category: Option<&str>,
+        subcategory: Option<&str>,
+    ) -> Vec<SearchResult> {
         if self.document_count == 0 || top_k == 0 || query.trim().is_empty() {
             return Vec::new();
         }
@@ -858,11 +892,15 @@ impl DiskBm25Index {
         let mut category_filter_values = Vec::<rusqlite::types::Value>::new();
         if let Some(category) = category.filter(|value| !value.trim().is_empty()) {
             category_filter_sql.push_str(" AND d.category = ?");
-            category_filter_values.push(rusqlite::types::Value::Text(category.trim().to_string()));
+            category_filter_values.push(rusqlite::types::Value::Text(
+                category.trim().to_string(),
+            ));
         }
         if let Some(subcategory) = subcategory.filter(|value| !value.trim().is_empty()) {
             category_filter_sql.push_str(" AND d.subcategory = ?");
-            category_filter_values.push(rusqlite::types::Value::Text(subcategory.trim().to_string()));
+            category_filter_values.push(rusqlite::types::Value::Text(
+                subcategory.trim().to_string(),
+            ));
         }
         values.extend(category_filter_values);
 
@@ -1416,9 +1454,15 @@ mod tests {
         drop(file);
         let index = DiskBm25Index::build_for_chunks(&source).unwrap();
         let rust = index.search_in_category("Rust ownership", 10, "Rust", Some("Ownership"));
-        assert_eq!(rust.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(), vec!["rust"]);
+        assert_eq!(
+            rust.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(),
+            vec!["rust"]
+        );
         let windows = index.search_in_category("Windows process", 10, "Windows", None);
-        assert_eq!(windows.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(), vec!["windows"]);
+        assert_eq!(
+            windows.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(),
+            vec!["windows"]
+        );
         let metadata = index.load_chunk("rust").unwrap();
         assert_eq!(metadata.category, "Rust");
         assert_eq!(metadata.subcategory, "Ownership");

@@ -1081,7 +1081,8 @@ mod citation_tests {
         });
         let chunks = vec![RetrievedChunk {
             chunk_id: "chunk-1".to_string(),
-            document_id: "doc-1".to_string(),            category: "General".to_string(),
+            document_id: "doc-1".to_string(),
+            category: "General".to_string(),
             subcategory: "Unclassified".to_string(),
 
             source_path: "Security/Identity/kerberos.md".to_string(),
@@ -1113,7 +1114,8 @@ mod citation_tests {
         let chunks = (0..4)
             .map(|index| RetrievedChunk {
                 chunk_id: format!("chunk-{index}"),
-                document_id: "doc-1".to_string(),            category: "General".to_string(),
+                document_id: "doc-1".to_string(),
+            category: "General".to_string(),
             subcategory: "Unclassified".to_string(),
 
                 source_path: "Windows/Internals/kernel.md".to_string(),
@@ -1146,7 +1148,8 @@ mod citation_tests {
         });
         let chunk = RetrievedChunk {
             chunk_id: "same-chunk".to_string(),
-            document_id: "doc-1".to_string(),            category: "General".to_string(),
+            document_id: "doc-1".to_string(),
+            category: "General".to_string(),
             subcategory: "Unclassified".to_string(),
 
             source_path: "Windows/Internals/kernel.md".to_string(),
