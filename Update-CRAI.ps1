@@ -550,15 +550,35 @@ try {
         $changedPath = $entry.Substring(3).Trim('"')
         if ($changedPath -notin @('backend/Cargo.lock', 'asset-agent/Cargo.lock')) { continue }
 
-        # Determine index membership first. An untracked path is not a valid
-        # pathspec for diff --cached against HEAD on all supported Git versions.
-        $trackedFiles = @(& $Git -C $RepoRoot ls-files -- $changedPath 2>$null)
-        $lsFilesExitCode = $LASTEXITCODE
-        $isTracked = ($lsFilesExitCode -eq 0 -and $trackedFiles.Count -gt 0)
+        # Resolve HEAD and index membership independently. A staged addition can
+        # appear in ls-files even though the path does not exist in HEAD; passing
+        # that path to git restore --source=HEAD causes the observed pathspec error.
+        Add-Diagnostic ("[CARGO-LOCK-INSPECT] Begin: {0}" -f $changedPath)
+        $headFiles = @(& $Git -C $RepoRoot ls-tree -r --name-only HEAD -- $changedPath)
+        $headLookupExitCode = $LASTEXITCODE
+        Add-Diagnostic ("[CARGO-LOCK-INSPECT] HEAD lookup exit={0}; matches={1}" -f $headLookupExitCode, ($headFiles -join ','))
+        if ($headLookupExitCode -ne 0) {
+            throw "HEAD에서 Cargo.lock 추적 여부를 확인하지 못했습니다: $changedPath"
+        }
+        $isInHead = @($headFiles | Where-Object { $_ -eq $changedPath }).Count -gt 0
 
-        if ($isTracked) {
+        $indexFiles = @(& $Git -C $RepoRoot ls-files --cached -- $changedPath)
+        $indexLookupExitCode = $LASTEXITCODE
+        Add-Diagnostic ("[CARGO-LOCK-INSPECT] Index lookup exit={0}; matches={1}" -f $indexLookupExitCode, ($indexFiles -join ','))
+        if ($indexLookupExitCode -ne 0) {
+            throw "Index에서 Cargo.lock 추적 여부를 확인하지 못했습니다: $changedPath"
+        }
+        $isInIndex = @($indexFiles | Where-Object { $_ -eq $changedPath }).Count -gt 0
+
+        if ($isInIndex -and -not $isInHead) {
+            throw "Cargo.lock이 HEAD에는 없지만 Git Index에는 staged addition으로 존재합니다. staged 내용을 보존하기 위해 자동 정리하지 않습니다: $changedPath"
+        }
+
+        if ($isInHead) {
+            Add-Diagnostic ("[CARGO-LOCK-INSPECT] Check staged diff: {0}" -f $changedPath)
             & $Git -C $RepoRoot diff --cached --quiet HEAD -- $changedPath
             $stagedDiffExitCode = $LASTEXITCODE
+            Add-Diagnostic ("[CARGO-LOCK-INSPECT] Staged diff exit={0}: {1}" -f $stagedDiffExitCode, $changedPath)
             if ($stagedDiffExitCode -ne 0) {
                 throw "Cargo.lock에 Staged 변경 사항이 있습니다. 자동 정리하지 않습니다: $changedPath"
             }
@@ -576,15 +596,20 @@ try {
         if (-not (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
             throw "Cargo.lock 백업을 확인하지 못했습니다: $backupPath"
         }
+        Add-Diagnostic ("[CARGO-LOCK-BACKUP] Verified: {0}" -f $backupPath)
 
-        if ($isTracked) {
+        if ($isInHead) {
+            Add-Diagnostic ("[CARGO-LOCK-CLEAN] Restore tracked HEAD path: {0}" -f $changedPath)
             & $Git -C $RepoRoot restore --source=HEAD --staged --worktree -- $changedPath
-            if ($LASTEXITCODE -ne 0) {
+            $restoreExitCode = $LASTEXITCODE
+            Add-Diagnostic ("[CARGO-LOCK-CLEAN] git restore exit={0}: {1}" -f $restoreExitCode, $changedPath)
+            if ($restoreExitCode -ne 0) {
                 Copy-Item -LiteralPath $backupPath -Destination $fullPath -Force
                 throw "추적 중인 Cargo.lock을 안전하게 정리하지 못했습니다: $changedPath"
             }
         }
         else {
+            Add-Diagnostic ("[CARGO-LOCK-CLEAN] Remove untracked generated file: {0}" -f $changedPath)
             Remove-Item -LiteralPath $fullPath -Force
             if (Test-Path -LiteralPath $fullPath) {
                 throw "생성된 Cargo.lock을 작업 디렉터리에서 분리하지 못했습니다: $changedPath"
