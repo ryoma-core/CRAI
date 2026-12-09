@@ -1651,7 +1651,7 @@ async fn persist_shared_agent_workspace(
     };
     let section_id = format!("{}:{}:{}", role.as_str(), stage, cycle);
     let section = json!({
-        "section_id":section_id,
+        "section_id":section_id.clone(),
         "owner":role.as_str(),
         "stage":stage,
         "cycle":cycle,
@@ -1695,7 +1695,7 @@ async fn persist_shared_agent_workspace(
             "await_assignment"
         };
         let next_section = json!({
-            "section_id":handoff_id,
+            "section_id":handoff_id.clone(),
             "owner":next_owner,
             "stage":"handoff",
             "cycle":cycle,
