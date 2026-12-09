@@ -1,15 +1,15 @@
 use serde_json::Value;
 use sqlx::SqlitePool;
+use std::time::Duration;
+use tokio::time::{interval, MissedTickBehavior};
 
 const MAX_WORKING_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RETRIEVAL_ITEMS_PER_RUN: usize = 256;
 const MAX_RETRIEVAL_BYTES_PER_RUN: i64 = 8 * 1024 * 1024;
-use std::time::Duration;
-use tokio::time::{interval, MissedTickBehavior};
 
 pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // Keep the legacy expiry columns so existing User DB files remain compatible.
-    // They are no longer used to expire or limit Working Memory.
+    // They are not used for TTL expiry; explicit byte budgets bound each run.
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS working_memory_entries (
@@ -444,7 +444,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn working_context_has_no_size_or_time_expiry_limit() {
+    async fn oversized_working_context_is_rejected_without_persistence() {
+        let pool = test_pool().await;
+        let oversized = json!({"context":"x".repeat(MAX_WORKING_CONTEXT_BYTES + 1)});
+        let error = store_context(&pool, "oversized-run", None, &oversized)
+            .await
+            .unwrap_err();
+        assert!(error.contains("per-run limit"));
+
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM working_memory_entries")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[tokio::test]
+    async fn retrieval_item_count_budget_rolls_back_the_complete_batch() {
+        let pool = test_pool().await;
+        store_context(&pool, "bounded-run", None, &json!({"context":"bounded"}))
+            .await
+            .unwrap();
+        let items = (0..=MAX_RETRIEVAL_ITEMS_PER_RUN)
+            .map(|index| RetrievalMemoryItem {
+                source_kind: "knowledge_chunk".into(),
+                source_id: format!("chunk-{index}"),
+                content: "evidence".into(),
+                metadata: json!({}),
+            })
+            .collect::<Vec<_>>();
+
+        let error = store_retrieval_items(&pool, "bounded-run", &items)
+            .await
+            .unwrap_err();
+        assert!(error.contains("per-run limit"));
+
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id='bounded-run'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 0, "budget rejection must roll back all item writes");
+    }
+
+    #[tokio::test]
+    async fn working_context_respects_byte_budget_without_time_based_expiry() {
         let pool = test_pool().await;
         let large_context = json!({"context":"x".repeat(1024 * 1024)});
         store_context(&pool, "large-run", None, &large_context)
