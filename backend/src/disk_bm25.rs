@@ -640,21 +640,9 @@ impl DiskBm25Index {
             .filter(|term| is_explicit_identifier(term))
             .count();
         let rare_threshold = (self.document_count / 100).max(2) as i64;
-        let connection = match self.acquire_connection() {
-            Ok(c) => c,
-            Err(error) => {
-                eprintln!("{error}");
-                return Vec::new();
-            }
-        };
-
-        // Build a compact VALUES relation for the query terms. SQLite joins
-        // each term against its on-disk Posting list and performs scoring,
-        // sorting and LIMIT on disk. Candidate document IDs are never collected
-        // into a process-sized HashMap.
         // Keep one stable term order for both the batched statistics lookup and
-        // the scoring VALUES relation. The previous implementation executed one
-        // SQLite statement per query term while holding this connection lock.
+        // the scoring VALUES relation. Build the lookup SQL before acquiring a
+        // connection so formatting and allocation do not extend its lock hold.
         let query_term_entries = query_terms.iter().collect::<Vec<_>>();
         let stats_rows = (1..=query_term_entries.len())
             .map(|index| format!("({},?{})", index - 1, index))
@@ -667,6 +655,18 @@ impl DiskBm25Index {
              ORDER BY q.ordinal",
             stats_rows.join(",")
         );
+        let connection = match self.acquire_connection() {
+            Ok(c) => c,
+            Err(error) => {
+                eprintln!("{error}");
+                return Vec::new();
+            }
+        };
+
+        // Build a compact VALUES relation for the query terms. SQLite joins
+        // each term against its on-disk Posting list and performs scoring,
+        // sorting and LIMIT on disk. Candidate document IDs are never collected
+        // into a process-sized HashMap.
         let mut stats_statement = match connection.prepare(&stats_sql) {
             Ok(statement) => statement,
             Err(error) => {
