@@ -7409,7 +7409,7 @@ async fn chat(
     let mut task_dispatch_binding: Option<(String, String, String)> = None;
     let mut execution_span_binding: Option<(String, String, String, i64)> = None;
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-        let project_id = project_id.as_str();
+        // Keep project_id owned across awaits so this handler future remains Send.
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
             .bind(project_id.to_owned())
             .fetch_optional(&agent_db)
@@ -7990,7 +7990,7 @@ async fn chat(
             eprintln!("Working Memory persistence skipped: {error}");
         }
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            let project_id = project_id.as_str();
+            // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::require_permission(&state, project_id, "workspace.read", "project")
                 .await?;
             agent_control::record_event_as(
@@ -8113,7 +8113,7 @@ async fn chat(
             .contains(&"symbol")
         {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            let project_id = project_id.as_str();
+            // Keep project_id owned across awaits so this handler future remains Send.
                 agent_control::require_permission(&state, project_id, "workspace.read", "project")
                     .await?;
                 symbol_search_context = program_analysis::search_project_symbols(
@@ -8241,7 +8241,7 @@ async fn chat(
             )
         })?;
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            let project_id = project_id.as_str();
+            // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::record_event_as(
                 &state,
                 project_id,
@@ -8468,7 +8468,7 @@ async fn chat(
         chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
         if let Some(transition) = lease.failover_transition() {
             if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            let project_id = project_id.as_str();
+            // Keep project_id owned across awaits so this handler future remains Send.
                 agent_control::require_permission(&state, project_id, "workspace.read", "project")
                     .await?;
                 let event_type = match transition {
@@ -8773,7 +8773,7 @@ async fn chat(
     // reliable first-token timestamp. Keep TTFT unknown rather than deriving it
     // from total response latency or prompt prefill time.
     if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            let project_id = project_id.as_str();
+            // Keep project_id owned across awaits so this handler future remains Send.
         if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
             agent_db.clone(),
             project_id.to_owned(),
@@ -9038,7 +9038,7 @@ async fn chat(
         evidence_envelope["contract_validation"] = evidence_contract_validation.clone();
         body["crai_evidence_flow"] = evidence_envelope;
         if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            let project_id = project_id.as_str();
+            // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::record_event_as(
                 &state,
                 project_id,
