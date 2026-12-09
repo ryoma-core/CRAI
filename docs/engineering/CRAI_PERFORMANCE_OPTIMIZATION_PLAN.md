@@ -533,7 +533,7 @@ Agent 영역은 아직 수정하지 않았다. 특히 Experience snapshot invali
 - 실제 scheduler latency 개선은 benchmark 전까지 미확정이다.
 
 변경 커밋:
-- `5f760797` 이전 HEAD 이후 추가된 DAG optimization commit은 GitLab read-back에서 확인 후 이 항목에 기록한다.
+- `882e812b`: DAG task unlock impact 사전 계산
 
 보류:
 - `claim_ready_tasks_impl`의 lease claim, dispatch insert, audit persistence는 transaction atomicity와 lease epoch fencing이 결합되어 있다. 현재는 per-task SQL/JSON 비용을 발견했지만, claim/attempt/dispatch/audit의 원자성 검증 없이 batch SQL로 합치지 않는다.
