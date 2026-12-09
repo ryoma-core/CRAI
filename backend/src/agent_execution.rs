@@ -2590,10 +2590,10 @@ fn execution_stage_budget_seconds(stage: &str) -> i64 {
 }
 
 async fn set_execution_stage(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
-    stage: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    stage: String,
 ) -> Result<(), String> {
     let now = now_unix();
     let budget = execution_stage_budget_seconds(stage);
@@ -2611,9 +2611,9 @@ async fn set_execution_stage(
     .bind(now)
     .bind(now.saturating_add(budget))
     .bind(now)
-    .bind(run_id.to_owned())
-    .bind(project_id)
-    .execute(pool)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
+    .execute(&pool)
     .await
     .map_err(|error| error.to_string())?;
     let updated = sqlx::query(
@@ -2627,11 +2627,11 @@ async fn set_execution_stage(
              updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?"
     )
-    .bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned())
-    .bind(stage.to_owned()).bind(budget).bind(stage.to_owned()).bind(now)
-    .bind(stage.to_owned()).bind(now.saturating_add(budget))
-    .bind(now).bind(run_id.to_owned()).bind(project_id)
-    .execute(pool).await.map_err(|error|error.to_string())?;
+    .bind(stage.clone()).bind(stage.clone()).bind(stage.clone()).bind(stage.clone())
+    .bind(stage.clone()).bind(budget).bind(stage.clone()).bind(now)
+    .bind(stage.clone()).bind(now.saturating_add(budget))
+    .bind(now).bind(run_id.clone()).bind(project_id.clone())
+    .execute(&pool).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run execution state is missing".into());
     }
@@ -2639,10 +2639,10 @@ async fn set_execution_stage(
 }
 
 async fn set_execution_stage_fenced(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
-    stage: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    stage: String,
     request_payload: &Value,
 ) -> Result<(), String> {
     let Some(dispatch_id) = request_payload
@@ -2658,7 +2658,7 @@ async fn set_execution_stage_fenced(
                 "Task-scoped execution stage update is missing its dispatch lease identity".into(),
             );
         }
-        return set_execution_stage(pool, project_id, run_id, stage).await;
+        return set_execution_stage(pool.clone(), project_id.clone(), run_id.clone(), stage.clone()).await;
     };
     let owner = request_payload
         .get("crai_task_lease_owner")
@@ -2677,8 +2677,8 @@ async fn set_execution_stage_fenced(
            AND lease_epoch=? AND lease_expires_at_unix>=?",
     )
     .bind(dispatch_id.to_owned())
-    .bind(project_id)
-    .bind(owner)
+    .bind(project_id.clone())
+    .bind(owner.to_owned())
     .bind(epoch)
     .bind(now_unix())
     .execute(&mut *tx)
@@ -2707,8 +2707,8 @@ async fn set_execution_stage_fenced(
     .bind(now)
     .bind(now.saturating_add(budget))
     .bind(now)
-    .bind(run_id.to_owned())
-    .bind(project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -2723,10 +2723,10 @@ async fn set_execution_stage_fenced(
              updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?"
     )
-    .bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned()).bind(stage.to_owned())
-    .bind(stage.to_owned()).bind(budget).bind(stage.to_owned()).bind(now)
-    .bind(stage.to_owned()).bind(now.saturating_add(budget))
-    .bind(now).bind(run_id.to_owned()).bind(project_id)
+    .bind(stage.clone()).bind(stage.clone()).bind(stage.clone()).bind(stage.clone())
+    .bind(stage.clone()).bind(budget).bind(stage.clone()).bind(now)
+    .bind(stage.clone()).bind(now.saturating_add(budget))
+    .bind(now).bind(run_id.clone()).bind(project_id.clone())
     .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run execution state is missing".into());
@@ -5952,7 +5952,7 @@ async fn run_tool_followup_inner(
         request_payload.clone(),
     )
     .await?;
-    set_execution_stage_fenced(&state.agent_db, project_id, run_id, stage, request_payload).await?;
+    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload).await?;
     let remaining = execution_stage_budget_remaining(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned())
         .await?
         .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
@@ -10715,9 +10715,9 @@ async fn agent_run_patch_state(
 }
 
 async fn agent_run_patch_summaries(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
 ) -> Result<Vec<Value>, String> {
     let rows = sqlx::query(
         "SELECT b.id,b.title,b.status,b.file_count,b.total_bytes
@@ -10726,8 +10726,8 @@ async fn agent_run_patch_summaries(
          WHERE l.project_id=? AND l.run_id=? ORDER BY l.created_at_unix",
     )
     .bind(project_id)
-    .bind(run_id.to_owned())
-    .fetch_all(pool)
+    .bind(run_id)
+    .fetch_all(&pool)
     .await
     .map_err(|error| error.to_string())?;
     Ok(rows
@@ -10830,9 +10830,9 @@ async fn hydrate_approved_job_results(
 }
 
 async fn claim_agent_run_resume(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
     repair_budget_exhausted: bool,
 ) -> Result<bool, String> {
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
@@ -10840,7 +10840,7 @@ async fn claim_agent_run_resume(
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
          WHERE id=? AND project_id=? AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
-    ).bind(now).bind(run_id.to_owned()).bind(project_id)
+    ).bind(now).bind(run_id.clone()).bind(project_id.clone())
         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
@@ -10855,16 +10855,16 @@ async fn claim_agent_run_resume(
          WHERE project_id=? AND run_id=? AND status IN ('interrupted','awaiting_approval')",
     )
     .bind(now)
-    .bind(project_id)
-    .bind(run_id.to_owned())
+    .bind(project_id.clone())
+    .bind(run_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,
-        project_id,
+        &project_id,
         "agent_run.resumed",
-        Some(run_id),
+        Some(&run_id),
         json!({"run_id":run_id,"repair_budget_exhausted":repair_budget_exhausted}),
     )
     .await
@@ -10955,7 +10955,7 @@ async fn execute_resumable_round(
     } else {
         "action_round_2"
     };
-    set_execution_stage_fenced(&state.agent_db, project_id, run_id, stage, request_payload).await?;
+    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload).await?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
@@ -11317,7 +11317,7 @@ pub(crate) async fn resume_run_impl(
                 format!("Stored Agent actions are invalid: {error}"),
             )
         })?;
-    let patch_summaries = agent_run_patch_summaries(&state.agent_db, &project_id, &run_id)
+    let patch_summaries = agent_run_patch_summaries(state.agent_db.clone(), project_id.clone(), run_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !patch_summaries.is_empty() {
@@ -11371,7 +11371,7 @@ pub(crate) async fn resume_run_impl(
         all_actions = plan_actions;
     }
 
-    let claimed = claim_agent_run_resume(&state.agent_db, &project_id, &run_id, repair_exhausted)
+    let claimed = claim_agent_run_resume(state.agent_db.clone(), project_id.clone(), run_id.clone(), repair_exhausted)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !claimed {
@@ -11403,7 +11403,7 @@ pub(crate) async fn resume_run_impl(
             "Agent Run was resumed by another request or cancelled",
         ));
     }
-    set_execution_stage(&state.agent_db, &project_id, &run_id, "resume_recovery")
+    set_execution_stage(state.agent_db.clone(), project_id.clone(), run_id.clone(), "resume_recovery".to_owned())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -13329,9 +13329,9 @@ mod tests {
         .await
         .unwrap();
         assert!(claim_agent_run_resume(
-            &databases.agent,
-            "resume-audit-project",
-            "resume-audit-run",
+            databases.agent.clone(),
+            "resume-audit-project".to_owned(),
+            "resume-audit-run".to_owned(),
             false
         )
         .await
@@ -13354,9 +13354,9 @@ mod tests {
             .await
             .unwrap();
         assert!(claim_agent_run_resume(
-            &databases.agent,
-            "resume-audit-project",
-            "resume-audit-run",
+            databases.agent.clone(),
+            "resume-audit-project".to_owned(),
+            "resume-audit-run".to_owned(),
             false
         )
         .await
@@ -14659,10 +14659,10 @@ mod tests {
         .unwrap();
 
         set_execution_stage(
-            &databases.agent,
-            "stage-project",
-            "stage-run",
-            "tool_feedback",
+            databases.agent.clone(),
+            "stage-project".to_owned(),
+            "stage-run".to_owned(),
+            "tool_feedback".to_owned(),
         )
         .await
         .unwrap();
@@ -14677,10 +14677,10 @@ mod tests {
         assert_eq!(preserved.get::<i64, _>("deadline_at_unix"), now + 180);
 
         set_execution_stage(
-            &databases.agent,
-            "stage-project",
-            "stage-run",
-            "final_synthesis",
+            databases.agent.clone(),
+            "stage-project".to_owned(),
+            "stage-run".to_owned(),
+            "final_synthesis".to_owned(),
         )
         .await
         .unwrap();
