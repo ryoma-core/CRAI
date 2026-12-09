@@ -6778,7 +6778,7 @@ fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
 /// Installs per-project change revisions for Agent Experience snapshots.
 /// The triggers make every SQL writer participate, including ON CONFLICT updates.
 async fn ensure_agent_experience_revision_tracking(
-    pool: &sqlx::SqlitePool,
+    pool: sqlx::SqlitePool,
 ) -> Result<(), sqlx::Error> {
     let schema_ready: bool = sqlx::query_scalar(
         "SELECT
@@ -6792,7 +6792,7 @@ async fn ensure_agent_experience_revision_tracking(
             AND EXISTS(SELECT 1 FROM pragma_table_info('agent_experience_consolidations')
                        WHERE name='source_revision')"
     )
-    .fetch_one(pool)
+    .fetch_one(&pool)
     .await?;
     if schema_ready {
         return Ok(());
@@ -6862,7 +6862,7 @@ async fn refresh_project_experience_consolidation(
     pool: sqlx::SqlitePool,
     project_id: String,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    ensure_agent_experience_revision_tracking(&pool).await?;
+    ensure_agent_experience_revision_tracking(pool.clone()).await?;
 
     // Fast path: compare a tiny per-project revision before reserving SQLite's
     // writer slot or reading/hashing the bounded 5,000-row source window.
