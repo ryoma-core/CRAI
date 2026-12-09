@@ -7474,7 +7474,7 @@ async fn chat(
                 "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
                  WHERE id=? AND project_id=?",
             )
-            .bind(&dispatch_id)
+            .bind(dispatch_id.clone())
             .bind(project_id.to_owned())
             .fetch_optional(&agent_db)
             .await
@@ -7545,10 +7545,10 @@ async fn chat(
             )
             .bind(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300))
             .bind(now)
-            .bind(&dispatch_id)
+            .bind(dispatch_id.clone())
             .bind(project_id.to_owned())
-            .bind(&task_id)
-            .bind(&lease_owner)
+            .bind(task_id.clone())
+            .bind(lease_owner.clone())
             .bind(lease_epoch)
             .bind(now)
             .execute(&agent_db)
@@ -8303,7 +8303,7 @@ async fn chat(
                 Ok(now) => {
                     let saved = sqlx::query(
                         "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
-                    ).bind(&request_id).bind(query).bind("{\"trigger\":\"chat_knowledge_gap\"}")
+                    ).bind(request_id.clone()).bind(query).bind("{\"trigger\":\"chat_knowledge_gap\"}")
                      .bind(now).bind(now).execute(&agent_db).await;
                     if saved.is_ok() {
                         let request = KnowledgeWebSearchRequest {
@@ -8913,8 +8913,8 @@ async fn chat(
             "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
         )
         .bind(execution_id)
-        .bind(&state.backend_instance_id)
-        .bind(guard.owner_instance_id())
+        .bind(state.backend_instance_id.clone())
+        .bind(guard.owner_instance_id().to_owned())
         .bind(guard.fencing_token())
         .execute(&user_db)
         .await {
@@ -8951,8 +8951,8 @@ async fn chat(
             "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
         )
         .bind(execution_id)
-        .bind(&state.backend_instance_id)
-        .bind(guard.owner_instance_id())
+        .bind(state.backend_instance_id.clone())
+        .bind(guard.owner_instance_id().to_owned())
         .bind(guard.fencing_token())
         .execute(&user_db)
         .await {

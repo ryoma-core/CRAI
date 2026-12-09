@@ -583,7 +583,7 @@ async fn archive_one_conversation(pool: SqlitePool, root: PathBuf, conversation_
         let content: String = row.try_get("content").map_err(|e| e.to_string())?;
         for term in search_terms(&content) {
             sqlx::query("INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES (?,?,?,?)")
-                .bind(archive_id.clone()).bind(conversation_id.clone()).bind(&message_id).bind(term)
+                .bind(archive_id.clone()).bind(conversation_id.clone()).bind(message_id.clone()).bind(term)
                 .execute(&mut *tx).await.map_err(|e| e.to_string())?;
         }
     }
