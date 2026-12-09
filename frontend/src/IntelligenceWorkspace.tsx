@@ -121,7 +121,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
   const [oneTime, setOneTime] = useState(false)
-  const [experience, setExperience] = useState({ category: 'decision', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
+  const [experience, setExperience] = useState({ category: 'engineering/general', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -280,7 +280,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         rationale: experience.rationale, outcome: experience.outcome,
         tags: experience.tags.split(',').map((tag) => tag.trim()).filter(Boolean), confidence: Number(experience.confidence),
       }) })
-      setExperience({ category: 'decision', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
+      setExperience({ category: 'engineering/general', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
       setExperiences(await loadExperiences())
       setNotice('Experience Memory 기록 완료')
     } catch (err) { setError(err instanceof Error ? err.message : 'Experience save failed') }
@@ -473,7 +473,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <div className="project-management-heading">경험 메모리 · {experiences.length}</div>
           <p className="intelligence-help">실제 판단 사례를 상황·결정·근거·결과로 기록해. 질문과 관련된 사례 최대 3개가 답변 컨텍스트에 참고 자료로 들어가.</p>
           <div className="intelligence-form">
-            <label>분류<input value={experience.category} onChange={(e) => setExperience((v) => ({ ...v, category: e.target.value }))} maxLength={64} /></label>
+            <label>분류 (domain/category/subcategory)<input value={experience.category} onChange={(e) => setExperience((v) => ({ ...v, category: e.target.value }))} placeholder="rust/windows-internals · game-development/bevy/character-controller" maxLength={64} /></label>
             <label>상황<textarea value={experience.situation} onChange={(e) => setExperience((v) => ({ ...v, situation: e.target.value }))} rows={3} maxLength={4096} /></label>
             <label>판단<textarea value={experience.decision} onChange={(e) => setExperience((v) => ({ ...v, decision: e.target.value }))} rows={3} maxLength={4096} /></label>
             <label>판단 근거<textarea value={experience.rationale} onChange={(e) => setExperience((v) => ({ ...v, rationale: e.target.value }))} rows={2} maxLength={4096} /></label>
