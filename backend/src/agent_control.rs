@@ -179,6 +179,23 @@ mod capability_tests {
         assert!(!super::scope_matches("src/main.rs", "src/lib.rs"));
     }
 }
+pub async fn record_event_in_transaction_owned(
+    conn: &mut SqliteConnection,
+    project_id: String,
+    event_type: String,
+    resource_id: Option<String>,
+    details: Value,
+) -> Result<(), sqlx::Error> {
+    record_event_in_transaction(
+        conn,
+        &project_id,
+        &event_type,
+        resource_id.as_deref(),
+        details,
+    )
+    .await
+}
+
 pub async fn record_event_in_transaction(
     conn: &mut SqliteConnection,
     project_id: &str,
