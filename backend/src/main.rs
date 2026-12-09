@@ -7241,43 +7241,15 @@ struct StreamingLlmMetricsGuard {
 }
 
 impl StreamingLlmMetricsGuard {
-    async fn finish(&mut self) {
+    fn spawn_persistence(&mut self) -> Option<tokio::task::JoinHandle<()>> {
         if self.finalized {
-            return;
+            return None;
         }
-        if let Some(project_id) = self.project_id.as_deref() {
-            let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
-            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-                &self.pool,
-                project_id,
-                self.model_id.as_deref(),
-                Some(latency_ms),
-                None,
-                self.ttft_ms,
-                None,
-                None,
-                self.queue_wait_ms,
-                self.agent_role.as_deref(),
-                self.task_id.as_deref(),
-                self.dispatch_id.as_deref(),
-            )
-            .await
-            {
-                eprintln!("Streaming LLM telemetry persistence failed: {error}");
-            }
-        }
+        // Mark before spawning so cancellation while awaiting the write cannot
+        // cause Drop to enqueue a duplicate request-metrics row.
         self.finalized = true;
-    }
-}
-
-impl Drop for StreamingLlmMetricsGuard {
-    fn drop(&mut self) {
-        if self.finalized {
-            return;
-        }
         let Some(project_id) = self.project_id.clone() else {
-            self.finalized = true;
-            return;
+            return None;
         };
         let pool = self.pool.clone();
         let model_id = self.model_id.clone();
@@ -7287,29 +7259,49 @@ impl Drop for StreamingLlmMetricsGuard {
         let agent_role = self.agent_role.clone();
         let task_id = self.task_id.clone();
         let dispatch_id = self.dispatch_id.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-                    &pool,
-                    &project_id,
-                    model_id.as_deref(),
-                    Some(latency_ms),
-                    None,
-                    ttft_ms,
-                    None,
-                    None,
-                    queue_wait_ms,
-                    agent_role.as_deref(),
-                    task_id.as_deref(),
-                    dispatch_id.as_deref(),
-                )
-                .await
-                {
-                    eprintln!("Cancelled streaming LLM telemetry persistence failed: {error}");
-                }
-            });
+        let runtime = match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("Cannot persist streaming LLM telemetry without an active runtime: {error}");
+                return None;
+            }
+        };
+        Some(runtime.spawn(async move {
+            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
+                &pool,
+                &project_id,
+                model_id.as_deref(),
+                Some(latency_ms),
+                None,
+                ttft_ms,
+                None,
+                None,
+                queue_wait_ms,
+                agent_role.as_deref(),
+                task_id.as_deref(),
+                dispatch_id.as_deref(),
+            )
+            .await
+            {
+                eprintln!("Streaming LLM telemetry persistence failed: {error}");
+            }
+        }))
+    }
+
+    async fn finish(&mut self) {
+        if let Some(task) = self.spawn_persistence() {
+            // Dropping this JoinHandle on client cancellation detaches the
+            // persistence task; it does not cancel the database write.
+            let _ = task.await;
         }
-        self.finalized = true;
+    }
+}
+
+impl Drop for StreamingLlmMetricsGuard {
+    fn drop(&mut self) {
+        // If the client cancels before normal completion, detach a best-effort
+        // write containing elapsed request latency and any observed TTFT.
+        let _ = self.spawn_persistence();
     }
 }
 
