@@ -507,6 +507,28 @@ pub async fn evaluate_pending_experiences(
     Ok(evaluated)
 }
 
+/// Lifecycle evaluation is maintenance work, not part of the chat request path.
+/// The cursor and due-work probe make each pass incremental and avoid repeated
+/// full experience scans when no lifecycle work is pending.
+pub fn spawn_experience_evaluation_worker(pool: SqlitePool) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            match evaluate_pending_experiences(&pool, 128).await {
+                Ok(evaluated) if evaluated > 0 => {
+                    eprintln!("Cognitive experience lifecycle worker evaluated {evaluated} experience(s).");
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("Cognitive experience lifecycle evaluation deferred: {error}");
+                }
+            }
+        }
+    });
+}
+
 pub async fn get_resource_policy(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,

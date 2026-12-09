@@ -429,6 +429,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     spawn_knowledge_refresh_scheduler(state.clone());
     memory_lifecycle::spawn_cleanup_worker(state.user_db.clone());
+    engineering_intelligence::spawn_experience_evaluation_worker(state.agent_db.clone());
     cold_archive::spawn_auto_worker(state.user_db.clone(), cold_archive_root.clone());
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 

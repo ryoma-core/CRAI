@@ -2680,7 +2680,6 @@ mod verification_weight_tests {
 
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
 pub async fn build_context(pool: &sqlx::SqlitePool, question: &str) -> String {
-    let _ = crate::engineering_intelligence::evaluate_pending_experiences(pool, 128).await;
     let mut sections = Vec::<String>::new();
     if let Ok(Some(row)) = sqlx::query(
         "SELECT personality_json, philosophy_json, communication_json, boundaries_json
