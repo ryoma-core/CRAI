@@ -378,7 +378,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
     try {
       const result = await api<Record<string, unknown>>(
         '/api/projects/' + encodeURIComponent(requestProjectId) + '/agent-task-scheduler/claim',
-        { method: 'POST', body: JSON.stringify({ max_parallelism: 3, worker_id: 'project-engineering-ui' }) },
+        { method: 'POST', body: JSON.stringify({ max_parallelism: 1, worker_id: 'project-engineering-ui' }) },
       )
       if (!isCurrentProject(requestProjectId)) return
       setSchedulerResult(result)

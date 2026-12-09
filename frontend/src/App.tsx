@@ -249,6 +249,7 @@ type DagSchedulerStatus = {
   enabled: boolean
   max_parallelism: number
   active_dispatches: number
+  global_active_dispatches?: number
   planned_tasks: number
   worker_id: string
 }
@@ -2929,7 +2930,7 @@ ${fileContext}`
                   <div className="task-scheduler-summary">
                     <span>작업 스케줄러</span>
                     <strong className={visibleDagScheduler?.enabled ? 'scheduler-enabled' : ''}>{visibleDagScheduler ? (visibleDagScheduler.enabled ? '실행 중' : '중지됨') : '확인 중'}</strong>
-                    <small>{visibleDagScheduler ? `${visibleDagScheduler.active_dispatches} dispatches · ${visibleDagScheduler.planned_tasks} planned · parallel ${visibleDagScheduler.max_parallelism}` : '스케줄러 상태 확인 중'}</small>
+                    <small>{visibleDagScheduler ? `${visibleDagScheduler.global_active_dispatches ?? visibleDagScheduler.active_dispatches} global active · ${visibleDagScheduler.planned_tasks} planned · task limit ${visibleDagScheduler.max_parallelism}` : '스케줄러 상태 확인 중'}</small>
                   </div>
                   <div className="task-run-list">
                     <div className="task-run-list-heading">에이전트 실행 · {visibleAgentRuns.length}</div>

@@ -1793,8 +1793,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             // Recover stale Agent Runs only after their durable dispatch lease expires.
             // The resume path re-checks approval gates and persisted run state before
             // doing any more work; a pending user approval is never bypassed.
-            let resumable = sqlx::query_as::<_, (String, String, i64, i64)>(
-                "SELECT dispatch.id,dispatch.project_id,dispatch.attempt,scheduler.max_parallelism
+            let resumable = sqlx::query_as::<_, (String, String, i64)>(
+                "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
                  FROM agent_task_dispatches AS dispatch
                  JOIN agent_project_dag_schedulers AS scheduler
                    ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
@@ -1819,18 +1819,17 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
             };
-            for (dispatch_id, project_id, attempt, max_parallelism) in resumable {
+            for (dispatch_id, project_id, attempt) in resumable {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64;
                 let active_count: i64 = match sqlx::query_scalar(
                     "SELECT COUNT(*) FROM agent_task_dispatches
-                     WHERE project_id=? AND status IN ('claimed','running')
+                     WHERE status IN ('claimed','running')
                        AND lease_expires_at_unix>=?
                        AND lease_expires_at_unix<9223372036854775807",
                 )
-                .bind(&project_id)
                 .bind(now)
                 .fetch_one(&state.agent_db)
                 .await
@@ -1841,7 +1840,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         continue;
                     }
                 };
-                if active_count >= max_parallelism.max(1) {
+                if active_count >= GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64 {
                     continue;
                 }
                 let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
@@ -1855,8 +1854,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                                    WHERE project_id=? AND enabled=1)
                        AND (
                          SELECT COUNT(*) FROM agent_task_dispatches AS active
-                         WHERE active.project_id=agent_task_dispatches.project_id
-                           AND active.status IN ('claimed','running')
+                         WHERE active.status IN ('claimed','running')
                            AND active.lease_expires_at_unix>=?
                            AND active.lease_expires_at_unix<9223372036854775807
                        ) < ?",
@@ -1867,9 +1865,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 .bind(&dispatch_id)
                 .bind(attempt)
                 .bind(now)
-                .bind(&project_id)
                 .bind(now)
-                .bind(max_parallelism.max(1))
+                .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
                 .execute(&state.agent_db)
                 .await;
                 match claimed {
@@ -2024,6 +2021,15 @@ pub async fn get_dag_scheduler_status(
     .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let global_active_dispatches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE status IN ('claimed','running') AND lease_expires_at_unix>=?
+           AND lease_expires_at_unix<9223372036854775807",
+    )
+    .bind(now_unix)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let planned_tasks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'",
     )
@@ -2034,10 +2040,12 @@ pub async fn get_dag_scheduler_status(
     Ok(Json(json!({
         "project_id":project_id,
         "enabled":row.as_ref().is_some_and(|row|row.get::<i64,_>("enabled")==1),
-        "max_parallelism":row.as_ref().map(|row|row.get::<i64,_>("max_parallelism")).unwrap_or(4),
+        "max_parallelism":GLOBAL_MAX_PARALLEL_AGENT_TASKS,
+        "configured_max_parallelism":row.as_ref().map(|row|row.get::<i64,_>("max_parallelism")).unwrap_or(1),
         "worker_id":row.as_ref().map(|row|row.get::<String,_>("worker_id")).unwrap_or_default(),
         "updated_at_unix":row.as_ref().map(|row|row.get::<i64,_>("updated_at_unix")),
         "active_dispatches":active_dispatches,
+        "global_active_dispatches":global_active_dispatches,
         "planned_tasks":planned_tasks
     })))
 }

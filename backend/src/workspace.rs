@@ -1177,7 +1177,7 @@ pub async fn update_project_task(
         match crate::studio_workflow::claim_ready_tasks(
             State(state.clone()),
             Path(project_id.clone()),
-            Json(json!({"max_parallelism":3,"worker_id":"crai-auto-dag-worker"})),
+            Json(json!({"max_parallelism":1,"worker_id":"crai-auto-dag-worker"})),
         )
         .await
         {
