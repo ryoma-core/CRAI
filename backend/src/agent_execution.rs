@@ -6445,6 +6445,24 @@ fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
 async fn ensure_agent_experience_revision_tracking(
     pool: &sqlx::SqlitePool,
 ) -> Result<(), sqlx::Error> {
+    let schema_ready: bool = sqlx::query_scalar(
+        "SELECT
+            EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_experience_revisions')
+            AND (SELECT COUNT(*) FROM sqlite_master
+                 WHERE type='trigger' AND name IN (
+                    'trg_agent_experiences_revision_insert',
+                    'trg_agent_experiences_revision_update',
+                    'trg_agent_experiences_revision_delete'
+                 )) = 3
+            AND EXISTS(SELECT 1 FROM pragma_table_info('agent_experience_consolidations')
+                       WHERE name='source_revision')"
+    )
+    .fetch_one(pool)
+    .await?;
+    if schema_ready {
+        return Ok(());
+    }
+
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
@@ -6510,11 +6528,11 @@ async fn refresh_project_experience_consolidation(
     // Fast path: compare a tiny per-project revision before reserving SQLite's
     // writer slot or reading/hashing the bounded 5,000-row source window.
     let cached = sqlx::query(
-        "SELECT COALESCE(revision,0) AS current_revision,
+        "SELECT COALESCE(revision_state.revision,0) AS current_revision,
                 consolidation.source_revision,consolidation.consolidated_json
          FROM (SELECT ? AS project_id) requested
-         LEFT JOIN agent_experience_revisions revision
-           ON revision.project_id=requested.project_id
+         LEFT JOIN agent_experience_revisions revision_state
+           ON revision_state.project_id=requested.project_id
          LEFT JOIN agent_experience_consolidations consolidation
            ON consolidation.project_id=requested.project_id"
     )
