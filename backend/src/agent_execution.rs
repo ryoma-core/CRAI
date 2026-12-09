@@ -2300,11 +2300,19 @@ async fn persist_agent_role_state_fenced(
         .and_then(Value::as_str)
         .map(str::to_owned)
     else {
-        if request_payload
-            .get("crai_task_id")
-            .and_then(Value::as_str)
-            .is_some()
-        {
+        let has_task_identity = ["crai_task_id", "crai_active_task_id"]
+            .iter()
+            .any(|key| {
+                request_payload
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|task_id| !task_id.trim().is_empty())
+            })
+            || output
+                .get("task_id")
+                .and_then(Value::as_str)
+                .is_some_and(|task_id| !task_id.trim().is_empty());
+        if has_task_identity {
             return Err(
                 "Task-scoped role checkpoint is missing its dispatch lease identity".into(),
             );
@@ -16964,6 +16972,36 @@ mod inter_agent_delivery_tests {
 mod inter_agent_dispatch_fence_tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn task_scoped_role_checkpoint_rejects_missing_dispatch_identity() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let error = persist_agent_role_state_fenced(
+            pool.clone(),
+            "project-1".to_owned(),
+            "run-1".to_owned(),
+            AgentRole::Developer,
+            "implementation".to_owned(),
+            0,
+            "completed".to_owned(),
+            json!({"summary":"must not persist","task_id":"task-1"}),
+            json!({"crai_active_task_id":"task-1"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("missing its dispatch lease identity"));
+        let table_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_run_role_states'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(table_count, 0);
+    }
 
     #[tokio::test]
     async fn role_checkpoint_rejects_dispatch_bound_to_another_task_or_run() {
