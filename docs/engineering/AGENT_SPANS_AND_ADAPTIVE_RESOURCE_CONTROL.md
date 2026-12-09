@@ -29,7 +29,7 @@ Current limitations:
 
 - Streaming mode returns the upstream SSE stream directly. It does not append the non-streaming post-response CRAI enrichment, citation validation, or answer-gate metadata.
 - Streaming metrics currently leave inference latency, completion token count, and tokens/sec unknown. They are not inferred from total latency.
-- A client disconnect closes the span through a cancellation guard, but does not yet persist a partial LLM metrics row.
+- A client disconnect closes the span through a cancellation guard and persists a partial LLM metrics row containing elapsed request time plus TTFT when a first content delta was observed. Inference latency, completion token count, and tokens/sec remain unknown for an interrupted stream.
 - The PowerShell probe `scripts/Measure-CraiSseTtft.ps1` remains useful for measuring the upstream llama.cpp endpoint independently.
 
 SSE parser behavior is bounded and handles split lines/chunks, CRLF, comments, malformed/non-JSON frames, and a maximum partial-line buffer. TTFT is recorded only for the first non-empty text content delta.
