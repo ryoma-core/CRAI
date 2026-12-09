@@ -1814,12 +1814,15 @@ async fn publish_terminal_role_message(
     Ok(())
 }
 
+type PersistedProducerAttestation = (String, String, u64, i64);
+
 async fn verify_inter_agent_evidence_refs_with_trust(
     canonical_root: Option<&FsPath>,
     mut references: Value,
     remaining_bytes: &mut u64,
     remaining_refs: &mut usize,
     trusted_producer: Option<(&str, &str, &str, &str)>,
+    persisted_attestations: Option<&BTreeMap<String, PersistedProducerAttestation>>,
 ) -> Value {
     let Some(items) = references.as_array_mut() else {
         return json!([]);
@@ -1851,6 +1854,43 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                     let byte_length = attestation.get("byte_length").and_then(Value::as_u64);
                     let verified_at = attestation.get("verified_at_unix").and_then(Value::as_i64);
                     let preview = attestation.get("preview").and_then(Value::as_str).map(str::to_owned);
+                    let persisted = attestation_id
+                        .as_deref()
+                        .and_then(|id| persisted_attestations.and_then(|items| items.get(id)));
+                    let database_record_matches = persisted.is_some_and(
+                        |(persisted_locator, persisted_hash, persisted_length, persisted_at)| {
+                            persisted_locator == locator
+                                && byte_length == Some(*persisted_length)
+                                && verified_at == Some(*persisted_at)
+                                && attestation_hash.as_deref().is_some_and(|digest| {
+                                    digest.eq_ignore_ascii_case(persisted_hash)
+                                })
+                        },
+                    );
+                    // The consumer trusts only a producer attestation that is also
+                    // present in the authoritative DB row for this exact message.
+                    // It checks the artifact path and recorded length, but never
+                    // reopens the file contents or recomputes SHA-256 on this path.
+                    let artifact_exists = if let Some(root) = canonical_root {
+                        match tokio::fs::canonicalize(root.join(locator)).await {
+                            Ok(path)
+                                if path.starts_with(root)
+                                    && !sensitive_project_path(
+                                        &path.strip_prefix(root).unwrap_or(&path).to_string_lossy(),
+                                    ) =>
+                            {
+                                matches!(
+                                    tokio::fs::metadata(path).await,
+                                    Ok(metadata)
+                                        if metadata.is_file()
+                                            && byte_length == Some(metadata.len())
+                                )
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
                     let trusted = attestation.get("status").and_then(Value::as_str)
                         == Some("verified")
                         && attestation.get("producer_role").and_then(Value::as_str)
@@ -1869,7 +1909,9 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                             attestation_hash
                                 .as_deref()
                                 .is_some_and(|digest| value.eq_ignore_ascii_case(digest))
-                        });
+                        })
+                        && database_record_matches
+                        && artifact_exists;
                     if trusted {
                         if let Some(object) = item.as_object_mut() {
                             object.insert("verification".into(), json!({
@@ -1991,7 +2033,7 @@ async fn verify_inter_agent_evidence_refs(
     remaining_refs: &mut usize,
 ) -> Value {
     verify_inter_agent_evidence_refs_with_trust(
-        canonical_root, references, remaining_bytes, remaining_refs, None,
+        canonical_root, references, remaining_bytes, remaining_refs, None, None,
     ).await
 }
 
@@ -2142,11 +2184,42 @@ async fn build_agent_message_bus_context(
         let references = serde_json::from_str::<Value>(&encoded).unwrap_or(json!([]));
         let message_id: String = row.get("id");
         let sender_role: String = row.get("sender_role");
+        let attestation_rows = sqlx::query(
+            "SELECT attestation_id,artifact_locator,sha256,byte_length,verified_at_unix
+             FROM agent_evidence_attestations
+             WHERE message_id=? AND project_id=? AND run_id=? AND task_id=? AND producer_role=?",
+        )
+        .bind(&message_id)
+        .bind(project_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(&sender_role)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        let mut persisted_attestations = BTreeMap::new();
+        for attestation_row in attestation_rows {
+            let attestation_id: String = attestation_row.get("attestation_id");
+            let locator: String = attestation_row.get("artifact_locator");
+            let digest: String = attestation_row.get("sha256");
+            let byte_length: i64 = attestation_row.get("byte_length");
+            let verified_at: i64 = attestation_row.get("verified_at_unix");
+            if let Ok(byte_length) = u64::try_from(byte_length) {
+                persisted_attestations.insert(
+                    attestation_id,
+                    (locator, digest, byte_length, verified_at),
+                );
+            }
+        }
         let evidence_refs = verify_inter_agent_evidence_refs_with_trust(
-            canonical_root.as_deref(), references, &mut remaining_evidence_bytes,
+            canonical_root.as_deref(),
+            references,
+            &mut remaining_evidence_bytes,
             &mut remaining_evidence_refs,
             Some((sender_role.as_str(), project_id, run_id, task_id)),
-        ).await;
+            Some(&persisted_attestations),
+        )
+        .await;
         items.push(json!({"message_id":message_id,"sequence":row.get::<i64,_>("sequence"),"sender_role":sender_role,
             "message_type":row.get::<String,_>("message_type"),"body":row.get::<String,_>("body"),
             "evidence_refs":evidence_refs,"created_at_unix":row.get::<i64,_>("created_at_unix")}));
@@ -17215,8 +17288,33 @@ mod inter_agent_evidence_resolution_tests {
     }
 
     #[tokio::test]
-    async fn producer_attestation_skips_consumer_hashing_only_for_matching_scope() {
+    async fn producer_attestation_requires_database_record_and_existing_file_without_consumer_hashing() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let root = std::env::temp_dir().join(format!("crai-consumer-attestation-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(root.join("src")).await.unwrap();
+        tokio::fs::write(root.join("src/lib.rs"), vec![b'x'; 128]).await.unwrap();
+        let canonical_root = tokio::fs::canonicalize(&root).await.unwrap();
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_evidence_attestations(
+                attestation_id TEXT PRIMARY KEY,message_id TEXT NOT NULL,project_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,task_id TEXT NOT NULL,producer_role TEXT NOT NULL,
+                artifact_locator TEXT NOT NULL,sha256 TEXT NOT NULL,byte_length INTEGER NOT NULL,
+                verified_at_unix INTEGER NOT NULL
+            )",
+        ).execute(&pool).await.unwrap();
         let digest = "a".repeat(64);
+        sqlx::query(
+            "INSERT INTO agent_evidence_attestations VALUES(
+                'attestation-1','message-1','project-1','run-1','task-1','Developer',
+                'src/lib.rs',?,128,123
+            )",
+        ).bind(&digest).execute(&pool).await.unwrap();
+        let persisted = BTreeMap::from([(
+            "attestation-1".to_string(),
+            ("src/lib.rs".to_string(), digest.clone(), 128u64, 123i64),
+        )]);
         let refs = json!([{
             "kind":"file","locator":"src/lib.rs","sha256":digest,
             "producer_attestation":{
@@ -17229,8 +17327,12 @@ mod inter_agent_evidence_resolution_tests {
         let mut bytes = 4096u64;
         let mut refs_left = 4usize;
         let trusted = verify_inter_agent_evidence_refs_with_trust(
-            None, refs.clone(), &mut bytes, &mut refs_left,
+            Some(&canonical_root),
+            refs.clone(),
+            &mut bytes,
+            &mut refs_left,
             Some(("Developer","project-1","run-1","task-1")),
+            Some(&persisted),
         ).await;
         assert_eq!(trusted[0]["verification"]["status"], "producer_verified");
         assert_eq!(bytes, 4096, "trusted producer evidence must not consume file-read budget");
@@ -17238,10 +17340,34 @@ mod inter_agent_evidence_resolution_tests {
         let mut fallback_bytes = 4096u64;
         let mut fallback_refs = 4usize;
         let wrong_scope = verify_inter_agent_evidence_refs_with_trust(
-            None, refs, &mut fallback_bytes, &mut fallback_refs,
+            Some(&canonical_root),
+            refs,
+            &mut fallback_bytes,
+            &mut fallback_refs,
             Some(("Reviewer","project-1","run-1","task-1")),
+            Some(&persisted),
         ).await;
         assert_ne!(wrong_scope[0]["verification"]["status"], "producer_verified");
+
+        let missing_database_record = BTreeMap::new();
+        let mut legacy_bytes = 4096u64;
+        let mut legacy_refs = 4usize;
+        let legacy = verify_inter_agent_evidence_refs_with_trust(
+            Some(&canonical_root),
+            json!([{"kind":"file","locator":"src/lib.rs","sha256":"a".repeat(64),"producer_attestation":{
+                "attestation_id":"attestation-1","status":"verified","producer_role":"Developer",
+                "project_id":"project-1","run_id":"run-1","task_id":"task-1",
+                "sha256":"a".repeat(64),"byte_length":128,"verified_at_unix":123
+            }}]),
+            &mut legacy_bytes,
+            &mut legacy_refs,
+            Some(("Developer","project-1","run-1","task-1")),
+            Some(&missing_database_record),
+        ).await;
+        assert_ne!(legacy[0]["verification"]["status"], "producer_verified");
+
+        pool.close().await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
     #[tokio::test]
