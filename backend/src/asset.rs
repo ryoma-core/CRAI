@@ -826,6 +826,43 @@ pub async fn next_command(
     if active != 1 {
         return Err(err(StatusCode::UNAUTHORIZED, "Agent has been revoked"));
     }
+    // Asset Agent is a separate process. Gate new leases at the Backend queue
+    // boundary; already-running Blender jobs are never killed by telemetry.
+    let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
+        "SELECT sample.diagnosis_json
+         FROM engineering_resource_samples sample
+         WHERE sample.observed_at_unix>=?
+           AND sample.id=(
+             SELECT latest.id FROM engineering_resource_samples latest
+             WHERE latest.project_id=sample.project_id
+               AND latest.observed_at_unix>=?
+               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
+             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
+           )
+         ORDER BY sample.project_id LIMIT 100",
+    )
+    .bind(timestamp.saturating_sub(120))
+    .bind(timestamp.saturating_sub(120))
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let asset_dispatch_deferred = recent_host_diagnoses.iter().any(|raw| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .is_some_and(|diagnosis| host_resource_pressure_blocks_asset_dispatch(&diagnosis))
+    });
+    if asset_dispatch_deferred {
+        tx.commit()
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({
+            "job":null,
+            "deferred":true,
+            "reason":"host_resource_pressure",
+            "retry_after_seconds":15,
+            "in_flight_jobs_terminated":false
+        })));
+    }
     // Recovery is based on the time the command was claimed, not its creation
     // time. Old queued commands must not be immediately reissued after claim.
     sqlx::query(
@@ -2482,8 +2519,13 @@ pub async fn approve_job(
         json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()}),
     ))
 }
-fn critical_host_pressure_blocks_asset_dispatch(diagnosis: &Value) -> bool {
-    if diagnosis.get("status").and_then(Value::as_str) != Some("critical") {
+const MAX_GLOBAL_ACTIVE_ASSET_JOBS: i64 = 1;
+
+fn host_resource_pressure_blocks_asset_dispatch(diagnosis: &Value) -> bool {
+    if !matches!(
+        diagnosis.get("status").and_then(Value::as_str),
+        Some("warning" | "critical")
+    ) {
         return false;
     }
     diagnosis.get("bottlenecks")
@@ -2496,46 +2538,16 @@ fn critical_host_pressure_blocks_asset_dispatch(diagnosis: &Value) -> bool {
         }))
 }
 
+fn global_asset_slot_available(active_jobs: i64) -> bool {
+    active_jobs < MAX_GLOBAL_ACTIVE_ASSET_JOBS
+}
+
 pub async fn next_job(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
     let timestamp = now();
-    // Asset Agent is a separate process. Gate new leases at the Backend queue
-    // boundary; already-running Blender jobs are never killed by telemetry.
-    let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
-        "SELECT sample.diagnosis_json
-         FROM engineering_resource_samples sample
-         WHERE sample.observed_at_unix>=?
-           AND sample.id=(
-             SELECT latest.id FROM engineering_resource_samples latest
-             WHERE latest.project_id=sample.project_id
-               AND latest.observed_at_unix>=?
-               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
-             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
-           )
-         ORDER BY sample.project_id LIMIT 100",
-    )
-    .bind(timestamp.saturating_sub(120))
-    .bind(timestamp.saturating_sub(120))
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let asset_dispatch_deferred = recent_host_diagnoses.iter().any(|raw| {
-        serde_json::from_str::<Value>(raw)
-            .ok()
-            .is_some_and(|diagnosis| critical_host_pressure_blocks_asset_dispatch(&diagnosis))
-    });
-    if asset_dispatch_deferred {
-        return Ok(Json(json!({
-            "job":null,
-            "deferred":true,
-            "reason":"critical_host_resource_pressure",
-            "retry_after_seconds":15,
-            "in_flight_jobs_terminated":false
-        })));
-    }
     // Serialize job claiming with Agent revocation. If revocation wins the
     // writer reservation, this poll is rejected; if this claim wins, revoke
     // subsequently releases the newly assigned Job in its own transaction.
@@ -2558,6 +2570,32 @@ pub async fn next_job(
     }
     sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
         .bind(timestamp).bind(&project_id).bind(timestamp.saturating_sub(1800)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+
+    // One global slot prevents paired workers from running Asset workloads concurrently.
+    // Agent heartbeats refresh updated_at_unix; crashed workers expire through the
+    // existing stale-lease window without adding another table or lease schema.
+    let active_asset_jobs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_jobs
+         WHERE status='running' AND updated_at_unix >= ?",
+    )
+    .bind(timestamp.saturating_sub(1800))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !global_asset_slot_available(active_asset_jobs) {
+        tx.commit()
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({
+            "job":null,
+            "deferred":true,
+            "reason":"global_asset_concurrency_limit",
+            "active_asset_jobs":active_asset_jobs,
+            "max_active_asset_jobs":MAX_GLOBAL_ACTIVE_ASSET_JOBS,
+            "retry_after_seconds":15
+        })));
+    }
+
     let row = sqlx::query(
         "UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=?
          WHERE id=(
@@ -4424,22 +4462,29 @@ mod asset_resource_gate_tests {
     use super::*;
 
     #[test]
-    fn asset_dispatch_is_deferred_only_for_critical_resource_bottlenecks() {
-        assert!(!critical_host_pressure_blocks_asset_dispatch(&json!({
+    fn asset_dispatch_is_deferred_for_warning_or_critical_compute_pressure() {
+        assert!(host_resource_pressure_blocks_asset_dispatch(&json!({
             "status":"warning",
             "bottlenecks":[{"component":"gpu_vram_pressure"}]
         })));
-        assert!(!critical_host_pressure_blocks_asset_dispatch(&json!({
-            "status":"critical",
-            "bottlenecks":[{"component":"disk_io_contention"}]
-        })));
-        assert!(critical_host_pressure_blocks_asset_dispatch(&json!({
+        assert!(host_resource_pressure_blocks_asset_dispatch(&json!({
             "status":"critical",
             "bottlenecks":[{"component":"host_memory_pressure"}]
         })));
-        assert!(critical_host_pressure_blocks_asset_dispatch(&json!({
-            "status":"critical",
+        assert!(!host_resource_pressure_blocks_asset_dispatch(&json!({
+            "status":"warning",
+            "bottlenecks":[{"component":"disk_io_contention"}]
+        })));
+        assert!(!host_resource_pressure_blocks_asset_dispatch(&json!({
+            "status":"partial",
             "bottlenecks":[{"component":"gpu_vram_pressure"}]
         })));
+    }
+
+    #[test]
+    fn global_asset_slot_allows_only_one_fresh_running_job() {
+        assert!(global_asset_slot_available(0));
+        assert!(!global_asset_slot_available(1));
+        assert!(!global_asset_slot_available(2));
     }
 }

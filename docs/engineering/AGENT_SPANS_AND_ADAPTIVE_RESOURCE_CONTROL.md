@@ -43,11 +43,11 @@ The controller now gates new work across all four requested workload classes:
 | DAG dispatch | Existing telemetry-aware `effective_parallelism` reduces new dispatch capacity | Fresh telemetry returns capacity toward policy limits |
 | LLM | RuntimeManager pressure state reduces new request admission | TTL and existing hysteresis permit de-escalation; active requests are not killed |
 | Knowledge indexing | Critical CPU/RAM pressure requests a pause at the next durable stage boundary | After recovery, the job remains paused and requires explicit resume |
-| Asset jobs | Backend defers new Asset Job leases when fresh host diagnosis is critical for CPU, RAM, VRAM, or GPU compute | New leases resume on a later poll after critical pressure clears |
+| Asset jobs | Backend defers new Asset Job leases during warning/critical CPU, RAM, VRAM, or GPU-compute pressure and grants one fresh global Asset execution slot | New leases resume on a later poll after pressure clears and the active slot is released |
 
 Knowledge indexing pause thresholds are deliberately conservative: critical diagnosis plus CPU at least 98%, host memory at least 95%, or free RAM below 512 MiB. The pause reason is persisted as `resource_pressure`; operator pause reasons are kept separate. Resume is intentionally not automatic, preventing a background restart without an operator's awareness.
 
-Asset admission returns `job: null`, `deferred: true`, and a 15-second retry hint during critical pressure. It never terminates an already-running Blender job. Asset Agent currently executes one job at a time per worker process; the Backend gate controls new leases, not the concurrency of already-running jobs across multiple paired devices.
+Asset admission returns `job: null`, `deferred: true`, and a 15-second retry hint during warning/critical CPU, RAM, VRAM, or GPU-compute pressure. The Backend also grants at most one fresh running Asset Job globally across paired workers. The existing Agent heartbeat refreshes the running job timestamp; a crashed worker stops occupying the slot after the existing 30-minute stale-lease window. The gate never terminates an already-running Blender job.
 
 Safety invariants:
 

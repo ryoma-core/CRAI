@@ -78,6 +78,15 @@ RuntimeManager now has a short-lived adaptive admission limit:
 
 The runtime admission scope is reported explicitly. Without the shared SQLite admission store, the adaptive LLM limit is process-local and cannot guarantee a cluster-wide cap.
 
+### Asset workload admission
+
+- The Backend grants at most one fresh running Asset Job globally across paired workers.
+- New Asset leases are deferred during fresh warning/critical CPU, host-memory, VRAM, or GPU-compute pressure.
+- The running Asset Job row is the existing durable slot record; no schema migration or new database table is required.
+- Agent heartbeats refresh the running-job timestamp. A crashed worker stops occupying the slot after the existing 30-minute stale-lease window.
+- Stable Fast 3D defaults to one full active request, covering body read, image preprocessing, GPU inference, and export. Additional requests receive HTTP 503 with Retry-After; HTTP handler threads are independently bounded.
+- Existing work is not killed or preempted. The scheduler only controls new admissions.
+
 ### Actions intentionally not automatic
 
 The system does not kill processes, unload models, rewrite context length, change GPU offload layers, or modify Job Object quotas automatically. Those operations need a separate verified action protocol with preflight, rollback, and operator policy. For now they are recommendations, not claimed executions.

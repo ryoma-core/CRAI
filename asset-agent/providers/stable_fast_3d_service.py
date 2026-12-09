@@ -26,6 +26,21 @@ from sf3d.utils import remove_background, resize_foreground
 MAX_INPUT_BYTES = 20 * 1024 * 1024
 MAX_OUTPUT_BYTES = 128 * 1024 * 1024
 MODEL_ID = "stabilityai/stable-fast-3d"
+
+
+def bounded_env_int(name, default, minimum, maximum):
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, value))
+
+
+# One full request (decode, preprocess, GPU inference, export) at a time by
+# default. Excess requests receive 503 instead of accumulating in CPU/RAM.
+MAX_CONCURRENT_REQUESTS = bounded_env_int("CRAI_3D_MAX_CONCURRENT_REQUESTS", 1, 1, 4)
+MAX_HTTP_THREADS = bounded_env_int("CRAI_3D_MAX_HTTP_THREADS", 4, 1, 32)
+REQUEST_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 GPU_LOCK = threading.Lock()
 
 
@@ -58,6 +73,42 @@ if HOST not in ("127.0.0.1", "localhost", "::1") and not TOKEN:
 
 MODEL, DEVICE, GPU_NAME, GPU_VRAM = load_pipeline()
 REMBG_SESSION = rembg.new_session()
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Bound handler threads so overload cannot create an unbounded thread pool."""
+
+    daemon_threads = True
+
+    def __init__(self, server_address, request_handler, max_workers):
+        self._thread_slots = threading.BoundedSemaphore(max_workers)
+        super().__init__(server_address, request_handler)
+
+    def process_request(self, request, client_address):
+        if not self._thread_slots.acquire(blocking=False):
+            try:
+                crlf = bytes((13, 10))
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable" + crlf
+                    + b"Retry-After: 15" + crlf
+                    + b"Content-Length: 0" + crlf
+                    + b"Connection: close" + crlf + crlf
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._thread_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._thread_slots.release()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -109,10 +160,21 @@ class Handler(BaseHTTPRequestHandler):
         if length <= 0 or length > MAX_INPUT_BYTES:
             self.send_json(413, {"error": "image_must_be_1_byte_to_20_mib"})
             return
-        raw = self.rfile.read(length)
-        if len(raw) != length:
-            self.send_json(400, {"error": "incomplete_image_body"})
+        if not REQUEST_SLOTS.acquire(blocking=False):
+            self.send_json(503, {
+                "error": "provider_busy",
+                "retry_after_seconds": 15,
+            })
             return
+
+        try:
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                self.send_json(400, {"error": "incomplete_image_body"})
+                return
+
+        finally:
+            REQUEST_SLOTS.release()
 
         try:
             resolution = int(self.headers.get("X-CRAI-Resolution", "1024"))
@@ -169,10 +231,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server = BoundedThreadingHTTPServer((HOST, PORT), Handler, MAX_HTTP_THREADS)
     print(
         f"CRAI Stable Fast 3D service ready: http://{HOST}:{PORT} "
-        f"model={MODEL_ID} device={DEVICE} gpu={GPU_NAME}",
+        f"model={MODEL_ID} device={DEVICE} gpu={GPU_NAME} "
+        f"request_slots={MAX_CONCURRENT_REQUESTS} http_threads={MAX_HTTP_THREADS}",
         flush=True,
     )
     server.serve_forever()
