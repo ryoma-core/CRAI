@@ -569,8 +569,13 @@ try {
             throw "Cargo.lock 백업을 확인하지 못했습니다: $backupPath"
         }
 
-        & $Git -C $RepoRoot ls-files --error-unmatch -- $changedPath 2>$null | Out-Null
-        $isTracked = ($LASTEXITCODE -eq 0)
+        # Query the index without --error-unmatch. That option emits a fatal
+        # message for an untracked file; under Windows PowerShell 5.1 with
+        # ErrorActionPreference=Stop, native stderr can terminate this script
+        # before the untracked-file cleanup branch is reached.
+        $trackedFiles = @(& $Git -C $RepoRoot ls-files -- $changedPath 2>$null)
+        $lsFilesExitCode = $LASTEXITCODE
+        $isTracked = ($lsFilesExitCode -eq 0 -and $trackedFiles.Count -gt 0)
         if ($isTracked) {
             & $Git -C $RepoRoot restore --source=HEAD --staged --worktree -- $changedPath
             if ($LASTEXITCODE -ne 0) {
