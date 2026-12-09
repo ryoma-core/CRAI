@@ -1674,9 +1674,10 @@ async fn persist_shared_agent_workspace(
     let existing_index = sections.iter().rposition(|item| {
         item.get("section_id").and_then(Value::as_str) == Some(section_id.as_str())
             || (item.get("owner").and_then(Value::as_str) == Some(role.as_str())
+                && item.get("cycle").and_then(Value::as_u64) == Some(cycle as u64)
                 && matches!(
                     item.get("status").and_then(Value::as_str),
-                    Some("planned" | "pending" | "assigned")
+                    Some("planned" | "pending" | "assigned" | "running")
                 ))
     });
     if let Some(index) = existing_index {
