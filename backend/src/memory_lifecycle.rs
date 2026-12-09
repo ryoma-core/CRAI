@@ -260,14 +260,14 @@ mod tests {
     #[tokio::test]
     async fn run_release_removes_only_the_selected_working_context() {
         let pool = test_pool().await;
-        store_context(&pool, "run-a", Some("session-a"), &json!({"context":"a"}))
+        store_context(pool.clone(), "run-a".to_owned(), Some("session-a".to_owned()), json!({"context":"a"}))
             .await
             .unwrap();
-        store_context(&pool, "run-b", Some("session-a"), &json!({"context":"b"}))
+        store_context(pool.clone(), "run-b".to_owned(), Some("session-a".to_owned()), json!({"context":"b"}))
             .await
             .unwrap();
 
-        assert_eq!(release_run(&pool, "run-a").await.unwrap(), 1);
+        assert_eq!(release_run(pool.clone(), "run-a".to_owned()).await.unwrap(), 1);
         let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM working_memory_entries")
             .fetch_one(&pool)
             .await
@@ -285,18 +285,18 @@ mod tests {
     async fn retrieval_evidence_is_scoped_to_and_released_with_its_run() {
         let pool = test_pool().await;
         store_context(
-            &pool,
-            "run-a",
-            Some("session-a"),
-            &json!({"system_context":"a"}),
+            pool.clone(),
+            "run-a".to_owned(),
+            Some("session-a".to_owned()),
+            json!({"system_context":"a"}),
         )
         .await
             .unwrap();
         store_context(
-            &pool,
-            "run-b",
-            Some("session-a"),
-            &json!({"system_context":"b"}),
+            pool.clone(),
+            "run-b".to_owned(),
+            Some("session-a".to_owned()),
+            json!({"system_context":"b"}),
         )
         .await
             .unwrap();
@@ -308,13 +308,13 @@ mod tests {
             metadata: json!({"generation_id":"gen-1","score":0.91}),
         }];
         assert_eq!(
-            store_retrieval_items(&pool, "run-a", &items).await.unwrap(),
+            store_retrieval_items(pool.clone(), "run-a".to_owned(), items.clone()).await.unwrap(),
             1
         );
         assert_eq!(load_retrieval_items(&pool, "run-a").await.unwrap().len(), 1);
         assert!(load_retrieval_items(&pool, "run-b").await.unwrap().is_empty());
 
-        assert_eq!(release_run(&pool, "run-a").await.unwrap(), 1);
+        assert_eq!(release_run(pool.clone(), "run-a".to_owned()).await.unwrap(), 1);
         assert!(load_retrieval_items(&pool, "run-a").await.unwrap().is_empty());
         assert_eq!(load_retrieval_items(&pool, "run-b").await.unwrap().len(), 0);
 
@@ -329,7 +329,7 @@ mod tests {
     #[tokio::test]
     async fn retrieval_evidence_upsert_is_idempotent() {
         let pool = test_pool().await;
-        store_context(&pool, "run-a", None, &json!({"context":"a"}))
+        store_context(pool.clone(), "run-a".to_owned(), None, json!({"context":"a"}))
             .await
             .unwrap();
         let item = RetrievalMemoryItem {
@@ -338,7 +338,7 @@ mod tests {
             content: "first".into(),
             metadata: json!({"archive_id":"archive-1"}),
         };
-        store_retrieval_items(&pool, "run-a", std::slice::from_ref(&item))
+        store_retrieval_items(pool.clone(), "run-a".to_owned(), vec![item.clone()])
             .await
             .unwrap();
         let updated = RetrievalMemoryItem {
@@ -346,7 +346,7 @@ mod tests {
             metadata: json!({"archive_id":"archive-1","verified":true}),
             ..item
         };
-        store_retrieval_items(&pool, "run-a", std::slice::from_ref(&updated))
+        store_retrieval_items(pool.clone(), "run-a".to_owned(), vec![updated.clone()])
             .await
             .unwrap();
 
@@ -367,7 +367,7 @@ mod tests {
             "retrieved-run",
             "unmatched-run",
         ] {
-            store_context(&pool, run_id, None, &json!({"run":run_id}))
+            store_context(pool.clone(), run_id.to_owned(), None, json!({"run":run_id}))
                 .await
                 .unwrap();
         }
@@ -409,7 +409,7 @@ mod tests {
     async fn working_context_accepts_large_payloads_without_a_per_run_quota() {
         let pool = test_pool().await;
         let large_context = json!({"context":"x".repeat(5 * 1024 * 1024)});
-        store_context(&pool, "large-run", None, &large_context)
+        store_context(pool.clone(), "large-run".to_owned(), None, large_context.clone())
             .await
             .unwrap();
 
@@ -425,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn retrieval_evidence_accepts_more_than_the_previous_item_and_byte_budgets() {
         let pool = test_pool().await;
-        store_context(&pool, "unbounded-run", None, &json!({"context":"unbounded"}))
+        store_context(pool.clone(), "unbounded-run".to_owned(), None, json!({"context":"unbounded"}))
             .await
             .unwrap();
         let items = (0..300)
@@ -438,7 +438,7 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(
-            store_retrieval_items(&pool, "unbounded-run", &items).await.unwrap(),
+            store_retrieval_items(pool.clone(), "unbounded-run".to_owned(), items).await.unwrap(),
             300
         );
         let stored: i64 = sqlx::query_scalar(
@@ -454,7 +454,7 @@ mod tests {
     async fn working_context_persists_large_payloads_without_time_based_expiry() {
         let pool = test_pool().await;
         let large_context = json!({"context":"x".repeat(1024 * 1024)});
-        store_context(&pool, "large-run", None, &large_context)
+        store_context(pool.clone(), "large-run".to_owned(), None, large_context.clone())
             .await
             .unwrap();
 
