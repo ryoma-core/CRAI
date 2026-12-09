@@ -2376,6 +2376,35 @@ async fn persist_agent_role_state_fenced(
             ));
         }
     }
+    if status == "running" {
+        let encoded_details: Option<String> = sqlx::query_scalar(
+            "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
+        )
+        .bind(task_id)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| format!("Read shared Agent Workspace for {role_name}: {error}"))?
+        .flatten();
+        let mut details = encoded_details
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()
+            .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
+        persist_shared_agent_workspace(
+            &mut tx,
+            project_id,
+            task_id,
+            role,
+            stage,
+            cycle,
+            status,
+            output,
+            &[],
+            &mut details,
+        )
+        .await?;
+    }
     publish_terminal_role_message(
         &mut tx,
         project_id,
@@ -6036,6 +6065,7 @@ async fn run_tool_followup_inner(
         current_action_count,
         request_payload
             .get("crai_active_task_id")
+            .or_else(|| request_payload.get("crai_task_id"))
             .and_then(Value::as_str),
     )
     .await;
