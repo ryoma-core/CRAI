@@ -615,14 +615,21 @@ try {
     }
 
     if ($hasTrackedCargoLock) {
-        # No pathspec: all pre-existing local changes were rejected above except
-        # the allowlisted Cargo.lock files, and the complete index was verified clean.
-        Add-Diagnostic '[CARGO-LOCK-CLEAN] Restore tracked worktree without pathspec.'
-        & $Git -C $RepoRoot restore --source=HEAD --staged --worktree
-        $restoreExitCode = $LASTEXITCODE
-        Add-Diagnostic ("[CARGO-LOCK-CLEAN] Whole-worktree git restore exit={0}" -f $restoreExitCode)
-        if ($restoreExitCode -ne 0) {
-            throw "추적 중인 Cargo.lock 변경을 안전하게 정리하지 못했습니다(exit=$restoreExitCode). 백업은 보존했습니다."
+        # Restore only paths proven to exist in HEAD. A pathspec is mandatory
+        # for git restore; never use a whole-worktree restore here.
+        foreach ($savedLock in $preservedCargoLocks) {
+            if (-not $savedLock.WasTracked) { continue }
+            if (-not ($headFiles | Where-Object { $_ -ceq $savedLock.RelativePath })) {
+                throw "HEAD 추적 여부가 재확인되지 않은 Cargo.lock 경로입니다: $($savedLock.RelativePath)"
+            }
+
+            Add-Diagnostic ("[CARGO-LOCK-CLEAN] Restore tracked path: {0}" -f $savedLock.RelativePath)
+            & $Git -C $RepoRoot restore --source=HEAD --staged --worktree -- $savedLock.RelativePath
+            $restoreExitCode = $LASTEXITCODE
+            Add-Diagnostic ("[CARGO-LOCK-CLEAN] Path restore exit={0}; path={1}" -f $restoreExitCode, $savedLock.RelativePath)
+            if ($restoreExitCode -ne 0) {
+                throw "추적 중인 Cargo.lock 경로를 안전하게 정리하지 못했습니다(exit=$restoreExitCode): $($savedLock.RelativePath). 백업은 보존했습니다."
+            }
         }
     }
 
