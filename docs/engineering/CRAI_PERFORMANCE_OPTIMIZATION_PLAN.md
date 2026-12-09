@@ -422,3 +422,42 @@ Agent 영역은 아직 수정하지 않았다. 특히 Experience snapshot invali
 - Source edit 및 GitLab read-back: 확인 필요
 - Formatting, unit tests, backend check/build: 미실행
 - Evidence path/digest/budget regression: 미실행
+
+
+### 9.6 ANN Candidate Membership Batch 검증
+
+분석 대상: `Retriever::search_hybrid_queries_impl` → `DiskBm25Index::contains_chunk_id`
+
+기존 경로:
+- 각 planned query의 Primary ANN hit마다 SQLite membership query를 실행했다.
+- Secondary ANN hit도 같은 방식으로 각각 조회했다.
+- 각 후보마다 connection pool의 round-robin index 선택, Mutex lock, SQLite statement 실행이 반복됐다.
+- stale ANN ID가 fusion 순위를 밀어내지 않도록 이 검증은 RRF 전에 수행되어야 한다.
+
+적용 변경:
+- 모든 planned query의 Primary/Secondary ANN candidate ID를 먼저 모으고 borrowed `&str` 기준으로 중복 제거한다.
+- `DiskBm25Index::contains_chunk_ids`를 추가해 최대 500개 ID씩 SQLite `IN` query로 검증한다.
+- 전체 candidate union을 검증한 결과 HashSet을 query별 filtering에서 재사용한다.
+- 기존처럼 active Chunk table에 존재하지 않는 ID는 RRF 전에 제거한다.
+- DB 오류/lock 오류 시 해당 ID batch는 유효 후보로 인정하지 않는 fail-closed 동작을 유지한다.
+- query별 후보 순서와 ANN rank는 변경하지 않는다. HashSet은 membership 판정에만 사용한다.
+
+기대 효과:
+- 후보 수에 비례하던 SQLite query/lock 횟수를 500개 ID당 한 번으로 축소한다.
+- Primary/Secondary 및 여러 planned query 사이의 중복 ID는 한 번만 검증한다.
+- 실제 latency 및 lock wait 개선은 benchmark 전까지 미확정이다.
+
+변경 커밋:
+- `5f760797`: ANN candidate membership checks를 batch 처리
+
+### 9.7 현재 변경 검증 상태
+
+- GitLab master read-back: Disk BM25 batch term-stat lookup, ANN membership batch lookup, Agent evidence in-place enrichment 확인
+- Backend formatting: 미실행
+- Unit/integration tests: 미실행
+- Backend check/release build: 미실행
+- Retrieval golden/regression: 미실행
+- Agent evidence security/budget regression: 미실행
+- CPU/latency/lock-wait/allocation benchmark: 미실행
+
+**현재는 소스 변경과 GitLab 저장 여부만 확인된 상태다. 컴파일 및 기능/성능 검증은 아직 수행하지 않았다.**
