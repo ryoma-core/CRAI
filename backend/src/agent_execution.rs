@@ -5379,7 +5379,7 @@ fn record_followup_context_budget(response: &mut Value, budget: &Value) {
 }
 
 async fn run_tool_followup(
-    state: &AppState,
+    state: Arc<AppState>,
     project_id: String,
     run_id: String,
     request_payload: Value,
@@ -5390,7 +5390,7 @@ async fn run_tool_followup(
     allow_one_more_action_round: bool,
 ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
     let result = run_tool_followup_inner(
-        state,
+        state.clone(),
         project_id.clone(),
         run_id.clone(),
         request_payload.clone(),
@@ -6022,7 +6022,7 @@ fn resolve_prompt_policy_stage<'a>(
 }
 
 async fn run_tool_followup_inner(
-    state: &AppState,
+    state: Arc<AppState>,
     project_id: String,
     run_id: String,
     request_payload: Value,
@@ -7750,11 +7750,11 @@ async fn run_additional_action_cycles(
         let independent_consultation = specialist_consultation
             && independent_specialist_consultation_enabled(&request_payload, &state.runtime_url);
         let (analysis, next_actions, deferred, budget_metadata) = if specialist_consultation {
-            let reviewer_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Reviewer, false)
+            let reviewer_result = run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Reviewer, false)
             .await;
             // QA perspectives are deliberately serialized. Tester starts only
             // after Reviewer has returned and its result is available.
-            let tester_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Tester, false)
+            let tester_result = run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Tester, false)
             .await;
             let (reviewer_result, tester_result) = (reviewer_result, tester_result);
             let independent_consultation_is_complete = independent_consultation_succeeded(
@@ -7829,10 +7829,10 @@ async fn run_additional_action_cycles(
                 "[{reviewer_label} findings]\n{reviewer_feedback}\n\n[{tester_label} findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
                 consensus
             );
-            run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), specialist_feedback.clone(), results.clone(), all_actions.len(), AgentRole::Developer, true)
+            run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), specialist_feedback.clone(), results.clone(), all_actions.len(), AgentRole::Developer, true)
             .await?
         } else {
-            run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::additional_cycle(cycle), true)
+            run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::additional_cycle(cycle), true)
             .await?
         };
         if !budget_metadata.is_null() {
@@ -7917,10 +7917,10 @@ async fn run_additional_action_cycles(
     if !agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
         let independent_final_review =
             independent_specialist_consultation_enabled(&request_payload, &state.runtime_url);
-        let reviewer_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Reviewer, false)
+        let reviewer_result = run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Reviewer, false)
         .await;
         // Post-change QA also follows the same single-flight sequence.
-        let tester_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Tester, false)
+        let tester_result = run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Tester, false)
         .await;
         let (reviewer_result, tester_result) = (reviewer_result, tester_result);
         let independent_final_review_is_complete = independent_consultation_succeeded(
@@ -9683,7 +9683,7 @@ pub async fn process_chat_response(
                                 Ok(Some(_)) | Ok(None) => {
                                     content = retry_content;
                                     parsed = parse_action_envelope(&content);
-                                    *response = retry_response;
+                                    response = retry_response;
                                     retry_note = Some("malformed_action_json_retried_once".into());
                                 }
                                 Err(retry_error) => {
@@ -10041,7 +10041,7 @@ pub async fn process_chat_response(
             "reason":"Action checkpoint persistence failed; no additional actions were dispatched"
         }));
     } else if !actions.is_empty() && parse_error.is_none() {
-        match run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), clean_content.clone(), results.clone(), actions.len(), AgentRole::Developer, true)
+        match run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), clean_content.clone(), results.clone(), actions.len(), AgentRole::Developer, true)
         .await
         {
             Ok((analysis, next_actions, deferred, budget_metadata)) => {
@@ -10221,10 +10221,10 @@ pub async fn process_chat_response(
                                                 } else {
                                                     for budget in &cycle_budgets {
                                                         record_followup_context_budget(
-                                                            response, budget,
+                                                            &mut response, budget,
                                                         );
                                                     }
-                                                    match run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), cycle_feedback.clone(), results.clone(), actions.len(), AgentRole::Reviewer, false)
+                                                    match run_tool_followup(state.clone(), project_id.clone(), run_id.clone(), request_payload.clone(), cycle_feedback.clone(), results.clone(), actions.len(), AgentRole::Reviewer, false)
                                                     .await
                                                     {
                                                         Ok((
@@ -10241,7 +10241,7 @@ pub async fn process_chat_response(
                                                                 &final_answer,
                                                             );
                                                             record_followup_context_budget(
-                                                                response,
+                                                                &mut response,
                                                                 &budget_metadata,
                                                             );
                                                             deferred_actions |= deferred;
@@ -11724,7 +11724,7 @@ pub(crate) async fn resume_run_impl(
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     {
-        match run_tool_followup(&state, (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&initial_answer).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Developer, true)
+        match run_tool_followup(state.clone(), (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&initial_answer).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Developer, true)
         .await
         {
             Ok((analysis, next_actions, deferred, budget_metadata)) => {
@@ -11874,7 +11874,7 @@ pub(crate) async fn resume_run_impl(
                 let repair_context = format!(
                     "{prior_context}\n\n[CRAI Self-Repair Policy Engine]\nFailure class: {failure_class}. Strategy: {strategy_id}. {strategy_text}\nPrior project outcomes for this failure class:\n{prior_strategy_context}\nPrefer strategies with verified_success history, but re-check current evidence and do not assume a prior fix applies unchanged. Do not repeat an identical patch or retry a deterministic failure without new evidence. Permission/policy failures and cancellation are not solved by code edits. Preserve all approval gates."
                 );
-                match run_tool_followup(&state, (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&repair_context).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Developer, true)
+                match run_tool_followup(state.clone(), (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&repair_context).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Developer, true)
                 .await
                 {
                     Ok((analysis, next_actions, deferred, budget_metadata)) => {
@@ -12021,7 +12021,7 @@ pub(crate) async fn resume_run_impl(
         tool_feedback.clone()
     };
     if execution_error.is_none() && !cancellation_requested && round2.is_some() {
-        match run_tool_followup(&state, (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&tool_feedback).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Reviewer, false)
+        match run_tool_followup(state.clone(), (&project_id).to_owned(), (&run_id).to_owned(), (&request_payload).to_owned(), (&tool_feedback).to_owned(), (&results).to_owned(), all_actions.len(), AgentRole::Reviewer, false)
         .await
         {
             Ok((answer, _, deferred, budget_metadata)) => {

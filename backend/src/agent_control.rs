@@ -186,16 +186,42 @@ pub async fn record_event_in_transaction_owned(
     resource_id: Option<String>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-    record_event_in_transaction(
-        conn,
+    let actor = "local_user".to_owned();
+    let previous: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
+    )
+    .bind(project_id.clone())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let created_at = now();
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let event_hash = audit_event_hash_v2(
+        &id,
         &project_id,
         &event_type,
         resource_id.as_deref(),
-        details,
+        &actor,
+        previous.as_deref(),
+        created_at,
+        &details_json,
+    );
+    sqlx::query(
+        "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)"
     )
-    .await
+    .bind(id)
+    .bind(project_id)
+    .bind(event_type)
+    .bind(resource_id)
+    .bind(actor)
+    .bind(details_json)
+    .bind(previous)
+    .bind(event_hash)
+    .bind(created_at)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
-
 pub async fn record_event_in_transaction(
     conn: &mut SqliteConnection,
     project_id: &str,

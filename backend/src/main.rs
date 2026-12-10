@@ -5716,7 +5716,7 @@ async fn verify_project_claim_semantics(
         reviewer_url.trim_end_matches('/') != primary_runtime.trim_end_matches('/');
     let independent_model = !primary_model.is_empty() && reviewer_model.as_str() != primary_model;
     let fingerprints = request_payload.get("crai_agent_runtime_model_sha256");
-    let primary_hash = primary_model_sha256(primary_model, request_payload);
+    let primary_hash = primary_model_sha256(primary_model, &request_payload);
     let reviewer_hash = fingerprints
         .and_then(|value| value.get("citation_reviewer"))
         .and_then(Value::as_str)
@@ -6271,7 +6271,7 @@ fn strip_answer_citation_markers(sentence: &str) -> String {
 }
 
 async fn verify_knowledge_answer_semantics(
-    state: &AppState,
+    state: Arc<AppState>,
     response: &mut Value,
     citations: &[context_builder::CitationSource],
     request_payload: &Value,
@@ -6913,7 +6913,7 @@ fn extract_missing_knowledge_claims(response: &Value) -> Vec<Value> {
 }
 
 async fn enforce_answer_gate(
-    state: &Arc<AppState>,
+    state: Arc<AppState>,
     response: &mut Value,
     request_payload: &Value,
     chat_runtime_url: &str,
@@ -7051,7 +7051,7 @@ async fn enforce_answer_gate(
                                         .and_then(Value::as_bool)
                                         == Some(true);
                                 verify_knowledge_answer_semantics(
-                                    state,
+                                    state.clone(),
                                     &mut revised,
                                     citations,
                                     &verification_payload,
@@ -7064,7 +7064,7 @@ async fn enforce_answer_gate(
                                         state.client.clone(),
                                         state.runtime_url.clone(),
                                         revised,
-                                        evidence,
+                                        evidence.clone(),
                                         verification_payload.clone(),
                                     )
                                     .await;
@@ -8944,14 +8944,16 @@ async fn chat(
         query_execution_id.as_deref(),
         query_execution_guard.as_ref(),
     ) {
+        let guard_owner = guard.owner_instance_id().to_owned();
+        let guard_token = guard.fencing_token();
         let completion_update = match user_db.acquire().await {
             Ok(mut connection) => sqlx::query(
                 "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
             )
             .bind(execution_id.to_owned())
             .bind(state.backend_instance_id.clone())
-            .bind(guard.owner_instance_id().to_owned())
-            .bind(guard.fencing_token())
+            .bind(guard_owner)
+            .bind(guard_token)
             .execute(&mut *connection)
             .await,
             Err(error) => Err(error),
@@ -8962,7 +8964,7 @@ async fn chat(
     }
 
     verify_knowledge_answer_semantics(
-        &state,
+        state.clone(),
         &mut body,
         &citation_sources,
         &payload,
@@ -8971,7 +8973,7 @@ async fn chat(
     )
     .await;
     enforce_answer_gate(
-        &state,
+        state.clone(),
         &mut body,
         &payload,
         &chat_runtime_url,
@@ -8986,6 +8988,8 @@ async fn chat(
         query_execution_id.as_deref(),
         query_execution_guard.as_ref(),
     ) {
+        let guard_owner = guard.owner_instance_id().to_owned();
+        let guard_token = guard.fencing_token();
         let review_update = match user_db.acquire().await {
             Ok(mut connection) => sqlx::query(
                 "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
