@@ -1260,16 +1260,19 @@ fn system_permission_audit_hash(
 
 async fn append_system_permission_audit(
     conn: &mut SqliteConnection,
-    grant_id: String,
-    event_type: String,
-    actor: String,
+    grant_id: &str,
+    event_type: &str,
+    actor: &str,
     details: Value,
     created_at_unix: i64,
 ) -> Result<(), sqlx::Error> {
+    let grant_id = grant_id.to_owned();
+    let event_type = event_type.to_owned();
+    let actor = actor.to_owned();
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
     )
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?;
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
@@ -1295,7 +1298,7 @@ async fn append_system_permission_audit(
     .bind(previous_hash)
     .bind(event_hash)
     .bind(created_at_unix)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
@@ -1352,14 +1355,38 @@ async fn require_system_permission_with_pool(
             "Permission denied: an active system knowledge.acquire grant is required",
         ));
     };
-    append_system_permission_audit(
-        &mut *tx,
-        grant_id,
-        "used".to_owned(),
-        "local_runtime".to_owned(),
-        json!({"capability":capability}),
-        now(),
+    let created_at = now();
+    let previous_hash: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
     )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let audit_id = Uuid::new_v4().to_string();
+    let details_json = json!({"capability":capability}).to_string();
+    let audit_hash = system_permission_audit_hash(
+        &audit_id,
+        &grant_id,
+        "used",
+        "local_runtime",
+        previous_hash.as_deref(),
+        created_at,
+        &details_json,
+    );
+    sqlx::query(
+        "INSERT INTO system_permission_audit
+         (id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix)
+         VALUES(?,?,?,?,?,?,?,?)",
+    )
+    .bind(audit_id)
+    .bind(grant_id)
+    .bind("used".to_owned())
+    .bind("local_runtime".to_owned())
+    .bind(details_json)
+    .bind(previous_hash)
+    .bind(audit_hash)
+    .bind(created_at)
+    .execute(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     tx.commit()
