@@ -7156,8 +7156,7 @@ async fn enforce_answer_gate(
                 .to_string();
                 match unix_timestamp() {
                     Ok(now) => {
-                        let saved = match state.agent_db.acquire().await {
-                            Ok(mut connection) => sqlx::query(
+                        let saved = sqlx::query(
                             "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
                         )
                         .bind(request_id.clone())
@@ -7165,10 +7164,8 @@ async fn enforce_answer_gate(
                         .bind(scope.clone())
                         .bind(now)
                         .bind(now)
-                                .execute(&mut *connection)
-                                .await,
-                            Err(error) => Err(error),
-                        };
+                        .execute(&state.agent_db)
+                        .await;
                         if saved.is_ok() {
                             gap["request_id"] = json!(request_id);
                             gap["research_query"] = json!(search_query);
@@ -7507,13 +7504,9 @@ async fn chat(
         .map(str::to_owned)
     {
         // Keep project_id owned across awaits so this handler future remains Send.
-        let mut project_connection = agent_db.acquire().await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Project database connection failed", "details": error.to_string() })),
-        ))?;
         let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
             .bind(project_id.clone())
-            .fetch_optional(&mut *project_connection)
+            .fetch_optional(&agent_db)
             .await
             .map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -7525,7 +7518,6 @@ async fn chat(
             ))?;
         let project_name: String = sqlx::Row::get(&project, "name");
         let root_path: Option<String> = sqlx::Row::get(&project, "root_path");
-        drop(project_connection);
 
         // Project conversations receive the same task lifecycle and work-package
         // context as the Studio Workflow API. Reading task metadata is covered by
@@ -7579,17 +7571,13 @@ async fn chat(
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let mut dispatch_connection = agent_db.acquire().await.map_err(|error| (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Dispatch database connection failed","details":error.to_string()})),
-            ))?;
             let dispatch = sqlx::query(
                 "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
                  WHERE id=? AND project_id=?",
             )
             .bind(dispatch_id.clone())
             .bind(project_id.clone())
-            .fetch_optional(&mut *dispatch_connection)
+            .fetch_optional(&agent_db)
             .await
             .map_err(|error| {
                 (
@@ -7610,7 +7598,6 @@ async fn chat(
             let lease_owner: String = sqlx::Row::get(&dispatch, "lease_owner");
             let lease_epoch: i64 = sqlx::Row::get(&dispatch, "lease_epoch");
             let agent_run_id: Option<String> = sqlx::Row::get(&dispatch, "agent_run_id");
-            drop(dispatch_connection);
             if dispatch_status != "claimed" || dispatch_task_id != task_id || lease_expires < now {
                 return Err((
                     StatusCode::CONFLICT,
@@ -7651,10 +7638,6 @@ async fn chat(
                 "stage":"implement","action":"execute_claimed_task",
                 "reason":"Task was explicitly claimed by the durable DAG scheduler"
             });
-            let mut lease_connection = agent_db.acquire().await.map_err(|error| (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Dispatch lease connection failed","details":error.to_string()})),
-            ))?;
             let lease_extended = sqlx::query(
                 "UPDATE agent_task_dispatches
                  SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
@@ -7669,13 +7652,12 @@ async fn chat(
             .bind(lease_owner.clone())
             .bind(lease_epoch)
             .bind(now)
-            .execute(&mut *lease_connection)
+            .execute(&agent_db)
             .await
             .map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error":"Failed to extend Agent dispatch lease","details":error.to_string()})),
             ))?;
-            drop(lease_connection);
             if lease_extended.rows_affected() != 1 {
                 return Err((
                     StatusCode::CONFLICT,
@@ -8459,10 +8441,7 @@ async fn chat(
                         "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
                     ).bind(request_id.clone()).bind(query.to_owned()).bind("{\"trigger\":\"chat_knowledge_gap\"}")
                      .bind(now).bind(now);
-                    let saved = match agent_db.acquire().await {
-                        Ok(mut connection) => save_query.execute(&mut *connection).await,
-                        Err(error) => Err(error),
-                    };
+                    let saved = save_query.execute(&agent_db).await;
                     if saved.is_ok() {
                         let request = KnowledgeWebSearchRequest {
                             request_id: Some(request_id.clone()),
@@ -9160,18 +9139,15 @@ async fn chat(
         // owns a heartbeat task and must not be borrowed across this await.
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let completion_update = match user_db.acquire().await {
-            Ok(mut connection) => sqlx::query(
-                "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-            )
-            .bind(execution_id.clone())
-            .bind(state.backend_instance_id.clone())
-            .bind(guard_owner)
-            .bind(guard_token)
-            .execute(&mut *connection)
-            .await,
-            Err(error) => Err(error),
-        };
+        let completion_update = sqlx::query(
+            "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+        )
+        .bind(execution_id.clone())
+        .bind(state.backend_instance_id.clone())
+        .bind(guard_owner)
+        .bind(guard_token)
+        .execute(&user_db)
+        .await;
         if let Err(error) = completion_update {
             eprintln!(
                 "Failed to persist generation completion timestamp for {execution_id}: {error}"
@@ -9205,18 +9181,15 @@ async fn chat(
     {
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let review_update = match user_db.acquire().await {
-            Ok(mut connection) => sqlx::query(
-                "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-            )
-            .bind(execution_id.clone())
-            .bind(state.backend_instance_id.clone())
-            .bind(guard_owner)
-            .bind(guard_token)
-            .execute(&mut *connection)
-            .await,
-            Err(error) => Err(error),
-        };
+        let review_update = sqlx::query(
+            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
+        )
+        .bind(execution_id.clone())
+        .bind(state.backend_instance_id.clone())
+        .bind(guard_owner)
+        .bind(guard_token)
+        .execute(&user_db)
+        .await;
         if let Err(error) = review_update {
             eprintln!(
                 "Failed to persist reviewer completion timestamp for {execution_id}: {error}"

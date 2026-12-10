@@ -11705,90 +11705,108 @@ async fn agent_run_patch_summaries(
         .collect())
 }
 
-async fn hydrate_approved_job_results(
+fn hydrate_approved_job_results<'a>(
     pool: sqlx::SqlitePool,
     project_id: String,
-    results: &mut [Value],
-) -> Result<(bool, bool), String> {
-    let mut found_jobs = false;
-    let mut all_terminal = true;
-    for item in results.iter_mut().filter(|item| {
-        matches!(
-            item.get("type").and_then(Value::as_str),
-            Some("request_toolchain_job" | "request_asset_job")
-        )
-    }) {
-        found_jobs = true;
-        let execution_key = if item.get("type").and_then(Value::as_str) == Some("request_asset_job")
-        {
-            "asset_execution"
-        } else {
-            "toolchain_execution"
-        };
-        let Some(job_id) = item.pointer("/result/job_id").and_then(Value::as_str) else {
-            if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
-                details.insert("status".into(), json!("failed"));
-                details.insert("approval_required".into(), json!(false));
-                details.insert(execution_key.into(),json!({
-                    "status":"failed","error":"The persisted Asset/Toolchain Job reference is missing"
-                }));
+    results: &'a mut [Value],
+) -> impl std::future::Future<Output = Result<(bool, bool), String>> + Send + 'a {
+    async move {
+        let mut found_jobs = false;
+        let mut all_terminal = true;
+        for index in 0..results.len() {
+            let item_type = results[index]
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if !matches!(
+                item_type.as_deref(),
+                Some("request_toolchain_job" | "request_asset_job")
+            ) {
+                continue;
             }
-            continue;
-        };
-        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-        let row = sqlx::query(
-            "SELECT j.status,j.job_type,j.result_json
-             FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
-             WHERE j.id=? AND p.target_project_id=?",
-        )
-        .bind(job_id.to_owned())
-        .bind(project_id.clone())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| error.to_string())?;
-        let Some(row) = row else {
-            if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
-                details.insert("status".into(), json!("failed"));
-                details.insert("approval_required".into(), json!(false));
-                details.insert(execution_key.into(),json!({
-                    "status":"failed","error":"The referenced Asset/Toolchain Job no longer exists or is no longer linked to this project"
-                }));
+            found_jobs = true;
+            let execution_key = if item_type.as_deref() == Some("request_asset_job") {
+                "asset_execution"
+            } else {
+                "toolchain_execution"
+            };
+            let Some(job_id) = results[index]
+                .pointer("/result/job_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            else {
+                if let Some(details) = results[index]
+                    .get_mut("result")
+                    .and_then(Value::as_object_mut)
+                {
+                    details.insert("status".into(), json!("failed"));
+                    details.insert("approval_required".into(), json!(false));
+                    details.insert(execution_key.into(),json!({
+                        "status":"failed","error":"The persisted Asset/Toolchain Job reference is missing"
+                    }));
+                }
+                continue;
+            };
+            let row = sqlx::query(
+                "SELECT j.status,j.job_type,j.result_json
+                 FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
+                 WHERE j.id=? AND p.target_project_id=?",
+            )
+            .bind(job_id)
+            .bind(project_id.clone())
+            .fetch_optional(&pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            let Some(row) = row else {
+                if let Some(details) = results[index]
+                    .get_mut("result")
+                    .and_then(Value::as_object_mut)
+                {
+                    details.insert("status".into(), json!("failed"));
+                    details.insert("approval_required".into(), json!(false));
+                    details.insert(execution_key.into(),json!({
+                        "status":"failed","error":"The referenced Asset/Toolchain Job no longer exists or is no longer linked to this project"
+                    }));
+                }
+                continue;
+            };
+            let status: String = row.get("status");
+            if !matches!(status.as_str(), "succeeded" | "failed" | "cancelled") {
+                all_terminal = false;
+                continue;
             }
-            continue;
-        };
-        let status: String = row.get("status");
-        if !matches!(status.as_str(), "succeeded" | "failed" | "cancelled") {
-            all_terminal = false;
-            continue;
+            let job_type: String = row.get("job_type");
+            let raw_result: Option<String> = row.get("result_json");
+            let result = raw_result
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .unwrap_or(Value::Null);
+            let execution = json!({
+                "status":status.clone(),
+                "job_type":job_type,
+                "success":status=="succeeded",
+                "exit_code":result.get("exit_code"),
+                "log_tail":result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
+                "error":result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
+                "output_files":result.get("output_files"),
+                "quality_report":result.get("quality_report"),
+                "verification_report":result.get("verification_report"),
+                "blender_version":result.get("blender_version"),
+                "bevy_version":result.get("bevy_version"),
+                "asset_path":result.get("asset_path"),
+                "timed_out":result.get("timed_out"),
+                "cancelled":result.get("cancelled")
+            });
+            if let Some(details) = results[index]
+                .get_mut("result")
+                .and_then(Value::as_object_mut)
+            {
+                details.insert("status".into(), json!(status));
+                details.insert("approval_required".into(), json!(false));
+                details.insert(execution_key.into(), execution);
+            }
         }
-        let job_type: String = row.get("job_type");
-        let raw_result: Option<String> = row.get("result_json");
-        let result = raw_result
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .unwrap_or(Value::Null);
-        let execution = json!({
-            "status":status.clone(),
-            "job_type":job_type,
-            "success":status=="succeeded",
-            "exit_code":result.get("exit_code"),
-            "log_tail":result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
-            "error":result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
-            "output_files":result.get("output_files"),
-            "quality_report":result.get("quality_report"),
-            "verification_report":result.get("verification_report"),
-            "blender_version":result.get("blender_version"),
-            "bevy_version":result.get("bevy_version"),
-            "asset_path":result.get("asset_path"),
-            "timed_out":result.get("timed_out"),
-            "cancelled":result.get("cancelled")
-        });
-        if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
-            details.insert("status".into(), json!(status));
-            details.insert("approval_required".into(), json!(false));
-            details.insert(execution_key.into(), execution);
-        }
+        Ok((found_jobs, all_terminal))
     }
-    Ok((found_jobs, all_terminal))
 }
 
 async fn claim_agent_run_resume(
