@@ -8673,12 +8673,12 @@ async fn record_repair_strategy_outcomes(
     .bind(repair_run_status)
     .bind(now_unix())
     .bind(if outcome == "unresolved" {
-        summary.as_str()
+        summary.clone()
     } else {
-        ""
+        String::new()
     })
-    .bind(&verification_evidence_json)
-    .bind(&verification_evidence_sha256)
+    .bind(verification_evidence_json.clone())
+    .bind(verification_evidence_sha256.clone())
     .bind(project_id.clone())
     .bind(run_id.clone())
     .execute(&mut *tx)
@@ -8705,8 +8705,8 @@ async fn record_repair_strategy_outcomes(
             "UPDATE agent_repair_strategy_attempts
              SET outcome=?,outcome_summary=?,verification_evidence_json=?,verification_evidence_sha256=?,updated_at_unix=?
              WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
-        ).bind(outcome).bind(summary.clone()).bind(&verification_evidence_json).bind(&verification_evidence_sha256)
-         .bind(now_unix()).bind(&attempt_id).bind(project_id.clone()).bind(run_id.to_owned())
+        ).bind(outcome).bind(summary.clone()).bind(verification_evidence_json.clone()).bind(verification_evidence_sha256.clone())
+         .bind(now_unix()).bind(attempt_id.clone()).bind(project_id.clone()).bind(run_id.to_owned())
          .execute(&mut *tx).await
          .map_err(|error|error.to_string())?;
         if updated.rows_affected() != 1 {
@@ -8732,7 +8732,7 @@ async fn record_repair_strategy_outcomes(
          .bind(if outcome=="unresolved" {1i64} else {0i64})
          .bind(outcome).bind(summary.clone())
          .bind(if outcome=="verified_success" {Some(run_id.clone())} else {None})
-         .bind(if outcome=="verified_success" {verification_evidence_sha256.clone()} else {""})
+         .bind(if outcome=="verified_success" {verification_evidence_sha256.clone()} else {String::new()})
          .bind(now_unix())
          .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     }
