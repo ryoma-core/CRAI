@@ -1950,13 +1950,13 @@ async fn publish_terminal_role_message(
 
 type PersistedProducerAttestation = (String, String, u64, i64, String);
 
-async fn verify_inter_agent_evidence_refs_with_trust(
-    canonical_root: Option<&FsPath>,
+async fn verify_inter_agent_evidence_refs_with_trust<'a>(
+    canonical_root: Option<&'a FsPath>,
     mut references: Value,
-    remaining_bytes: &mut u64,
-    remaining_refs: &mut usize,
-    trusted_producer: Option<(&str, &str, &str, &str)>,
-    persisted_attestations: Option<&BTreeMap<String, PersistedProducerAttestation>>,
+    remaining_bytes: &'a mut u64,
+    remaining_refs: &'a mut usize,
+    trusted_producer: Option<(&'a str, &'a str, &'a str, &'a str)>,
+    persisted_attestations: Option<&'a BTreeMap<String, PersistedProducerAttestation>>,
 ) -> Value {
     let Some(items) = references.as_array_mut() else {
         return json!([]);
@@ -2185,11 +2185,11 @@ async fn verify_inter_agent_evidence_refs_with_trust(
     references
 }
 
-async fn verify_inter_agent_evidence_refs(
-    canonical_root: Option<&FsPath>,
+async fn verify_inter_agent_evidence_refs<'a>(
+    canonical_root: Option<&'a FsPath>,
     references: Value,
-    remaining_bytes: &mut u64,
-    remaining_refs: &mut usize,
+    remaining_bytes: &'a mut u64,
+    remaining_refs: &'a mut usize,
 ) -> Value {
     verify_inter_agent_evidence_refs_with_trust(
         canonical_root,
@@ -2314,9 +2314,6 @@ async fn build_agent_message_bus_context(
     let Some(task_id) = task_id else {
         return String::new();
     };
-    let Ok(mut connection) = pool.acquire().await else {
-        return String::new();
-    };
     let rows = match sqlx::query(
         "SELECT id,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix
         FROM agent_inter_messages WHERE project_id=? AND run_id=? AND task_id=? AND recipient_role=?
@@ -2326,7 +2323,7 @@ async fn build_agent_message_bus_context(
     .bind(run_id.clone())
     .bind(task_id.clone())
     .bind(role.as_str().to_owned())
-    .fetch_all(&mut *connection)
+    .fetch_all(&pool)
     .await
     {
         Ok(v) => v,
@@ -2337,7 +2334,7 @@ async fn build_agent_message_bus_context(
     }
     let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
         .bind(project_id.clone())
-        .fetch_optional(&mut *connection)
+        .fetch_optional(&pool)
         .await
         .ok()
         .flatten();
@@ -2354,27 +2351,25 @@ async fn build_agent_message_bus_context(
         .iter()
         .map(|row| row.get::<String, _>("id"))
         .collect::<Vec<_>>();
-    let message_placeholders = std::iter::repeat("?")
-        .take(message_ids.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let attestation_sql = format!(
+    // The message query is capped at 20 rows. A static placeholder list avoids
+    // retaining a borrow of a dynamically generated SQL String across await.
+    let mut attestation_query = sqlx::query(
         "SELECT message_id,attestation_id,artifact_locator,sha256,byte_length,verified_at_unix,producer_role
          FROM agent_evidence_attestations
-         WHERE project_id=? AND run_id=? AND task_id=? AND message_id IN ({message_placeholders})"
-    );
-    let mut attestation_query = sqlx::query(&attestation_sql)
-        .bind(project_id.clone())
-        .bind(run_id.clone())
-        .bind(task_id.to_owned());
-    for message_id in &message_ids {
-        attestation_query = attestation_query.bind(message_id.clone());
+         WHERE project_id=? AND run_id=? AND task_id=?
+           AND message_id IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .bind(task_id.clone());
+    for index in 0..20 {
+        attestation_query =
+            attestation_query.bind(message_ids.get(index).cloned().unwrap_or_default());
     }
     let attestation_rows = attestation_query
-        .fetch_all(&mut *connection)
+        .fetch_all(&pool)
         .await
         .unwrap_or_default();
-    drop(connection);
     let mut persisted_attestations_by_message =
         BTreeMap::<String, BTreeMap<String, PersistedProducerAttestation>>::new();
     for attestation_row in attestation_rows {
@@ -2403,7 +2398,7 @@ async fn build_agent_message_bus_context(
         let message_id: String = row.get("id");
         let sender_role: String = row.get("sender_role");
         let persisted_attestations = persisted_attestations_by_message.get(&message_id);
-        let evidence_refs = verify_inter_agent_evidence_refs_with_trust(
+        let evidence_future = verify_inter_agent_evidence_refs_with_trust(
             canonical_root.as_deref(),
             references,
             &mut remaining_evidence_bytes,
@@ -2415,8 +2410,9 @@ async fn build_agent_message_bus_context(
                 task_id.as_str(),
             )),
             persisted_attestations,
-        )
-        .await;
+        );
+        assert_send_future(&evidence_future);
+        let evidence_refs = evidence_future.await;
         items.push(json!({"message_id":message_id,"sequence":row.get::<i64,_>("sequence"),"sender_role":sender_role,
             "message_type":row.get::<String,_>("message_type"),"body":row.get::<String,_>("body"),
             "evidence_refs":evidence_refs,"created_at_unix":row.get::<i64,_>("created_at_unix")}));
