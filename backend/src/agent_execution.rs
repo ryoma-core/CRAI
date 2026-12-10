@@ -12227,11 +12227,11 @@ pub(crate) async fn resume_run_impl(
             .begin()
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let linked = if let Some(lease_owner) = resume_lease_owner.as_deref() {
+        let linked = if let Some(lease_owner) = resume_lease_owner.clone() {
             let expected_epoch: i64 = sqlx::query_scalar(
                 "SELECT lease_epoch FROM agent_task_dispatches
                  WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?"
-            ).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.to_owned())
+            ).bind(dispatch_id.clone()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone())
              .fetch_optional(&mut *dispatch_tx).await
              .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
              .ok_or_else(||api_error(StatusCode::CONFLICT,"Recovery dispatch lease no longer exists"))?;
@@ -12241,7 +12241,7 @@ pub(crate) async fn resume_run_impl(
                  WHERE id=? AND project_id=? AND agent_run_id=?
                    AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?"
             ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
-             .bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.to_owned()).bind(expected_epoch).bind(now)
+             .bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone()).bind(expected_epoch).bind(now)
              .execute(&mut *dispatch_tx).await
         } else {
             let lease_owner = format!("resume:{}:{}",run_id,Uuid::new_v4());
@@ -12253,7 +12253,7 @@ pub(crate) async fn resume_run_impl(
                        status IN ('failed','awaiting_approval')
                        OR (status='running' AND lease_expires_at_unix=9223372036854775807)
                    )"
-            ).bind(lease_owner.to_owned()).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
+            ).bind(lease_owner.clone()).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
              .bind(project_id.clone()).bind(run_id.clone()).execute(&mut *dispatch_tx).await;
             resume_lease_owner = Some(lease_owner);
             linked
@@ -12273,13 +12273,13 @@ pub(crate) async fn resume_run_impl(
         .fetch_one(&mut *dispatch_tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let resumed_lease_owner = resume_lease_owner.as_deref().ok_or_else(|| {
+        let resumed_lease_owner = resume_lease_owner.clone().ok_or_else(|| {
             api_error(
                 StatusCode::CONFLICT,
                 "Resumed task dispatch has no lease owner token",
             )
         })?;
-        apply_dispatch_lease_identity(&mut request_payload, resumed_lease_owner, resume_epoch)
+        apply_dispatch_lease_identity(&mut request_payload, &resumed_lease_owner, resume_epoch)
             .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
         sqlx::query(
             "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
@@ -12380,8 +12380,9 @@ pub(crate) async fn resume_run_impl(
         if let (Some(dispatch_id), Some(lease_owner)) = (
             request_payload
                 .get("crai_task_dispatch_id")
-                .and_then(Value::as_str),
-            resume_lease_owner.as_deref(),
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            resume_lease_owner.clone(),
         ) {
             let now = now_unix();
             let reset = match state.agent_db.acquire().await {
@@ -12390,7 +12391,7 @@ pub(crate) async fn resume_run_impl(
                      retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                      WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
                 )
-                .bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.to_owned())
+                .bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.clone())
                 .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0)).bind(now)
                 .execute(&mut *reset_connection).await,
                 Err(error) => Err(error),
