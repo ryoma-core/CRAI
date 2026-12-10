@@ -5388,11 +5388,11 @@ async fn run_tool_followup(
 ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
     let result = run_tool_followup_inner(
         state,
-        &project_id,
-        &run_id,
-        &request_payload,
-        &previous_answer,
-        &action_results,
+        project_id.clone(),
+        run_id.clone(),
+        request_payload.clone(),
+        previous_answer.clone(),
+        action_results.clone(),
         current_action_count,
         role,
         allow_one_more_action_round,
@@ -6020,17 +6020,17 @@ fn resolve_prompt_policy_stage<'a>(
 
 async fn run_tool_followup_inner(
     state: &AppState,
-    project_id: &str,
-    run_id: &str,
-    request_payload: &Value,
-    previous_answer: &str,
-    action_results: &[Value],
+    project_id: String,
+    run_id: String,
+    request_payload: Value,
+    previous_answer: String,
+    action_results: Vec<Value>,
     current_action_count: usize,
     role: AgentRole,
     allow_one_more_action_round: bool,
 ) -> Result<(String, Vec<AgentAction>, bool, Value), String> {
     if action_results.is_empty() {
-        return Ok((previous_answer.to_string(), Vec::new(), false, Value::Null));
+        return Ok((previous_answer.clone(), Vec::new(), false, Value::Null));
     }
     let stage = if allow_one_more_action_round {
         "tool_feedback"
@@ -6083,7 +6083,7 @@ async fn run_tool_followup_inner(
     .await?;
     if route_plan.isolation_required
         && route_plan.runtime_key.is_some()
-        && role.runtime_route_is_configured(request_payload)
+        && role.runtime_route_is_configured(&request_payload)
         && runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/')
     {
         return Err(format!(
@@ -6105,7 +6105,7 @@ async fn run_tool_followup_inner(
             // Dispatch and prompt-budget probes must use the leased endpoint,
             // not the stale primary URL selected before acquiring the lease.
             let leased_url = lease.base_url().trim_end_matches('/').to_string();
-            if leased_url != runtime_url && role.runtime_pool_is_configured(request_payload) {
+            if leased_url != runtime_url && role.runtime_pool_is_configured(&request_payload) {
                 // Keep the in-flight limit attached to the actual failover
                 // endpoint when RuntimeManager redirects this dispatch.
                 let failover_pool = agent_runtime_pool_semaphore(&leased_url)?;
@@ -6139,7 +6139,7 @@ async fn run_tool_followup_inner(
         .as_ref()
         .and_then(|lease| lease.model_id())
         .map(str::to_string)
-        .unwrap_or_else(|| role.model_for_request(request_payload, fallback_model));
+        .unwrap_or_else(|| role.model_for_request(&request_payload, fallback_model));
     if !selected_model.is_empty() {
         payload["model"] = json!(selected_model);
     }
@@ -6260,8 +6260,8 @@ async fn run_tool_followup_inner(
     let policy_stage = resolve_prompt_policy_stage(
         role,
         allow_one_more_action_round,
-        previous_answer,
-        action_results,
+        &previous_answer,
+        &action_results,
         stage,
     );
     let prompt_policy_metadata = crate::context_builder::apply_policy_to_existing_payload(
@@ -6333,7 +6333,7 @@ async fn run_tool_followup_inner(
             "current_action_count":current_action_count,
             "remaining_action_budget":MAX_TOTAL_ACTIONS.saturating_sub(current_action_count)}).to_string();
     }
-    messages.push(json!({"role":"assistant","content":truncate_text(previous_answer,8000)}));
+    messages.push(json!({"role":"assistant","content":truncate_text(&previous_answer,8000)}));
     messages.push(json!({
         "role":"user",
         "content":format!(
@@ -6563,8 +6563,8 @@ async fn run_tool_followup_inner(
     };
     let (status, body) = match await_agent_run_request(
         &state.agent_db,
-        project_id,
-        run_id,
+        &project_id,
+        &run_id,
         Duration::from_secs(timeout_seconds),
         request,
     )
@@ -6678,7 +6678,7 @@ async fn run_tool_followup_inner(
         && previous_answer.contains("[Independent Reviewer findings]")
     {
         let parsed = parse_agent_arbitration(&content);
-        let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
+        let result_evidence = serde_json::to_string(&action_results).unwrap_or_default();
         let evidence_context = format!("{}\n{}", previous_answer, result_evidence);
         validate_arbitration_evidence(parsed, &evidence_context)
     } else {
@@ -6686,13 +6686,13 @@ async fn run_tool_followup_inner(
     };
     if role == AgentRole::Developer && previous_answer.contains("[Independent Reviewer findings]") {
         let reviewer_text = extract_marked_section(
-            previous_answer,
+            &previous_answer,
             "[Independent Reviewer findings]",
             "[Independent Tester findings]",
         )
         .unwrap_or_default();
         let tester_text = extract_marked_section(
-            previous_answer,
+            &previous_answer,
             "[Independent Tester findings]",
             "[Structured cross-role consensus]",
         )
