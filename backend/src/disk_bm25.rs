@@ -926,6 +926,9 @@ impl DiskBm25Index {
             value_rows.join(","),
             category_filter_sql
         );
+        // Placeholder order follows the SQL text: CTE terms, the scored CTE's
+        // SELECT expressions, category predicates in its WHERE clause, then
+        // the outer SELECT scoring expressions and LIMIT.
         values.extend([
             rusqlite::types::Value::Real(K1 + 1.0),
             rusqlite::types::Value::Real(K1),
@@ -940,6 +943,9 @@ impl DiskBm25Index {
                 String::new()
             }),
             rusqlite::types::Value::Text(normalized_query),
+        ]);
+        values.extend(category_filter_values);
+        values.extend([
             rusqlite::types::Value::Real(query_term_count),
             rusqlite::types::Value::Real(COVERAGE_WEIGHT),
             rusqlite::types::Value::Integer(explicit_identifier_count as i64),
@@ -948,9 +954,6 @@ impl DiskBm25Index {
             rusqlite::types::Value::Real(EXACT_PHRASE_WEIGHT),
             rusqlite::types::Value::Integer(top_k.min(i64::MAX as usize) as i64),
         ]);
-        // SQL placeholders are bound in textual statement order. The scoring
-        // placeholders appear in SELECT before the category filters in WHERE.
-        values.extend(category_filter_values);
 
         let mut statement = match connection.prepare(&query_sql) {
             Ok(statement) => statement,
