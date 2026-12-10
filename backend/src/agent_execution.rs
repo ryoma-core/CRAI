@@ -1165,7 +1165,7 @@ async fn persist_agent_role_state_owned(
     status: String,
     output: Value,
 ) -> Result<(), String> {
-    let role_name = role.as_str();
+    let role_name = role.as_str().to_owned();
     let task_id = output
         .get("task_id")
         .and_then(Value::as_str)
@@ -1198,7 +1198,7 @@ async fn persist_agent_role_state_owned(
         .await
         .map_err(|error| error.to_string())?;
     let result = async {
-        if let Some(task_id) = task_id.as_deref() {
+        if let Some(task_id) = task_id.clone() {
             let identity_valid: i64 = sqlx::query_scalar(
                 "SELECT
                     EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)
@@ -1228,7 +1228,7 @@ async fn persist_agent_role_state_owned(
                 updated_at_unix=excluded.updated_at_unix
              WHERE agent_run_role_states.project_id=excluded.project_id"
         )
-        .bind(run_id.clone()).bind(project_id.clone()).bind(role_name).bind(persisted_stage.clone())
+        .bind(run_id.clone()).bind(project_id.clone()).bind(role_name.clone()).bind(persisted_stage.clone())
         .bind(cycle as i64).bind(status.clone()).bind(encoded.clone()).bind(now).bind(now)
         .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
         if result.rows_affected() != 1 {
@@ -1236,7 +1236,7 @@ async fn persist_agent_role_state_owned(
                 "Refused to overwrite {role_name} state because the run/project identity did not match"
             ));
         }
-        if let Some(task_id) = task_id.as_deref() {
+        if let Some(task_id) = task_id.clone() {
             if status == "running" {
                 let encoded_details: Option<String> = sqlx::query_scalar(
                     "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
@@ -1277,7 +1277,7 @@ async fn persist_agent_role_state_owned(
                     updated_at_unix=excluded.updated_at_unix
                  WHERE agent_task_role_states.project_id=excluded.project_id"
             )
-            .bind(run_id.clone()).bind(project_id.clone()).bind(task_id.to_owned()).bind(role_name).bind(stage.clone())
+            .bind(run_id.clone()).bind(project_id.clone()).bind(task_id.clone()).bind(role_name.clone()).bind(stage.clone())
             .bind(cycle as i64).bind(status.clone()).bind(encoded.clone()).bind(now).bind(now)
             .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} task state: {error}"))?;
             if task_result.rows_affected() != 1 {
@@ -2453,7 +2453,7 @@ async fn persist_agent_role_state_fenced(
             "Dispatch lease expired or was reassigned; stale role checkpoint rejected".into(),
         );
     }
-    let role_name = role.as_str();
+    let role_name = role.as_str().to_owned();
     let persisted_stage = format!("task:{task_id}:{stage}");
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
@@ -2480,7 +2480,7 @@ async fn persist_agent_role_state_fenced(
             updated_at_unix=excluded.updated_at_unix
          WHERE agent_run_role_states.project_id=excluded.project_id"
     )
-    .bind(run_id.clone()).bind(project_id.clone()).bind(role_name).bind(persisted_stage.clone())
+    .bind(run_id.clone()).bind(project_id.clone()).bind(role_name.clone()).bind(persisted_stage.clone())
     .bind(cycle as i64).bind(status.clone()).bind(encoded.clone()).bind(now).bind(now)
     .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
     if result.rows_affected() != 1 {
@@ -9103,7 +9103,7 @@ async fn record_repair_strategy_outcomes(
     results: Vec<Value>,
     run_status: String,
 ) -> Result<(), String> {
-    let outcome = repair_outcome(&results, &run_status);
+    let outcome = repair_outcome(&results, &run_status).to_owned();
     let summary = truncate_text(
         &results
             .iter()
@@ -9125,7 +9125,7 @@ async fn record_repair_strategy_outcomes(
     let verification_evidence_json = Value::Array(verification_evidence).to_string();
     let verification_evidence_sha256 =
         crate::patch_engine::sha256_hex(verification_evidence_json.as_bytes());
-    let repair_run_status = match outcome {
+    let repair_run_status = match outcome.as_str() {
         "verified_success" => "verified_success",
         "unresolved" => "unresolved",
         "awaiting_user_verification" | "unverified" => "awaiting_verification",
@@ -9160,7 +9160,7 @@ async fn record_repair_strategy_outcomes(
 
     // Intermediate states are durable, but they must not update strategy memory.
     if matches!(
-        outcome,
+        outcome.as_str(),
         "pending" | "unverified" | "awaiting_user_verification"
     ) {
         return tx.commit().await.map_err(|error| error.to_string());
@@ -9178,7 +9178,7 @@ async fn record_repair_strategy_outcomes(
             "UPDATE agent_repair_strategy_attempts
              SET outcome=?,outcome_summary=?,verification_evidence_json=?,verification_evidence_sha256=?,updated_at_unix=?
              WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
-        ).bind(outcome).bind(summary.clone()).bind(verification_evidence_json.clone()).bind(verification_evidence_sha256.clone())
+        ).bind(outcome.clone()).bind(summary.clone()).bind(verification_evidence_json.clone()).bind(verification_evidence_sha256.clone())
          .bind(now_unix()).bind(attempt_id.clone()).bind(project_id.clone()).bind(run_id.to_owned())
          .execute(&mut *tx).await
          .map_err(|error|error.to_string())?;

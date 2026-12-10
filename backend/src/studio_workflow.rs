@@ -1431,8 +1431,8 @@ async fn claim_ready_tasks_impl(
         if claimed.len() >= effective_parallelism {
             break;
         }
-        let task_id = candidate["task_id"].as_str().unwrap_or_default();
-        let Some(task) = tasks_by_id.get(task_id).copied() else {
+        let task_id = candidate["task_id"].as_str().unwrap_or_default().to_owned();
+        let Some(task) = tasks_by_id.get(task_id.as_str()).copied() else {
             continue;
         };
         let role =
