@@ -2102,7 +2102,7 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                                     if metadata.len() > *remaining_bytes {
                                         json!({"status":"skipped_budget","reason":"recipient_evidence_byte_budget_exhausted"})
                                     } else {
-                                        match tokio::fs::File::open(&path).await {
+                                        match tokio::fs::File::open(path.clone()).await {
                                             Ok(file) => {
                                                 let mut reader = file.take(MAX_READ_BYTES + 1);
                                                 let mut bytes = Vec::new();
@@ -3954,7 +3954,7 @@ async fn inspect_project_file(
     }
     // Re-check the size while reading so a concurrently growing file cannot
     // bypass the metadata limit and allocate an unbounded buffer.
-    let mut reader = tokio::fs::File::open(&path)
+    let mut reader = tokio::fs::File::open(path.clone())
         .await
         .map_err(|error| error.to_string())?
         .take(MAX_READ_BYTES + 1);
@@ -4638,7 +4638,8 @@ async fn persist_action_experiences(
     actions: Vec<AgentAction>,
     results: Vec<Value>,
 ) {
-    for (index, action) in actions.iter().enumerate() {
+    for index in 0..actions.len() {
+        let action = actions[index].clone();
         let Ok(mut connection) = pool.acquire().await else {
             continue;
         };
@@ -4653,8 +4654,9 @@ async fn persist_action_experiences(
             .and_then(Value::as_str)
             .or_else(|| result.pointer("/result/status").and_then(Value::as_str))
             .or_else(|| result.get("status").and_then(Value::as_str))
-            .unwrap_or("unknown");
-        let detail = describe_action(action);
+            .unwrap_or("unknown")
+            .to_owned();
+        let detail = describe_action(&action);
         let summary = if outcome == "failed" || outcome == "rejected" {
             let error = result
                 .get("error")
@@ -4667,7 +4669,7 @@ async fn persist_action_experiences(
         } else if outcome == "recovered" {
             format!("{detail}; a previous failure was recovered during Agent Run resume")
         } else {
-            match action {
+            match &action {
                 AgentAction::ProposePatchBatch { .. } => {
                     let batch_id = result
                         .pointer("/result/batch_id")
@@ -4689,14 +4691,24 @@ async fn persist_action_experiences(
         } else {
             0.5_f64
         };
+        let action_type = action_name(&action).to_owned();
         let _ = sqlx::query(
             "INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
              VALUES(?,?,?,?,?,?,?,?)
              ON CONFLICT(id) DO UPDATE SET
                 action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
                 confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
-        ).bind(id).bind(project_id.clone()).bind(run_id.clone()).bind(action_name(action)).bind(outcome)
-            .bind(summary).bind(confidence).bind(now_unix()).execute(&mut *connection).await;
+        )
+        .bind(id)
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .bind(action_type)
+        .bind(outcome)
+        .bind(summary)
+        .bind(confidence)
+        .bind(now_unix())
+        .execute(&mut *connection)
+        .await;
     }
 }
 
