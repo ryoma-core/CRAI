@@ -2609,3 +2609,99 @@ CL. NEXT ACTION PLAN
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - RUN #118 CLIPPY TEST-CFG FAILURE AND FIX
+====================================================================
+
+CM. RUN #118 FAILURE EVIDENCE
+-----------------------------
+Run #118:
+https://github.com/ryoma-core/CRAI/actions/runs/48569033914
+Tested application SHA:
+afab66085b490f1083def44cc2c1955b35546d1a
+
+Results:
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend Clippy diagnostics: FAIL
+- Backend tests: SKIPPED
+- Backend release build: SKIPPED
+- Frontend lint: PASS
+- Frontend production build: PASS
+
+Clippy command:
+cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked
+  --message-format=short -- -W clippy::all
+
+Five compiler errors, all E0425:
+backend/src/workspace.rs:2544
+backend/src/workspace.rs:2552
+backend/src/workspace.rs:2560
+backend/src/workspace.rs:2568
+backend/src/workspace.rs:2576
+
+Exact diagnostic:
+cannot find function 'batch_rollback_preflight_matches' in this scope
+
+CN. CONFIRMED ROOT CAUSE
+------------------------
+Commit e05ec0c6 removed the private wrapper
+batch_rollback_preflight_matches() because it only returned
+batch_rollback_preflight_state(...).is_some().
+
+The production rollback handler already used
+batch_rollback_preflight_state() directly and retained the intended fail-closed
+behavior. However, five unit-test assertions still referenced the deleted
+wrapper. The test import had already been removed in commit c8903bb, but the
+test call sites were not migrated.
+
+Why cargo check passed:
+- cargo check compiled the normal backend target.
+- Clippy uses --all-targets and therefore compiled the test target too.
+- The unresolved symbol existed only in the test module.
+- This is test-only compile breakage exposed by broader target coverage, not
+  a new Send/lifetime/SQLx production regression.
+
+CO. FIX APPLIED TO MASTER
+-------------------------
+Commit:
+2be252ca4ae7fe26beb73ab9a4a3b3fad3fe73cc
+test(workspace): use rollback preflight state helper
+
+Change:
+- Updated all five stale unit-test calls to use
+  batch_rollback_preflight_state(...).is_some().
+- Kept positive and negative assertions semantically equivalent.
+- Did not restore the redundant wrapper.
+- Did not change production rollback logic or weaken hash validation.
+
+This is a source-level fix only. CI verification is pending.
+
+CP. CLIPPY WARNING BASELINE
+---------------------------
+The same Clippy run emitted 268 backend warnings (plus three duplicated test
+warnings), including auto-deref suggestions, needless borrows, argument-count
+warnings, and style suggestions across many modules.
+
+These warnings did not cause the failure. The failure was the five E0425
+compile errors above. Do not run cargo clippy --fix or mass-apply suggestions.
+Treat warning cleanup as a separate quality task after required CI is green,
+prioritizing correctness, ownership clarity, and meaningful maintainability
+rather than cosmetic churn.
+
+CQ. NEXT ACTION PLAN
+--------------------
+1. Inspect the workflow triggered by 2be252c and verify it tests that exact SHA.
+2. Confirm Clippy compiles all targets and exits successfully.
+3. Confirm the full backend test suite executes (not skipped).
+4. Confirm release build and frontend lint/build pass.
+5. If tests expose another failure, capture exact assertion/log and inspect
+   the complete setup, production path, and teardown before changing code.
+6. After the required pipeline is green, review the remaining Clippy warnings
+   by category and select only high-value fixes. Avoid broad mechanical edits.
+7. Append exact run URL, SHA, totals, and result here.
+
+END OF SESSION UPDATE
+====================================================================
