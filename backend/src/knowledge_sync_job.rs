@@ -39,8 +39,10 @@ impl SyncJobManager {
         let mut current = if current_path.is_file() {
             let bytes = fs::read(&current_path)
                 .map_err(|error| format!("Sync job state read failed: {error}"))?;
-            Some(serde_json::from_slice::<SyncJobRecord>(&bytes)
-                .map_err(|error| format!("Sync job state is invalid: {error}"))?)
+            Some(
+                serde_json::from_slice::<SyncJobRecord>(&bytes)
+                    .map_err(|error| format!("Sync job state is invalid: {error}"))?,
+            )
         } else {
             None
         };
@@ -54,26 +56,42 @@ impl SyncJobManager {
                 record.pause_requested = false;
                 record.resumable = true;
                 record.updated_at_unix = now_unix();
-                append_event(&root, &json!({
-                    "event": "recovered_after_backend_restart",
-                    "job_id": record.job_id,
-                    "stage": record.stage,
-                    "at_unix": record.updated_at_unix
-                }))?;
+                append_event(
+                    &root,
+                    &json!({
+                        "event": "recovered_after_backend_restart",
+                        "job_id": record.job_id,
+                        "stage": record.stage,
+                        "at_unix": record.updated_at_unix
+                    }),
+                )?;
                 write_record(&current_path, record)?;
             }
         }
 
-        Ok(Self { root, current: Arc::new(Mutex::new(current)) })
+        Ok(Self {
+            root,
+            current: Arc::new(Mutex::new(current)),
+        })
     }
 
     pub fn begin(&self) -> Result<SyncJobRecord, String> {
-        let mut guard = self.current.lock()
+        let mut guard = self
+            .current
+            .lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
         let mut record = match guard.as_ref() {
-            Some(existing) if existing.status == "running" =>
-                return Err(format!("Knowledge Sync job {} is already running", existing.job_id)),
-            Some(existing) if existing.status == "paused" || existing.status == "interrupted" || (existing.status == "failed" && existing.resumable) => {
+            Some(existing) if existing.status == "running" => {
+                return Err(format!(
+                    "Knowledge Sync job {} is already running",
+                    existing.job_id
+                ))
+            }
+            Some(existing)
+                if existing.status == "paused"
+                    || existing.status == "interrupted"
+                    || (existing.status == "failed" && existing.resumable) =>
+            {
                 let mut resumed = existing.clone();
                 resumed.status = "running".into();
                 resumed.pause_requested = false;
@@ -110,17 +128,25 @@ impl SyncJobManager {
     }
 
     pub fn set_stage(&self, stage: &str) -> Result<(), String> {
-        let mut guard = self.current.lock()
+        let mut guard = self
+            .current
+            .lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
-        let Some(record) = guard.as_mut() else { return Ok(()); };
-        if record.status != "running" { return Ok(()); }
+        let Some(record) = guard.as_mut() else {
+            return Ok(());
+        };
+        if record.status != "running" {
+            return Ok(());
+        }
         record.stage = stage.to_string();
         record.updated_at_unix = now_unix();
         self.persist(record)
     }
 
     pub fn pause_requested(&self) -> bool {
-        self.current.lock().ok()
+        self.current
+            .lock()
+            .ok()
             .and_then(|guard| guard.as_ref().map(|record| record.pause_requested))
             .unwrap_or(false)
     }
@@ -134,7 +160,9 @@ impl SyncJobManager {
     }
 
     fn request_pause_with_reason(&self, reason: &str) -> Result<SyncJobRecord, String> {
-        let mut guard = self.current.lock()
+        let mut guard = self
+            .current
+            .lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
         let record = guard.as_mut().ok_or("No Knowledge Sync job exists")?;
         if record.status != "running" {
@@ -185,13 +213,16 @@ impl SyncJobManager {
     }
 
     pub fn snapshot(&self) -> Result<Option<SyncJobRecord>, String> {
-        self.current.lock()
+        self.current
+            .lock()
             .map(|guard| guard.clone())
             .map_err(|_| "Sync job state lock poisoned".to_string())
     }
 
     fn update(&self, mutate: impl FnOnce(&mut SyncJobRecord)) -> Result<(), String> {
-        let mut guard = self.current.lock()
+        let mut guard = self
+            .current
+            .lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
         let record = guard.as_mut().ok_or("No Knowledge Sync job exists")?;
         mutate(record);
@@ -208,7 +239,8 @@ impl SyncJobManager {
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
 }
@@ -231,7 +263,10 @@ fn write_record(path: &Path, record: &SyncJobRecord) -> Result<(), String> {
 
 fn append_event(root: &Path, event: &serde_json::Value) -> Result<(), String> {
     let path = root.join("events.jsonl");
-    let mut file = OpenOptions::new().create(true).append(true).open(path)
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
         .map_err(|error| format!("Sync job event log open failed: {error}"))?;
     serde_json::to_writer(&mut file, event)
         .map_err(|error| format!("Sync job event serialization failed: {error}"))?;
@@ -252,10 +287,14 @@ mod tests {
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
-        fn path(&self) -> &Path { &self.0 }
+        fn path(&self) -> &Path {
+            &self.0
+        }
     }
     impl Drop for TestDirectory {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]

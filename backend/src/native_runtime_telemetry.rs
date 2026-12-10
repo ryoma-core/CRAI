@@ -85,15 +85,33 @@ fn validate(input: &NativeTelemetryInput) -> bool {
             input.moe_prefetch_hits,
             input.moe_prefetch_misses,
         ])
-        && input.kv_used_bytes.zip(input.kv_capacity_bytes).is_none_or(|(used, capacity)| used <= capacity)
-        && input.kv_occupied_cells.zip(input.kv_total_cells).is_none_or(|(used, total)| used <= total)
-        && input.moe_cache_resident_bytes.zip(input.moe_cache_capacity_bytes).is_none_or(|(used, capacity)| used <= capacity)
-        && input.kv_type_k.as_ref().is_none_or(|value| bounded_text(value, 32))
-        && input.kv_type_v.as_ref().is_none_or(|value| bounded_text(value, 32))
+        && input
+            .kv_used_bytes
+            .zip(input.kv_capacity_bytes)
+            .is_none_or(|(used, capacity)| used <= capacity)
+        && input
+            .kv_occupied_cells
+            .zip(input.kv_total_cells)
+            .is_none_or(|(used, total)| used <= total)
+        && input
+            .moe_cache_resident_bytes
+            .zip(input.moe_cache_capacity_bytes)
+            .is_none_or(|(used, capacity)| used <= capacity)
+        && input
+            .kv_type_k
+            .as_ref()
+            .is_none_or(|value| bounded_text(value, 32))
+        && input
+            .kv_type_v
+            .as_ref()
+            .is_none_or(|value| bounded_text(value, 32))
         && input.layers.len() <= 256
         && {
             let mut indices = std::collections::HashSet::with_capacity(input.layers.len());
-            input.layers.iter().all(|layer| indices.insert(layer.layer_index))
+            input
+                .layers
+                .iter()
+                .all(|layer| indices.insert(layer.layer_index))
         }
         && input.layers.iter().all(|layer| {
             layer.layer_index >= 0
@@ -145,9 +163,9 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let telemetry_columns = sqlx::query("PRAGMA table_info(native_runtime_telemetry)")
         .fetch_all(pool)
         .await?;
-    let has_cpu_fallbacks = telemetry_columns.iter().any(|row| {
-        row.get::<String, _>("name") == "moe_cpu_fallbacks"
-    });
+    let has_cpu_fallbacks = telemetry_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "moe_cpu_fallbacks");
     if !has_cpu_fallbacks {
         sqlx::query("ALTER TABLE native_runtime_telemetry ADD COLUMN moe_cpu_fallbacks INTEGER")
             .execute(pool)
@@ -186,12 +204,19 @@ pub async fn record(
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !validate(&input) {
-        return Err(err(StatusCode::BAD_REQUEST, "Invalid native runtime telemetry payload"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid native runtime telemetry payload",
+        ));
     }
 
     let telemetry_id = Uuid::new_v4().to_string();
     let now = chrono_unix();
-    let mut tx = state.agent_db.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut tx = state
+        .agent_db
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     sqlx::query(
         r#"INSERT INTO native_runtime_telemetry (
             id, project_id, runtime_instance_id, model_fingerprint, process_id,
@@ -231,13 +256,16 @@ pub async fn record(
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let inserted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM native_runtime_telemetry WHERE id=?")
-        .bind(&telemetry_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let inserted: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM native_runtime_telemetry WHERE id=?")
+            .bind(&telemetry_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if inserted == 0 {
-        tx.rollback().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.rollback()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         return Ok(Json(json!({
             "success": true,
             "duplicate": true,
@@ -269,7 +297,9 @@ pub async fn record(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
-    tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok(Json(json!({
         "success": true,
@@ -437,25 +467,27 @@ mod tests {
             transfer_duration_us: 0,
             cpu_fallback_count: 0,
         };
-                input.layers.push(duplicate);
+        input.layers.push(duplicate);
         assert!(!validate(&input));
     }
 
     #[test]
     fn rejects_unbounded_layer_payload() {
         let mut input = sample();
-        input.layers = (0..257).map(|index| NativeMoeLayerInput {
-            layer_index: index,
-            expert_count: 0,
-            resident_expert_count: 0,
-            invocation_count: 0,
-            cache_hit_count: 0,
-            cache_miss_count: 0,
-            eviction_count: 0,
-            transfer_bytes: 0,
-            transfer_duration_us: 0,
-            cpu_fallback_count: 0,
-        }).collect();
+        input.layers = (0..257)
+            .map(|index| NativeMoeLayerInput {
+                layer_index: index,
+                expert_count: 0,
+                resident_expert_count: 0,
+                invocation_count: 0,
+                cache_hit_count: 0,
+                cache_miss_count: 0,
+                eviction_count: 0,
+                transfer_bytes: 0,
+                transfer_duration_us: 0,
+                cpu_fallback_count: 0,
+            })
+            .collect();
         assert!(!validate(&input));
     }
 }

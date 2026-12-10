@@ -1089,7 +1089,8 @@ impl Retriever {
         let Some(index) = self.index.as_ref() else {
             return Vec::new();
         };
-        index.search_in_category(query, top_k, category, subcategory)
+        index
+            .search_in_category(query, top_k, category, subcategory)
             .into_iter()
             .filter_map(|hit| {
                 let mut chunk = self.load_chunk(&hit.document_id)?;
@@ -1098,7 +1099,6 @@ impl Retriever {
             })
             .collect()
     }
-
 
     fn search_with_embedding(
         &self,

@@ -107,11 +107,23 @@ impl AdaptiveRetrievalProfile {
         ]
         .iter()
         .any(|term| q.contains(term));
-        let multi_hop = has_multi_hop_intent(question)
-            || extract_ordered_subgoals(question).len() >= 2;
+        let multi_hop =
+            has_multi_hop_intent(question) || extract_ordered_subgoals(question).len() >= 2;
         let temporal_scope = [
-            "timeline", "historical", "history", "as of", "valid from", "valid to",
-            "since", "until", "언제", "시점", "기간", "과거", "변경 이력", "유효 기간",
+            "timeline",
+            "historical",
+            "history",
+            "as of",
+            "valid from",
+            "valid to",
+            "since",
+            "until",
+            "언제",
+            "시점",
+            "기간",
+            "과거",
+            "변경 이력",
+            "유효 기간",
         ]
         .iter()
         .any(|term| q.contains(term));
@@ -213,24 +225,38 @@ impl RetrievalRoutePlan {
         let q = question.to_lowercase();
         let has_any = |terms: &[&str]| terms.iter().any(|term| q.contains(*term));
 
-        let multi_hop = has_multi_hop_intent(question)
-            || extract_ordered_subgoals(question).len() >= 2;
-        let graph = multi_hop || has_any(&[
-            "entity",
-            "entities",
-            "knowledge graph",
-            "relationship",
-            "relation",
-            "connected",
-            "연관",
-            "관계",
-            "엔티티",
-            "개체",
-            "연결",
-        ]);
+        let multi_hop =
+            has_multi_hop_intent(question) || extract_ordered_subgoals(question).len() >= 2;
+        let graph = multi_hop
+            || has_any(&[
+                "entity",
+                "entities",
+                "knowledge graph",
+                "relationship",
+                "relation",
+                "connected",
+                "연관",
+                "관계",
+                "엔티티",
+                "개체",
+                "연결",
+            ]);
         let temporal_scope = has_any(&[
-            "temporal", "historical", "history", "timeline", "when", "since", "until",
-            "as of", "version history", "시점", "기간", "언제", "과거", "변경 이력", "유효 기간",
+            "temporal",
+            "historical",
+            "history",
+            "timeline",
+            "when",
+            "since",
+            "until",
+            "as of",
+            "version history",
+            "시점",
+            "기간",
+            "언제",
+            "과거",
+            "변경 이력",
+            "유효 기간",
         ]);
         let temporal_relation = has_any(&["before", "after", "이전", "이후"]);
         // "after that" / "이후" can be an execution-order connector, not a
@@ -238,24 +264,25 @@ impl RetrievalRoutePlan {
         // unless the question also contains a temporal-scope signal.
         let temporal = temporal_scope || (temporal_relation && !multi_hop);
         let symbol = has_project_context
-            && (multi_hop || has_any(&[
-                "symbol",
-                "function",
-                "call graph",
-                "dependency",
-                "data flow",
-                "taint",
-                "code",
-                "implementation",
-                "심볼",
-                "함수",
-                "호출 그래프",
-                "의존성",
-                "데이터 흐름",
-                "코드",
-                "구현",
-                "테인트",
-            ]));
+            && (multi_hop
+                || has_any(&[
+                    "symbol",
+                    "function",
+                    "call graph",
+                    "dependency",
+                    "data flow",
+                    "taint",
+                    "code",
+                    "implementation",
+                    "심볼",
+                    "함수",
+                    "호출 그래프",
+                    "의존성",
+                    "데이터 흐름",
+                    "코드",
+                    "구현",
+                    "테인트",
+                ]));
 
         let mut recommended_channels = vec!["bm25"];
         let planned_only_channels = Vec::new();
@@ -280,7 +307,11 @@ impl RetrievalRoutePlan {
 
         if graph {
             recommended_channels.push("graph");
-            reasons.push(if multi_hop { "multi_hop_dependency_path_intent" } else { "entity_or_relationship_intent" });
+            reasons.push(if multi_hop {
+                "multi_hop_dependency_path_intent"
+            } else {
+                "entity_or_relationship_intent"
+            });
         }
         if temporal {
             recommended_channels.push("temporal");
@@ -288,7 +319,11 @@ impl RetrievalRoutePlan {
         }
         if symbol {
             recommended_channels.push("symbol");
-            reasons.push(if multi_hop { "multi_hop_project_path_intent" } else { "project_code_context" });
+            reasons.push(if multi_hop {
+                "multi_hop_project_path_intent"
+            } else {
+                "project_code_context"
+            });
         }
 
         Self {
@@ -375,8 +410,12 @@ fn extract_ordered_subgoals(question: &str) -> Vec<String> {
 
     let mut clauses = Vec::new();
     for (index, (_, marker_end)) in boundaries.iter().enumerate() {
-        let end = boundaries.get(index + 1).map(|(start, _)| *start).unwrap_or(question.len());
-        if *marker_end >= end || end > question.len()
+        let end = boundaries
+            .get(index + 1)
+            .map(|(start, _)| *start)
+            .unwrap_or(question.len());
+        if *marker_end >= end
+            || end > question.len()
             || !question.is_char_boundary(*marker_end)
             || !question.is_char_boundary(end)
         {
@@ -397,10 +436,25 @@ fn extract_ordered_subgoals(question: &str) -> Vec<String> {
 fn has_multi_hop_intent(question: &str) -> bool {
     let q = question.to_lowercase();
     [
-        "multi-hop", "multi hop", "dependency chain", "call chain", "trace through",
-        "step by step", "end-to-end flow", "의존성 경로", "호출 경로", "호출 체인",
-        "연쇄적으로", "순차적으로", "흐름을 추적", "경로를 따라", "그 다음", "그 후",
-        "이후", "다음으로", "이를 바탕으로",
+        "multi-hop",
+        "multi hop",
+        "dependency chain",
+        "call chain",
+        "trace through",
+        "step by step",
+        "end-to-end flow",
+        "의존성 경로",
+        "호출 경로",
+        "호출 체인",
+        "연쇄적으로",
+        "순차적으로",
+        "흐름을 추적",
+        "경로를 따라",
+        "그 다음",
+        "그 후",
+        "이후",
+        "다음으로",
+        "이를 바탕으로",
     ]
     .iter()
     .any(|marker| q.contains(marker))
@@ -559,16 +613,29 @@ mod tests {
         let question = "Trace the request path, then inspect the owning function, after that verify the database write.";
         let plan = QueryPlan::from_question(question);
         assert_eq!(plan.queries[0], question);
-        assert!(plan.queries.iter().any(|query| query.contains("inspect the owning function")));
-        assert!(plan.queries.iter().any(|query| query.contains("verify the database write")));
+        assert!(plan
+            .queries
+            .iter()
+            .any(|query| query.contains("inspect the owning function")));
+        assert!(plan
+            .queries
+            .iter()
+            .any(|query| query.contains("verify the database write")));
     }
 
     #[test]
     fn ordered_subgoal_offsets_remain_utf8_safe_after_expanding_lowercase_mapping() {
-        let question = "İşlem akışını incele, then inspect the owning function, after that verify the write.";
+        let question =
+            "İşlem akışını incele, then inspect the owning function, after that verify the write.";
         let plan = QueryPlan::from_question(question);
-        assert!(plan.queries.iter().any(|query| query.contains("inspect the owning function")));
-        assert!(plan.queries.iter().any(|query| query.contains("verify the write")));
+        assert!(plan
+            .queries
+            .iter()
+            .any(|query| query.contains("inspect the owning function")));
+        assert!(plan
+            .queries
+            .iter()
+            .any(|query| query.contains("verify the write")));
     }
 
     #[test]

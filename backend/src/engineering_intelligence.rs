@@ -233,30 +233,46 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         ("llm_tokens_per_second", "REAL"),
         ("diagnosis_json", "TEXT NOT NULL DEFAULT '{}'"),
     ] {
-        if !resource_columns.iter().any(|row| row.get::<String, _>("name") == name) {
-            sqlx::query(&format!("ALTER TABLE engineering_resource_samples ADD COLUMN {name} {definition}"))
-                .execute(pool)
-                .await?;
+        if !resource_columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == name)
+        {
+            sqlx::query(&format!(
+                "ALTER TABLE engineering_resource_samples ADD COLUMN {name} {definition}"
+            ))
+            .execute(pool)
+            .await?;
         }
     }
     let span_columns = sqlx::query("PRAGMA table_info(agent_execution_spans)")
-        .fetch_all(pool).await?;
-    if !span_columns.iter().any(|row| row.get::<String, _>("name") == "span_kind") {
+        .fetch_all(pool)
+        .await?;
+    if !span_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "span_kind")
+    {
         sqlx::query("ALTER TABLE agent_execution_spans ADD COLUMN span_kind TEXT NOT NULL DEFAULT 'agent_llm_invocation'")
             .execute(pool).await?;
     }
     // Additive request-level telemetry migration; older records remain NULL.
     let llm_columns = sqlx::query("PRAGMA table_info(engineering_llm_request_metrics)")
-        .fetch_all(pool).await?;
+        .fetch_all(pool)
+        .await?;
     for (name, definition) in [
         ("queue_wait_ms", "REAL"),
         ("agent_role", "TEXT"),
         ("task_id", "TEXT"),
         ("dispatch_id", "TEXT"),
     ] {
-        if !llm_columns.iter().any(|row| row.get::<String, _>("name") == name) {
-            sqlx::query(&format!("ALTER TABLE engineering_llm_request_metrics ADD COLUMN {name} {definition}"))
-                .execute(pool).await?;
+        if !llm_columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == name)
+        {
+            sqlx::query(&format!(
+                "ALTER TABLE engineering_llm_request_metrics ADD COLUMN {name} {definition}"
+            ))
+            .execute(pool)
+            .await?;
         }
     }
     let _ = evaluate_pending_experiences(pool, 1000).await?;
@@ -346,7 +362,10 @@ pub async fn finish_agent_execution_span(
     failure_stage: Option<String>,
 ) -> Result<bool, String> {
     let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
+    if !matches!(
+        status.as_str(),
+        "completed" | "failed" | "cancelled" | "interrupted"
+    ) {
         return Err("Invalid Agent execution span terminal status".into());
     }
     let now = now_unix_ms();
@@ -596,34 +615,60 @@ pub struct ResourceSampleInput {
     free_memory_mb: i64,
     gpu_memory_percent: Option<f64>,
     active_jobs: Option<i64>,
-    #[serde(default)] gpu_utilization_percent: Option<f64>,
-    #[serde(default)] gpu_memory_used_mb: Option<i64>,
-    #[serde(default)] gpu_memory_total_mb: Option<i64>,
-    #[serde(default)] disk_read_mb_s: Option<f64>,
-    #[serde(default)] disk_write_mb_s: Option<f64>,
-    #[serde(default)] disk_queue_length: Option<f64>,
-    #[serde(default)] disk_latency_ms: Option<f64>,
-    #[serde(default)] network_rx_mb_s: Option<f64>,
-    #[serde(default)] network_tx_mb_s: Option<f64>,
-    #[serde(default)] network_utilization_percent: Option<f64>,
-    #[serde(default)] process_cpu_percent: Option<f64>,
-    #[serde(default)] process_memory_mb: Option<i64>,
-    #[serde(default)] agent_running: Option<i64>,
-    #[serde(default)] agent_queued: Option<i64>,
-    #[serde(default)] llm_in_flight: Option<i64>,
-    #[serde(default)] llm_queue_depth: Option<i64>,
-    #[serde(default)] llm_request_latency_ms: Option<f64>,
-    #[serde(default)] llm_ttft_ms: Option<f64>,
-    #[serde(default)] llm_inference_latency_ms: Option<f64>,
-    #[serde(default)] agent_attribution: Option<Value>,
-    #[serde(default)] process_attribution: Option<Value>,
-    #[serde(default)] llm_queue_wait_ms: Option<f64>,
-    #[serde(default)] llm_lease_duration_ms: Option<f64>,
-    #[serde(default)] llm_tokens_per_second: Option<f64>,
+    #[serde(default)]
+    gpu_utilization_percent: Option<f64>,
+    #[serde(default)]
+    gpu_memory_used_mb: Option<i64>,
+    #[serde(default)]
+    gpu_memory_total_mb: Option<i64>,
+    #[serde(default)]
+    disk_read_mb_s: Option<f64>,
+    #[serde(default)]
+    disk_write_mb_s: Option<f64>,
+    #[serde(default)]
+    disk_queue_length: Option<f64>,
+    #[serde(default)]
+    disk_latency_ms: Option<f64>,
+    #[serde(default)]
+    network_rx_mb_s: Option<f64>,
+    #[serde(default)]
+    network_tx_mb_s: Option<f64>,
+    #[serde(default)]
+    network_utilization_percent: Option<f64>,
+    #[serde(default)]
+    process_cpu_percent: Option<f64>,
+    #[serde(default)]
+    process_memory_mb: Option<i64>,
+    #[serde(default)]
+    agent_running: Option<i64>,
+    #[serde(default)]
+    agent_queued: Option<i64>,
+    #[serde(default)]
+    llm_in_flight: Option<i64>,
+    #[serde(default)]
+    llm_queue_depth: Option<i64>,
+    #[serde(default)]
+    llm_request_latency_ms: Option<f64>,
+    #[serde(default)]
+    llm_ttft_ms: Option<f64>,
+    #[serde(default)]
+    llm_inference_latency_ms: Option<f64>,
+    #[serde(default)]
+    agent_attribution: Option<Value>,
+    #[serde(default)]
+    process_attribution: Option<Value>,
+    #[serde(default)]
+    llm_queue_wait_ms: Option<f64>,
+    #[serde(default)]
+    llm_lease_duration_ms: Option<f64>,
+    #[serde(default)]
+    llm_tokens_per_second: Option<f64>,
     source: String,
 }
 fn valid_agent_attribution(value: &Value) -> bool {
-    let Some(agents) = value.as_object() else { return false };
+    let Some(agents) = value.as_object() else {
+        return false;
+    };
     if agents.is_empty() || agents.len() > 32 {
         return false;
     }
@@ -631,13 +676,16 @@ fn valid_agent_attribution(value: &Value) -> bool {
         if !bounded_text(agent, 64) {
             return false;
         }
-        let Some(metrics) = metrics.as_object() else { return false };
+        let Some(metrics) = metrics.as_object() else {
+            return false;
+        };
         let mut found_metric = false;
         for field in ["cpu_percent", "memory_mb", "vram_mb"] {
             if let Some(value) = metrics.get(field) {
-                let Some(number) = value.as_f64() else { return false };
-                if !number.is_finite() || number < 0.0
-                    || (field == "cpu_percent" && number > 100.0)
+                let Some(number) = value.as_f64() else {
+                    return false;
+                };
+                if !number.is_finite() || number < 0.0 || (field == "cpu_percent" && number > 100.0)
                 {
                     return false;
                 }
@@ -649,7 +697,9 @@ fn valid_agent_attribution(value: &Value) -> bool {
 }
 
 fn valid_process_attribution(value: &Value) -> bool {
-    let Some(processes) = value.as_object() else { return false };
+    let Some(processes) = value.as_object() else {
+        return false;
+    };
     if processes.is_empty() || processes.len() > 64 {
         return false;
     }
@@ -657,16 +707,21 @@ fn valid_process_attribution(value: &Value) -> bool {
         if !bounded_text(key, 96) {
             return false;
         }
-        let Some(metrics) = metrics.as_object() else { return false };
-        let Some(pid) = metrics.get("pid").and_then(Value::as_u64) else { return false };
+        let Some(metrics) = metrics.as_object() else {
+            return false;
+        };
+        let Some(pid) = metrics.get("pid").and_then(Value::as_u64) else {
+            return false;
+        };
         if pid == 0 || pid > u32::MAX as u64 {
             return false;
         }
         for field in ["cpu_percent", "memory_mb", "vram_mb"] {
             if let Some(value) = metrics.get(field) {
-                let Some(number) = value.as_f64() else { return false };
-                if !number.is_finite() || number < 0.0
-                    || (field == "cpu_percent" && number > 100.0)
+                let Some(number) = value.as_f64() else {
+                    return false;
+                };
+                if !number.is_finite() || number < 0.0 || (field == "cpu_percent" && number > 100.0)
                 {
                     return false;
                 }
@@ -692,16 +747,49 @@ pub async fn record_resource_sample(
         || p.gpu_memory_percent
             .is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
         || p.active_jobs.unwrap_or(0) < 0
-        || p.gpu_utilization_percent.is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
+        || p.gpu_utilization_percent
+            .is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
         || p.gpu_memory_used_mb.is_some_and(|v| v < 0)
         || p.gpu_memory_total_mb.is_some_and(|v| v < 0)
-        || p.gpu_memory_used_mb.zip(p.gpu_memory_total_mb).is_some_and(|(used,total)| used > total || total == 0)
-        || [p.disk_read_mb_s,p.disk_write_mb_s,p.disk_queue_length,p.disk_latency_ms,p.network_rx_mb_s,p.network_tx_mb_s,p.process_cpu_percent,p.llm_request_latency_ms,p.llm_ttft_ms,p.llm_inference_latency_ms,p.llm_queue_wait_ms,p.llm_lease_duration_ms,p.llm_tokens_per_second]
-            .into_iter().flatten().any(|v| !v.is_finite() || v < 0.0)
-        || p.network_utilization_percent.is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
-        || [p.process_memory_mb,p.agent_running,p.agent_queued,p.llm_in_flight,p.llm_queue_depth].into_iter().flatten().any(|v| v < 0)
-        || p.agent_attribution.as_ref().is_some_and(|value| !valid_agent_attribution(value))
-        || p.process_attribution.as_ref().is_some_and(|value| !valid_process_attribution(value))
+        || p.gpu_memory_used_mb
+            .zip(p.gpu_memory_total_mb)
+            .is_some_and(|(used, total)| used > total || total == 0)
+        || [
+            p.disk_read_mb_s,
+            p.disk_write_mb_s,
+            p.disk_queue_length,
+            p.disk_latency_ms,
+            p.network_rx_mb_s,
+            p.network_tx_mb_s,
+            p.process_cpu_percent,
+            p.llm_request_latency_ms,
+            p.llm_ttft_ms,
+            p.llm_inference_latency_ms,
+            p.llm_queue_wait_ms,
+            p.llm_lease_duration_ms,
+            p.llm_tokens_per_second,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_finite() || v < 0.0)
+        || p.network_utilization_percent
+            .is_some_and(|v| !v.is_finite() || !(0.0..=100.0).contains(&v))
+        || [
+            p.process_memory_mb,
+            p.agent_running,
+            p.agent_queued,
+            p.llm_in_flight,
+            p.llm_queue_depth,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| v < 0)
+        || p.agent_attribution
+            .as_ref()
+            .is_some_and(|value| !valid_agent_attribution(value))
+        || p.process_attribution
+            .as_ref()
+            .is_some_and(|value| !valid_process_attribution(value))
         || !bounded_text(&p.source, 64)
     {
         return Err(err(
@@ -760,25 +848,54 @@ pub async fn record_resource_sample(
             .then(|| row.get::<String, _>("diagnosis_json"))
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
     });
-    let previous_severity = previous_diagnosis.as_ref()
-        .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
-    let previous_components = previous_diagnosis.as_ref()
+    let previous_severity = previous_diagnosis.as_ref().and_then(|value| {
+        value
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let previous_components = previous_diagnosis
+        .as_ref()
         .and_then(|value| value.get("bottlenecks").and_then(Value::as_array))
-        .map(|items| items.iter().filter_map(|item| item.get("component").and_then(Value::as_str).map(str::to_string)).collect::<Vec<_>>())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("component")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let diagnosis = apply_resource_hysteresis(
         previous_diagnosis.as_ref(),
         &p,
         diagnose_resource_sample(&p),
     );
-    let current_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
-    let current_components = diagnosis.get("bottlenecks").and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(|item| item.get("component").and_then(Value::as_str).map(str::to_string)).collect::<Vec<_>>())
+    let current_severity = diagnosis
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let current_components = diagnosis
+        .get("bottlenecks")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("component")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let diagnosis_changed = previous_severity.as_deref() != Some(current_severity)
         || previous_components != current_components;
     if diagnosis_changed
-        && (current_severity != "normal" || matches!(previous_severity.as_deref(), Some("warning" | "critical")))
+        && (current_severity != "normal"
+            || matches!(previous_severity.as_deref(), Some("warning" | "critical")))
     {
         let event_severity = match current_severity {
             "critical" => "critical",
@@ -793,13 +910,16 @@ pub async fn record_resource_sample(
         .bind(Uuid::new_v4().to_string())
         .bind(&project_id)
         .bind(event_severity)
-        .bind(json!({
-            "previous_severity":previous_severity,
-            "current_severity":current_severity,
-            "previous_bottlenecks":previous_components,
-            "current_bottlenecks":current_components,
-            "diagnosis":diagnosis.clone()
-        }).to_string())
+        .bind(
+            json!({
+                "previous_severity":previous_severity,
+                "current_severity":current_severity,
+                "previous_bottlenecks":previous_components,
+                "current_bottlenecks":current_components,
+                "diagnosis":diagnosis.clone()
+            })
+            .to_string(),
+        )
         .bind(now)
         .execute(&mut *tx)
         .await
@@ -859,8 +979,12 @@ pub async fn record_resource_sample(
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut global_severity = "normal";
     for raw in recent_diagnoses {
-        let status = serde_json::from_str::<Value>(&raw).ok()
-            .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
+        let status = serde_json::from_str::<Value>(&raw).ok().and_then(|value| {
+            value
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
         if status.as_deref() == Some("critical") {
             global_severity = "critical";
             break;
@@ -881,14 +1005,20 @@ pub async fn record_resource_sample(
     let critical_indexing_pressure = global_severity == "critical"
         && (p.cpu_percent >= 98.0 || p.memory_percent >= 95.0 || p.free_memory_mb < 512);
     let sync_job_snapshot = state.sync_jobs.snapshot().map_err(|error| {
-        err(StatusCode::INTERNAL_SERVER_ERROR, format!("Read Knowledge Sync state: {error}"))
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Read Knowledge Sync state: {error}"),
+        )
     })?;
     let mut indexing_control = json!({
         "action":"none",
         "reason":"resource_pressure_below_indexing_pause_threshold"
     });
     if critical_indexing_pressure {
-        if sync_job_snapshot.as_ref().is_some_and(|job| job.status == "running" && !job.pause_requested) {
+        if sync_job_snapshot
+            .as_ref()
+            .is_some_and(|job| job.status == "running" && !job.pause_requested)
+        {
             match state.sync_jobs.request_pause_for_resource_pressure() {
                 Ok(job) => {
                     indexing_control = json!({
@@ -900,7 +1030,10 @@ pub async fn record_resource_sample(
                 }
                 Err(error) => indexing_control = json!({"action":"not_applied","reason":error}),
             }
-        } else if sync_job_snapshot.as_ref().is_some_and(|job| job.status == "running" && job.pause_requested) {
+        } else if sync_job_snapshot
+            .as_ref()
+            .is_some_and(|job| job.status == "running" && job.pause_requested)
+        {
             indexing_control = json!({
                 "action":"pause_already_requested",
                 "reason":"existing_pause_request_preserved"
@@ -945,15 +1078,19 @@ fn resource_component_below_release(component: &str, p: &ResourceSampleInput) ->
         "host_memory_pressure" => p.memory_percent >= 88.0 || p.free_memory_mb < 1280,
         "gpu_vram_pressure" => p.gpu_memory_percent.map_or(true, |value| value >= 85.0),
         "gpu_compute_saturation" => {
-            workload_active && p.gpu_utilization_percent.map_or(true, |value| value >= 90.0)
+            workload_active
+                && p.gpu_utilization_percent
+                    .map_or(true, |value| value >= 90.0)
         }
         "disk_io_contention" => {
             p.disk_queue_length.map_or(true, |value| value >= 3.0)
                 && p.disk_latency_ms.map_or(true, |value| value >= 18.0)
         }
         "network_or_remote_runtime_path_pressure_suspected" => {
-            p.network_utilization_percent.map_or(true, |value| value >= 75.0)
-                && p.llm_lease_duration_ms.map_or(true, |value| value >= 2400.0)
+            p.network_utilization_percent
+                .map_or(true, |value| value >= 75.0)
+                && p.llm_lease_duration_ms
+                    .map_or(true, |value| value >= 2400.0)
         }
         "llm_queue_congestion" => {
             p.llm_queue_depth.map_or(true, |value| value > 0)
@@ -968,29 +1105,44 @@ fn apply_resource_hysteresis(
     sample: &ResourceSampleInput,
     mut current: Value,
 ) -> Value {
-    let Some(previous) = previous else { return current };
-    let previous_status = previous.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let Some(previous) = previous else {
+        return current;
+    };
+    let previous_status = previous
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
     if !matches!(previous_status, "warning" | "critical") {
         return current;
     }
-    let current_status = current.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let current_status = current
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
     let previous_findings = previous.get("bottlenecks").and_then(Value::as_array);
-    let current_findings = current.get("bottlenecks").and_then(Value::as_array)
-        .cloned().unwrap_or_default();
+    let current_findings = current
+        .get("bottlenecks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let mut retained = Vec::new();
     let mut retain_previous_critical = false;
     let mut merged = current_findings;
     for finding in previous_findings.into_iter().flatten() {
-        let component = finding.get("component").and_then(Value::as_str).unwrap_or_default();
+        let component = finding
+            .get("component")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if !resource_component_below_release(component, sample) {
             continue;
         }
         if finding.get("severity").and_then(Value::as_str) == Some("critical") {
             retain_previous_critical = true;
         }
-        if let Some(existing) = merged.iter_mut().find(|item| {
-            item.get("component").and_then(Value::as_str) == Some(component)
-        }) {
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|item| item.get("component").and_then(Value::as_str) == Some(component))
+        {
             if finding.get("severity").and_then(Value::as_str) == Some("critical") {
                 existing["severity"] = json!("critical");
             }
@@ -1001,17 +1153,27 @@ fn apply_resource_hysteresis(
     if retained.is_empty() && !retain_previous_critical {
         return current;
     }
-    let mut actions = current.get("recommended_actions").and_then(Value::as_array)
-        .cloned().unwrap_or_default();
+    let mut actions = current
+        .get("recommended_actions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     for finding in retained {
-        let component = finding.get("component").and_then(Value::as_str).unwrap_or_default();
+        let component = finding
+            .get("component")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let action = match component {
             "cpu_saturation" => Some("reduce_agent_dispatch_parallelism"),
             "host_memory_pressure" => Some("defer_memory_intensive_agents_and_reduce_batch_sizes"),
-            "gpu_vram_pressure" => Some("serialize_gpu_work_and_consider_smaller_context_or_offload"),
+            "gpu_vram_pressure" => {
+                Some("serialize_gpu_work_and_consider_smaller_context_or_offload")
+            }
             "gpu_compute_saturation" => Some("limit_llm_in_flight_requests"),
             "disk_io_contention" => Some("throttle_indexing_and_asset_io"),
-            "network_or_remote_runtime_path_pressure_suspected" => Some("reduce_remote_runtime_concurrency_and_apply_backoff"),
+            "network_or_remote_runtime_path_pressure_suspected" => {
+                Some("reduce_remote_runtime_concurrency_and_apply_backoff")
+            }
             "llm_queue_congestion" => Some("apply_llm_admission_control"),
             _ => None,
         };
@@ -1046,92 +1208,175 @@ fn diagnose_resource_sample(p: &ResourceSampleInput) -> Value {
     let mut severity = "normal";
     let mut actions: Vec<&str> = Vec::new();
     let mut add = |name: &str, level: &str, evidence: Value, action: &'static str| {
-        if level == "critical" { severity = "critical"; }
-        else if level == "warning" && severity != "critical" { severity = "warning"; }
+        if level == "critical" {
+            severity = "critical";
+        } else if level == "warning" && severity != "critical" {
+            severity = "warning";
+        }
         findings.push(json!({"component":name,"severity":level,"evidence":evidence}));
-        if !actions.contains(&action) { actions.push(action); }
+        if !actions.contains(&action) {
+            actions.push(action);
+        }
     };
 
     let host_cpu_pressure = p.cpu_percent >= 90.0;
     let crai_process_cpu_pressure = p.process_cpu_percent.is_some_and(|value| value >= 80.0);
     if (host_cpu_pressure || crai_process_cpu_pressure)
-        && (p.agent_queued.unwrap_or(0) > 0 || p.active_jobs.unwrap_or(0) > 0 || p.llm_in_flight.unwrap_or(0) > 0)
+        && (p.agent_queued.unwrap_or(0) > 0
+            || p.active_jobs.unwrap_or(0) > 0
+            || p.llm_in_flight.unwrap_or(0) > 0)
     {
-        let level = if p.cpu_percent >= 97.0 || p.process_cpu_percent.is_some_and(|value| value >= 95.0) {
+        let level =
+            if p.cpu_percent >= 97.0 || p.process_cpu_percent.is_some_and(|value| value >= 95.0) {
+                "critical"
+            } else {
+                "warning"
+            };
+        add(
+            "cpu_saturation",
+            level,
+            json!({
+                "cpu_percent":p.cpu_percent,
+                "process_cpu_percent":p.process_cpu_percent,
+                "agent_queued":p.agent_queued,
+                "active_jobs":p.active_jobs,
+                "llm_in_flight":p.llm_in_flight
+            }),
+            "reduce_agent_dispatch_parallelism",
+        );
+    }
+    if p.memory_percent >= 92.0 || p.free_memory_mb < 1024 {
+        let level = if p.memory_percent >= 97.0 || p.free_memory_mb < 512 {
             "critical"
         } else {
             "warning"
         };
-        add("cpu_saturation",level,json!({
-            "cpu_percent":p.cpu_percent,
-            "process_cpu_percent":p.process_cpu_percent,
-            "agent_queued":p.agent_queued,
-            "active_jobs":p.active_jobs,
-            "llm_in_flight":p.llm_in_flight
-        }),"reduce_agent_dispatch_parallelism");
-    }
-    if p.memory_percent >= 92.0 || p.free_memory_mb < 1024 {
-        let level = if p.memory_percent >= 97.0 || p.free_memory_mb < 512 { "critical" } else { "warning" };
-        add("host_memory_pressure",level,json!({"memory_percent":p.memory_percent,"free_memory_mb":p.free_memory_mb}),
-            "defer_memory_intensive_agents_and_reduce_batch_sizes");
+        add(
+            "host_memory_pressure",
+            level,
+            json!({"memory_percent":p.memory_percent,"free_memory_mb":p.free_memory_mb}),
+            "defer_memory_intensive_agents_and_reduce_batch_sizes",
+        );
     }
     if p.gpu_memory_percent.is_some_and(|v| v >= 90.0) {
         let used = p.gpu_memory_used_mb;
         let total = p.gpu_memory_total_mb;
-        let level = if p.gpu_memory_percent.unwrap_or(0.0) >= 97.0 { "critical" } else { "warning" };
-        add("gpu_vram_pressure",level,json!({"gpu_memory_percent":p.gpu_memory_percent,"gpu_memory_used_mb":used,"gpu_memory_total_mb":total}),
-            "serialize_gpu_work_and_consider_smaller_context_or_offload");
+        let level = if p.gpu_memory_percent.unwrap_or(0.0) >= 97.0 {
+            "critical"
+        } else {
+            "warning"
+        };
+        add(
+            "gpu_vram_pressure",
+            level,
+            json!({"gpu_memory_percent":p.gpu_memory_percent,"gpu_memory_used_mb":used,"gpu_memory_total_mb":total}),
+            "serialize_gpu_work_and_consider_smaller_context_or_offload",
+        );
     }
     if p.gpu_utilization_percent.is_some_and(|v| v >= 95.0)
         && (p.llm_in_flight.unwrap_or(0) > 0 || p.llm_queue_depth.unwrap_or(0) > 0)
     {
-        add("gpu_compute_saturation","warning",json!({"gpu_utilization_percent":p.gpu_utilization_percent,"llm_in_flight":p.llm_in_flight,"llm_queue_depth":p.llm_queue_depth}),
-            "limit_llm_in_flight_requests");
+        add(
+            "gpu_compute_saturation",
+            "warning",
+            json!({"gpu_utilization_percent":p.gpu_utilization_percent,"llm_in_flight":p.llm_in_flight,"llm_queue_depth":p.llm_queue_depth}),
+            "limit_llm_in_flight_requests",
+        );
     }
-    if p.disk_queue_length.is_some_and(|v| v >= 4.0)
-        && p.disk_latency_ms.is_some_and(|v| v >= 25.0)
+    if p.disk_queue_length.is_some_and(|v| v >= 4.0) && p.disk_latency_ms.is_some_and(|v| v >= 25.0)
     {
-        let level = if p.disk_queue_length.unwrap_or(0.0) >= 8.0 && p.disk_latency_ms.unwrap_or(0.0) >= 50.0 { "critical" } else { "warning" };
-        add("disk_io_contention",level,json!({"disk_queue_length":p.disk_queue_length,"disk_latency_ms":p.disk_latency_ms,"disk_read_mb_s":p.disk_read_mb_s,"disk_write_mb_s":p.disk_write_mb_s}),
-            "throttle_indexing_and_asset_io");
+        let level = if p.disk_queue_length.unwrap_or(0.0) >= 8.0
+            && p.disk_latency_ms.unwrap_or(0.0) >= 50.0
+        {
+            "critical"
+        } else {
+            "warning"
+        };
+        add(
+            "disk_io_contention",
+            level,
+            json!({"disk_queue_length":p.disk_queue_length,"disk_latency_ms":p.disk_latency_ms,"disk_read_mb_s":p.disk_read_mb_s,"disk_write_mb_s":p.disk_write_mb_s}),
+            "throttle_indexing_and_asset_io",
+        );
     }
     if p.network_utilization_percent.is_some_and(|v| v >= 85.0)
         && p.llm_lease_duration_ms.is_some_and(|v| v >= 3000.0)
     {
-        let level = if p.network_utilization_percent.unwrap_or(0.0) >= 95.0 && p.llm_lease_duration_ms.unwrap_or(0.0) >= 10000.0 { "critical" } else { "warning" };
-        add("network_or_remote_runtime_path_pressure_suspected",level,json!({"network_utilization_percent":p.network_utilization_percent,"llm_runtime_lease_duration_ms":p.llm_lease_duration_ms}),
-            "reduce_remote_runtime_concurrency_and_apply_backoff");
+        let level = if p.network_utilization_percent.unwrap_or(0.0) >= 95.0
+            && p.llm_lease_duration_ms.unwrap_or(0.0) >= 10000.0
+        {
+            "critical"
+        } else {
+            "warning"
+        };
+        add(
+            "network_or_remote_runtime_path_pressure_suspected",
+            level,
+            json!({"network_utilization_percent":p.network_utilization_percent,"llm_runtime_lease_duration_ms":p.llm_lease_duration_ms}),
+            "reduce_remote_runtime_concurrency_and_apply_backoff",
+        );
     }
-    if p.llm_queue_depth.unwrap_or(0) > 0
-        && p.llm_queue_wait_ms.is_some_and(|v| v >= 1000.0)
-    {
-        let level = if p.llm_queue_depth.unwrap_or(0) >= 4 && p.llm_queue_wait_ms.unwrap_or(0.0) >= 5000.0 { "critical" } else { "warning" };
-        add("llm_queue_congestion",level,json!({
-            "llm_queue_depth":p.llm_queue_depth,
-            "llm_queue_wait_ms":p.llm_queue_wait_ms,
-            "llm_request_latency_ms":p.llm_request_latency_ms,
-            "llm_ttft_ms":p.llm_ttft_ms,
-            "llm_inference_latency_ms":p.llm_inference_latency_ms,
-            "llm_tokens_per_second":p.llm_tokens_per_second
-        }),"apply_llm_admission_control");
+    if p.llm_queue_depth.unwrap_or(0) > 0 && p.llm_queue_wait_ms.is_some_and(|v| v >= 1000.0) {
+        let level = if p.llm_queue_depth.unwrap_or(0) >= 4
+            && p.llm_queue_wait_ms.unwrap_or(0.0) >= 5000.0
+        {
+            "critical"
+        } else {
+            "warning"
+        };
+        add(
+            "llm_queue_congestion",
+            level,
+            json!({
+                "llm_queue_depth":p.llm_queue_depth,
+                "llm_queue_wait_ms":p.llm_queue_wait_ms,
+                "llm_request_latency_ms":p.llm_request_latency_ms,
+                "llm_ttft_ms":p.llm_ttft_ms,
+                "llm_inference_latency_ms":p.llm_inference_latency_ms,
+                "llm_tokens_per_second":p.llm_tokens_per_second
+            }),
+            "apply_llm_admission_control",
+        );
     }
 
     let mut unknown_domains: Vec<&str> = Vec::new();
-    if p.gpu_memory_percent.is_none() || p.gpu_utilization_percent.is_none() { unknown_domains.push("gpu"); }
+    if p.gpu_memory_percent.is_none() || p.gpu_utilization_percent.is_none() {
+        unknown_domains.push("gpu");
+    }
     if p.disk_queue_length.is_none()
         || (p.disk_queue_length.is_some_and(|queue| queue >= 4.0) && p.disk_latency_ms.is_none())
     {
         unknown_domains.push("disk");
     }
-    if p.network_utilization_percent.is_none() { unknown_domains.push("network"); }
-    if p.llm_in_flight.is_none() || p.llm_queue_depth.is_none() || p.llm_queue_wait_ms.is_none() { unknown_domains.push("llm_admission"); }
-    if p.process_cpu_percent.is_none() || p.process_memory_mb.is_none() { unknown_domains.push("process_attribution"); }
-    if p.process_attribution.is_none() { unknown_domains.push("per_process_attribution"); }
-    if p.agent_running.is_none() || p.agent_queued.is_none() { unknown_domains.push("agent_backlog"); }
+    if p.network_utilization_percent.is_none() {
+        unknown_domains.push("network");
+    }
+    if p.llm_in_flight.is_none() || p.llm_queue_depth.is_none() || p.llm_queue_wait_ms.is_none() {
+        unknown_domains.push("llm_admission");
+    }
+    if p.process_cpu_percent.is_none() || p.process_memory_mb.is_none() {
+        unknown_domains.push("process_attribution");
+    }
+    if p.process_attribution.is_none() {
+        unknown_domains.push("per_process_attribution");
+    }
+    if p.agent_running.is_none() || p.agent_queued.is_none() {
+        unknown_domains.push("agent_backlog");
+    }
     if findings.is_empty() && !unknown_domains.is_empty() {
         severity = "partial";
     }
-    let confidence = if findings.is_empty() { 0.0 } else if findings.iter().any(|f| f["component"] == "llm_queue_congestion" || f["component"] == "disk_io_contention" || f["component"] == "network_or_remote_runtime_path_pressure_suspected") { 0.85 } else { 0.75 };
+    let confidence = if findings.is_empty() {
+        0.0
+    } else if findings.iter().any(|f| {
+        f["component"] == "llm_queue_congestion"
+            || f["component"] == "disk_io_contention"
+            || f["component"] == "network_or_remote_runtime_path_pressure_suspected"
+    }) {
+        0.85
+    } else {
+        0.75
+    };
     json!({
         "status":severity,
         "bottlenecks":findings,
@@ -1198,17 +1443,25 @@ pub async fn effective_parallelism(
              WHERE project_id=?
                AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
              ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-        ).bind(project_id.clone()).fetch_optional(&mut *connection).await?;
+        )
+        .bind(project_id.clone())
+        .fetch_optional(&mut *connection)
+        .await?;
         if let Some(row) = latest {
             let observed: i64 = row.get("observed_at_unix");
             let fresh = now.saturating_sub(observed) <= 120 && observed <= now + 30;
             if fresh {
-                let diagnosis = serde_json::from_str::<Value>(&row.get::<String,_>("diagnosis_json")).unwrap_or(Value::Null);
+                let diagnosis =
+                    serde_json::from_str::<Value>(&row.get::<String, _>("diagnosis_json"))
+                        .unwrap_or(Value::Null);
                 match diagnosis.get("status").and_then(Value::as_str) {
                     Some("critical") => return Ok((1, "critical_resource_bottleneck")),
                     Some("warning") => {
                         let base = requested.min(4);
-                        return Ok((base.min(((base + 1) / 2).max(1)), "resource_bottleneck_throttled"));
+                        return Ok((
+                            base.min(((base + 1) / 2).max(1)),
+                            "resource_bottleneck_throttled",
+                        ));
                     }
                     _ => {}
                 }
@@ -1218,10 +1471,15 @@ pub async fn effective_parallelism(
     };
     let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(project_id.clone()).fetch_optional(&mut *connection).await?;
-    let sample = latest.as_ref().map(|r| (
-        r.get("cpu_percent"), r.get("memory_percent"), r.get("free_memory_mb"),
-        r.get("gpu_memory_percent"), r.get("active_jobs"),
-    ));
+    let sample = latest.as_ref().map(|r| {
+        (
+            r.get("cpu_percent"),
+            r.get("memory_percent"),
+            r.get("free_memory_mb"),
+            r.get("gpu_memory_percent"),
+            r.get("active_jobs"),
+        )
+    });
     let sample_time = latest.as_ref().map(|r| r.get("observed_at_unix"));
     let (base_capacity, base_reason) = resource_capacity(
         requested,
@@ -1241,18 +1499,42 @@ pub async fn effective_parallelism(
          WHERE project_id=?
            AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
          ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-    ).bind(project_id.clone()).fetch_optional(&mut *connection).await?;
-    let diagnosis_time = diagnosis_latest.as_ref().map(|row| row.get::<i64,_>("observed_at_unix"));
-    let diagnosis_fresh = diagnosis_time.is_some_and(|t| now.saturating_sub(t) <= 120 && t <= now + 30);
-    let diagnosis = diagnosis_latest.as_ref()
-        .and_then(|row| serde_json::from_str::<Value>(&row.get::<String,_>("diagnosis_json")).ok());
-    if diagnosis_fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("critical") {
+    )
+    .bind(project_id.clone())
+    .fetch_optional(&mut *connection)
+    .await?;
+    let diagnosis_time = diagnosis_latest
+        .as_ref()
+        .map(|row| row.get::<i64, _>("observed_at_unix"));
+    let diagnosis_fresh =
+        diagnosis_time.is_some_and(|t| now.saturating_sub(t) <= 120 && t <= now + 30);
+    let diagnosis = diagnosis_latest.as_ref().and_then(|row| {
+        serde_json::from_str::<Value>(&row.get::<String, _>("diagnosis_json")).ok()
+    });
+    if diagnosis_fresh
+        && diagnosis
+            .as_ref()
+            .and_then(|v| v.get("status"))
+            .and_then(Value::as_str)
+            == Some("critical")
+    {
         return Ok((1, "critical_resource_bottleneck"));
     }
-    if diagnosis_fresh && diagnosis.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) == Some("warning") {
-        let policy_limit = requested.min(policy.get::<i64,_>("max_parallelism").max(1) as usize).min(4);
+    if diagnosis_fresh
+        && diagnosis
+            .as_ref()
+            .and_then(|v| v.get("status"))
+            .and_then(Value::as_str)
+            == Some("warning")
+    {
+        let policy_limit = requested
+            .min(policy.get::<i64, _>("max_parallelism").max(1) as usize)
+            .min(4);
         let diagnosis_limit = ((policy_limit + 1) / 2).max(1);
-        return Ok((base_capacity.min(diagnosis_limit), "resource_bottleneck_throttled"));
+        return Ok((
+            base_capacity.min(diagnosis_limit),
+            "resource_bottleneck_throttled",
+        ));
     }
     Ok((base_capacity, base_reason))
 }
@@ -1336,7 +1618,10 @@ pub async fn record_llm_runtime_metrics(
     task_id: Option<String>,
     dispatch_id: Option<String>,
 ) -> Result<(), String> {
-    let mut connection = pool.acquire().await.map_err(|error| format!("Acquire LLM metrics connection: {error}"))?;
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("Acquire LLM metrics connection: {error}"))?;
     let metrics = [
         request_latency_ms,
         inference_latency_ms,
@@ -1344,7 +1629,10 @@ pub async fn record_llm_runtime_metrics(
         tokens_per_second,
         queue_wait_ms,
     ];
-    if metrics.into_iter().flatten().any(|value| !value.is_finite() || value < 0.0)
+    if metrics
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_finite() || value < 0.0)
         || completion_tokens.is_some_and(|value| value < 0)
     {
         return Err("Invalid LLM runtime telemetry".into());
@@ -1399,20 +1687,25 @@ pub async fn get_resource_status(
     let latest=sqlx::query("SELECT * FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let now = now_unix();
-    let (capacity, reason) = effective_parallelism(state.agent_db.clone(), project_id.clone(), 4, now)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let (capacity, reason) =
+        effective_parallelism(state.agent_db.clone(), project_id.clone(), 4, now)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let last_known_row = sqlx::query(
         "SELECT diagnosis_json FROM engineering_resource_samples
          WHERE project_id=?
            AND observed_at_unix>=?
            AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
          ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-    ).bind(&project_id).bind(now.saturating_sub(120))
-        .fetch_optional(&state.agent_db).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let last_known_diagnosis = last_known_row
-        .and_then(|row| serde_json::from_str::<Value>(&row.get::<String,_>("diagnosis_json")).ok());
+    )
+    .bind(&project_id)
+    .bind(now.saturating_sub(120))
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let last_known_diagnosis = last_known_row.and_then(|row| {
+        serde_json::from_str::<Value>(&row.get::<String, _>("diagnosis_json")).ok()
+    });
     let sample=latest.map(|r| {
         let diagnosis_raw: String = r.try_get("diagnosis_json").unwrap_or_else(|_| "{}".into());
         let last_diagnosis = serde_json::from_str::<Value>(&diagnosis_raw).unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
@@ -1462,10 +1755,19 @@ pub async fn get_resource_status(
             "diagnosis":diagnosis
         })
     });
-    let current_sample_diagnosis = sample.as_ref().and_then(|v| v.get("diagnosis")).cloned()
+    let current_sample_diagnosis = sample
+        .as_ref()
+        .and_then(|v| v.get("diagnosis"))
+        .cloned()
         .unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
-    let diagnosis = if current_sample_diagnosis.get("status").and_then(Value::as_str) == Some("partial") {
-        last_known_diagnosis.clone().unwrap_or(current_sample_diagnosis)
+    let diagnosis = if current_sample_diagnosis
+        .get("status")
+        .and_then(Value::as_str)
+        == Some("partial")
+    {
+        last_known_diagnosis
+            .clone()
+            .unwrap_or(current_sample_diagnosis)
     } else {
         current_sample_diagnosis
     };
@@ -1488,10 +1790,19 @@ pub async fn get_resource_status(
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut host_pressure_severity = "normal";
     for raw in recent_diagnoses {
-        let status = serde_json::from_str::<Value>(&raw).ok()
-            .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
-        if status.as_deref() == Some("critical") { host_pressure_severity = "critical"; break; }
-        if status.as_deref() == Some("warning") { host_pressure_severity = "warning"; }
+        let status = serde_json::from_str::<Value>(&raw).ok().and_then(|value| {
+            value
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        if status.as_deref() == Some("critical") {
+            host_pressure_severity = "critical";
+            break;
+        }
+        if status.as_deref() == Some("warning") {
+            host_pressure_severity = "warning";
+        }
     }
     let llm_telemetry_row = sqlx::query(
         "SELECT model_id,request_latency_ms,inference_latency_ms,ttft_ms,
@@ -1556,25 +1867,34 @@ pub async fn get_resource_status(
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .into_iter()
-    .map(|row| json!({
-        "span_id":row.get::<String,_>("span_id"),
-        "task_id":row.get::<String,_>("task_id"),
-        "dispatch_id":row.get::<String,_>("dispatch_id"),
-        "agent_run_id":row.try_get::<Option<String>,_>("agent_run_id").unwrap_or(None),
-        "span_kind":row.get::<String,_>("span_kind"),
-        "agent_role":row.get::<String,_>("agent_role"),
-        "lease_epoch":row.get::<i64,_>("lease_epoch"),
-        "status":row.get::<String,_>("status"),
-        "started_at_unix_ms":row.get::<i64,_>("started_at_unix_ms"),
-        "ended_at_unix_ms":row.try_get::<Option<i64>,_>("ended_at_unix_ms").unwrap_or(None),
-        "duration_ms":row.try_get::<Option<i64>,_>("duration_ms").unwrap_or(None),
-        "failure_stage":row.try_get::<Option<String>,_>("failure_stage").unwrap_or(None)
-    }))
+    .map(|row| {
+        json!({
+            "span_id":row.get::<String,_>("span_id"),
+            "task_id":row.get::<String,_>("task_id"),
+            "dispatch_id":row.get::<String,_>("dispatch_id"),
+            "agent_run_id":row.try_get::<Option<String>,_>("agent_run_id").unwrap_or(None),
+            "span_kind":row.get::<String,_>("span_kind"),
+            "agent_role":row.get::<String,_>("agent_role"),
+            "lease_epoch":row.get::<i64,_>("lease_epoch"),
+            "status":row.get::<String,_>("status"),
+            "started_at_unix_ms":row.get::<i64,_>("started_at_unix_ms"),
+            "ended_at_unix_ms":row.try_get::<Option<i64>,_>("ended_at_unix_ms").unwrap_or(None),
+            "duration_ms":row.try_get::<Option<i64>,_>("duration_ms").unwrap_or(None),
+            "failure_stage":row.try_get::<Option<String>,_>("failure_stage").unwrap_or(None)
+        })
+    })
     .collect::<Vec<_>>();
     let active_profile = state.runtime_manager.active_profile().await;
-    let runtime_admission = state.runtime_manager.status_json(active_profile, None)
-        .get("request_admission").cloned().unwrap_or(Value::Null);
-    let configured_llm_limit = runtime_admission.get("max_in_flight").and_then(Value::as_u64).unwrap_or(1);
+    let runtime_admission = state
+        .runtime_manager
+        .status_json(active_profile, None)
+        .get("request_admission")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let configured_llm_limit = runtime_admission
+        .get("max_in_flight")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
     let host_effective_llm_limit = match host_pressure_severity {
         "critical" => 1,
         "warning" => ((configured_llm_limit + 1) / 2).max(1),
@@ -1589,12 +1909,21 @@ pub async fn get_resource_status(
         && runtime_effective_llm_limit == configured_llm_limit;
     let configured_dag_limit: i64 = sqlx::query_scalar(
         "SELECT max_parallelism FROM engineering_resource_policies WHERE project_id=?",
-    ).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .unwrap_or(4);
+    )
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .unwrap_or(4);
     let mut applied_actions: Vec<&str> = Vec::new();
     if capacity < configured_dag_limit.max(1) as usize
-        && matches!(reason, "critical_resource_bottleneck" | "resource_bottleneck_throttled" | "critical_resource_pressure" | "resource_pressure_throttled")
+        && matches!(
+            reason,
+            "critical_resource_bottleneck"
+                | "resource_bottleneck_throttled"
+                | "critical_resource_pressure"
+                | "resource_pressure_throttled"
+        )
     {
         applied_actions.push("reduce_dag_dispatch_parallelism");
     }
@@ -2145,8 +2474,10 @@ pub async fn record_completion_judgement_in_transaction(
             "reject",
             "At least one mapped acceptance test or executable verification failed.",
         )
-    } else if matches!(run_status.as_str(), "completed" | "awaiting_user_verification")
-        && all_dispatched_tasks_mapped
+    } else if matches!(
+        run_status.as_str(),
+        "completed" | "awaiting_user_verification"
+    ) && all_dispatched_tasks_mapped
         && all_links_passed
         && review_ok
         && verification_ok
@@ -2638,7 +2969,8 @@ pub async fn record_agent_runtime_event(
         project_id.clone(),
         Some(run_id.clone()),
         task_id.clone(),
-    ).await?;
+    )
+    .await?;
     if !matches!(
         role.as_str(),
         "Architect" | "Developer" | "Reviewer" | "Tester" | "AssetAgent"
@@ -2770,7 +3102,10 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .await
                 .map_err(|e| e.to_string())?;
             let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
-            let mut tx = (&mut *tx_connection).begin().await.map_err(|e| e.to_string())?;
+            let mut tx = (&mut *tx_connection)
+                .begin()
+                .await
+                .map_err(|e| e.to_string())?;
             sqlx::query("INSERT INTO durable_state(value) VALUES('uncommitted')")
                 .execute(&mut *tx)
                 .await
@@ -2915,15 +3250,18 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .execute(&pool).await.map_err(|e|e.to_string())?;
             let claim = json!({"status":"succeeded","passed":true,"exit_code":0,"timed_out":false,"output_limited":false,"check_id":"c1"});
             let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
-            let mut tx = (&mut *tx_connection).begin().await.map_err(|e| e.to_string())?;
+            let mut tx = (&mut *tx_connection)
+                .begin()
+                .await
+                .map_err(|e| e.to_string())?;
             let accepted = controlled_verification_is_acceptable(
                 &mut *tx,
                 "p".to_owned(),
                 "r".to_owned(),
                 Some(claim.clone()),
             )
-                .await
-                .map_err(|e| e.to_string())?;
+            .await
+            .map_err(|e| e.to_string())?;
             tx.rollback().await.map_err(|e| e.to_string())?;
             Ok(
                 json!({"invariant":"verification_must_postdate_latest_patch","stale_verification_accepted":accepted,"passed":!accepted}),
@@ -3115,23 +3453,37 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO engineering_resource_samples(
+        sqlx::query(
+            "INSERT INTO engineering_resource_samples(
                 id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,
                 active_jobs,source,observed_at_unix
-             ) VALUES('latest','p',40,60,8192,NULL,1,'test',990)")
-            .execute(&pool).await.unwrap();
-        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1000).await.unwrap();
+             ) VALUES('latest','p',40,60,8192,NULL,1,'test',990)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1000)
+            .await
+            .unwrap();
         assert_eq!(capacity, 4);
         assert_eq!(reason, "resources_within_policy");
-        sqlx::query("INSERT INTO engineering_resource_samples(
+        sqlx::query(
+            "INSERT INTO engineering_resource_samples(
                 id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,
                 active_jobs,source,observed_at_unix
-             ) VALUES('critical','p',99,60,8192,NULL,1,'test',1001)")
-            .execute(&pool).await.unwrap();
-        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1001).await.unwrap();
+             ) VALUES('critical','p',99,60,8192,NULL,1,'test',1001)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1001)
+            .await
+            .unwrap();
         assert_eq!(capacity, 1);
         assert_eq!(reason, "critical_resource_pressure");
-        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1202).await.unwrap();
+        let (capacity, reason) = effective_parallelism(pool.clone(), "p".to_owned(), 4, 1202)
+            .await
+            .unwrap();
         assert_eq!(capacity, 4);
         assert_eq!(reason, "telemetry_stale_policy_cap_only");
         let (capacity, reason) = effective_parallelism(pool.clone(), "missing".to_owned(), 8, 1001)
@@ -3160,40 +3512,86 @@ mod tests {
             "CREATE TABLE agent_task_dispatches(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
                 status TEXT NOT NULL,lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
-                lease_expires_at_unix INTEGER NOT NULL)"
-        ).execute(&pool).await.unwrap();
+                lease_expires_at_unix INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO agent_task_dispatches VALUES('dispatch-1','p','task-1','claimed','worker-a',7,9999999999)"
         ).execute(&pool).await.unwrap();
         let span = start_agent_execution_span(
-            pool.clone(),"p".to_owned(),"task-1".to_owned(),"dispatch-1".to_owned(),Some("run-1".to_owned()),"agent_orchestration".to_owned(),"Developer".to_owned(),"worker-a".to_owned(),7
-        ).await.unwrap();
+            pool.clone(),
+            "p".to_owned(),
+            "task-1".to_owned(),
+            "dispatch-1".to_owned(),
+            Some("run-1".to_owned()),
+            "agent_orchestration".to_owned(),
+            "Developer".to_owned(),
+            "worker-a".to_owned(),
+            7,
+        )
+        .await
+        .unwrap();
         let stale = finish_agent_execution_span(
-            pool.clone(),span.clone(),"dispatch-1".to_owned(),"worker-a".to_owned(),6,"completed".to_owned(),None
-        ).await.unwrap();
+            pool.clone(),
+            span.clone(),
+            "dispatch-1".to_owned(),
+            "worker-a".to_owned(),
+            6,
+            "completed".to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(!stale);
         sqlx::query(
             "UPDATE agent_task_dispatches SET lease_owner='worker-b',lease_epoch=8 WHERE id='dispatch-1'"
         ).execute(&pool).await.unwrap();
         let reclaimed = finish_agent_execution_span(
-            pool.clone(),span.clone(),"dispatch-1".to_owned(),"worker-a".to_owned(),7,"completed".to_owned(),None
-        ).await.unwrap();
+            pool.clone(),
+            span.clone(),
+            "dispatch-1".to_owned(),
+            "worker-a".to_owned(),
+            7,
+            "completed".to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(!reclaimed);
         sqlx::query(
             "UPDATE agent_task_dispatches SET lease_owner='worker-a',lease_epoch=7,status='completed' WHERE id='dispatch-1'"
         ).execute(&pool).await.unwrap();
-        let row = sqlx::query("SELECT status,ended_at_unix_ms FROM agent_execution_spans WHERE span_id=?")
-            .bind(&span).fetch_one(&pool).await.unwrap();
-        assert_eq!(row.get::<String,_>("status"),"running");
-        assert_eq!(row.get::<Option<i64>,_>("ended_at_unix_ms"),None);
+        let row = sqlx::query(
+            "SELECT status,ended_at_unix_ms FROM agent_execution_spans WHERE span_id=?",
+        )
+        .bind(&span)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "running");
+        assert_eq!(row.get::<Option<i64>, _>("ended_at_unix_ms"), None);
         let current = finish_agent_execution_span(
-            pool.clone(),span.clone(),"dispatch-1".to_owned(),"worker-a".to_owned(),7,"completed".to_owned(),None
-        ).await.unwrap();
+            pool.clone(),
+            span.clone(),
+            "dispatch-1".to_owned(),
+            "worker-a".to_owned(),
+            7,
+            "completed".to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(current);
-        let row = sqlx::query("SELECT status,duration_ms FROM agent_execution_spans WHERE span_id=?")
-            .bind(&span).fetch_one(&pool).await.unwrap();
-        assert_eq!(row.get::<String,_>("status"),"completed");
-        assert!(row.get::<i64,_>("duration_ms") >= 0);
+        let row =
+            sqlx::query("SELECT status,duration_ms FROM agent_execution_spans WHERE span_id=?")
+                .bind(&span)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "completed");
+        assert!(row.get::<i64, _>("duration_ms") >= 0);
     }
 
     #[test]
@@ -3283,16 +3681,15 @@ mod tests {
              "passed":true,"exit_code":0,"timed_out":false,"output_limited":false}
         ]);
         let mut tx = pool.begin().await.unwrap();
-        let judgement =
-            record_completion_judgement_in_transaction(
-                &mut *tx,
-                "p".to_owned(),
-                "r".to_owned(),
-                "completed".to_owned(),
-                results.clone(),
-            )
-                .await
-                .unwrap();
+        let judgement = record_completion_judgement_in_transaction(
+            &mut *tx,
+            "p".to_owned(),
+            "r".to_owned(),
+            "completed".to_owned(),
+            results.clone(),
+        )
+        .await
+        .unwrap();
         assert_eq!(judgement["verdict"], "reject");
         assert_eq!(judgement["evidence"]["acceptance_link_count"], 2);
         assert_eq!(
@@ -3556,48 +3953,42 @@ mod controlled_verification_provenance_tests {
         let claim = json!({"type":"controlled_verification","check_id":"check-1","status":"succeeded",
             "passed":true,"exit_code":0,"timed_out":false,"output_limited":false});
         let mut tx = pool.begin().await.unwrap();
-        assert!(
-            !controlled_verification_is_acceptable(
-                &mut *tx,
-                "p".to_owned(),
-                "run-1".to_owned(),
-                Some(claim.clone()),
-            )
-                .await
-                .unwrap()
-        );
+        assert!(!controlled_verification_is_acceptable(
+            &mut *tx,
+            "p".to_owned(),
+            "run-1".to_owned(),
+            Some(claim.clone()),
+        )
+        .await
+        .unwrap());
         sqlx::query(
             "INSERT INTO agent_run_verification_checks VALUES('check-1','p','another-run',301)",
         )
         .execute(&mut *tx)
         .await
         .unwrap();
-        assert!(
-            !controlled_verification_is_acceptable(
-                &mut *tx,
-                "p".to_owned(),
-                "run-1".to_owned(),
-                Some(claim.clone()),
-            )
-                .await
-                .unwrap()
-        );
+        assert!(!controlled_verification_is_acceptable(
+            &mut *tx,
+            "p".to_owned(),
+            "run-1".to_owned(),
+            Some(claim.clone()),
+        )
+        .await
+        .unwrap());
         sqlx::query(
             "UPDATE agent_run_verification_checks SET run_id='run-1' WHERE check_id='check-1'",
         )
         .execute(&mut *tx)
         .await
         .unwrap();
-        assert!(
-            controlled_verification_is_acceptable(
-                &mut *tx,
-                "p".to_owned(),
-                "run-1".to_owned(),
-                Some(claim.clone()),
-            )
-                .await
-                .unwrap()
-        );
+        assert!(controlled_verification_is_acceptable(
+            &mut *tx,
+            "p".to_owned(),
+            "run-1".to_owned(),
+            Some(claim.clone()),
+        )
+        .await
+        .unwrap());
         tx.commit().await.unwrap();
     }
 }
@@ -3626,41 +4017,62 @@ mod observability_provenance_tests {
         .await
         .unwrap();
 
-        assert!(
-            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), Some("t1".to_owned()))
-                .await
-                .is_ok()
-        );
-        assert!(
-            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), None)
-                .await
-                .is_ok()
-        );
-        assert!(
-            validate_observability_context(pool.clone(), "p1".to_owned(), None, Some("t1".to_owned()))
-                .await
-                .is_ok()
-        );
-        assert!(
-            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r2".to_owned()), None)
-                .await
-                .is_err()
-        );
-        assert!(
-            validate_observability_context(pool.clone(), "p1".to_owned(), None, Some("t2".to_owned()))
-                .await
-                .is_err()
-        );
-        assert!(
-            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), Some("t2".to_owned()))
-                .await
-                .is_err()
-        );
-        assert!(
-            validate_observability_context(pool.clone(), "p1".to_owned(), Some("r1".to_owned()), Some("t1".to_owned()))
-                .await
-                .is_ok()
-        );
+        assert!(validate_observability_context(
+            pool.clone(),
+            "p1".to_owned(),
+            Some("r1".to_owned()),
+            Some("t1".to_owned())
+        )
+        .await
+        .is_ok());
+        assert!(validate_observability_context(
+            pool.clone(),
+            "p1".to_owned(),
+            Some("r1".to_owned()),
+            None
+        )
+        .await
+        .is_ok());
+        assert!(validate_observability_context(
+            pool.clone(),
+            "p1".to_owned(),
+            None,
+            Some("t1".to_owned())
+        )
+        .await
+        .is_ok());
+        assert!(validate_observability_context(
+            pool.clone(),
+            "p1".to_owned(),
+            Some("r2".to_owned()),
+            None
+        )
+        .await
+        .is_err());
+        assert!(validate_observability_context(
+            pool.clone(),
+            "p1".to_owned(),
+            None,
+            Some("t2".to_owned())
+        )
+        .await
+        .is_err());
+        assert!(validate_observability_context(
+            pool.clone(),
+            "p1".to_owned(),
+            Some("r1".to_owned()),
+            Some("t2".to_owned())
+        )
+        .await
+        .is_err());
+        assert!(validate_observability_context(
+            pool.clone(),
+            "p1".to_owned(),
+            Some("r1".to_owned()),
+            Some("t1".to_owned())
+        )
+        .await
+        .is_ok());
     }
 }
 
@@ -3767,7 +4179,6 @@ mod integration_test_target_tests {
     }
 }
 
-
 #[cfg(test)]
 mod resource_intelligence_tests {
     use super::*;
@@ -3819,7 +4230,10 @@ mod resource_intelligence_tests {
         let diagnosis = diagnose_resource_sample(&input);
         assert_eq!(diagnosis["status"], "critical");
         assert_eq!(diagnosis["bottlenecks"][0]["component"], "cpu_saturation");
-        assert!(diagnosis["recommended_actions"].as_array().unwrap().contains(&json!("reduce_agent_dispatch_parallelism")));
+        assert!(diagnosis["recommended_actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("reduce_agent_dispatch_parallelism")));
     }
 
     #[test]
@@ -3840,8 +4254,12 @@ mod resource_intelligence_tests {
         input.gpu_utilization_percent = Some(99.0);
         input.llm_in_flight = Some(1);
         let diagnosis = diagnose_resource_sample(&input);
-        let components = diagnosis["bottlenecks"].as_array().unwrap().iter()
-            .filter_map(|item| item["component"].as_str()).collect::<Vec<_>>();
+        let components = diagnosis["bottlenecks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["component"].as_str())
+            .collect::<Vec<_>>();
         assert!(components.contains(&"gpu_vram_pressure"));
         assert!(components.contains(&"gpu_compute_saturation"));
         assert_eq!(diagnosis["status"], "critical");
@@ -3855,8 +4273,12 @@ mod resource_intelligence_tests {
         input.network_utilization_percent = Some(97.0);
         input.llm_lease_duration_ms = Some(12000.0);
         let diagnosis = diagnose_resource_sample(&input);
-        let components = diagnosis["bottlenecks"].as_array().unwrap().iter()
-            .filter_map(|item| item["component"].as_str()).collect::<Vec<_>>();
+        let components = diagnosis["bottlenecks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["component"].as_str())
+            .collect::<Vec<_>>();
         assert!(components.contains(&"disk_io_contention"));
         assert!(components.contains(&"network_or_remote_runtime_path_pressure_suspected"));
         assert!(components.contains(&"llm_queue_congestion") == false);
@@ -3869,7 +4291,10 @@ mod resource_intelligence_tests {
         input.llm_queue_wait_ms = Some(1500.0);
         let warning = diagnose_resource_sample(&input);
         assert_eq!(warning["status"], "warning");
-        assert_eq!(warning["bottlenecks"][0]["component"], "llm_queue_congestion");
+        assert_eq!(
+            warning["bottlenecks"][0]["component"],
+            "llm_queue_congestion"
+        );
 
         input.llm_queue_depth = Some(5);
         input.llm_queue_wait_ms = Some(6000.0);
@@ -3897,11 +4322,8 @@ mod resource_intelligence_tests {
         assert_eq!(held["hysteresis"]["active"], true);
 
         input.cpu_percent = 80.0;
-        let released = apply_resource_hysteresis(
-            Some(&previous),
-            &input,
-            diagnose_resource_sample(&input),
-        );
+        let released =
+            apply_resource_hysteresis(Some(&previous), &input, diagnose_resource_sample(&input));
         assert_ne!(released["status"], "warning");
     }
 
@@ -3927,9 +4349,13 @@ mod resource_intelligence_tests {
             .await
             .unwrap();
         sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO projects(id) VALUES('project-a')")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE engineering_llm_request_metrics(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,model_id TEXT,
@@ -3937,7 +4363,10 @@ mod resource_intelligence_tests {
                 tokens_per_second REAL,completion_tokens INTEGER,queue_wait_ms REAL,
                 agent_role TEXT,task_id TEXT,dispatch_id TEXT,observed_at_unix INTEGER NOT NULL
             )",
-        ).execute(&pool).await.unwrap();
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
 
         record_llm_runtime_metrics(
             pool.clone(),
@@ -3952,16 +4381,21 @@ mod resource_intelligence_tests {
             Some("reviewer".to_owned()),
             Some("task-17".to_owned()),
             Some("dispatch-23".to_owned()),
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
 
         let row = sqlx::query(
             "SELECT queue_wait_ms,agent_role,task_id,dispatch_id
              FROM engineering_llm_request_metrics WHERE project_id='project-a'",
-        ).fetch_one(&pool).await.unwrap();
-        assert_eq!(row.get::<f64,_>("queue_wait_ms"), 125.0);
-        assert_eq!(row.get::<String,_>("agent_role"), "reviewer");
-        assert_eq!(row.get::<String,_>("task_id"), "task-17");
-        assert_eq!(row.get::<String,_>("dispatch_id"), "dispatch-23");
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<f64, _>("queue_wait_ms"), 125.0);
+        assert_eq!(row.get::<String, _>("agent_role"), "reviewer");
+        assert_eq!(row.get::<String, _>("task_id"), "task-17");
+        assert_eq!(row.get::<String, _>("dispatch_id"), "dispatch-23");
         pool.close().await;
     }
 
@@ -3993,8 +4427,14 @@ mod resource_intelligence_tests {
         let diagnosis = diagnose_resource_sample(&sample());
         assert_eq!(diagnosis["status"], "partial");
         assert_eq!(diagnosis["bottlenecks"].as_array().unwrap().len(), 0);
-        assert!(diagnosis["limitations"].as_array().unwrap().iter()
-            .any(|item| item.as_str().unwrap_or_default().contains("Missing metrics are unknown")));
+        assert!(diagnosis["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item
+                .as_str()
+                .unwrap_or_default()
+                .contains("Missing metrics are unknown")));
     }
 
     #[test]
@@ -4004,11 +4444,12 @@ mod resource_intelligence_tests {
         input.llm_queue_wait_ms = Some(6000.0);
         let diagnosis = diagnose_resource_sample(&input);
         assert_eq!(diagnosis["status"], "critical");
-        assert!(diagnosis["recommended_actions"].as_array().unwrap()
+        assert!(diagnosis["recommended_actions"]
+            .as_array()
+            .unwrap()
             .contains(&json!("apply_llm_admission_control")));
     }
 }
-
 
 #[cfg(test)]
 mod agent_span_run_identity_tests {
@@ -4069,13 +4510,12 @@ mod agent_span_run_identity_tests {
         )
         .await
         .unwrap();
-        let persisted_run: String = sqlx::query_scalar(
-            "SELECT agent_run_id FROM agent_execution_spans WHERE span_id=?",
-        )
-        .bind(created)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let persisted_run: String =
+            sqlx::query_scalar("SELECT agent_run_id FROM agent_execution_spans WHERE span_id=?")
+                .bind(created)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(persisted_run, "run-expected");
     }
 }
