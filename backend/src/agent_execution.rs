@@ -1246,15 +1246,15 @@ async fn persist_agent_role_state_owned(
                     .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
                 let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
                 persist_shared_agent_workspace(
-                    &mut tx,
-                    &project_id,
-                    task_id,
+                    &mut *tx,
+                    project_id.clone(),
+                    task_id.to_owned(),
                     role,
-                    &stage,
+                    stage.clone(),
                     cycle,
-                    &status,
-                    &output,
-                    &planned_recipients,
+                    status.clone(),
+                    output.clone(),
+                    planned_recipients.clone(),
                     &mut details,
                 )
                 .await?;
@@ -1382,8 +1382,8 @@ fn specialist_history_bonus(role: AgentRole, task_details: Option<&Value>) -> us
 }
 
 async fn load_specialist_history(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &str,
+    tx: &mut sqlx::SqliteConnection,
+    project_id: String,
 ) -> Option<Value> {
     let cutoff = now_unix().saturating_sub(30 * 24 * 60 * 60);
     let mut stats = BTreeMap::<String, (u64, u64, u64)>::new();
@@ -1397,10 +1397,10 @@ async fn load_specialist_history(
                AND updated_at_unix>=?
              ORDER BY updated_at_unix DESC LIMIT 200",
         )
-        .bind(project_id.to_owned())
+        .bind(project_id.clone())
         .bind(role.to_owned())
         .bind(cutoff)
-        .fetch_all(&mut **tx)
+        .fetch_all(&mut *tx)
         .await
         .ok()?;
         let entry = stats.entry(role.to_string()).or_insert((0, 0, 0));
@@ -1620,22 +1620,22 @@ fn terminal_role_recipients(
 /// are immutable evidence; this backend-owned projection is the single-writer
 /// status board read by every subsequent role invocation.
 async fn persist_shared_agent_workspace(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &str,
-    task_id: &str,
+    tx: &mut sqlx::SqliteConnection,
+    project_id: String,
+    task_id: String,
     role: AgentRole,
-    stage: &str,
+    stage: String,
     cycle: usize,
-    status: &str,
-    output: &Value,
-    recipients: &[&'static str],
+    status: String,
+    output: Value,
+    recipients: Vec<&'static str>,
     details: &mut Option<Value>,
 ) -> Result<(), String> {
     crate::workspace_manager::persist_shared_agent_workspace(
         tx,
         project_id,
         task_id,
-        role.as_str(),
+        role.as_str().to_owned(),
         stage,
         cycle,
         status,
@@ -1647,19 +1647,19 @@ async fn persist_shared_agent_workspace(
 }
 
 async fn publish_terminal_role_message(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &str,
-    run_id: &str,
-    task_id: &str,
-    dispatch_id: &str,
+    tx: &mut sqlx::SqliteConnection,
+    project_id: String,
+    run_id: String,
+    task_id: String,
+    dispatch_id: String,
     lease_epoch: i64,
     role: AgentRole,
-    stage: &str,
+    stage: String,
     cycle: usize,
-    status: &str,
-    output: &Value,
+    status: String,
+    output: Value
 ) -> Result<(), String> {
-    if !matches!(status, "completed" | "warning" | "failed") {
+    if !matches!(status.as_str(), "completed" | "warning" | "failed") {
         return Ok(());
     }
     // details_json is nullable in legacy and test schemas. Decode the SQL NULL
@@ -1667,9 +1667,9 @@ async fn publish_terminal_role_message(
     let task_details: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?",
     )
-    .bind(task_id.to_owned())
+    .bind(task_id.clone())
     .bind(project_id.to_owned())
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?
     .flatten();
@@ -1684,7 +1684,7 @@ async fn publish_terminal_role_message(
             && details.get("recipient_roles").is_none();
         let uses_failover = status == "failed" && details.get("specialist_failover").is_some();
         if uses_best_fit || uses_failover {
-            if let Some(history) = load_specialist_history(tx, project_id).await {
+            if let Some(history) = load_specialist_history(tx, project_id.clone()).await {
                 details["_specialist_history"] = history;
             }
         }
@@ -1703,14 +1703,14 @@ async fn publish_terminal_role_message(
     if recipients.is_empty() {
         persist_shared_agent_workspace(
             tx,
-            project_id,
-            task_id,
+            project_id.clone(),
+            task_id.clone(),
             role,
-            stage,
+            stage.clone(),
             cycle,
-            status,
-            output,
-            &recipients,
+            status.clone(),
+            output.clone(),
+            recipients.clone(),
             &mut parsed_details,
         )
         .await?;
@@ -1724,14 +1724,14 @@ async fn publish_terminal_role_message(
     )
     .bind(delivery_id.clone())
     .bind(run_id.to_owned())
-    .bind(task_id.to_owned())
-    .bind(dispatch_id.to_owned())
+    .bind(task_id.clone())
+    .bind(dispatch_id.clone())
     .bind(role.as_str())
     .bind(stage.to_owned())
     .bind(cycle as i64)
     .bind(status.to_owned())
     .bind(now_unix())
-    .execute(&mut **tx)
+    .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
     if inserted.rows_affected() == 0 {
@@ -1741,14 +1741,14 @@ async fn publish_terminal_role_message(
     // delivery so duplicate terminal callbacks remain idempotent.
     persist_shared_agent_workspace(
         tx,
-        project_id,
-        task_id,
+        project_id.clone(),
+        task_id.clone(),
         role,
-        stage,
+        stage.clone(),
         cycle,
-        status,
-        output,
-        &recipients,
+        status.clone(),
+        output.clone(),
+        recipients.clone(),
         &mut parsed_details,
     )
     .await?;
@@ -1792,29 +1792,29 @@ async fn publish_terminal_role_message(
     for recipient in recipients {
         let sequence:i64=sqlx::query_scalar("INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
             VALUES(?,?,1) ON CONFLICT(run_id,task_id) DO UPDATE SET last_sequence=last_sequence+1 RETURNING last_sequence")
-            .bind(run_id.to_owned()).bind(task_id.to_owned()).fetch_one(&mut **tx).await.map_err(|e|e.to_string())?;
+            .bind(run_id.to_owned()).bind(task_id.clone()).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
         let id = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO agent_inter_messages
             (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-            .bind(&id).bind(project_id).bind(run_id.to_owned()).bind(task_id.to_owned()).bind(dispatch_id.to_owned()).bind(lease_epoch)
+            .bind(&id).bind(project_id.clone()).bind(run_id.clone()).bind(task_id.clone()).bind(dispatch_id.clone()).bind(lease_epoch)
             .bind(sequence).bind(role.as_str()).bind(recipient).bind(if status=="failed"{"finding"}else{"handoff"})
             .bind(&body).bind(Value::Array(refs.clone()).to_string()).bind(now_unix())
-            .execute(&mut **tx).await.map_err(|e|e.to_string())?;
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
         if primary_message_id.is_none() {
             primary_message_id = Some(id.clone());
         }
         crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
             tx,
-            project_id,
-            Some(run_id),
-            Some(task_id),
-            "multi_agent",
-            "handoff_published",
+            project_id.clone(),
+            Some(run_id.clone()),
+            Some(task_id.clone()),
+            "multi_agent".to_owned(),
+            "handoff_published".to_owned(),
             if status == "failed" {
-                "warning"
+                "warning".to_owned()
             } else {
-                "info"
+                "info".to_owned()
             },
             None,
             json!({"message_id":id,"sender_role":role.as_str(),"recipient_role":recipient,
@@ -1823,8 +1823,8 @@ async fn publish_terminal_role_message(
         )
         .await
         .map_err(|e| e.to_string())?;
-        crate::agent_control::record_event_in_transaction(&mut **tx,project_id,"agent.message_published",Some(&id),
-            json!({"run_id":run_id,"task_id":task_id,"sequence":sequence,"sender_role":role.as_str(),
+        crate::agent_control::record_event_in_transaction(tx,&project_id,"agent.message_published",Some(&id),
+            json!({"run_id":run_id.clone(),"task_id":task_id.clone(),"sequence":sequence,"sender_role":role.as_str(),
             "recipient_role":recipient,"stage":stage,"cycle":cycle,"status":status,"automatic":true,
             "delivery_id":delivery_id.clone(),"fanout_count":fanout_count}))
             .await.map_err(|e|e.to_string())?;
@@ -1833,7 +1833,7 @@ async fn publish_terminal_role_message(
         sqlx::query("UPDATE agent_inter_message_deliveries SET message_id=? WHERE id=?")
             .bind(primary_id)
             .bind(delivery_id.clone())
-            .execute(&mut **tx)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -2438,31 +2438,31 @@ async fn persist_agent_role_state_fenced(
             .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
         let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
         persist_shared_agent_workspace(
-            &mut tx,
-            &project_id,
-            &task_id,
+            &mut *tx,
+            project_id.clone(),
+            task_id.clone(),
             role,
-            &stage,
+            stage.clone(),
             cycle,
-            &status,
-            &output,
-            &planned_recipients,
+            status.clone(),
+            output.clone(),
+            planned_recipients.clone(),
             &mut details,
         )
         .await?;
     }
     publish_terminal_role_message(
-        &mut tx,
-        &project_id,
-        &run_id,
-        &task_id,
-        &dispatch_id,
+        &mut *tx,
+        project_id.clone(),
+        run_id.clone(),
+        task_id.clone(),
+        dispatch_id.clone(),
         lease_epoch,
         role,
-        &stage,
+        stage.clone(),
         cycle,
-        &status,
-        &output,
+        status.clone(),
+        output.clone(),
     )
     .await?;
     tx.commit().await.map_err(|error| error.to_string())?;
@@ -8956,7 +8956,7 @@ async fn claim_repair_attempt(
             "repair_attempt":attempt_number,
             "max_repair_attempts":3,
             "error_fingerprint":error_fingerprint,
-            "error_summary":truncate_text(error_summary,1200),
+            "error_summary":truncate_text(&error_summary,1200),
             "duplicate_fingerprint_blocked":true,
             "claimed_at_unix":now
         }),
@@ -10873,8 +10873,8 @@ pub async fn attach_verification(
     }
 
     let repair_memory_result = record_repair_strategy_outcomes(
-        state.agent_db.clone(), project_id.clone(), run_id.clone(),
-        results.as_array().cloned().unwrap_or_default(), run_status.clone(),
+        state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(),
+        results.as_array().cloned().unwrap_or_default(), run_status.to_owned(),
     )
     .await;
 
@@ -16999,17 +16999,17 @@ mod inter_agent_delivery_tests {
         for _ in 0..2 {
             let mut tx = pool.begin().await.unwrap();
             publish_terminal_role_message(
-                &mut tx,
-                "project-1",
-                "run-1",
-                "task-1",
-                "dispatch-1",
+                &mut *tx,
+                "project-1".to_owned(),
+                "run-1".to_owned(),
+                "task-1".to_owned(),
+                "dispatch-1".to_owned(),
                 3,
                 AgentRole::Developer,
-                "implementation",
+                "implementation".to_owned(),
                 0,
-                "completed",
-                &output,
+                "completed".to_owned(),
+                output.clone(),
             )
             .await
             .unwrap();
@@ -17110,17 +17110,17 @@ mod inter_agent_delivery_tests {
         .unwrap();
         let mut tx = pool.begin().await.unwrap();
         publish_terminal_role_message(
-            &mut tx,
-            "project-1",
-            "run-1",
-            "task-1",
-            "dispatch-2",
+            &mut *tx,
+            "project-1".to_owned(),
+            "run-1".to_owned(),
+            "task-1".to_owned(),
+            "dispatch-2".to_owned(),
             4,
             AgentRole::Developer,
-            "implementation",
+            "implementation".to_owned(),
             1,
-            "completed",
-            &output,
+            "completed".to_owned(),
+            output.clone(),
         )
         .await
         .unwrap();
