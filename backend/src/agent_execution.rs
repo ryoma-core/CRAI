@@ -10454,7 +10454,13 @@ pub async fn process_chat_response(
         followup_status = "cancelled";
     }
     let repair_strategy_memory_warning =
-        record_repair_strategy_outcomes(state.agent_db.clone(), project_id.clone(), run_id.clone(), results.clone(), status.clone())
+        record_repair_strategy_outcomes(
+            state.agent_db.clone(),
+            project_id.to_owned(),
+            run_id.to_owned(),
+            results.clone(),
+            status.to_owned(),
+        )
             .await
             .err();
     response["choices"][0]["message"]["content"] = json!(final_answer);
