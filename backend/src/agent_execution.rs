@@ -3735,10 +3735,11 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
     Ok(())
 }
 
-async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, String> {
+async fn project_root(state: Arc<AppState>, project_id: String) -> Result<PathBuf, String> {
+    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(project_id)
-        .fetch_optional(&state.agent_db)
+        .bind(project_id.clone())
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Project not found".to_string())?;
@@ -11195,13 +11196,13 @@ async fn execute_resumable_round(
         .await?;
         let action_key = format!("{run_id}:{action_round}:{index}");
         let result = match dispatch_action(
-            state,
-            project_id,
-            run_id,
+            state.clone(),
+            project_id.to_owned(),
+            run_id.to_owned(),
             action_round,
             index,
             action.clone(),
-            Some(&action_key),
+            Some(action_key.clone()),
         )
         .await
         {
