@@ -233,14 +233,7 @@ pub fn record_event_in_transaction<'a>(
     let event_type = event_type.to_owned();
     let resource_id = resource_id.map(str::to_owned);
     async move {
-        record_event_in_transaction_owned(
-            conn,
-            project_id,
-            event_type,
-            resource_id,
-            details,
-        )
-        .await
+        record_event_in_transaction_owned(conn, project_id, event_type, resource_id, details).await
     }
 }
 pub async fn record_event_in_transaction_as(
