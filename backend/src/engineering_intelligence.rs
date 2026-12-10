@@ -3520,7 +3520,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO agent_task_dispatches VALUES('dispatch-1','p','task-1','claimed','worker-a',7,9999999999)"
+            "INSERT INTO agent_task_dispatches (id,project_id,task_id,status,lease_owner,lease_epoch,lease_expires_at_unix,agent_run_id) VALUES('dispatch-1','p','task-1','claimed','worker-a',7,9999999999,'run-1')"
         ).execute(&pool).await.unwrap();
         let span = start_agent_execution_span(
             pool.clone(),
