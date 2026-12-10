@@ -5581,6 +5581,8 @@ async fn run_tool_followup(
     )
     .await;
     if let Err(error) = &result {
+        // Release the borrow into the result before the persistence await.
+        let error = error.to_owned();
         let stage = if allow_one_more_action_round {
             "tool_feedback"
         } else {
@@ -5588,14 +5590,14 @@ async fn run_tool_followup(
         };
         if let Err(persist_error) = persist_agent_role_state_fenced(
             state.agent_db.clone(),
-            project_id.to_owned(),
-            run_id.to_owned(),
+            project_id.clone(),
+            run_id.clone(),
             role,
             stage.to_owned(),
             current_action_count,
             "failed".to_owned(),
             json!({
-                "error":truncate_text(error,1200),
+                "error":truncate_text(&error,1200),
                 "task_id":request_payload.get("crai_active_task_id").or_else(|| request_payload.get("crai_task_id"))
             }),
             request_payload.clone(),
