@@ -473,12 +473,11 @@ async fn acquire_patch_lock(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
-async fn release_patch_lock(state: &AppState, patch_id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ?")
+async fn release_patch_lock(state: &AppState, patch_id: &str) {
+    let _ = sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ?")
         .bind(patch_id)
         .execute(&state.agent_db)
-        .await
-        .map(|_| ())
+        .await;
 }
 
 pub async fn apply_patch_proposal(
