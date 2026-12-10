@@ -863,7 +863,7 @@ pub fn require_permission(
     async move { require_permission_with_pool(pool, project_id, capability, resource).await }
 }
 
-pub async fn require_permission_with_pool(
+pub fn require_permission_with_pool(
     pool: sqlx::SqlitePool,
     project_id: String,
     capability: String,
