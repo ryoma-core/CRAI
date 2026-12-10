@@ -3408,6 +3408,10 @@ async fn run_image_generation_job(
         || health_data.get("model").and_then(Value::as_str) != Some(expected_model.as_str()) {
         return Err("Image provider is not ready or model identity does not match".into());
     }
+    let expected_workflow_sha = health_data.get("workflow_sha256").and_then(Value::as_str).unwrap_or("");
+    if expected_workflow_sha.len() != 64 || !expected_workflow_sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Image provider health response has no valid workflow SHA-256 fingerprint".into());
+    }
     let request = client.post(format!("{provider}/generate"))
         .header("X-CRAI-Provider-Token", &token)
         .header("X-CRAI-Request-Id", &job.id)
@@ -3452,6 +3456,11 @@ async fn run_image_generation_job(
     }
     let returned_seed = response.headers().get("X-CRAI-Seed").and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok()).unwrap_or(seed);
+    let returned_workflow_sha = response.headers().get("X-CRAI-Workflow-SHA256")
+        .and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
+    if returned_workflow_sha != expected_workflow_sha {
+        return Err("Image provider workflow changed between health check and generation".into());
+    }
     let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok()).unwrap_or("");
     if !content_type.starts_with("image/png") {
@@ -3477,7 +3486,8 @@ async fn run_image_generation_job(
         "schema_version": 1, "kind": "image_generation", "job_id": job.id,
         "image_kind": image_kind, "provider_model": returned_model, "seed": returned_seed,
         "width": width, "height": height, "content_type": "image/png", "size_bytes": bytes.len(),
-        "sha256": hex::encode(Sha256::digest(&bytes)), "prompt": job.brief,
+        "sha256": hex::encode(Sha256::digest(&bytes)), "workflow_sha256": returned_workflow_sha,
+        "prompt": job.brief,
         "negative_prompt": negative_prompt,
         "limitations": [
             "Generated texture maps are image outputs, not proof of physically correct PBR values.",
@@ -3496,7 +3506,8 @@ async fn run_image_generation_job(
         "verification_report": {
             "kind": "image_generation", "passed": true, "image_kind": image_kind,
             "model": returned_model, "seed": returned_seed, "width": width, "height": height,
-            "sha256": hex::encode(Sha256::digest(&bytes))
+            "sha256": hex::encode(Sha256::digest(&bytes)),
+            "workflow_sha256": returned_workflow_sha
         },
         "exit_code": 0,
         "log_tail": format!("Generated {image_kind} PNG ({width}x{height}) with {returned_model}, seed {returned_seed}."),

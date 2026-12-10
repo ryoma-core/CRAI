@@ -53,3 +53,17 @@ class ImageProviderContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_workflow_sha256_changes_when_workflow_content_changes(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "workflow.json"
+            path.write_text('{"node":"one"}', encoding="utf-8")
+            first = SERVICE.workflow_sha256(path)
+            path.write_text('{"node":"two"}', encoding="utf-8")
+            second = SERVICE.workflow_sha256(path)
+
+        self.assertEqual(len(first), 64)
+        self.assertNotEqual(first, second)
