@@ -4614,6 +4614,7 @@ pub async fn apply_patch_batch(
     let mut tx = match (&mut *tx_connection).begin().await {
         Ok(tx) => tx,
         Err(error) => {
+            drop(tx_connection);
             for patch in prepared.iter().rev() {
                 if let Ok(current) = tokio::fs::read(&patch.file).await {
                     if patch_engine::sha256_hex(&current) == patch.proposed_hash {
@@ -4735,6 +4736,9 @@ pub async fn apply_patch_batch(
     }
     if let Some(error) = db_error {
         tx.rollback().await.ok();
+        // release_patch_lock uses the pool; return the manually acquired
+        // connection first so a single-connection pool cannot strand the lock.
+        drop(tx_connection);
         let mut rollback_errors = Vec::new();
         for patch in prepared.iter().rev() {
             match tokio::fs::read(&patch.file).await {
@@ -4763,6 +4767,9 @@ pub async fn apply_patch_batch(
         ));
     }
     if let Err(error) = tx.commit().await {
+        // The transaction is consumed, but its manually acquired pool
+        // connection remains held until this guard is dropped.
+        drop(tx_connection);
         let mut rollback_errors = Vec::new();
         for patch in prepared.iter().rev() {
             match tokio::fs::read(&patch.file).await {
@@ -4790,6 +4797,9 @@ pub async fn apply_patch_batch(
             format!("Batch status commit failed: {error}{suffix}"),
         ));
     }
+    // The transaction has committed. Return the manually acquired connection
+    // before release_patch_lock performs a fresh pool acquisition.
+    drop(tx_connection);
     for held in &locked {
         release_patch_lock(&state, held).await;
     }
