@@ -2097,11 +2097,13 @@ pub fn persist_retrieval_run(
         }
         if let Some(reasons) = metadata.get("fallback_reasons").and_then(Value::as_array) {
             for reason in reasons.iter().filter_map(Value::as_str).map(str::to_owned) {
-                sqlx::query("INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)")
-                    .bind(id.clone())
-                    .bind(reason)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)",
+                )
+                .bind(id.clone())
+                .bind(reason)
+                .execute(&mut *tx)
+                .await?;
             }
         }
         let transitioned = sqlx::query(
