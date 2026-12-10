@@ -4074,7 +4074,7 @@ async fn dispatch_action(
                 "INSERT INTO asset_jobs
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
                  VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
-            ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(&title).bind(&brief)
+            ).bind(job_id.clone()).bind(asset_project_id.clone()).bind(job_type.clone()).bind(title.clone()).bind(brief.clone())
                 .bind(json!({}).to_string()).bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
@@ -4083,11 +4083,11 @@ async fn dispatch_action(
                  VALUES(?,?,?,?,?,?,?)",
             )
             .bind(Uuid::new_v4().to_string())
-            .bind(project_id)
+            .bind(project_id.to_owned())
             .bind(run_id.to_owned())
-            .bind(&action_key)
-            .bind(&asset_project_id)
-            .bind(&job_id)
+            .bind(action_key.to_owned())
+            .bind(asset_project_id.clone())
+            .bind(job_id.clone())
             .bind(now)
             .execute(&mut *tx)
             .await
@@ -4216,7 +4216,7 @@ async fn dispatch_action(
                 "INSERT INTO asset_jobs
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
                  VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
-            ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(&title).bind(&brief)
+            ).bind(job_id.clone()).bind(asset_project_id.clone()).bind(job_type.clone()).bind(title.clone()).bind(brief.clone())
                 .bind(serde_json::to_string(parameters).map_err(|error|error.to_string())?).bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
@@ -4225,11 +4225,11 @@ async fn dispatch_action(
                  VALUES(?,?,?,?,?,?,?)",
             )
             .bind(Uuid::new_v4().to_string())
-            .bind(project_id)
+            .bind(project_id.to_owned())
             .bind(run_id.to_owned())
-            .bind(&action_key)
-            .bind(&asset_project_id)
-            .bind(&job_id)
+            .bind(action_key.to_owned())
+            .bind(asset_project_id.clone())
+            .bind(job_id.clone())
             .bind(now)
             .execute(&mut *tx)
             .await
@@ -11206,13 +11206,13 @@ async fn execute_resumable_round(
         .await?;
         let action_key = format!("{run_id}:{action_round}:{index}");
         let result = match dispatch_action(
-            state.clone(),
-            project_id.to_owned(),
-            run_id.to_owned(),
+            state,
+            project_id,
+            run_id,
             action_round,
             index,
             action.clone(),
-            Some(action_key.clone()),
+            Some(&action_key),
         )
         .await
         {
