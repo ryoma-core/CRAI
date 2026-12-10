@@ -2168,7 +2168,12 @@ pub async fn record_completion_judgement_in_transaction(
         "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
         "controlled_verification_failed":verification_failed,
         "agent_run_status":run_status.clone()});
-    let input = json!({"run_id":run_id.clone(),"results":results.clone(),"evidence":evidence.clone()}).to_string();
+    let input = json!({
+        "run_id": run_id.clone(),
+        "results": results.clone(),
+        "evidence": evidence.clone(),
+    })
+    .to_string();
     let input_sha256 = hex::encode(sha2::Sha256::digest(input.as_bytes()));
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
