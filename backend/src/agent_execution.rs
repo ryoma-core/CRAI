@@ -9729,7 +9729,7 @@ pub async fn process_chat_response(
             tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
          ) VALUES(?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
     )
-        .bind(run_id.clone()).bind(project_id).bind(conversation_id).bind(truncate_text(user_request,8192))
+        .bind(run_id.clone()).bind(project_id.to_owned()).bind(conversation_id.map(str::to_owned)).bind(truncate_text(user_request,8192))
         .bind(request_payload_json.clone()).bind(clean_content.clone()).bind(initial_actions_json.clone())
         .bind(now).bind(now).execute(&mut *run_tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
@@ -9746,7 +9746,7 @@ pub async fn process_chat_response(
          VALUES(?,?,?,?,0,0,?,?,?,?,1)",
     )
     .bind(run_id.clone())
-    .bind(project_id)
+    .bind(project_id.to_owned())
     .bind(execution_plan_document().to_string())
     .bind(initial_stage)
     .bind(initial_budget)
@@ -9810,9 +9810,9 @@ pub async fn process_chat_response(
         .bind(now.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
         .bind(now)
         .bind(dispatch_id.to_owned())
-        .bind(project_id)
+        .bind(project_id.to_owned())
         .bind(task_id.to_owned())
-        .bind(lease_owner)
+        .bind(lease_owner.to_owned())
         .bind(lease_epoch)
         .bind(now)
         .execute(&mut *run_tx)
