@@ -1752,7 +1752,7 @@ async fn publish_terminal_role_message(
         &mut parsed_details,
     )
     .await?;
-    let encoded = serde_json::to_string(output).unwrap_or_else(|_| "{}".into());
+    let encoded = serde_json::to_string(&output).unwrap_or_else(|_| "{}".into());
     let body = if encoded.len() <= 16 * 1024 {
         encoded
     } else {
