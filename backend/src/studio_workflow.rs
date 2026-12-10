@@ -19,6 +19,12 @@ use crate::{
     AppState,
 };
 
+async fn acquire_scheduler_connection(
+    pool: SqlitePool,
+) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error> {
+    pool.acquire().await
+}
+
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 /// The Project Engineering DAG admits one live Agent Task across all projects.
@@ -1187,8 +1193,7 @@ async fn claim_ready_tasks_impl(
         ));
     }
     let requested = requested_raw as usize;
-    let mut project_connection = agent_db
-        .acquire()
+    let mut project_connection = acquire_scheduler_connection(agent_db.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
@@ -1226,8 +1231,7 @@ async fn claim_ready_tasks_impl(
     // Claim cycles read the current lease set before inserting new dispatches.
     // Reserve SQLite's writer slot up front so concurrent workers cannot both
     // build decisions from the same deferred read snapshot and fail on upgrade.
-    let mut claim_connection = agent_db
-        .acquire()
+    let mut claim_connection = acquire_scheduler_connection(agent_db.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let mut tx = (&mut *claim_connection)
@@ -1622,7 +1626,7 @@ async fn claim_ready_tasks_impl(
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("DAG task Agent Run failed before a terminal response");
-                let mut failure_connection = match state_for_task.agent_db.acquire().await {
+                let mut failure_connection = match acquire_scheduler_connection(state_for_task.agent_db.clone()).await {
                     Ok(connection) => connection,
                     Err(_) => return,
                 };
@@ -1718,7 +1722,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
 
         loop {
             ticker.tick().await;
-            let mut scan_connection = match worker_db.acquire().await {
+            let mut scan_connection = match acquire_scheduler_connection(worker_db.clone()).await {
                 Ok(connection) => connection,
                 Err(error) => {
                     eprintln!("Persistent DAG worker could not acquire scan connection: {error}");
@@ -1822,7 +1826,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             // Recover stale Agent Runs only after their durable dispatch lease expires.
             // The resume path re-checks approval gates and persisted run state before
             // doing any more work; a pending user approval is never bypassed.
-            let resumable = match worker_db.acquire().await {
+            let resumable = match acquire_scheduler_connection(worker_db.clone()).await {
                 Ok(mut connection) => sqlx::query_as::<_, (String, String, i64)>(
                     "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
                      FROM agent_task_dispatches AS dispatch
@@ -1856,7 +1860,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64;
-                let active_count: i64 = match worker_db.acquire().await {
+                let active_count: i64 = match acquire_scheduler_connection(worker_db.clone()).await {
                     Ok(mut connection) => match sqlx::query_scalar(
                         "SELECT COUNT(*) FROM agent_task_dispatches
                          WHERE status IN ('claimed','running')
@@ -1881,7 +1885,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
                 let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
-                let claimed = match worker_db.acquire().await {
+                let claimed = match acquire_scheduler_connection(worker_db.clone()).await {
                     Ok(mut connection) => sqlx::query(
                         "UPDATE agent_task_dispatches
                          SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
@@ -1918,7 +1922,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         continue;
                     }
                 }
-                let recovery_epoch: i64 = match worker_db.acquire().await {
+                let recovery_epoch: i64 = match acquire_scheduler_connection(worker_db.clone()).await {
                     Ok(mut connection) => match sqlx::query_scalar(
                         "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
                     ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
@@ -1935,7 +1939,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         continue;
                     }
                 };
-                let run_id: String = match worker_db.acquire().await {
+                let run_id: String = match acquire_scheduler_connection(worker_db.clone()).await {
                     Ok(mut connection) => match sqlx::query_scalar::<_,String>(
                         "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL AND lease_owner=? AND lease_epoch=? AND status='claimed'"
                     ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).bind(recovery_epoch)
@@ -2018,7 +2022,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs() as i64;
-                    let failed = match worker_db.acquire().await {
+                    let failed = match acquire_scheduler_connection(worker_db.clone()).await {
                         Ok(mut connection) => sqlx::query(
                             "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                              retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
@@ -2028,7 +2032,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         Err(error) => Err(error),
                     };
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
-                        if let Ok(mut connection) = worker_db.acquire().await {
+                        if let Ok(mut connection) = acquire_scheduler_connection(worker_db.clone()).await {
                             let _ = sqlx::query(
                                 "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                                  WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
