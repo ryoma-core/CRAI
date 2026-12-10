@@ -2548,7 +2548,8 @@ mod tests {
             &expected,
             proposed,
             &proposed_hash,
-        ).is_some());
+        )
+        .is_some());
         assert!(batch_rollback_preflight_state(
             original.as_bytes(),
             &proposed_hash,
@@ -2556,7 +2557,8 @@ mod tests {
             &expected,
             proposed,
             &proposed_hash,
-        ).is_some());
+        )
+        .is_some());
         assert!(!batch_rollback_preflight_state(
             b"external",
             &proposed_hash,
@@ -2564,7 +2566,8 @@ mod tests {
             &expected,
             proposed,
             &proposed_hash,
-        ).is_some());
+        )
+        .is_some());
         assert!(!batch_rollback_preflight_state(
             proposed.as_bytes(),
             "wrong-hash",
@@ -2572,7 +2575,8 @@ mod tests {
             &expected,
             proposed,
             &proposed_hash,
-        ).is_some());
+        )
+        .is_some());
         assert!(!batch_rollback_preflight_state(
             proposed.as_bytes(),
             &proposed_hash,
@@ -2580,7 +2584,8 @@ mod tests {
             &expected,
             proposed,
             &proposed_hash,
-        ).is_some());
+        )
+        .is_some());
     }
 
     #[tokio::test]
