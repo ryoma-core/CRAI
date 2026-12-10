@@ -3187,7 +3187,10 @@ async fn create_knowledge_acquisition_dataset(
     let now = unix_timestamp()?;
     let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Dataset database connection could not be acquired", "details": error.to_string() })),
+        Json(json!({
+            "error": "Dataset database connection could not be acquired",
+            "details": error.to_string()
+        })),
     ))?;
     let mut transaction = (&mut *transaction_connection).begin().await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -8926,7 +8929,14 @@ async fn chat(
         }
         completeness_validator::validate_response(&mut body, &question);
         if let Some(evidence) = project_evidence_metadata.as_ref() {
-            body = verify_project_claim_semantics(state.client.clone(), state.runtime_url.clone(), body, evidence.clone(), payload.clone()).await;
+            body = verify_project_claim_semantics(
+                state.client.clone(),
+                state.runtime_url.clone(),
+                body,
+                evidence.clone(),
+                payload.clone(),
+            )
+            .await;
         }
     }
 
