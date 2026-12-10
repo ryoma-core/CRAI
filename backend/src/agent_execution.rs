@@ -5890,13 +5890,15 @@ async fn select_agent_runtime_candidate(
     // authoritative atomic capacity check because load can change after ranking.
     let mut load_ranked = Vec::with_capacity(healthy.len());
     for (latency, candidate) in healthy {
+        let mut load_connection = pool.acquire().await
+            .map_err(|error| format!("Acquire runtime load connection: {error}"))?;
         let active_leases: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_runtime_pool_leases
              WHERE runtime_url=? AND lease_expires_at_unix>?",
         )
         .bind(candidate.trim_end_matches('/'))
         .bind(unix_now_seconds())
-        .fetch_one(pool)
+        .fetch_one(&mut *load_connection)
         .await
         .map_err(|error| format!("Read Agent runtime active load: {error}"))?;
         load_ranked.push((active_leases, latency, candidate));
@@ -11541,21 +11543,27 @@ pub(crate) async fn resume_run_impl(
             let now = now_unix();
             let reset = match state.agent_db.acquire().await {
                 Ok(mut reset_connection) => sqlx::query(
-                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                 retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                 WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
-            ).bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.to_owned())
-             .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0)).bind(now)
-             .execute(&state.agent_db).await;
-            if matches!(reset,Ok(result) if result.rows_affected()==1) {
-                let _ = sqlx::query(
-                    "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                     WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
-                       AND project_id=? AND status='in_progress'"
-                ).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(project_id.clone())
-                 .execute(&state.agent_db).await;
+                    "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                     retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+                     WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
+                )
+                .bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.to_owned())
+                .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0)).bind(now)
+                .execute(&mut *reset_connection).await,
+                Err(error) => Err(error),
+            };
+            if matches!(reset, Ok(result) if result.rows_affected() == 1) {
+                let _ = match state.agent_db.acquire().await {
+                    Ok(mut task_connection) => sqlx::query(
+                        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                           AND project_id=? AND status='in_progress'"
+                    )
+                    .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(project_id.clone())
+                    .execute(&mut *task_connection).await,
+                    Err(error) => Err(error),
+                };
             }
-        }
         return Err(api_error(
             StatusCode::CONFLICT,
             "Agent Run was resumed by another request or cancelled",
