@@ -2706,12 +2706,14 @@ pub async fn upload_artifact(
     let content_type = match filename.as_str() {
         "asset.glb" => "model/gltf-binary",
         "asset.blend" => "application/octet-stream",
-        "preview.png" | "generated-image.png" => "image/png",
-        "quality-report.json" | "image-generation-report.json"
+        "preview.png" | "generated-image.png" | "basecolor.png" | "roughness.png"
+        | "metallic.png" | "normal.png" => "image/png",
+        "quality-report.json" | "image-generation-report.json" | "lod-manifest.json"
         | "vision-report.json"
         | "bevy-reload-report.json"
         | "cargo-test-report.json"
         | "cargo-run-report.json" => "application/json",
+        "bevy_asset_runtime.rs" | "bevy_animation_controller.rs" => "text/x-rust",
         _ => {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -2857,6 +2859,13 @@ pub async fn get_artifact(
             | "preview.png"
             | "generated-image.png"
             | "image-generation-report.json"
+            | "basecolor.png"
+            | "roughness.png"
+            | "metallic.png"
+            | "normal.png"
+            | "lod-manifest.json"
+            | "bevy_asset_runtime.rs"
+            | "bevy_animation_controller.rs"
             | "quality-report.json"
             | "vision-report.json"
             | "bevy-reload-report.json"
@@ -2894,6 +2903,7 @@ pub async fn get_artifact(
         "model/gltf-binary" => HeaderValue::from_static("model/gltf-binary"),
         "application/octet-stream" => HeaderValue::from_static("application/octet-stream"),
         "application/json" => HeaderValue::from_static("application/json; charset=utf-8"),
+        "text/x-rust" => HeaderValue::from_static("text/plain; charset=utf-8"),
         _ => HeaderValue::from_static("image/png"),
     };
     response

@@ -21,7 +21,8 @@ Asset Intelligence is the top-level, user-supervised system for producing, valid
 | Bevy reload validation | Existing |
 | Text-to-Image, Concept Art, generated PBR map images | Initial Image Intelligence implementation in progress |
 | Material Builder and generated texture binding | Not yet implemented |
-| Cross-job Asset Archive catalog and image-only asset promotion | Not yet implemented |
+| Asset Archive view over project-scoped immutable job artifacts | Initial UI catalog; backed by existing asset_artifacts metadata, no duplicate blob store |
+| Cross-job asset records, semantic tags, independent revision lifecycle, and image-only promotion | Not yet implemented |
 
 ## Image Intelligence provider boundary
 The Windows Asset Agent calls an authenticated local provider:
@@ -53,3 +54,8 @@ See asset-agent/providers/README.md and asset-agent/providers/comfyui_image_serv
 2. Asset Archive: create project-scoped asset records independent of one job's artifact list, preserving revisions and lineage without unnecessary blob copies.
 3. End-to-end path: image generation → image-to-3D or Blender mesh → UV/material binding → GLB export → independent Bevy reload.
 4. Expand QA with deterministic image checks (dimensions, channels, ranges, alpha, UV coverage, seam checks) and human visual approval.
+
+
+## Asset Archive initial view
+
+The Asset Studio now presents an Asset Archive view by aggregating the latest project-scoped job artifact metadata returned by the existing jobs API. It reuses the immutable content-addressed artifact storage and SHA-256 metadata rather than copying files into a second store. This first view is intentionally a derived catalog; durable asset identity, semantic tags, cross-job lineage, and image-only promotion remain future work.
