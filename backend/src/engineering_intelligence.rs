@@ -2558,20 +2558,20 @@ async fn validate_observability_context(
 }
 
 pub async fn record_internal_engineering_event_in_transaction(
-    tx: &mut Transaction<'_, Sqlite>,
-    project_id: &str,
-    run_id: Option<&str>,
-    task_id: Option<&str>,
-    component: &str,
-    event_type: &str,
-    severity: &str,
+    tx: &mut SqliteConnection,
+    project_id: String,
+    run_id: Option<String>,
+    task_id: Option<String>,
+    component: String,
+    event_type: String,
+    severity: String,
     duration_ms: Option<i64>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-    if !bounded_text(component, 64)
-        || !bounded_text(event_type, 128)
+    if !bounded_text(&component, 64)
+        || !bounded_text(&event_type, 128)
         || !matches!(
-            severity,
+            severity.as_str(),
             "debug" | "info" | "warning" | "error" | "critical"
         )
         || duration_ms.is_some_and(|value| value < 0)
@@ -2584,9 +2584,9 @@ pub async fn record_internal_engineering_event_in_transaction(
     sqlx::query("INSERT INTO engineering_observability_events
         (id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix)
         VALUES(?,?,?,?,?,?,?,?,?,?)")
-        .bind(Uuid::new_v4().to_string()).bind(project_id.to_owned()).bind(run_id.map(str::to_owned)).bind(task_id.map(str::to_owned))
-        .bind(component.to_owned()).bind(event_type.to_owned()).bind(severity.to_owned()).bind(duration_ms)
-        .bind(details.to_string()).bind(now_unix()).execute(&mut **tx).await?;
+        .bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id).bind(task_id)
+        .bind(component).bind(event_type).bind(severity).bind(duration_ms)
+        .bind(details.to_string()).bind(now_unix()).execute(&mut *tx).await?;
     Ok(())
 }
 
