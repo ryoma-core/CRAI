@@ -13556,13 +13556,13 @@ mod tests {
         .await
         .unwrap());
         assert!(!claim_repair_attempt(
-            &databases.agent,
-            "cancel-project",
-            "cancel-run",
-            &"a".repeat(64),
-            "cancelled",
-            "cancelled",
-            "evidence_first_diagnosis",
+            databases.agent.clone(),
+            "cancel-project".to_owned(),
+            "cancel-run".to_owned(),
+            "a".repeat(64),
+            "cancelled".to_owned(),
+            "cancelled".to_owned(),
+            "evidence_first_diagnosis".to_owned(),
             "No automatic repair"
         )
         .await
@@ -13620,61 +13620,61 @@ mod tests {
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
 
         assert!(claim_repair_attempt(
-            &databases.agent,
-            "repair-project",
-            "repair-run",
-            &"a".repeat(64),
-            "compile error A",
-            "compile_or_type_error",
-            "compiler_diagnostic_localization",
+            databases.agent.clone(),
+            "repair-project".to_owned(),
+            "repair-run".to_owned(),
+            "a".repeat(64),
+            "compile error A".to_owned(),
+            "compile_or_type_error".to_owned(),
+            "compiler_diagnostic_localization".to_owned(),
             "Inspect compiler diagnostics and fix the smallest affected symbol."
         )
         .await
         .unwrap());
         assert!(!claim_repair_attempt(
-            &databases.agent,
-            "repair-project",
-            "repair-run",
-            &"a".repeat(64),
-            "same compile error A",
-            "compile_or_type_error",
-            "compiler_diagnostic_localization",
+            databases.agent.clone(),
+            "repair-project".to_owned(),
+            "repair-run".to_owned(),
+            "a".repeat(64),
+            "same compile error A".to_owned(),
+            "compile_or_type_error".to_owned(),
+            "compiler_diagnostic_localization".to_owned(),
             "Inspect compiler diagnostics and fix the smallest affected symbol."
         )
         .await
         .unwrap());
         assert!(claim_repair_attempt(
-            &databases.agent,
-            "repair-project",
-            "repair-run",
-            &"b".repeat(64),
-            "test failure B",
-            "test_assertion_or_panic",
-            "failing_test_reproduction",
+            databases.agent.clone(),
+            "repair-project".to_owned(),
+            "repair-run".to_owned(),
+            "b".repeat(64),
+            "test failure B".to_owned(),
+            "test_assertion_or_panic".to_owned(),
+            "failing_test_reproduction".to_owned(),
             "Trace the failing assertion and preserve it as a regression test."
         )
         .await
         .unwrap());
         assert!(claim_repair_attempt(
-            &databases.agent,
-            "repair-project",
-            "repair-run",
-            &"c".repeat(64),
-            "asset failure C",
-            "blender_scene_or_animation_validation",
-            "evaluated_blender_animation_repair",
+            databases.agent.clone(),
+            "repair-project".to_owned(),
+            "repair-run".to_owned(),
+            "c".repeat(64),
+            "asset failure C".to_owned(),
+            "blender_scene_or_animation_validation".to_owned(),
+            "evaluated_blender_animation_repair".to_owned(),
             "Inspect evaluated Blender animation and skinning."
         )
         .await
         .unwrap());
         assert!(!claim_repair_attempt(
-            &databases.agent,
-            "repair-project",
-            "repair-run",
-            &"d".repeat(64),
-            "fourth failure D",
-            "bevy_asset_or_scene_runtime",
-            "bevy_scene_import_repair",
+            databases.agent.clone(),
+            "repair-project".to_owned(),
+            "repair-run".to_owned(),
+            "d".repeat(64),
+            "fourth failure D".to_owned(),
+            "bevy_asset_or_scene_runtime".to_owned(),
+            "bevy_scene_import_repair".to_owned(),
             "Inspect Bevy scene loading and spawn evidence."
         )
         .await
@@ -13738,13 +13738,13 @@ mod tests {
         .await
         .unwrap();
         assert!(claim_repair_attempt(
-            &databases.agent,
-            "repair-audit-project",
-            "repair-audit-run",
-            &"e".repeat(64),
-            "audit test",
-            "compile_or_type_error",
-            "compiler_diagnostic_localization",
+            databases.agent.clone(),
+            "repair-audit-project".to_owned(),
+            "repair-audit-run".to_owned(),
+            "e".repeat(64),
+            "audit test".to_owned(),
+            "compile_or_type_error".to_owned(),
+            "compiler_diagnostic_localization".to_owned(),
             "Inspect compiler diagnostics."
         )
         .await
@@ -14948,14 +14948,14 @@ mod tests {
             workers.push(tokio::spawn(async move {
                 barrier.wait().await;
                 claim_repair_attempt(
-                    &pool,
-                    "repair-race-project",
-                    "repair-race-run",
-                    &format!("{index:064x}"),
-                    "concurrent compiler failure",
-                    "compile_or_type_error",
-                    "compiler_diagnostic_localization",
-                    "Inspect compiler diagnostics.",
+                    pool.clone(),
+                    "repair-race-project".to_owned(),
+                    "repair-race-run".to_owned(),
+                    format!("{index:064x}"),
+                    "concurrent compiler failure".to_owned(),
+                    "compile_or_type_error".to_owned(),
+                    "compiler_diagnostic_localization".to_owned(),
+                    "Inspect compiler diagnostics.".to_owned(),
                 )
                 .await
             }));
@@ -15033,13 +15033,13 @@ mod tests {
              VALUES('memory-run','memory-project','running','repair memory',?,?)"
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
         assert!(claim_repair_attempt(
-            &databases.agent,
-            "memory-project",
-            "memory-run",
-            &"f".repeat(64),
-            "compiler type error",
-            "compile_or_type_error",
-            "compiler_diagnostic_localization",
+            databases.agent.clone(),
+            "memory-project".to_owned(),
+            "memory-run".to_owned(),
+            "f".repeat(64),
+            "compiler type error".to_owned(),
+            "compile_or_type_error".to_owned(),
+            "compiler_diagnostic_localization".to_owned(),
             "Inspect compiler diagnostics and patch the smallest affected symbol."
         )
         .await
