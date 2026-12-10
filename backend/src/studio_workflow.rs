@@ -1503,7 +1503,7 @@ async fn claim_ready_tasks_impl(
             json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let task_value = json!({
-            "id":task_id,"title":task_title,"status":"in_progress",
+            "id":task_id.clone(),"title":task_title,"status":"in_progress",
             "priority":task_priority_value,
             "depends_on":task_dependencies_value,
             "details":task_details
