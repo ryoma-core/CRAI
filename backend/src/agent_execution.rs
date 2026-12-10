@@ -5571,16 +5571,17 @@ fn filter_runtime_probe_candidates(
 }
 
 async fn runtime_probe_candidates(
-    pool: &sqlx::SqlitePool,
+    pool: sqlx::SqlitePool,
     candidates: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let now_unix = unix_now_seconds();
     let now = std::time::Instant::now();
+    let mut connection = pool.acquire().await.map_err(|error| format!("Acquire runtime probe connection: {error}"))?;
     let rows = sqlx::query(
         "SELECT runtime_url,consecutive_failures,open_until_unix
          FROM agent_runtime_probe_health",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| format!("Read Agent runtime probe health: {error}"))?;
     let mut health = std::collections::HashMap::with_capacity(rows.len());
@@ -5803,18 +5804,18 @@ fn sort_runtime_candidates_by_load(candidates: &mut [(i64, Duration, String)]) {
 }
 
 async fn select_agent_runtime_candidate(
-    client: &reqwest::Client,
-    pool: &sqlx::SqlitePool,
+    client: reqwest::Client,
+    pool: sqlx::SqlitePool,
     role: AgentRole,
-    request_payload: &Value,
-    fallback_runtime_url: &str,
+    request_payload: Value,
+    fallback_runtime_url: String,
     isolation_required: bool,
 ) -> Result<(String, Option<AgentRuntimePoolPermit>), String> {
-    let candidates = role.runtime_candidates_for_request(request_payload, fallback_runtime_url);
-    if candidates.len() <= 1 && !role.runtime_pool_is_configured(request_payload) {
+    let candidates = role.runtime_candidates_for_request(&request_payload, &fallback_runtime_url);
+    if candidates.len() <= 1 && !role.runtime_pool_is_configured(&request_payload) {
         return Ok((
             candidates.into_iter().next().unwrap_or_else(|| {
-                role.runtime_url_for_request(request_payload, fallback_runtime_url)
+                role.runtime_url_for_request(&request_payload, &fallback_runtime_url)
             }),
             None,
         ));
@@ -5824,7 +5825,7 @@ async fn select_agent_runtime_candidate(
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let requested_model = role.model_for_request(request_payload, fallback_model);
+    let requested_model = role.model_for_request(&request_payload, fallback_model);
     let requested_model = if requested_model.is_empty() {
         None
     } else {
@@ -5836,12 +5837,12 @@ async fn select_agent_runtime_candidate(
     let candidates = candidates
         .into_iter()
         .filter(|candidate| {
-            !isolation_required || preserves_runtime_isolation(candidate, fallback_runtime_url)
+            !isolation_required || preserves_runtime_isolation(candidate, &fallback_runtime_url)
         })
         .collect();
     // Open circuits suppress repeated five-second timeouts for unhealthy
     // endpoints. When every circuit is open, one bounded recovery probe remains.
-    let candidates = runtime_probe_candidates(pool, candidates).await?;
+    let candidates = runtime_probe_candidates(pool.clone(), candidates).await?;
     // Probe the bounded candidate set concurrently. Sequential five-second
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
@@ -6026,11 +6027,11 @@ async fn run_tool_followup_inner(
         .unwrap_or("");
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
-        &state.client,
-        &state.agent_db,
+        state.client.clone(),
+        state.agent_db.clone(),
         role,
-        request_payload,
-        &state.runtime_url,
+        request_payload.clone(),
+        state.runtime_url.clone(),
         route_plan.isolation_required,
     )
     .await?;
@@ -11245,6 +11246,7 @@ pub(crate) async fn resume_run_impl(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    let mut initial_connection = state.agent_db.acquire().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query(
         "SELECT status,request_payload_json,initial_answer,tool_feedback_text,
                 actions_json,result_json,error_text,cancel_requested_at_unix
@@ -11252,7 +11254,7 @@ pub(crate) async fn resume_run_impl(
     )
     .bind(run_id.clone())
     .bind(project_id.clone())
-    .fetch_optional(&state.agent_db)
+    .fetch_optional(&mut *initial_connection)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
@@ -11475,13 +11477,14 @@ pub(crate) async fn resume_run_impl(
         }));
     }
 
+    let mut round_connection = state.agent_db.acquire().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let round_rows = sqlx::query(
         "SELECT action_round,actions_json,action_count
          FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round",
     )
     .bind(run_id.clone())
     .bind(project_id.clone())
-    .fetch_all(&state.agent_db)
+    .fetch_all(&mut *round_connection)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let mut round1: Option<Vec<AgentAction>> = None;
@@ -11530,7 +11533,8 @@ pub(crate) async fn resume_run_impl(
             resume_lease_owner.as_deref(),
         ) {
             let now = now_unix();
-            let reset = sqlx::query(
+            let reset = match state.agent_db.acquire().await {
+                Ok(mut reset_connection) => sqlx::query(
                 "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
                  retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
                  WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
