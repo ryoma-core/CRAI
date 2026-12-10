@@ -190,31 +190,29 @@ fn causation_id_from_payload(payload: &Value) -> Result<Option<String>, String> 
     }
 }
 
-fn validate_causation_parent<'a>(
-    connection: &'a mut SqliteConnection,
-    project_id: String,
-    payload_json: String,
-) -> impl std::future::Future<Output = Result<Option<String>, String>> + Send + 'a {
-    async move {
-        let payload: Value = serde_json::from_str(&payload_json)
-            .map_err(|error| format!("Causation payload parsing failed: {error}"))?;
-        let Some(causation_id) = causation_id_from_payload(&payload)? else {
-            return Ok(None);
-        };
-        let parent: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?")
-                .bind(project_id)
-                .bind(causation_id.clone())
-                .fetch_optional(&mut *connection)
-                .await
-                .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
-        if parent.is_none() {
-            return Err(
-                "payload.causation_id must reference an existing event in the same project".into(),
-            );
-        }
-        Ok(Some(causation_id))
+async fn validate_causation_parent(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+    payload_json: &str,
+) -> Result<Option<String>, String> {
+    let payload: Value = serde_json::from_str(payload_json)
+        .map_err(|error| format!("Causation payload parsing failed: {error}"))?;
+    let Some(causation_id) = causation_id_from_payload(&payload)? else {
+        return Ok(None);
+    };
+    let parent: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?")
+            .bind(project_id.to_owned())
+            .bind(causation_id.clone())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
+    if parent.is_none() {
+        return Err(
+            "payload.causation_id must reference an existing event in the same project".into(),
+        );
     }
+    Ok(Some(causation_id))
 }
 
 fn event_hash(
@@ -246,12 +244,12 @@ fn event_hash(
 /// Appends an event inside a caller-owned transaction after the caller has
 /// authenticated and authorized the producer. This is used by trusted internal
 /// producers such as the Asset Agent result handler.
-pub fn append_trusted_event_in_transaction<'a>(
-    connection: &'a mut SqliteConnection,
+pub async fn append_trusted_event_in_transaction(
+    connection: &mut SqliteConnection,
     project_id: &str,
     request: EventIngestRequest,
     received_at_unix: i64,
-) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'a {
+) -> Result<Value, String> {
     let project_id = project_id.to_owned();
     async move {
         let event = validate_event(request, received_at_unix)?;
@@ -301,7 +299,7 @@ pub fn append_trusted_event_in_transaction<'a>(
         }
 
         let causation_id =
-            validate_causation_parent(connection, project_id.clone(), event.payload_json.clone())
+            validate_causation_parent(connection, &project_id, &event.payload_json)
                 .await?;
         let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
@@ -349,6 +347,7 @@ pub fn append_trusted_event_in_transaction<'a>(
             "idempotent_replay":false
         }))
     }
+    .await
 }
 
 /// Verifies the append-only per-project hash chain in insertion order.
