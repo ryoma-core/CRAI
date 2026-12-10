@@ -1335,64 +1335,81 @@ async fn require_system_permission_with_pool(
         .acquire()
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let mut tx = (&mut *connection)
-        .begin_with("BEGIN IMMEDIATE")
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *connection)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let grant_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM system_permission_grants
-         WHERE capability=? AND revoked_at_unix IS NULL AND expires_at_unix>?
-         ORDER BY created_at_unix DESC LIMIT 1",
-    )
-    .bind(capability.clone())
-    .bind(now())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let Some(grant_id) = grant_id else {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            "Permission denied: an active system knowledge.acquire grant is required",
-        ));
-    };
-    let created_at = now();
-    let previous_hash: Option<String> = sqlx::query_scalar(
-        "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_id = Uuid::new_v4().to_string();
-    let details_json = json!({"capability":capability}).to_string();
-    let audit_hash = system_permission_audit_hash(
-        &audit_id,
-        &grant_id,
-        "used",
-        "local_runtime",
-        previous_hash.as_deref(),
-        created_at,
-        &details_json,
-    );
-    sqlx::query(
-        "INSERT INTO system_permission_audit
-         (id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix)
-         VALUES(?,?,?,?,?,?,?,?)",
-    )
-    .bind(audit_id)
-    .bind(grant_id)
-    .bind("used".to_owned())
-    .bind("local_runtime".to_owned())
-    .bind(details_json)
-    .bind(previous_hash)
-    .bind(audit_hash)
-    .bind(created_at)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
+
+    let result: Result<(), (StatusCode, Json<Value>)> = async {
+        let grant_id: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM system_permission_grants
+             WHERE capability=? AND revoked_at_unix IS NULL AND expires_at_unix>?
+             ORDER BY created_at_unix DESC LIMIT 1",
+        )
+        .bind(capability.clone())
+        .bind(now())
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(())
+        let Some(grant_id) = grant_id else {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Permission denied: an active system knowledge.acquire grant is required",
+            ));
+        };
+
+        let created_at = now();
+        let previous_hash: Option<String> = sqlx::query_scalar(
+            "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
+        )
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let audit_id = Uuid::new_v4().to_string();
+        let details_json = json!({"capability":capability}).to_string();
+        let audit_hash = system_permission_audit_hash(
+            &audit_id,
+            &grant_id,
+            "used",
+            "local_runtime",
+            previous_hash.as_deref(),
+            created_at,
+            &details_json,
+        );
+        sqlx::query(
+            "INSERT INTO system_permission_audit
+             (id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix)
+             VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .bind(audit_id)
+        .bind(grant_id)
+        .bind("used".to_owned())
+        .bind("local_runtime".to_owned())
+        .bind(details_json)
+        .bind(previous_hash)
+        .bind(audit_hash)
+        .bind(created_at)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            if let Err(error) = sqlx::query("COMMIT").execute(&mut *connection).await {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                Err(err(StatusCode::INTERNAL_SERVER_ERROR, error))
+            } else {
+                Ok(())
+            }
+        }
+        Err(error) => {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+            Err(error)
+        }
+    }
 }
 
 pub async fn list_system_grants(
