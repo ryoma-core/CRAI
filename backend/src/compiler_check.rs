@@ -1515,8 +1515,13 @@ async fn create_check_inner(
     };
 
     let check_id = Uuid::new_v4().to_string();
-    let project_root =
-        authorize_and_record_start(state.clone(), project_id.clone(), check_id.clone(), command_display.clone()).await?;
+    let project_root = authorize_and_record_start(
+        state.clone(),
+        project_id.clone(),
+        check_id.clone(),
+        command_display.clone(),
+    )
+    .await?;
     crate::cross_system_ledger::global_policy::evaluate_non_job_execution(
         "compiler_check",
         if is_test { "cargo_test" } else { "cargo_check" },
