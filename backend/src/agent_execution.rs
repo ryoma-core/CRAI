@@ -14813,6 +14813,9 @@ mod tests {
         )
         .await
         .unwrap();
+        crate::engineering_intelligence::initialize(&databases.agent)
+            .await
+            .expect("initialize engineering-intelligence schema for stale-run recovery");
         sqlx::query("INSERT INTO projects(id,name) VALUES('recovery-project','Recovery')")
             .execute(&databases.agent)
             .await
@@ -14909,6 +14912,9 @@ mod tests {
             )
             .await
             .unwrap();
+            crate::engineering_intelligence::initialize(&databases.agent)
+                .await
+                .expect("initialize engineering-intelligence schema before restart fixture");
             sqlx::query("INSERT INTO projects(id,name) VALUES('restart-project','Restart')")
                 .execute(&databases.agent)
                 .await
@@ -15017,6 +15023,9 @@ mod tests {
         )
         .await
         .unwrap();
+        crate::engineering_intelligence::initialize(&databases.agent)
+            .await
+            .expect("initialize engineering-intelligence schema for atomic stale-run recovery");
         sqlx::query("INSERT INTO projects(id,name) VALUES('stale-audit-project','Stale audit')")
             .execute(&databases.agent)
             .await
@@ -15668,7 +15677,7 @@ mod tests {
             "Architect"
         );
         assert_eq!(
-            plan["role_orchestration"]["sequence"][5]["role"],
+            plan["role_orchestration"]["sequence"][7]["role"],
             "Asset Agent"
         );
         assert_eq!(AgentRole::additional_cycle(0), AgentRole::Reviewer);
