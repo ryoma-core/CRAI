@@ -2050,74 +2050,74 @@ pub fn persist_retrieval_run(
     fencing_token: i64,
 ) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'static {
     async move {
-    let mut connection = pool.acquire().await?;
-    let mut tx = (&mut *connection).begin().await?;
-    sqlx::query(
-        r#"INSERT INTO retrieval_runs
-           (id, query_execution_id, schema_version, generation_id, strategy,
-            top_k, status, metadata_json)
-           VALUES (?, ?, 'cr-retrieval-run/1.0.0', ?, ?, ?, 'completed', ?)"#,
-    )
-    .bind(id.clone())
-    .bind(query_execution_id.clone())
-    .bind(generation_id.clone())
-    .bind(strategy.clone())
-    .bind(top_k as i64)
-    .bind(metadata.to_string())
-    .execute(&mut *tx)
-    .await?;
+        let mut connection = pool.acquire().await?;
+        let mut tx = (&mut *connection).begin().await?;
+        sqlx::query(
+            r#"INSERT INTO retrieval_runs
+               (id, query_execution_id, schema_version, generation_id, strategy,
+                top_k, status, metadata_json)
+               VALUES (?, ?, 'cr-retrieval-run/1.0.0', ?, ?, ?, 'completed', ?)"#,
+        )
+        .bind(id.clone())
+        .bind(query_execution_id.clone())
+        .bind(generation_id.clone())
+        .bind(strategy.clone())
+        .bind(top_k as i64)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await?;
 
-    if let Some(hits) = metadata.get("channel_hits").and_then(Value::as_array) {
-        for hit in hits {
-            sqlx::query(
-                r#"INSERT OR IGNORE INTO retrieval_channel_hits
-                   (retrieval_run_id, query_index, channel, chunk_id, rank, score, distance)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)"#,
-            )
-            .bind(id.clone())
-            .bind(hit.get("query_index").and_then(Value::as_u64).unwrap_or(0) as i64)
-            .bind(
-                hit.get("channel")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_owned(),
-            )
-            .bind(
-                hit.get("chunk_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-            )
-            .bind(hit.get("rank").and_then(Value::as_u64).unwrap_or(0) as i64)
-            .bind(hit.get("score").and_then(Value::as_f64))
-            .bind(hit.get("distance").and_then(Value::as_f64))
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
-    if let Some(reasons) = metadata.get("fallback_reasons").and_then(Value::as_array) {
-        for reason in reasons.iter().filter_map(Value::as_str).map(str::to_owned) {
-            sqlx::query("INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)")
+        if let Some(hits) = metadata.get("channel_hits").and_then(Value::as_array) {
+            for hit in hits {
+                sqlx::query(
+                    r#"INSERT OR IGNORE INTO retrieval_channel_hits
+                       (retrieval_run_id, query_index, channel, chunk_id, rank, score, distance)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)"#,
+                )
                 .bind(id.clone())
-                .bind(reason)
+                .bind(hit.get("query_index").and_then(Value::as_u64).unwrap_or(0) as i64)
+                .bind(
+                    hit.get("channel")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                )
+                .bind(
+                    hit.get("chunk_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                )
+                .bind(hit.get("rank").and_then(Value::as_u64).unwrap_or(0) as i64)
+                .bind(hit.get("score").and_then(Value::as_f64))
+                .bind(hit.get("distance").and_then(Value::as_f64))
                 .execute(&mut *tx)
                 .await?;
+            }
         }
-    }
-    let transitioned = sqlx::query(
-        "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
-    )
-    .bind(query_execution_id.clone())
-    .bind(backend_instance_id.clone())
-    .bind(owner_instance_id.clone())
-    .bind(fencing_token)
-    .execute(&mut *tx)
-    .await?;
-    if transitioned.rows_affected() != 1 {
-        return Err(sqlx::Error::RowNotFound);
-    }
-    tx.commit().await?;
-    Ok(())
+        if let Some(reasons) = metadata.get("fallback_reasons").and_then(Value::as_array) {
+            for reason in reasons.iter().filter_map(Value::as_str).map(str::to_owned) {
+                sqlx::query("INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) VALUES (?, ?)")
+                    .bind(id.clone())
+                    .bind(reason)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        let transitioned = sqlx::query(
+            "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+        )
+        .bind(query_execution_id.clone())
+        .bind(backend_instance_id.clone())
+        .bind(owner_instance_id.clone())
+        .bind(fencing_token)
+        .execute(&mut *tx)
+        .await?;
+        if transitioned.rows_affected() != 1 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }
 

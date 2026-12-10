@@ -6016,7 +6016,11 @@ async fn claim_agent_runtime_pool_lease_with_capacity(
     let now = unix_now_seconds();
     let capacity = capacity.clamp(1, 64) as i64;
     let endpoint = runtime_url.trim_end_matches('/').to_owned();
-    let mut tx = pool
+    let mut tx_connection = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("Acquire Agent runtime capacity lease: {error}"))?;
+    let mut tx = (&mut *tx_connection)
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| format!("Begin Agent runtime capacity lease: {error}"))?;
@@ -7205,7 +7209,8 @@ async fn ensure_agent_experience_revision_tracking(
         return Ok(());
     }
 
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx_connection = pool.acquire().await?;
+    let mut tx = (&mut *tx_connection).begin_with("BEGIN IMMEDIATE").await?;
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
             project_id TEXT PRIMARY KEY,
@@ -7312,7 +7317,8 @@ async fn refresh_project_experience_consolidation(
 
     // Recheck after acquiring the writer reservation. Concurrent refreshers that
     // observed the same dirty revision converge on the first committed snapshot.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx_connection = pool.acquire().await?;
+    let mut tx = (&mut *tx_connection).begin_with("BEGIN IMMEDIATE").await?;
     let source_revision: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)",
     )
@@ -11332,8 +11338,12 @@ pub async fn attach_verification(
         return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
     }
 
-    let mut tx = state
-        .agent_db
+    let agent_db = state.agent_db.clone();
+    let mut tx_connection = agent_db
+        .acquire()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -11928,8 +11938,12 @@ async fn execute_resumable_round(
         .collect();
     let next_action_index = next_uncompleted_action_index(round_actions.len(), &completed);
     {
-        let mut tx = state
+        let mut tx_connection = state
             .agent_db
+            .acquire()
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut tx = (&mut *tx_connection)
             .begin()
             .await
             .map_err(|error| error.to_string())?;
@@ -12004,8 +12018,12 @@ async fn execute_resumable_round(
     }
     require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
         .await?;
-    let mut tx = state
+    let mut tx_connection = state
         .agent_db
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -12222,8 +12240,12 @@ pub(crate) async fn resume_run_impl(
         .map(str::to_owned)
     {
         let now = now_unix();
-        let mut dispatch_tx = state
+        let mut dispatch_connection = state
             .agent_db
+            .acquire()
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let mut dispatch_tx = (&mut *dispatch_connection)
             .begin()
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -19055,8 +19077,12 @@ pub async fn submit_arbitration_label(
         .unwrap_or_default()
         .as_secs() as i64;
     let evidence_refs = json!(payload.evidence_refs);
-    let mut tx = state
-        .agent_db
+    let agent_db = state.agent_db.clone();
+    let mut tx_connection = agent_db
+        .acquire()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
