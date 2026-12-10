@@ -10358,6 +10358,7 @@ pub async fn process_chat_response(
     let mut orchestration_span = if let Some(dispatch_id) = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
+        .map(str::to_owned)
     {
         let task_id = request_payload
             .get("crai_task_id")
@@ -10366,10 +10367,12 @@ pub async fn process_chat_response(
                 request_payload
                     .get("crai_active_task_id")
                     .and_then(Value::as_str)
-            });
+            })
+            .map(str::to_owned);
         let owner = request_payload
             .get("crai_task_lease_owner")
-            .and_then(Value::as_str);
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let epoch = request_payload
             .get("crai_task_lease_epoch")
             .and_then(Value::as_i64);
@@ -10382,13 +10385,13 @@ pub async fn process_chat_response(
                     .unwrap_or_else(|| "Developer".to_owned());
                 let span_id = crate::engineering_intelligence::start_agent_execution_span(
                     state.agent_db.clone(),
-                    project_id.to_owned(),
-                    task_id.to_owned(),
-                    dispatch_id.to_owned(),
+                    project_id.clone(),
+                    task_id.clone(),
+                    dispatch_id.clone(),
                     Some(run_id.clone()),
                     "agent_orchestration".to_owned(),
-                    role.to_owned(),
-                    owner.to_owned(),
+                    role,
+                    owner.clone(),
                     epoch,
                 )
                 .await
@@ -10396,8 +10399,8 @@ pub async fn process_chat_response(
                 Some(AgentOrchestrationSpanGuard {
                     pool: state.agent_db.clone(),
                     span_id,
-                    dispatch_id: dispatch_id.to_string(),
-                    lease_owner: owner.to_string(),
+                    dispatch_id,
+                    lease_owner: owner,
                     lease_epoch: epoch,
                     finalized: false,
                 })
