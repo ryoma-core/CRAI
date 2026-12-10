@@ -1,0 +1,1862 @@
+CRAI RUST FAILURE ANALYSIS, REFACTORING LESSONS AND NEXT PLAN
+====================================================================
+Repository: ryoma-core/CRAI
+Branch inspected: ChatGPT (repository default branch at inspection time)
+Document purpose: Preserve the investigation history and prevent future sessions
+from repeating narrow, incomplete Rust fixes.
+
+IMPORTANT STATUS AND EVIDENCE BOUNDARIES
+----------------------------------------
+This document combines:
+1) Findings and failure history explicitly reported in the ChatGPT debugging
+   conversation through 2026-12-10.
+2) A read-only inspection of the GitHub repository's ChatGPT branch performed
+   while preparing this document.
+
+The GitHub branch inspected currently resolves to commit:
+dbc36405a46900bd3eb08ac80e40baa84622a947
+The latest commit returned by repository history is dated 2026-11-17.
+The visible repository tree is much smaller than the codebase described in the
+December debugging conversation. In particular, the current tree listing did
+not show agent_execution.rs, agent_control.rs, asset.rs, or knowledge_graph.rs.
+Therefore, the December file/function findings below are historical investigation
+context and MUST NOT be treated as verified against this GitHub snapshot.
+
+Before editing application code, verify that this is the intended/current source
+branch and that the current GitHub branch contains the same code revision as the
+OCI/working tree that produced the December compiler and test failures.
+Do not silently assume that ChatGPT branch == latest production/master source.
+
+1. EXECUTIVE SUMMARY
+--------------------
+The recurring failures are not safely handled as isolated compiler diagnostics.
+The repeated pattern indicates cross-function contract drift after refactoring:
+ownership and borrowing changes, async task boundaries, Send requirements,
+SQLx executor/connection usage, and caller/callee signatures were changed or
+optimized without consistently validating the complete dependency/call graph.
+
+A local fix can move the compiler error to another caller or expose a later
+failure. Repeatedly adding clone(), changing one function signature, or editing
+only the line reported by rustc is not an acceptable repair strategy.
+
+The primary remediation unit is:
+  function contract + all callers + all callees + async boundary +
+  captured state + DB executor/transaction lifecycle + tests.
+
+2. FAILURE HISTORY REPORTED DURING DEBUGGING
+--------------------------------------------
+The following are observations from the conversation, not a fresh CI run:
+
+- More than 20 repeated failed validation/fix cycles were reported.
+- Repeated Rust compiler failures included Send, ownership, lifetime, type
+  mismatch, and function-signature/call-site problems.
+- A previous test report included 101 backend unit-test failures.
+- A later CRAI Tester report contained 13 checks: 9 PASS, 4 FAIL, 1 SKIP.
+  (The reported totals may include a different grouping of checks; preserve the
+  original report rather than assuming the counts are directly additive.)
+- Rust formatting failures repeatedly returned after edits.
+- Failures were reported around agent_execution.rs, agent_control.rs, asset.rs,
+  and knowledge_graph.rs.
+- Specific work discussed included SQLx Pool execution for DAG lease heartbeat,
+  effective_parallelism, observability instrumentation, and execution spans.
+- The user explicitly identified a refactor from asynchronous agent processing
+  toward procedural processing and heavy optimization as the period after which
+  ownership/lifetime/Send problems became prominent.
+
+No exact compiler diagnostic text or complete OCI log is embedded here. A future
+session must retrieve the actual latest log before asserting a definitive root
+cause or claiming that any listed failure is fixed.
+
+3. ROOT-CAUSE HYPOTHESES TO VERIFY
+----------------------------------
+H1. Incomplete ownership-contract migration
+    Evidence pattern: functions were changed to accept owned values, but not
+    every caller, nested helper, closure, or return path was reviewed.
+    Failure modes: moved-value errors, unexpected clones, borrow/move conflicts,
+    mismatched Value vs &Value / &mut Value expectations.
+    Verification: enumerate every declaration and call site for each changed
+    function; inspect the full data flow, not just compiler-highlighted lines.
+
+H2. Non-Send values captured by spawned futures
+    Evidence pattern: tokio::spawn failures involving references, mutable SQL
+    connections, application state, or values held across await.
+    Failure modes: future is not Send because a non-Send value or borrow remains
+    live across an await; borrowed stack data escapes into a 'static task.
+    Verification: inspect the complete future state across every await point,
+    including nested async blocks and helper return types. Identify the exact
+    captured values and their Send/'static properties.
+    Do not infer that adding Clone automatically solves Send or lifetime issues.
+
+H3. Borrowed references crossing task/lifetime boundaries
+    Evidence pattern: references such as &AppState, &str, or
+    &mut SqliteConnection were discussed in spawned async work.
+    Failure modes: borrowed data cannot outlive the caller; a future cannot
+    satisfy 'static; mutable borrow lasts longer than intended.
+    Verification: map the owner of each value, task lifetime, and await boundary.
+    Prefer owned task inputs where the task truly outlives the caller, but do
+    not convert every reference to an owned value indiscriminately.
+
+H4. SQLx Executor and connection lifecycle mismatch
+    Evidence pattern: DAG lease heartbeat SQLx Pool execution was specifically
+    discussed.
+    Failure modes: incorrect Executor receiver/borrow, attempting to reuse a
+    moved connection, holding a transaction/connection across an unsuitable
+    task boundary, or mixing Pool and Connection contracts.
+    Verification: inspect the exact SQLx version in Cargo.lock and the exact
+    query/execute API signatures for that version. Trace Pool acquisition,
+    transaction begin/commit/rollback, connection release, and cancellation.
+    Do not assume an Executor implementation or workaround from another SQLx
+    version.
+
+H5. Async-to-procedural architecture drift
+    Evidence pattern: the processing model was changed from asynchronous agent
+    processing toward procedural execution while optimizations were introduced.
+    Failure modes: task ownership, cancellation, retry, shared state, ordering,
+    and error propagation assumptions no longer match the implementation.
+    Verification: document the intended execution model for each workflow;
+    identify which operations are concurrent, sequential, spawned, awaited,
+    retried, or persisted. Do not repair compiler errors by accidentally
+    changing runtime semantics.
+
+H6. Partial observability/instrumentation changes
+    Evidence pattern: execution spans and observability were modified alongside
+    async execution work.
+    Failure modes to check: span/guard values or instrumented futures changing
+    captures, Send bounds, lifetimes, or error paths.
+    Verification: compare instrumented and uninstrumented future signatures and
+    ensure instrumentation does not hide or alter ownership assumptions.
+
+H7. Toolchain/CI mismatch
+    Current inspected .gitlab-ci.yml uses rust:1.88-bookworm and runs:
+      cargo fmt -- --check
+      cargo test --locked
+      cargo build --release --locked
+    Conversation history also mentions newer Rust toolchain versions in another
+    environment. This may be a source of inconsistent diagnostics or formatting
+    output, but is NOT established as the root cause.
+    Verify the intended supported toolchain and align local, OCI, and CI versions
+    before comparing results.
+
+4. FILES AND AREAS IMPLICATED BY THE DEBUGGING HISTORY
+-----------------------------------------------------
+Historical files reported during the December investigation:
+- agent_execution.rs
+- agent_control.rs
+- asset.rs
+- knowledge_graph.rs
+
+Historical functions/areas discussed:
+- DAG lease heartbeat SQLx execution
+- effective_parallelism
+- execution span / observability instrumentation
+- agent execution and control flow
+- Asset and Knowledge Graph call paths
+- functions whose signatures were changed from borrowed inputs to owned inputs
+
+IMPORTANT: Exact repository paths, current definitions, call sites, and line
+numbers were not independently verified in the GitHub snapshot inspected for
+this document. Locate them in the current source before making edits. Do not
+invent paths or assume these files exist in the currently selected branch.
+
+5. NON-NEGOTIABLE INVESTIGATION RULES
+------------------------------------
+1) Start from the exact failing commit and exact OCI/CI log. Record commit SHA,
+   branch, Rust version, SQLx version, command, and complete diagnostics.
+2) Confirm the checked-out source matches the commit that generated the log.
+3) Classify all diagnostics before editing: type mismatch, ownership/move,
+   borrow conflict, lifetime, Send/'static, Executor/API mismatch, test failure,
+   format failure, and unrelated failure.
+4) For every changed function, search all definitions, callers, callees,
+   trait implementations, closures, spawned tasks, and tests.
+5) Write down the before/after contract:
+   - inputs: owned / shared borrow / mutable borrow
+   - output: owned / borrowed / Result / async Future
+   - lifetime parameters and bounds
+   - Send and 'static requirements
+   - mutation and side effects
+   - cancellation/retry/transaction semantics
+6) Inspect values retained across each await. A value that is harmless before
+   await may become part of the future state machine after await.
+7) Treat tokio::spawn as a hard boundary: validate Send + 'static for the entire
+   spawned future and every captured value. Do not use spawn_blocking or
+   Arc/Mutex/clone as a blind compiler-error suppressor.
+8) SQLx fixes must follow the locked SQLx version's API and preserve transaction
+   and connection ownership semantics.
+9) Do not change runtime behavior merely to satisfy the compiler. If semantics
+   must change, document why and add tests.
+10) Do not run cargo fmt without reviewing the resulting diff. Formatting-only
+    changes must not conceal functional edits.
+11) Do not claim success based on one passing command. Run the complete required
+    validation set and inspect its exit codes and output.
+12) Never overwrite or force-push a branch to bypass a failing state. Preserve
+    the current source and use normal commits on the intended working branch.
+
+6. REQUIRED CHANGE WORKFLOW
+---------------------------
+For each logical repair:
+
+A. Baseline
+   - Confirm branch and HEAD SHA.
+   - Capture clean/dirty working tree state.
+   - Reproduce the failure on the exact revision.
+   - Save complete compiler/test output.
+
+B. Dependency/call-graph trace
+   - Find the failing symbol definition.
+   - Find every call site and every downstream callee.
+   - Trace ownership from producer to consumer and back through return values.
+   - Trace async boundaries and all await points.
+   - Trace database executor/transaction ownership.
+   - Identify tests and mocks affected by the contract.
+
+C. Minimal coherent patch
+   - Change the smallest complete contract boundary, not just one line.
+   - Update all dependent callers and tests in the same logical patch.
+   - Avoid gratuitous clones, broad lifetime annotations, boxed futures,
+     Send bounds, or Arc wrappers unless the design requires them.
+   - Preserve cancellation, retry, ordering, and transaction behavior.
+
+D. Immediate verification
+   - Re-run the narrow failing check.
+   - Run formatting check.
+   - Run cargo check/build and relevant tests.
+   - Review git diff for accidental formatting churn and semantic drift.
+   - Search again for stale call sites and old signatures.
+
+E. Full verification
+   - Run all backend CI commands in the same toolchain/container as CI.
+   - Run frontend verification if the shared commit changes frontend/build
+     integration.
+   - Confirm the final commit SHA and CI result.
+   - Record any skipped or environment-blocked checks explicitly.
+
+7. REQUIRED CI/VALIDATION BASELINE
+----------------------------------
+The currently inspected .gitlab-ci.yml defines backend validation as:
+  cd backend
+  cargo fmt -- --check
+  cargo test --locked
+  cargo build --release --locked
+
+Frontend validation currently includes:
+  cd frontend
+  npm ci
+  npm run build
+
+Do not substitute cargo check for the configured test/build sequence and call
+the pipeline green. cargo check is useful as an early diagnostic, not a complete
+replacement for tests and release build.
+
+Use the toolchain declared by the actual current CI configuration. If the
+intended CI toolchain changes, make that a deliberate reviewed change and
+document why.
+
+8. NEXT PLAN (ORDERED)
+----------------------
+PHASE 0 - SOURCE OF TRUTH
+  0.1 Confirm whether GitHub branch ChatGPT is the intended active branch.
+  0.2 Compare its HEAD with the current OCI source revision and the latest
+      working source/branch used to produce December failures.
+  0.3 If the branch is stale or incomplete, do not patch it as though it were
+      current. First identify the correct branch and synchronize deliberately.
+  Exit condition: one unambiguous source commit is selected.
+
+PHASE 1 - FAILURE INVENTORY
+  1.1 Retrieve the latest complete OCI cargo check/test/build logs.
+  1.2 Count diagnostics by category and list exact file:line:symbol.
+  1.3 Separate compiler errors from test failures, formatting failures, and
+      environment/toolchain problems.
+  Exit condition: every current failure has a reproducible record.
+
+PHASE 2 - OWNERSHIP AND SEND AUDIT
+  2.1 Audit agent execution/control paths and all reported affected modules.
+  2.2 Build a call-site matrix for every changed function signature.
+  2.3 Audit each tokio::spawn future, captured value, await point, Send and
+      'static requirement.
+  2.4 Audit references and mutable borrows across task boundaries.
+  Exit condition: no unexplained ownership/Send/lifetime error remains and
+      each change has caller/callee coverage.
+
+PHASE 3 - SQLx AND DAG EXECUTION AUDIT
+  3.1 Confirm SQLx version from Cargo.lock.
+  3.2 Trace lease heartbeat Pool/Connection/Transaction usage.
+  3.3 Verify lease renewal, expiry, cancellation, retry, and idempotency.
+  3.4 Verify effective_parallelism is applied consistently and cannot exceed
+      intended worker/resource limits.
+  Exit condition: DB lifecycle and scheduler invariants have tests.
+
+PHASE 4 - SEMANTIC REGRESSION
+  4.1 Verify agent execution ordering and concurrency semantics.
+  4.2 Verify Asset and Knowledge Graph behavior after ownership changes.
+  4.3 Verify observability spans do not alter execution behavior.
+  4.4 Add regression tests for every fixed compiler/test failure.
+  Exit condition: all affected workflows have targeted passing tests.
+
+PHASE 5 - COMPLETE VALIDATION
+  5.1 cargo fmt -- --check
+  5.2 cargo test --locked
+  5.3 cargo build --release --locked
+  5.4 frontend npm ci && npm run build when applicable
+  5.5 inspect CI result for the exact final commit SHA.
+  Exit condition: all required checks pass, or each remaining failure is
+  explicitly documented with evidence and owner/next action.
+
+PHASE 6 - SESSION HANDOFF
+  6.1 Append new diagnostics, hypotheses, confirmed causes, patches, and test
+      outcomes to this file.
+  6.2 Record commit SHA and CI run URL/result.
+  6.3 Keep confirmed facts separate from hypotheses.
+  Exit condition: the next session can continue without repeating completed
+  investigation.
+
+9. FAILURE LOG TEMPLATE - APPEND, DO NOT ERASE HISTORY
+-----------------------------------------------------
+Date/time:
+Branch:
+Commit SHA:
+OCI/CI run URL or identifier:
+Rust version:
+SQLx version:
+Command:
+Exact diagnostic:
+Category:
+File/function:
+All callers/callees inspected:
+Ownership/lifetime/Send analysis:
+Root cause status: UNCONFIRMED / HYPOTHESIS / CONFIRMED
+Evidence:
+Patch summary:
+Regression test:
+Validation results:
+Remaining risks:
+Next action:
+
+10. FINAL RULE FOR FUTURE SESSIONS
+----------------------------------
+Do not optimize or refactor another layer while the current ownership, Send,
+lifetime, SQLx executor, and call-site contracts are unstable.
+
+First establish the correct source revision. Then fix the complete dependency
+surface, not isolated compiler lines. Preserve every failure and its evidence
+in this document. A green result is valid only for the exact commit that was
+actually tested.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - MASTER BRANCH AND CI INVESTIGATION
+====================================================================
+
+A. CORRECT SOURCE BRANCH IDENTIFIED
+-----------------------------------
+The repository's default branch is named ChatGPT, but the active December
+application source and GitHub Actions workflow are on master.
+
+The repository branch listing includes:
+- master
+- ChatGPT
+- codex/fix-rust-async-contracts
+- backup/master-before-chatgpt-merge-20261117
+- several feature/fix branches
+
+A comparison with base=ChatGPT and head=master reported:
+- master is 4,878 commits ahead of the merge base
+- ChatGPT contains 1 commit not in master
+- merge base: dbc36405a46900bd3eb08ac80e40baa84622a947
+
+The one ChatGPT-only commit is the documentation commit created for this
+analysis file. The ChatGPT branch is therefore not a suitable application-code
+baseline for the December fixes. Do not merge or overwrite either branch
+blindly. Continue application work on master and keep the handoff document
+available there as well once the current CI attempt has completed.
+
+B. CURRENT MASTER SOURCE AND TOOLCHAIN
+--------------------------------------
+Source commit before the formatting-only repair:
+e4268b3b419c353a52130dea4fd01b9247057695
+
+Current relevant configuration:
+- backend/Cargo.toml: SQLx 0.8.6
+- rust-toolchain.toml: channel 1.100.0, rustfmt and clippy components
+- .github/workflows/backend-ci.yml: stable toolchain action, then cargo fmt,
+  cargo check --locked, cargo test --all-targets --locked
+
+The workflow's stable action installs Rust 1.100.1 at this time, but the
+repository rust-toolchain.toml overrides the default to 1.100.0. The CI log
+explicitly confirms rustc 1.100.0 is in use. This is not currently evidence of
+a toolchain mismatch.
+
+C. LATEST CI FAILURE #82: FORMAT ONLY
+------------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48542522664
+Commit: e4268b3b419c353a52130dea4fd01b9247057695
+
+Observed result:
+- Rust formatting: FAIL
+- Backend cargo check: SKIPPED
+- Backend tests: SKIPPED
+
+The full GitHub Actions log identified exactly two rustfmt differences in
+backend/src/database.rs:
+- Around line 2039: an extra blank line before persist_retrieval_run.
+- Around line 2196: an extra blank line before the QueryExecutionGuard doc comment.
+
+Repair:
+- Removed exactly one extra blank line at each location.
+- No functional code or SQL behavior was changed.
+- Two newline characters removed from the file.
+
+Commit:
+165a080a8c827f7467ceb19b6052252afbc5b912
+Message: style(database): fix rustfmt blank-line violations
+
+D. VALIDATION AFTER FORMAT REPAIR
+---------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48543982451
+Commit: 165a080a8c827f7467ceb19b6052252afbc5b912
+
+At the time of this update:
+- Rust formatting: PASS
+- Backend cargo check: IN PROGRESS
+- Backend tests: PENDING
+- Final run conclusion: NOT YET KNOWN
+
+Do not mark this commit green until the complete run finishes. Retrieve the
+final job log and result before updating this section.
+
+E. PREVIOUS COMPILER FAILURE #81: DIAGNOSTIC CLASSIFICATION
+-----------------------------------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48541772126
+Commit: 039bf197ccc814d1851e252fbaaead6008fa675e
+
+The formatting step passed, but cargo check failed with 21 compiler errors:
+- 15: Send implementation is not general enough
+- 4: SQLx Executor implementation is not general enough
+- 2: Axum Handler trait-bound failures
+
+Primary diagnostic locations in that commit:
+- studio_workflow.rs:1585 (spawned task / chat future)
+- studio_workflow.rs:1639 (nested renewal/chat future)
+- studio_workflow.rs:1746 (persistent DAG worker spawn)
+- studio_workflow.rs:2060 (resume future Send assertion)
+- main.rs:858 (resume_run Axum route Handler)
+- main.rs:880 (chat Axum route Handler)
+
+Compiler notes included:
+- borrowed &str values in futures
+- borrowed tokio::fs::OpenOptions values
+- SQLx Executor lifetime requirements involving &mut SqliteConnection
+- SQLx Pool acquire future state containing a borrowed PoolInner reference
+
+Interpretation:
+The two Axum Handler errors are likely downstream symptoms of the handler
+future failing Axum's Send requirement, not necessarily independent route
+signature defects. The repeated Send and Executor diagnostics also cluster at
+the spawned task and explicit Send assertions. Treat them as a small number of
+future/capture contract problems producing many compiler messages, not 21
+unrelated bugs.
+
+This interpretation remains a hypothesis until the exact current cargo check
+result confirms which diagnostics remain.
+
+F. CHANGES MADE BETWEEN FAILED CHECK #81 AND CURRENT CHECK #83
+-------------------------------------------------------------
+The following commits occurred after #81 and before the current validation:
+- 80d4873e3085a034c10cb8b1063ebecbae6c933e
+  debug(backend): isolate chat handler sub-futures
+- e4268b3b419c353a52130dea4fd01b9247057695
+  fix(backend): own query and filesystem future inputs
+
+The broader preceding repair history also includes:
+- 70cb8b2625c0e203b254b85d514fc53dfc3c23ce
+  fix(backend): remove borrowed SQLx state across awaits
+- b52222c3ad2cfc249c770f17f9ebac2b72d7620c
+  fix(backend): enforce Send on nested request futures
+
+Code inspection on current master confirms that several APIs now take owned
+inputs and return explicit Send futures, and several SQLx operations use Pool
+handles rather than holding acquired connection borrows across unrelated
+awaits. This is promising but not proof of correctness. The latest cargo check
+must decide whether these changes fixed the full call graph.
+
+G. ADDITIONAL CI DESIGN FINDINGS
+--------------------------------
+G1. Cargo target cache path appears incorrect.
+The GitHub Actions log for run #82 reports the workspace as:
+  /home/runner/work/CRAI/CRAI/backend
+but the configured cache target resolves to:
+  /home/runner/work/CRAI/CRAI/backend/backend/target
+
+For cargo --manifest-path backend/Cargo.toml, the default target directory is:
+  /home/runner/work/CRAI/CRAI/backend/target
+
+The current workflow setting is:
+  backend -> backend/target
+
+This likely causes Cargo build artifacts not to be restored/saved at the actual
+target directory, leading to avoidable cold builds. After the active CI run
+finishes, review and correct the rust-cache workspace mapping to:
+  backend -> target
+Then verify the next run's Cache Paths points to backend/target. This is a CI
+performance issue, not a compiler root cause.
+
+G2. GitHub Actions currently omits a release build.
+The current .github/workflows/backend-ci.yml runs:
+  cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+  cargo check --manifest-path backend/Cargo.toml --locked
+  cargo test --manifest-path backend/Cargo.toml --all-targets --locked
+
+The previous GitLab pipeline also ran:
+  cargo build --release --locked
+
+After the immediate compiler/test failures are resolved, consider restoring
+the release build step so CI validates optimized compilation too. Do not add
+this extra workload before the active validation run finishes.
+
+H. UPDATED NEXT ACTIONS
+-----------------------
+1) Wait for GitHub Actions run #83 to finish and capture its complete result.
+2) If cargo check fails, classify the new diagnostics by exact category,
+   source location, and future/call-graph origin. Do not repeat old fixes unless
+   the same failure is still present in the current source.
+3) If cargo check passes, wait for cargo test --all-targets --locked and capture
+   test counts/failures.
+4) Inspect any new failure against the exact commit 165a080a8c827f7467ceb19b6052252afbc5b912.
+5) Correct the Cargo cache mapping after the active run completes, then validate
+   that cache paths match backend/target.
+6) Restore or explicitly document the missing release build validation.
+7) Copy this handoff file to master and keep it updated there. The application
+   source of truth is master, not ChatGPT.
+8) Append every new compiler/test/format failure and every verified repair.
+9) Do not claim success until the CI result for the exact final commit is green.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+I. ADDITIONAL RUNTIME LIFECYCLE RISK FOUND DURING CODE REVIEW
+-------------------------------------------------------------
+File: backend/src/studio_workflow.rs
+Area: spawned DAG task and its lease-heartbeat child task
+
+Observed control flow:
+1) The DAG task starts a separate heartbeat with tokio::spawn.
+2) It creates and awaits the chat future through tokio::select!.
+3) It calls heartbeat.abort() only after select! returns normally.
+4) The outer task can be cancelled or can unwind if the chat future panics before
+   execution reaches heartbeat.abort().
+
+Tokio JoinHandle drop semantics detach the spawned task rather than abort it.
+Therefore, if the parent task unwinds/cancels after spawning the heartbeat but
+before the explicit abort call, the heartbeat may continue renewing the durable
+dispatch lease after the corresponding Agent Run is no longer progressing.
+This could retain the global scheduler slot and prevent subsequent work.
+
+Status:
+- The control-flow gap is present in the inspected source.
+- The orphan-heartbeat runtime failure has NOT been reproduced.
+- Treat this as a high-priority lifecycle risk, not as a confirmed production
+  incident or a compiler error.
+
+Proposed repair after current CI stabilizes:
+- Add a small RAII abort-on-drop guard around heartbeat.abort_handle().
+- The guard's Drop implementation calls AbortHandle::abort().
+- Keep the explicit normal-path abort if desired; duplicate abort is harmless.
+- Add a regression test proving that dropping the guard aborts the heartbeat.
+- Ensure normal completion, lease-loss exit, parent cancellation, and panic
+  all stop the heartbeat task.
+- Preserve lease fencing and failure-status persistence behavior.
+
+Do not implement this lifecycle change in the same patch as unrelated compiler
+repairs. First finish the current cargo check/test run, then make this a separate
+coherent patch with a targeted test and full CI validation.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - REPRODUCED SEND FAILURE AND SQLX PATCH
+====================================================================
+
+J. CI #83 RESULT: FORMAT FIX CONFIRMED, COMPILER FAILURE UNCHANGED
+-------------------------------------------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48543982451
+Commit:
+165a080a8c827f7467ceb19b6052252afbc5b912
+
+Final result:
+- Rust formatting: PASS
+- Backend cargo check: FAIL
+- Backend tests: SKIPPED
+- Compiler errors: 21
+
+Exact category counts:
+- 15 Send not general enough
+- 4 SQLx Executor not general enough
+- 2 Axum Handler trait-bound errors
+
+The diagnostic locations and categories are effectively unchanged from CI #81.
+This proves the commits that isolated chat sub-futures and changed selected
+filesystem/query inputs did not yet repair the underlying future contracts.
+Do not count those changes as a successful Send fix.
+
+K. ADDITIONAL SOURCE-LEVEL FINDING: BORROWED STRING BIND
+--------------------------------------------------------
+File: backend/src/agent_execution.rs
+Function: project_root(state, project_id: &str)
+
+The code used:
+  .bind(project_id.clone())
+
+Because project_id is &str, clone() clones the reference. It does not produce
+an owned String. The query therefore retained a borrowed string input through
+the SQLx async execution boundary.
+
+Repair:
+  .bind(project_id.to_owned())
+
+The function also acquired a mutable connection solely for a read query. It
+now clones the SqlitePool into a local owned handle and uses:
+  .fetch_optional(&agent_db)
+
+This removes the borrowed &str from the SQLx query future and avoids retaining
+an acquired &mut SqliteConnection for this read-only operation.
+
+L. ADDITIONAL SOURCE-LEVEL FINDING: RESUME FUTURE CONNECTION OWNERSHIP
+----------------------------------------------------------------------
+File: backend/src/agent_execution.rs
+Function: resume_run_impl
+
+The function had several explicit pool.acquire() -> &mut SqliteConnection
+sequences:
+- initial Agent Run row read
+- dispatch transaction creation
+- action-round read
+- dispatch reset update
+- project task reset update
+
+The first, third, fourth and fifth operations do not require a manually held
+connection. They now use the owned local SqlitePool handle directly.
+
+The dispatch update still requires atomicity. Its transaction now begins from
+the pool:
+  let mut dispatch_tx = agent_db.begin().await?;
+
+This avoids manually acquiring a connection and then creating a transaction
+that borrows that connection across the async future. The transaction remains
+present and the existing commit/rollback semantics are retained.
+
+A local owned pool handle is created at the beginning of resume_run_impl and
+used for these direct database operations.
+
+Patch commit:
+ba3917cbb9d97076dbb6a703c905a2cb20d70f0d
+Message:
+fix(agent): own SQLx pool and query inputs across resume futures
+
+This patch is a targeted attempt to eliminate:
+- borrowed &str query parameters crossing SQLx await boundaries
+- unnecessary &mut SqliteConnection executor borrows in read-only queries
+- manually borrowed connection lifetime around the resume dispatch transaction
+- pool-acquire futures borrowing AppState fields directly
+
+These are source-level fixes with a plausible relationship to the compiler
+diagnostics. They are NOT confirmed compiler fixes until the new CI completes.
+
+M. NEXT VALIDATION
+------------------
+New commit:
+ba3917cbb9d97076dbb6a703c905a2cb20d70f0d
+
+GitHub Actions run:
+https://github.com/ryoma-core/CRAI/actions/runs/48545395177
+
+At the time this update was written:
+- CI status: IN PROGRESS
+- formatting/check/test result: NOT YET KNOWN
+
+After the run completes:
+1) Check whether the resume_run Handler and resume_future errors disappeared.
+2) Check whether the project_root SQLx/Send diagnostics disappeared.
+3) Inspect whether the chat_future still reports &tokio::fs::OpenOptions.
+4) Do not modify file I/O paths until the new diagnostic confirms the remaining
+   OpenOptions failure is still present.
+5) If OpenOptions remains, isolate the exact nested future in the chat call
+   graph. Candidate paths include the project manifest reads in main.rs,
+   inspect_project_file and project semantic evidence reads. Do not blindly
+   replace every tokio::fs operation.
+6) If SQLx Executor errors remain, inspect the remaining transaction call
+   sites and the exact lifetime of the Transaction/Connection borrow.
+7) Run tests only after cargo check passes; record skipped tests separately.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - RESUME PARTIAL FIX AND DAG TRANSACTION
+====================================================================
+
+N. CI #84 RESULT AFTER RESUME SQLx PATCH
+----------------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48545395177
+Commit:
+ba3917cbb9d97076dbb6a703c905a2cb20d70f0d
+
+Result:
+- Rust formatting: PASS
+- Backend cargo check: FAIL
+- Backend tests: SKIPPED
+- Compiler errors: 20 (down from 21)
+
+The previous diagnostic for a borrowed &Arc<PoolInner> in the resume future
+disappeared. The remaining diagnostics still include:
+- Send not general enough for &str
+- Send not general enough for &tokio::fs::OpenOptions in chat future
+- SQLx Executor not general enough for &mut SqliteConnection
+- Axum Handler failures for resume_run and chat
+
+Conclusion:
+The resume patch removed one concrete pool-inner lifetime diagnostic, but it
+did not fix the resume handler or the overall future contracts. Do not describe
+the resume path as fixed. Continue tracing the remaining query/transaction
+futures and the nested chat call graph.
+
+O. DAG CLAIM PATH HAD THE SAME BORROWED TRANSACTION SHAPE
+--------------------------------------------------------
+File: backend/src/studio_workflow.rs
+Function: claim_ready_tasks_impl
+
+Observed before patch:
+- Acquired a PoolConnection for a project-name read.
+- Acquired another PoolConnection for the claim cycle.
+- Began BEGIN IMMEDIATE by borrowing the acquired connection.
+- Passed the resulting transaction through multiple SQLx await points.
+- Used the borrowed-string record_event_in_transaction wrapper.
+
+Repair commit:
+76a396ab7ad265fbc61a98aafcd7dad907c457cf
+Message:
+fix(scheduler): use pool-owned immediate transaction
+
+Changes:
+1) Project-name read now uses fetch_optional(&agent_db) directly.
+2) Claim transaction now uses:
+     agent_db.begin_with("BEGIN IMMEDIATE").await
+   This preserves the important SQLite immediate-writer transaction semantics
+   while returning a Pool-owned Transaction<'static, Sqlite>.
+3) Audit insertion now calls record_event_in_transaction_owned with owned
+   project_id, event_type, and task_id values.
+
+SQLx 0.8.6 Pool API supports begin_with and returns a transaction owning the
+pool connection. This avoids the prior manually borrowed PoolConnection
+transaction shape without downgrading BEGIN IMMEDIATE to a deferred transaction.
+
+P. NEW CI RUN AFTER DAG PATCH
+-----------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48546089564
+Commit:
+76a396ab7ad265fbc61a98aafcd7dad907c457cf
+
+At the time of this update:
+- CI status: QUEUED
+- Formatting/check/tests: NOT YET KNOWN
+
+Q. CHAT FUTURE CALL-GRAPH CANDIDATE: INTER-AGENT MESSAGE CONTEXT
+----------------------------------------------------------------
+The chat future reaches build_agent_message_bus_context() through
+run_tool_followup().
+
+Current source inspection found that build_agent_message_bus_context():
+- acquires a PoolConnection and uses &mut SqliteConnection for multiple reads;
+- creates a dynamic attestation_sql String and passes &attestation_sql to
+  sqlx::query(), retaining a non-static SQL string borrow through execution;
+- passes sender_role.as_str(), project_id.as_str(), run_id.as_str(), and
+  task_id.as_str() into verify_inter_agent_evidence_refs_with_trust();
+- passes references to canonical_root, mutable byte/reference budgets, and
+  persisted attestation maps into an async helper;
+- reaches tokio::fs::File::open() inside the nested evidence verifier.
+
+These are concrete source observations. Their relationship to the current
+Send/Executor diagnostics is a strong hypothesis, not yet compiler-confirmed.
+
+Potential coherent repair sequence:
+1) Use the owned SqlitePool executor for independent read queries rather than
+   retaining a manually acquired &mut SqliteConnection.
+2) Remove the dynamic borrowed SQL query string. The message list is capped at
+   20, so use a static query with 20 placeholders and bind padded message IDs,
+   or another design that does not retain a borrowed local SQL string.
+3) Make the evidence verifier's future contract explicit:
+   impl Future<Output = ...> + Send + 'a
+   with a common explicit lifetime, or convert borrowed context inputs to
+   owned values where that materially simplifies the future contract.
+4) Keep the cumulative evidence byte/reference budgets correct across all
+   messages. Any signature change must return updated budget state or preserve
+   an equivalent shared state model.
+5) Only replace Tokio file I/O with spawn_blocking if an isolated compiler
+   assertion or the next diagnostic proves that specific file-open future is
+   the remaining non-Send value. Do not replace every filesystem call blindly.
+6) Add tests for message ordering, task scoping, attestation verification,
+   file-root confinement, and cumulative byte/reference limits.
+
+R. IMPORTANT DISTINCTION
+------------------------
+The worker's explicit claim transaction and the resume transaction are separate
+code paths. Fixing one does not prove the other. Both must be validated through
+the exact worker spawn, claim_ready_tasks_impl, resume_run_impl, and chat
+handler future contracts.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - DAG CLAIM PATCH RESULT AND RESUME ROUND
+====================================================================
+
+S. CI #85 RESULT
+----------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48546089564
+Commit:
+76a396ab7ad265fbc61a98aafcd7dad907c457cf
+
+Result:
+- Rust formatting: PASS
+- Backend cargo check: FAIL
+- Backend tests: SKIPPED
+- Actual compiler diagnostics: 20
+  - 14 Send not general enough
+  - 4 SQLx Executor not general enough
+  - 2 Axum Handler failures
+
+The claim_ready_tasks_impl Pool.begin_with patch did not reduce the current
+compiler diagnostics. The direct claim future already had a local Send assertion
+and did not produce a separate diagnostic at that assertion. The worker-spawn
+failure still clusters around the resume_run_impl future and its nested calls.
+
+The claim patch is still a valid lifecycle improvement: it retains BEGIN
+IMMEDIATE and removes a borrowed PoolConnection transaction. However, it is
+NOT a verified fix for the currently reported 20 compiler errors.
+
+T. RESUME PATH: REMAINING BORROWED CONNECTIONS FOUND
+---------------------------------------------------
+Function: execute_resumable_round
+File: backend/src/agent_execution.rs
+
+This helper is awaited by resume_run_impl and still contained:
+- an acquired connection for the checkpoint read;
+- an acquired connection followed by a borrowed transaction for execution-state
+  update;
+- another acquired connection followed by a borrowed transaction for round
+  completion.
+
+These were not changed by the earlier resume_run_impl patch. They can therefore
+keep the resume future non-Send/Executor-general enough even after the direct
+queries in resume_run_impl itself were fixed.
+
+Repair commit:
+53befa09873cea70ac3f554850acb035ff095519
+Message:
+fix(agent): use pool-owned transactions for resumed rounds
+
+Changes:
+- checkpoint read now executes directly through the SqlitePool;
+- execution-state transaction now begins through SqlitePool::begin();
+- round-completion transaction now begins through SqlitePool::begin();
+- the same acquired-connection transaction pattern in persist_round_plan was
+  also changed to Pool::begin() because the exact source block was shared.
+
+These operations retain their transaction boundaries. The checkpoint read
+remains read-only; the two update groups remain transactional.
+
+U. NEW CI RUN AFTER RESUME ROUND PATCH
+--------------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48546640885
+Commit:
+53befa09873cea70ac3f554850acb035ff095519
+
+At the time of this update:
+- CI status: IN PROGRESS
+- Formatting/check/tests: NOT YET KNOWN
+
+V. DIAGNOSTIC STRATEGY IMPROVEMENT
+----------------------------------
+The remaining failures are now concentrated in two high-level futures:
+- chat_future, created in studio_workflow and checked with assert_send_future
+- resume_future, created in studio_workflow and checked with assert_send_future
+
+Do not add more broad ownership rewrites without isolating their nested future.
+The next diagnostic pass should add compile-time Send assertions at selected
+boundaries, without runtime behavior:
+- run_tool_followup's build_project_experience_context future
+- run_tool_followup's build_agent_role_state_context future
+- run_tool_followup's build_agent_message_bus_context future
+- nested verify_inter_agent_evidence_refs_with_trust future
+- resume_run_impl's execute_resumable_round future
+
+A tiny generic helper:
+  fn assert_send_future<F: Future + Send>(_: &F) {}
+
+can be used as a compile-time assertion. Keep assertions that express stable
+contracts after the root cause is fixed; remove temporary assertions that only
+served investigation.
+
+W. NEXT ROOT-CAUSE TARGETS
+--------------------------
+1) Wait for CI #86 and compare its exact diagnostics to #85.
+2) If resume errors remain, inspect execute_resumable_round and
+   guard_dispatch_lease_tx. Convert borrowed SQLx transaction helpers to explicit
+   Future + Send + 'a contracts only where the call graph requires them.
+3) For chat_future, isolate build_agent_message_bus_context. It still has
+   manually acquired connection usage and a dynamic SQL string borrowed by
+   sqlx::query(&attestation_sql). Replace read-only connection use with Pool
+   Executor and remove the local dynamic query borrow using a static bounded
+   query design (maximum 20 message IDs) or an equivalent owned query strategy.
+4) Give verify_inter_agent_evidence_refs_with_trust an explicit common lifetime
+   and Future + Send contract, or use owned context inputs if required by the
+   diagnostic. Preserve evidence byte/reference budgets and task-scope checks.
+5) Keep the Tokio OpenOptions diagnostic separate. Identify the exact nested
+   file-read future before replacing file I/O with spawn_blocking.
+6) After cargo check passes, run cargo test --all-targets --locked.
+7) Only after the active run completes, correct the Cargo cache mapping and
+   restore the release build step.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - RESUME TRANSACTION PATCH DID NOT ISOLATE ROOT
+====================================================================
+
+X. CI #86 RESULT
+----------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48546640885
+Commit:
+53befa09873cea70ac3f554850acb035ff095519
+
+Result:
+- Rust formatting: PASS
+- Backend cargo check: FAIL
+- Backend tests: SKIPPED
+- Actual compiler diagnostics: 20
+  - 14 Send not general enough
+  - 4 SQLx Executor not general enough
+  - 2 Axum Handler failures
+
+The Pool-owned transaction changes in execute_resumable_round and
+persist_round_plan did not reduce the current compiler diagnostics. The resume
+future still fails its Send assertion. Therefore the borrowed PoolConnection
+shape was not the only remaining cause.
+
+Do not continue making speculative transaction rewrites. The next patch is
+diagnostic-only and introduces compile-time Send assertions at nested future
+boundaries.
+
+Y. DIAGNOSTIC-ONLY PATCHES
+-------------------------
+The following commits add compile-time assertions and do not change runtime
+behavior:
+
+1) 0284af894c3a00256666b985f8ffefb375cd8db5
+   Adds a reusable assert_send_future helper and assertions around:
+   - build_project_experience_context
+   - build_agent_role_state_context
+   - build_agent_message_bus_context
+   - verify_specialist_findings_evidence for Reviewer and Tester
+   - hydrate_approved_job_results
+   - execute_resumable_round in resume_run_impl
+
+2) 0f290ad10fbf052e0faced8216f2ab173bd90302
+   Adds direct Send assertions for:
+   - tokio::fs::File::open in inter-agent evidence verification
+   - tokio::fs::File::open in inspect_project_file
+   - tokio::fs::read in build_project_code_context
+
+3) 1898a0cb8a1c97e0be3d0003fbad1b8065df959a
+   Adds a direct Send assertion for the chat handler's project manifest
+   tokio::fs::File::open future.
+
+4) 83a1d4362ab56457a0dc8d63c679e48347514198
+   Adds a direct Send assertion for the Agent Message Bus producer evidence
+   tokio::fs::File::open future.
+
+These assertions are intended to identify which exact nested future first
+violates Send. If a direct Tokio file-open future passes its assertion, do not
+replace that filesystem API merely because the outer chat future mentions
+tokio::fs::OpenOptions. The source of the non-Send requirement may be the
+surrounding borrowed context or another nested future.
+
+Z. CURRENT CI STATUS
+--------------------
+Latest commit:
+83a1d4362ab56457a0dc8d63c679e48347514198
+
+Latest run:
+https://github.com/ryoma-core/CRAI/actions/runs/48547182437
+
+At the time of this update:
+- run #90: PENDING
+- run #89 for the preceding assertion patch: IN PROGRESS
+- final validation result: NOT YET KNOWN
+
+After the latest diagnostic run:
+1) Read all new assertion-specific errors and their exact source locations.
+2) Identify which nested futures pass and which fail.
+3) Fix only the failing future contract.
+4) Remove temporary assertions only after the same contract is verified or
+   retain them as useful compile-time regression checks.
+5) Run the full validation after the final diagnostic/fix patch.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - EXPERIENCE MEMORY FUTURE ISOLATION
+====================================================================
+
+AA. CORRECTED DIAGNOSTIC RESULT FROM CI #90
+-------------------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48547182437
+Commit:
+83a1d4362ab56457a0dc8d63c679e48347514198
+
+The first failing nested assertion was:
+  assert_send_future(&experience_future)
+inside run_tool_followup.
+
+That future is:
+  build_project_experience_context(...)
+
+Its compiler diagnostics included:
+- SQLx Executor not general enough for &mut SqliteConnection
+- Send not general enough for &Arc<PoolInner<Sqlite>>
+
+Other assertions that did not produce their own failure in this run:
+- build_agent_role_state_context
+- build_agent_message_bus_context (before the later static-query/pool-executor
+  patch was validated)
+- verify_specialist_findings_evidence
+- hydrate_approved_job_results
+- execute_resumable_round
+- the direct tokio::fs::File::open and tokio::fs::read futures at the inserted
+  assertion points
+
+Important correction:
+The current first failing nested future is Project Experience Context, not
+Agent Message Bus Context. The Message Bus patch described below is a separate
+coherent cleanup and remains subject to CI verification.
+
+The outer chat future still reported a Tokio OpenOptions lifetime diagnostic
+despite the directly asserted File::open/read futures passing. Therefore, do
+not conclude that all file-related paths are cleared. Another nested filesystem
+future or lifetime interaction remains to be isolated.
+
+AB. MESSAGE BUS CONTEXT PATCH AND FORMAT CHECK
+----------------------------------------------
+Commit:
+2d7c94c18fe6b98bf4a2dba52b5886f0016082de
+Message:
+fix(agent): isolate message context SQLx and future lifetimes
+
+Changes:
+- Removed manual PoolConnection acquisition from read-only message queries.
+- Uses Pool Executor for messages, project root, and producer attestations.
+- Replaced a dynamically generated SQL string borrowed by sqlx::query with a
+  static query containing 20 placeholders, matching the message query's
+  LIMIT 20.
+- Padded missing message IDs with empty strings. Message IDs are non-empty, so
+  padded values cannot match valid message rows.
+- Added a Send assertion around the nested evidence-verification future.
+- Added one common explicit lifetime to the evidence verifier's borrowed inputs.
+
+The first CI attempt for this commit stopped at rustfmt only. The formatting
+difference was a line-wrap in the attestation query fetch call; it was corrected
+in the next commit. No compiler result was produced for this commit.
+
+AC. PROJECT EXPERIENCE MEMORY SQLx REPAIR
+-----------------------------------------
+The current failing Project Experience Context future reaches:
+- ensure_agent_experience_revision_tracking
+- refresh_project_experience_consolidation
+- enrich_experience_groups_with_embeddings
+- fallback observation query
+
+Source inspection found repeated Pool.acquire() followed by
+&mut SqliteConnection query execution, and borrowed SQLx bind data.
+
+Repair commit:
+be9582cc7b6a270315356db692728676d1f508cb
+Message:
+fix(agent): make experience memory SQLx futures pool-owned
+
+Changes:
+1) ensure_agent_experience_revision_tracking:
+   - schema readiness read now uses Pool Executor directly;
+   - migration transaction now uses pool.begin_with("BEGIN IMMEDIATE").
+2) refresh_project_experience_consolidation:
+   - revision snapshot read uses Pool Executor directly;
+   - writer reservation remains BEGIN IMMEDIATE, now pool-owned via begin_with.
+3) enrich_experience_groups_with_embeddings:
+   - source digest, cache, and source-row reads use Pool Executor directly;
+   - cache upsert uses Pool Executor directly;
+   - encoded JSON String is moved into bind() rather than borrowed.
+4) build_project_experience_context:
+   - fallback observation read uses Pool Executor directly.
+5) Added nested Send assertions around schema refresh, consolidation refresh,
+   embedding enrichment, and provider.embed().
+
+Transaction semantics are intentionally preserved:
+- both schema migration and consolidation still use BEGIN IMMEDIATE;
+- only independent single-statement reads/writes were changed to Pool Executor;
+- no transaction was removed from the consolidation critical section.
+
+AD. NEW CI RUN
+--------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48547912621
+Commit:
+be9582cc7b6a270315356db692728676d1f508cb
+
+At the time of this update:
+- CI status: IN PROGRESS
+- formatting/check/tests: NOT YET KNOWN
+
+AE. NEXT DIAGNOSTIC DECISION
+----------------------------
+After CI #92:
+1) If formatting fails, apply only rustfmt-required changes and rerun.
+2) If refresh_project_experience_consolidation assertion fails, inspect
+   ensure_agent_experience_revision_tracking and its Pool.begin_with transaction.
+3) If enrich_experience_groups_with_embeddings assertion fails, inspect
+   provider.embed future and all remaining SQLx calls in that helper.
+4) If provider.embed assertion fails, verify the EmbeddingProvider trait's
+   async future Send contract and its concrete implementations. Do not add
+   spawn_blocking or boxing until the trait contract is understood.
+5) If the Project Experience Context assertion passes, the next failure should
+   identify the next remaining nested future in chat.
+6) If outer chat still reports Tokio OpenOptions after all directly asserted
+   file futures pass, search the remaining tokio::fs operations reachable from
+   the chat call graph, especially workspace patch and artifact paths.
+7) Keep the first failing nested assertion as the primary diagnostic, not the
+   number of duplicate outer Send/Handler errors.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - EXPERIENCE SCHEMA MIGRATION IS THE NESTED FAIL
+====================================================================
+
+AF. CI #92 RESULT
+-----------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48547912621
+Commit:
+be9582cc7b6a270315356db692728676d1f508cb
+
+Result:
+- Rust formatting: PASS
+- Backend cargo check: FAIL
+- Backend tests: SKIPPED
+
+The diagnostic assertions narrowed the Project Experience Context failure
+further. The failing assertion is now inside:
+  refresh_project_experience_consolidation
+at:
+  assert_send_future(&schema_future)
+
+The nested future is:
+  ensure_agent_experience_revision_tracking(pool.clone())
+
+The remaining compiler diagnostics are three repetitions of:
+  implementation of Executor is not general enough
+for &mut SqliteConnection.
+
+The rest of the experience path no longer reports its own Send assertion
+failure. The current failure is localized to the schema migration future.
+
+AG. SCHEMA MIGRATION SOURCE ANALYSIS
+------------------------------------
+Function:
+  ensure_agent_experience_revision_tracking
+
+It now uses:
+- a direct Pool query for schema readiness;
+- pool.begin_with("BEGIN IMMEDIATE") for the migration transaction;
+- SQLx query calls through &mut *tx for schema changes;
+- sqlx::raw_sql for a table creation and a combined three-trigger script.
+
+The remaining diagnostic points at the schema_future assertion and is consistent
+with the raw_sql Executor future interacting poorly with the borrowed transaction
+executor. This is a hypothesis based on the exact source and diagnostic, not yet
+a confirmed compiler root cause.
+
+Repair commit:
+0b74eb73f875cc71b6b896a187c2110f1d4d2425
+Message:
+fix(agent): split experience schema migration statements
+
+Changes:
+- Replaced the one-statement raw_sql table creation with sqlx::query.
+- Split the three-trigger raw_sql script into three individual sqlx::query
+  statements.
+- Preserved the enclosing pool-owned BEGIN IMMEDIATE transaction.
+- Preserved all trigger bodies and idempotent IF NOT EXISTS behavior.
+
+This keeps migration atomic while removing the multi-statement raw_sql query
+objects from the transaction executor path.
+
+AH. NEW CI RUN
+--------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48548299314
+Commit:
+0b74eb73f875cc71b6b896a187c2110f1d4d2425
+
+At the time of this update:
+- CI status: QUEUED
+- formatting/check/tests: NOT YET KNOWN
+
+AI. NEXT CHECK
+--------------
+After CI #93:
+1) If ensure_agent_experience_revision_tracking now passes its Send assertion,
+   continue to the next assertion in refresh_project_experience_consolidation
+   and enrich_experience_groups_with_embeddings.
+2) If the Executor error remains, add separate Send assertions for each query
+   future inside the schema migration to identify whether the failing operation
+   is PRAGMA table_info, an ALTER TABLE, or a trigger creation.
+3) Do not remove the BEGIN IMMEDIATE transaction; it protects the migration's
+   atomic schema state.
+4) If the error is specific to Transaction Executor usage, test an owned
+   migration helper with a single raw SQL batch and explicit rollback semantics
+   only after evaluating pool connection cleanup and retry behavior.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - FIRST CLEAN BACKEND CARGO CHECK
+====================================================================
+
+AJ. CI #93 COMPILER RESULT
+--------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48548513507
+Commit:
+0b74eb73f875cc71b6b896a187c2110f1d4d2425
+
+Confirmed:
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend tests: IN PROGRESS
+
+This is the first clean backend cargo check after the repeated Send/Executor
+failure cycle. The nested assertions and targeted fixes have removed the
+compiler failures in the chat, resume, DAG worker, and experience-memory paths.
+
+Do not yet call the backend pipeline fully green. Tests are still running, and
+the current GitHub workflow does not yet include the release build step.
+
+AK. CURRENT REGRESSION GUARDS
+-----------------------------
+The compile-time assert_send_future checks now cover:
+- chat experience context;
+- role-state context;
+- inter-agent message context;
+- specialist finding evidence;
+- experience schema refresh;
+- experience consolidation;
+- experience embedding enrichment;
+- embedding provider future;
+- approved job hydration;
+- resumable round execution;
+- selected Tokio file-open/read futures.
+
+These are compile-time-only checks. They add no runtime synchronization or
+allocation. Keep the important boundary assertions as regression protection.
+If any assertion is later removed, document why the Send contract is guaranteed
+elsewhere.
+
+AL. TEST REVIEW REQUIRED
+------------------------
+When CI tests finish:
+1) Capture total passed/failed/ignored counts.
+2) Record every failing test name and its exact panic/assertion.
+3) Separate failures introduced by the SQLx/transaction changes from unrelated
+   pre-existing tests.
+4) Specifically verify:
+   - experience revision migration is idempotent;
+   - insert/update/delete triggers increment the intended project revision;
+   - concurrent refresh remains serialized by BEGIN IMMEDIATE;
+   - message attestations remain bound to message/project/run/task/sender role;
+   - 20-placeholder attestation query handles 1..20 messages and empty padding;
+   - resumed action checkpoints and dispatch fencing remain correct;
+   - DAG task claims preserve BEGIN IMMEDIATE semantics.
+5) Do not declare completion until cargo test and release build both pass.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - GITHUB CI COVERAGE GAP
+====================================================================
+
+AM. WORKFLOW REVIEW
+-------------------
+File:
+.github/workflows/backend-ci.yml
+
+Current verified behavior:
+- Rust format check
+- cargo check --locked
+- cargo test --all-targets --locked
+
+Missing compared with the repository's GitLab CI definition:
+- cargo build --release --locked
+- frontend npm ci
+- frontend npm run build
+
+The Cargo cache configuration currently says:
+  backend -> backend/target
+
+The action log resolves this to a duplicated backend/backend/target path, so the
+expected backend/target directory is not being cached correctly. This causes
+repeated full dependency compilation and slows each diagnostic iteration.
+
+AN. REQUIRED CI WORKFLOW REPAIR
+-------------------------------
+After the current test run completes, update .github/workflows/backend-ci.yml:
+
+1) Correct the cache mapping to:
+     backend -> target
+
+2) Add the release build after backend tests:
+     cargo build --manifest-path backend/Cargo.toml --release --locked
+
+3) Add a frontend verification job:
+   - Node.js 26
+   - npm ci in frontend/
+   - npm run build in frontend/
+
+4) Add a failure-only diagnostic step that prints Rust long-type files from:
+     backend/target/debug/deps/*.long-type-*.txt
+
+5) Keep backend and frontend verification independent so they can run in parallel.
+
+This aligns GitHub Actions with the existing GitLab CI validation scope and
+improves future compiler-error diagnosis. Do not deploy or alter OCI runtime
+services as part of this CI-only change.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - TEST TARGET CALL-SITE CONTRACT FIXES
+====================================================================
+
+AO. CI #93 TEST COMPILATION RESULT
+----------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48548513507
+Commit:
+0b74eb73f875cc71b6b896a187c2110f1d4d2425
+
+Result:
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend test target compilation: FAIL
+- 8 E0308 mismatched-type errors
+- Test bodies did not execute; these are compile-time test call-site failures,
+  not runtime assertion failures.
+
+Exact categories:
+1) Four runtime_probe_candidates test calls passed &SqlitePool after the helper
+   signature had changed to take an owned SqlitePool.
+2) One claim_repair_attempt test call passed &str after the helper signature
+   changed to take String.
+3) Three Retriever tests passed &Vec<String> or &[String] after the search APIs
+   changed to take Vec<String> by value.
+
+AP. TEST CALL-SITE PATCHES
+--------------------------
+Commit:
+add2b74cecdaddfade006dd4463592dff374c8e1
+Message:
+test(agent): update owned pool and repair strategy call sites
+
+Changes:
+- Updated four runtime_probe_candidates test calls to pass restarted_pool.clone().
+- Converted the stale claim_repair_attempt literal to String.
+
+Commit:
+8794b5721b432c7b65494d68cf149de48ff74b52
+Message:
+test(retriever): pass owned query vectors to search APIs
+
+Changes:
+- Updated three Retriever test calls to pass owned Vec<String> values.
+- Used clone() where the query vector is reused later in the same test.
+
+These changes align tests with the existing owned-value API contracts. They do
+not alter production behavior.
+
+AQ. NEW CI RUN
+--------------
+Latest commit:
+8794b5721b432c7b65494d68cf149de48ff74b52
+
+The follow-up CI run is expected to verify:
+- formatting after test call-site changes;
+- cargo check;
+- test target compilation and actual test execution.
+
+At the time of this update:
+- CI status: NOT YET VERIFIED
+
+AR. NON-BLOCKING WARNINGS TO TRACK
+----------------------------------
+The CI log also reports 26 dead-code warnings and two noop clone warnings in
+engineering_intelligence.rs. These did not fail cargo check. Do not run cargo
+fix broadly during the current stabilization cycle. Review each warning later
+against intended module visibility and actual call sites.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - TEST FORMAT AND COMPLETE CI WORKFLOW
+====================================================================
+
+AS. CI #94 FORMAT RESULT
+------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48549684226
+Commit:
+8794b5721b432c7b65494d68cf149de48ff74b52
+
+Result:
+- Rust formatting: FAIL
+- Backend cargo check: SKIPPED
+- Backend tests: SKIPPED
+
+The only reported issue was rustfmt line wrapping in three runtime_probe_candidates
+test calls. The owned-pool and owned-String call-site changes themselves were
+not rejected by the compiler in this run because formatting stopped the job.
+
+AT. CI WORKFLOW AND FORMAT REPAIR
+---------------------------------
+Commit:
+558c048308871930ee9bbaf4f4f8058cfd7c6f23
+Message:
+ci: complete backend and frontend verification
+
+This commit includes:
+1) Rustfmt-required line wrapping in the runtime_probe_candidates tests.
+2) Cargo cache mapping corrected from:
+     backend -> backend/target
+   to:
+     backend -> target
+   so the cache resolves to backend/target rather than backend/backend/target.
+3) Backend release build restored:
+     cargo build --manifest-path backend/Cargo.toml --release --locked
+4) Frontend verification added as a separate parallel job:
+     npm ci
+     npm run build
+   using Node.js 26.
+5) Failure-only Rust long-type diagnostic dump from backend/target/debug/deps.
+
+The workflow now covers the validation scope previously present in GitLab CI:
+- backend formatting;
+- backend cargo check;
+- backend all-target tests;
+- backend release build;
+- frontend dependency install;
+- frontend production build.
+
+No deployment or OCI runtime action was added.
+
+AU. NEW CI RUN
+--------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48549893354
+Commit:
+558c048308871930ee9bbaf4f4f8058cfd7c6f23
+
+At the time of this update:
+- CI status: QUEUED
+- final backend/frontend validation: NOT YET KNOWN
+
+AV. NEXT STEPS
+--------------
+1) Verify formatting and cargo check.
+2) Verify the eight test call-site type errors are gone.
+3) Allow the full backend test suite to execute and capture all test failures.
+4) Verify backend release build.
+5) Verify frontend npm ci and npm run build.
+6) Confirm the cache now targets backend/target and is restored on the next run.
+7) Copy this cumulative handoff file to master after validation, so the active
+   source branch and the default branch both have the same investigation record.
+8) Append the exact final CI run result and commit SHA.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - CI #95 PARTIAL PASS
+====================================================================
+
+AW. CI #95 STATUS
+-----------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48549893354
+Commit:
+558c048308871930ee9bbaf4f4f8058cfd7c6f23
+
+Confirmed:
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Frontend npm ci: PASS
+- Frontend production build: PASS
+- Backend tests: IN PROGRESS
+- Backend release build: PENDING
+
+The corrected Cargo cache mapping is active in this run. The next completed run
+should be inspected to verify that the cache path is exactly backend/target and
+that a reusable cache is saved/restored.
+
+Do not call CI #95 fully green until backend tests and release build complete.
+
+END OF SESSION UPDATE
+====================================================================
+
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - CI #95 TEST FAILURES AND MASTER AUDIT
+====================================================================
+
+AW. BRANCH AND SOURCE STATUS RECONFIRMED
+----------------------------------------
+Repository: ryoma-core/CRAI
+Default branch: ChatGPT
+Application branch: master
+master HEAD at investigation: 558c048308871930ee9bbaf4f4f8058cfd7c6f23
+ChatGPT document branch latest inspected HEAD: 5cb045a02e7888ccf44a55ce1aafca75907b3aae
+
+The master branch exists and contains the application source. The handoff TXT
+is currently present on ChatGPT but NOT present on master. GitHub repository
+metadata says ChatGPT is the default branch. Keep source changes on master and
+append the analysis record to ChatGPT; synchronize the same record to master
+after the application fix commits. Do not use default-branch metadata to infer
+that application code belongs on ChatGPT.
+
+AX. CI #95 FINAL RESULT - TEST SUITE FAILURE
+--------------------------------------------
+Run:
+https://github.com/ryoma-core/CRAI/actions/runs/48549893354
+Tested commit:
+558c048308871930ee9bbaf4f4f8058cfd7c6f23
+
+Observed job outcomes:
+- Backend Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend tests: FAIL
+- Backend release build: SKIPPED because tests failed
+- Frontend npm ci: PASS
+- Frontend production build: PASS
+
+Backend test summary:
+  992 passed
+  9 failed
+  2 ignored
+  0 measured
+  Finished in 46.88 seconds
+
+This is a runtime test failure, NOT a Rust compilation failure. The release
+build has not been validated and must not be reported as passing.
+
+AY. EXACT NINE FAILURES FROM CI JOB LOG
+----------------------------------------
+1) agent_execution::inter_agent_context_tests::
+   message_context_is_task_and_recipient_scoped_and_bounded
+   Failure: assertion failed: context.contains("task-message-3")
+   Source: backend/src/agent_execution.rs:17861
+   Category: message context selection/filtering/budget regression.
+
+2) agent_execution::tests::
+   execution_plan_has_bounded_stage_budgets_and_terminal_conditions
+   Failure: actual role "Reviewer", expected "Asset Agent"
+   Source: backend/src/agent_execution.rs:15670
+   Category: execution plan role mapping / test contract mismatch.
+
+3) agent_execution::tests::
+   stale_agent_runs_are_failed_without_replaying_or_deleting_checkpoints
+   Failure: no such table: agent_execution_spans
+   Source: backend/src/agent_execution.rs:14842
+   Category: Agent DB schema initialization or wrong database pool.
+
+4) agent_execution::tests::
+   stale_run_recovery_and_audit_event_commit_atomically
+   Failure: no such table: agent_execution_spans
+   Source: backend/src/agent_execution.rs:15057
+   Category: same schema family as failure 3.
+
+5) agent_execution::tests::
+   stale_run_recovery_survives_database_close_and_process_restart
+   Failure: no such table: agent_execution_spans
+   Source: backend/src/agent_execution.rs:14955
+   Category: same schema family as failure 3.
+
+6) disk_bm25::tests::
+   category_metadata_is_indexed_and_filtered_search_is_scoped
+   Failure: actual document IDs [], expected ["rust"]
+   Source: backend/src/disk_bm25.rs:1461
+   Category: Disk BM25 metadata ingestion / category index build.
+
+7) engineering_intelligence::tests::
+   agent_execution_span_finalization_is_fenced_by_dispatch_lease_epoch
+   Failure: no such column: agent_run_id
+   Source: backend/src/engineering_intelligence.rs:3535
+   Category: execution span schema mismatch.
+
+8) engineering_intelligence::tests::
+   every_fault_scenario_preserves_its_expected_invariant
+   Failure: pool timed out while waiting for an open connection
+   Source: backend/src/engineering_intelligence.rs:3911
+   Category: test resource contention, leaked/held connections, or fixture
+   capacity mismatch. Cause not confirmed.
+
+9) workspace_patch_batch_http_tests::
+   patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle
+   Failure: actual HTTP 409, expected HTTP 200
+   Source: backend/src/main.rs:10581
+   Category: patch lifecycle precondition/conflict contract. Need inspect
+   response JSON and fixture order before modifying expected behavior.
+
+AZ. CONFIRMED SOURCE STRUCTURE OBSERVATIONS
+--------------------------------------------
+Files fetched from master at commit 558c048:
+- backend/src/agent_execution.rs
+- backend/src/engineering_intelligence.rs
+- backend/src/disk_bm25.rs
+- backend/src/main.rs
+- backend/src/database.rs
+- backend/Cargo.toml
+- .github/workflows/backend-ci.yml
+
+The split database initializer is in backend/src/database.rs:
+  initialize_split()
+  -> initialize_user_schema(&user)
+  -> initialize_agent_schema(&agent)
+
+Agent schema uses a separate SqlitePool and Agent DB file. Tests must query
+agent-owned execution tables using the Agent pool. Any fixture calling the
+wrong initializer or the wrong pool is suspect, but exact failing setup code
+must be inspected before patching.
+
+The current initialize_agent_schema source includes agent_runs,
+agent_task_dispatches (with agent_run_id), and many other Agent tables. The
+source excerpt inspected did NOT establish a CREATE TABLE statement for
+agent_execution_spans. Search the full initializer and all runtime DDL paths
+to determine where this table is expected to be created.
+
+The execution span test additionally reports that an expected column
+agent_run_id is absent. This may indicate:
+- the CREATE TABLE schema omits this column;
+- a legacy table is created earlier with the old columns and CREATE TABLE IF
+  NOT EXISTS leaves it unchanged;
+- an additive migration for agent_run_id is missing;
+- test setup invokes an incomplete schema initialization path.
+These are hypotheses, not yet proven.
+
+Disk BM25 current source defines SCHEMA_VERSION="4". The failing fixture writes
+JSONL records with category and subcategory metadata, calls
+DiskBm25Index::build_for_chunks(), then search_in_category("Rust ownership",...).
+The search returns no result. Do not change the expected vector. Trace
+ChunkSourceRecord deserialization, category/subcategory persistence in the
+documents table, schema version validation, artifact reuse, and category SQL
+filtering. Check whether the builder ignores category/subcategory when reading
+chunks or whether the persisted index schema is stale.
+
+Current backend workflow on master includes format, cargo check, all-target
+tests, release build, and a separate Node 26 frontend job. The corrected cache
+mapping is backend -> target. Frontend succeeded in #95.
+
+BA. INVESTIGATION LIMITATION / TOOL BOUNDARY
+---------------------------------------------
+The GitHub source connector successfully fetched complete files but did not
+provide a local checkout or command execution environment. Code search indexing
+returned no results for exact symbol queries. Therefore no unverified edits
+were applied to application source in this session. Continue with complete
+function-level source retrieval and call-site tracing, then make a coherent
+patch and run CI. Do not claim that source fixes or local test reruns occurred.
+
+BB. UPDATED NEXT PLAN
+---------------------
+Priority 0 - Agent execution span schema
+1. Inspect all of initialize_agent_schema from its beginning through its final
+   post-DDL additive migration section.
+2. Search agent_execution_spans across all backend source files, including
+   CREATE TABLE, ALTER TABLE, insert/update/select, schema-version, and test
+   fixture occurrences.
+3. Confirm whether agent_execution_spans is intentionally part of Agent DB.
+4. Confirm agent_run_id column contract across all SQL statements and any
+   legacy schema upgrade.
+5. Compare every failing test's pool selection and initialization call.
+6. Implement the missing idempotent schema/migration or repair the setup path,
+   preserving Agent DB isolation and existing execution-span fencing.
+
+Priority 1 - Message Bus and execution plan
+7. Inspect full message-context builder, SQL filters/order/limits, and fixture
+   insertion sequence. Determine why task-message-3 is excluded.
+8. Inspect role selection and execution-plan generation. Resolve whether
+   Asset Agent is a valid stage, runtime role, or non-scheduler helper. Do not
+   force the expected string without validating the intended execution contract.
+
+Priority 2 - Disk BM25
+9. Trace JSONL deserialize -> document row insert -> metadata index -> artifact
+   reuse -> filtered query. Check schema v4 migrations and cache invalidation.
+10. Add a reopen/reuse regression case with category and subcategory metadata.
+
+Priority 3 - Fault simulation and Workspace Patch
+11. Enumerate every Pool acquisition and database pool size in the fault
+    scenario fixture. Check for connections retained through await or early
+    returns. Run this test alone and in parallel with the suite to distinguish
+    deterministic exhaustion from suite contention.
+12. For Workspace Patch, capture the returned 409 JSON, identify the failing
+    precondition (hash, lock, project/path, lifecycle status, idempotency), and
+    compare with fixture state. Preserve conflict semantics and fix the setup
+    or implementation as supported by evidence.
+
+Priority 4 - Verification
+13. Run targeted tests for each corrected behavior.
+14. Run cargo fmt -- --check.
+15. Run cargo check --locked.
+16. Run cargo test --all-targets --locked.
+17. Run cargo build --release --locked (currently skipped).
+18. Run frontend npm ci && npm run build if source/workflow changes warrant it.
+19. Record exact final SHA and CI URL.
+
+Do not mark any failure resolved until a fresh CI run for the repaired commit
+passes the relevant test. Append every new finding and preserve earlier history.
+
+END OF SESSION UPDATE
+====================================================================
+
+ 
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - FOLLOW-UP ROOT CAUSES AND FIXES
+====================================================================
+
+BC. NEW MASTER COMMITS
+----------------------
+All application changes below were committed directly to master. No local
+cargo execution was available in this connector session; GitHub Actions is the
+verification authority.
+
+1. a0d3023c24b567f8fa251a014fc3a547a979690f
+   test(agent): initialize engineering schema in recovery fixtures
+   - Added engineering_intelligence::initialize(&databases.agent) to the
+     three stale-run recovery test fixtures.
+   - Production main.rs already initializes engineering_intelligence after
+     database::initialize_split. The production initialization contract was
+     therefore correct; the isolated recovery tests had omitted the same
+     module schema initialization.
+   - Corrected execution_plan_document assertion: Asset Agent is sequence
+     element index 7, not index 5. Index 5 is Reviewer (round 2 review).
+
+2. 1275c70a83a0f3a4c37feef8fe3d71643e480fef
+   test(engineering): include run linkage in dispatch fixture
+   - Added agent_run_id TEXT to the agent_task_dispatches test fixture used
+     by agent_execution_span_finalization_is_fenced_by_dispatch_lease_epoch.
+   - Production dispatch schema already includes agent_run_id. The test-only
+     schema was incomplete.
+
+3. 2174f7a2dcca523e542e6eaef9e780d67e2b7653
+   fix(search): bind category filters in SQL placeholder order
+   - Moved category_filter_values binding until after the BM25 scoring values.
+   - Confirmed SQL text order: query-term CTE placeholders, SELECT scoring
+     placeholders, then WHERE category/subcategory placeholders.
+   - Previous code appended category values before SELECT scoring values,
+     shifting positional bindings and causing filtered category search to
+     return no matching documents.
+   - Kept expected Rust/Windows search result assertions unchanged.
+
+4. ff534df5ea3c3d83ac6289fda142a68577f14878
+   fix(test): release pooled connection after fault rollback
+   - worker_crash_before_commit uses a SQLite pool with max_connections(1).
+   - Transaction rollback did not drop the separately-held tx_connection
+     PoolConnection guard. The subsequent fetch_one(&pool) waited forever
+     for the only connection.
+   - Explicitly drop(tx_connection) after rollback and before reacquiring
+     through the pool.
+
+5. b9c202f1baccef6c5cbd4c337927ba96648ba616
+   test(agent): seed message IDs in context fixture
+   - build_agent_message_bus_context selects and decodes id from
+     agent_inter_messages.
+   - The isolated test table omitted id and inserts did not provide message
+     IDs. The query therefore failed and the builder returned empty context.
+   - Added id TEXT PRIMARY KEY to the fixture and deterministic IDs to all
+     22 positive rows and both negative-scope rows.
+
+BD. CI STATUS AT UPDATE TIME
+----------------------------
+The first verification run was triggered by commit
+1275c70a83a0f3a4c37feef8fe3d71643e480fef:
+https://github.com/ryoma-core/CRAI/actions/runs/48552776791
+Run #98 was pending/in progress when inspected. It does NOT include later
+commits 2174f7a, ff534df, or b9c202f.
+
+GitHub Actions runs for the later commits must be inspected independently.
+Do not treat #98 as verification of the final set of changes.
+
+BE. REMAINING FAILURES / NEXT INVESTIGATION
+-------------------------------------------
+- Fault scenario timeout: fixed by releasing the single pooled connection
+  after rollback. Await CI proof.
+- Disk BM25 category search: confirmed positional bind-order defect and fixed.
+  Await CI proof.
+- Message Bus context test: confirmed fixture omitted selected id column and
+  fixed. Await CI proof.
+- Execution plan test: confirmed off-by-two expected index and fixed.
+  Await CI proof.
+- Three stale recovery tests: added missing engineering-intelligence schema
+  init to fixtures. Await CI proof.
+- Execution span finalization: added agent_run_id to its test dispatch table.
+  Await CI proof.
+- Workspace Patch HTTP 409: still unresolved. Need inspect the exact response
+  body at the failing rollback step (main.rs line ~10581) and trace
+  rollback_patch_batch preconditions, applied content hash, expected hash,
+  and file lifecycle. Do not weaken conflict behavior or alter the expected
+  status without evidence.
+- Check the current CI run to see if any additional tests fail after these
+  fixes; the original nine-failure set may change.
+
+BF. IMPORTANT VERIFICATION RULE
+-------------------------------
+No fix in this update is considered verified until a GitHub Actions run whose
+head SHA includes b9c202f1baccef6c5cbd4c337927ba96648ba616 (or a descendant)
+passes formatting, cargo check, cargo test --all-targets, and release build.
+If tests still fail, fetch the new complete job log and continue from actual
+failure output. Keep this file append-only and retain all prior records.
+
+END OF SESSION UPDATE
+====================================================================
