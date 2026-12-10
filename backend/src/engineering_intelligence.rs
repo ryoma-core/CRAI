@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest;
-use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
+use sqlx::{Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -2737,7 +2737,8 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .execute(&pool)
                 .await
                 .map_err(|e| e.to_string())?;
-            let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+            let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
+            let mut tx = (&mut *tx_connection).begin().await.map_err(|e| e.to_string())?;
             sqlx::query("INSERT INTO durable_state(value) VALUES('uncommitted')")
                 .execute(&mut *tx)
                 .await
@@ -2881,7 +2882,8 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 INSERT INTO agent_task_dispatches VALUES('p','r','t');")
                 .execute(&pool).await.map_err(|e|e.to_string())?;
             let claim = json!({"status":"succeeded","passed":true,"exit_code":0,"timed_out":false,"output_limited":false,"check_id":"c1"});
-            let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+            let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
+            let mut tx = (&mut *tx_connection).begin().await.map_err(|e| e.to_string())?;
             let accepted = controlled_verification_is_acceptable(&mut *tx, "p".to_owned(), "r".to_owned(), Some(claim.clone()))
                 .await
                 .map_err(|e| e.to_string())?;
