@@ -574,7 +574,7 @@ export default function AssetWorkspace() {
                   ? <small>생성된 이미지, 텍스처, 모델이 아직 없습니다.</small>
                   : (jobs[project.id] ?? []).flatMap((job) => (job.artifacts ?? []).map((artifact) => ({ job, artifact }))).map(({ job, artifact }) => (
                     <div className="asset-archive-item" key={job.id + ':' + artifact.filename}>
-                      <div><strong>{artifact.filename}</strong><small>{job.title} · {job.job_type} · {artifact.sha256.slice(0, 12)} · {(artifact.size_bytes / 1024 / 1024).toFixed(2)} MB</small></div>
+                      <div><strong>{artifact.filename}</strong><small>{job.title} · {job.job_type} · {artifact.sha256.slice(0, 12)} · {(artifact.size_bytes / 1024 / 1024).toFixed(2)} MB</small><small>{job.result?.output_files?.find((path) => path.endsWith('/' + artifact.filename)) ?? artifact.filename}</small></div>
                       <small>{artifact.filename === 'generated-image.png' || artifact.filename === 'preview.png' ? 'Image' : ['basecolor.png', 'roughness.png', 'metallic.png', 'normal.png'].includes(artifact.filename) ? 'Texture / PBR Map' : ['asset.glb', 'asset.blend'].includes(artifact.filename) ? '3D Asset' : 'Report / Metadata'}</small>
                       <button className="asset-download" type="button" onClick={() => void downloadArtifact(artifact)}>Download</button>
                     </div>
