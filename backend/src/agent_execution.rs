@@ -13415,15 +13415,19 @@ mod tests {
 
         // With only the open endpoint in scope, one process claims its
         // recovery lease and a competing process receives no probe candidate.
-        let recovery =
-            super::runtime_probe_candidates(restarted_pool.clone(), vec!["http://runtime-a".into()])
-                .await
-                .unwrap();
+        let recovery = super::runtime_probe_candidates(
+            restarted_pool.clone(),
+            vec!["http://runtime-a".into()],
+        )
+        .await
+        .unwrap();
         assert_eq!(recovery, vec!["http://runtime-a".to_string()]);
-        let competing_recovery =
-            super::runtime_probe_candidates(restarted_pool.clone(), vec!["http://runtime-a".into()])
-                .await
-                .unwrap();
+        let competing_recovery = super::runtime_probe_candidates(
+            restarted_pool.clone(),
+            vec!["http://runtime-a".into()],
+        )
+        .await
+        .unwrap();
         assert!(competing_recovery.is_empty());
 
         super::record_runtime_probe_health(
@@ -13433,10 +13437,12 @@ mod tests {
         )
         .await
         .unwrap();
-        let recovered =
-            super::runtime_probe_candidates(restarted_pool.clone(), vec!["http://runtime-a".into()])
-                .await
-                .unwrap();
+        let recovered = super::runtime_probe_candidates(
+            restarted_pool.clone(),
+            vec!["http://runtime-a".into()],
+        )
+        .await
+        .unwrap();
         assert_eq!(recovered, vec!["http://runtime-a".to_string()]);
 
         restarted_pool.close().await;
