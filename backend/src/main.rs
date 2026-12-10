@@ -86,6 +86,7 @@ use axum::{
     Json, Router,
 };
 use reqwest::Client;
+use sqlx::Connection;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -2412,7 +2413,13 @@ async fn acquire_knowledge_source(
     })?;
 
     let now = unix_timestamp()?;
-    let mut transaction = state.agent_db.begin().await.map_err(|error| {
+    let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Agent database connection failed", "details": error.to_string() })),
+        )
+    })?;
+    let mut transaction = (&mut *transaction_connection).begin().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "Agent database transaction failed", "details": error.to_string() })),
@@ -3175,7 +3182,11 @@ async fn create_knowledge_acquisition_dataset(
     let fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
     let dataset_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    let mut transaction = state.agent_db.begin().await.map_err(|error| (
+    let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Dataset database connection could not be acquired", "details": error.to_string() })),
+    ))?;
+    let mut transaction = (&mut *transaction_connection).begin().await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Dataset transaction could not start", "details": error.to_string() })),
     ))?;
