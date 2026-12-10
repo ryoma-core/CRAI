@@ -119,7 +119,7 @@ async fn attest_producer_evidence_refs(
                                 && before.len() <= PRODUCER_EVIDENCE_MAX_FILE_BYTES
                                 && before.len() <= remaining_bytes =>
                         {
-                            match tokio::fs::File::open(&path).await {
+                            match tokio::fs::File::open(path.clone()).await {
                                 Ok(file) => {
                                     let mut reader =
                                         file.take(PRODUCER_EVIDENCE_MAX_FILE_BYTES + 1);

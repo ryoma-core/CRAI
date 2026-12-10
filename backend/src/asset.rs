@@ -236,7 +236,7 @@ async fn run_vision_qa(
             "Preview image must be between 1 byte and 8 MiB.",
         );
     }
-    let image = match tokio::fs::read(&storage_path).await {
+    let image = match tokio::fs::read(storage_path.clone()).await {
         Ok(bytes) => bytes,
         Err(error) => {
             return base_report(
@@ -2976,7 +2976,7 @@ pub async fn get_artifact(
     let storage_path: String = row.get("storage_path");
     let expected_size: i64 = row.get("size_bytes");
     let expected_sha256: String = row.get("sha256");
-    let bytes = tokio::fs::read(&storage_path).await.map_err(|_| {
+    let bytes = tokio::fs::read(storage_path.clone()).await.map_err(|_| {
         err(
             StatusCode::NOT_FOUND,
             "Artifact file is missing from storage",

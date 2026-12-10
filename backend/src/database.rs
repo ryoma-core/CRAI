@@ -1995,7 +1995,7 @@ pub async fn initialize_split(
     Ok(DatabasePools { user, agent })
 }
 
-pub async fn create_query_execution(
+pub fn create_query_execution(
     pool: SqlitePool,
     id: String,
     query_text: String,
@@ -2005,37 +2005,40 @@ pub async fn create_query_execution(
     project_id: Option<String>,
     backend_instance_id: String,
     owner_instance_id: String,
-) -> Result<i64, sqlx::Error> {
-    let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut connection = pool.acquire().await?;
-    let result = sqlx::query(
-        r#"INSERT INTO query_executions
-           (id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
-            decomposed, planned_queries_json, project_id, status, backend_instance_id,
-            owner_instance_id, owner_fencing_token, lease_expires_at, retrieval_started_at)
-           VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
-             (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
-             datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
-    )
-    .bind(id.clone())
-    .bind(query_text.clone())
-    .bind(normalized_query.clone())
-    .bind(planner_version.clone())
-    .bind(decomposed)
-    .bind(serde_json::to_string(&planned_queries).unwrap_or_else(|_| "[]".to_string()))
-    .bind(project_id.clone())
-    .bind(backend_instance_id.clone())
-    .bind(owner_instance_id.clone())
-    .execute(&mut *connection)
-    .await?;
-    let _ = result;
-    let token: i64 =
-        sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
-            .bind(id.clone())
-            .fetch_one(&mut *connection)
-            .await?;
-    Ok(token)
+) -> impl std::future::Future<Output = Result<i64, sqlx::Error>> + Send + 'static {
+    async move {
+        let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut connection = pool.acquire().await?;
+        let result = sqlx::query(
+            r#"INSERT INTO query_executions
+               (id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
+                decomposed, planned_queries_json, project_id, status, backend_instance_id,
+                owner_instance_id, owner_fencing_token, lease_expires_at, retrieval_started_at)
+               VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
+                 (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
+                 datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
+        )
+        .bind(id.clone())
+        .bind(query_text.clone())
+        .bind(normalized_query.clone())
+        .bind(planner_version.clone())
+        .bind(decomposed)
+        .bind(serde_json::to_string(&planned_queries).unwrap_or_else(|_| "[]".to_string()))
+        .bind(project_id.clone())
+        .bind(backend_instance_id.clone())
+        .bind(owner_instance_id.clone())
+        .execute(&mut *connection)
+        .await?;
+        let _ = result;
+        let token: i64 =
+            sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
+                .bind(id.clone())
+                .fetch_one(&mut *connection)
+                .await?;
+        Ok(token)
+    }
 }
+
 
 pub fn persist_retrieval_run(
     pool: SqlitePool,
@@ -2167,30 +2170,33 @@ pub async fn link_execution_records_to_message(
     Ok(retrieval_link.rows_affected() == 1)
 }
 
-pub async fn complete_query_execution(
+pub fn complete_query_execution(
     pool: SqlitePool,
     id: String,
     outcome: Value,
     backend_instance_id: String,
     owner_instance_id: String,
     fencing_token: i64,
-) -> Result<(), sqlx::Error> {
-    let mut connection = pool.acquire().await?;
-    let result = sqlx::query(
-        "UPDATE query_executions SET status='answered', outcome_json=?, generation_completed_at=COALESCE(generation_completed_at,CURRENT_TIMESTAMP), completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
-    )
-    .bind(outcome.to_string())
-    .bind(id)
-    .bind(backend_instance_id)
-    .bind(owner_instance_id)
-    .bind(fencing_token)
-    .execute(&mut *connection)
-    .await?;
-    if result.rows_affected() != 1 {
-        return Err(sqlx::Error::RowNotFound);
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'static {
+    async move {
+        let mut connection = pool.acquire().await?;
+        let result = sqlx::query(
+            "UPDATE query_executions SET status='answered', outcome_json=?, generation_completed_at=COALESCE(generation_completed_at,CURRENT_TIMESTAMP), completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+        )
+        .bind(outcome.to_string())
+        .bind(id)
+        .bind(backend_instance_id)
+        .bind(owner_instance_id)
+        .bind(fencing_token)
+        .execute(&mut *connection)
+        .await?;
+        if result.rows_affected() != 1 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        Ok(())
     }
-    Ok(())
 }
+
 
 /// Owns a QueryExecution lease. Heartbeats extend the lease while this request
 /// is alive; every state mutation is fenced by owner ID and token.
