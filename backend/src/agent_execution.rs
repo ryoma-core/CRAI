@@ -3345,10 +3345,11 @@ async fn analyze_symbol_impact(
     limit: usize,
 ) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
+    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
-    ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
     let needle = symbol.trim();
     let matches_symbol = |candidate: &str| {
         candidate == needle
