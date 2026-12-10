@@ -7525,6 +7525,7 @@ async fn chat(
             ))?;
         let project_name: String = sqlx::Row::get(&project, "name");
         let root_path: Option<String> = sqlx::Row::get(&project, "root_path");
+        drop(project_connection);
 
         // Project conversations receive the same task lifecycle and work-package
         // context as the Studio Workflow API. Reading task metadata is covered by
@@ -7609,6 +7610,7 @@ async fn chat(
             let lease_owner: String = sqlx::Row::get(&dispatch, "lease_owner");
             let lease_epoch: i64 = sqlx::Row::get(&dispatch, "lease_epoch");
             let agent_run_id: Option<String> = sqlx::Row::get(&dispatch, "agent_run_id");
+            drop(dispatch_connection);
             if dispatch_status != "claimed" || dispatch_task_id != task_id || lease_expires < now {
                 return Err((
                     StatusCode::CONFLICT,
@@ -7673,6 +7675,7 @@ async fn chat(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error":"Failed to extend Agent dispatch lease","details":error.to_string()})),
             ))?;
+            drop(lease_connection);
             if lease_extended.rows_affected() != 1 {
                 return Err((
                     StatusCode::CONFLICT,

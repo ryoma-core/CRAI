@@ -19,10 +19,10 @@ use crate::{
     AppState,
 };
 
-async fn acquire_scheduler_connection(
+fn acquire_scheduler_connection(
     pool: SqlitePool,
-) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error> {
-    pool.acquire().await
+) -> impl std::future::Future<Output = Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error>> + Send + 'static {
+    async move { pool.acquire().await }
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -1421,8 +1421,11 @@ async fn claim_ready_tasks_impl(
         .collect();
     // Resolve ready-task identities in O(1) average time rather than rescanning
     // the complete project task list for every runnable DAG node.
-    let tasks_by_id: std::collections::HashMap<&str, &TaskRecord> =
-        tasks.iter().map(|task| (task.id.as_str(), task)).collect();
+    let tasks_by_id: std::collections::HashMap<String, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| (task.id.clone(), index))
+        .collect();
     let dag = build_agent_task_dag(&tasks);
     let ready = dag["immediately_runnable_parallel_group"]
         .as_array()
@@ -1434,15 +1437,21 @@ async fn claim_ready_tasks_impl(
             break;
         }
         let task_id = candidate["task_id"].as_str().unwrap_or_default().to_owned();
-        let Some(task) = tasks_by_id.get(task_id.as_str()).copied() else {
+        let Some(task_index) = tasks_by_id.get(&task_id).copied() else {
             continue;
         };
-        // The role is derived from task-owned JSON. Keep it owned across the
-        // SQLx awaits below so the scheduler future does not retain a borrowed
-        // string from the task snapshot while it is spawned on Tokio.
+        let Some(task) = tasks.get(task_index) else {
+            continue;
+        };
+        // Copy task-owned values before any SQLx await. No reference into the
+        // task snapshot is retained by the spawned scheduler future.
         let role = crate::agent_execution::AgentRole::scheduler_role(&task.details)
             .unwrap_or("Developer")
             .to_owned();
+        let task_title = task.title.clone();
+        let task_details = task.details.clone();
+        let task_priority_value = task_priority(&task.details);
+        let task_dependencies_value = task_dependencies(&task.details);
         // Unique per dispatch, even when a worker reuses its stable worker_id.
         let lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
         let updated = sqlx::query(
@@ -1494,10 +1503,10 @@ async fn claim_ready_tasks_impl(
             json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let task_value = json!({
-            "id":task.id,"title":task.title,"status":"in_progress",
-            "priority":task_priority(&task.details),
-            "depends_on":task_dependencies(&task.details),
-            "details":task.details
+            "id":task_id,"title":task_title,"status":"in_progress",
+            "priority":task_priority_value,
+            "depends_on":task_dependencies_value,
+            "details":task_details
         });
         claimed.push(json!({
             "dispatch_id":dispatch_id,

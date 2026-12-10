@@ -179,15 +179,38 @@ mod capability_tests {
         assert!(!super::scope_matches("src/main.rs", "src/lib.rs"));
     }
 }
-pub async fn record_event_in_transaction_owned(
-    conn: &mut SqliteConnection,
+pub fn record_event_in_transaction_owned<'a>(
+    conn: &'a mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     details: Value,
-) -> Result<(), sqlx::Error> {
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
+    record_event_in_transaction_as_owned(
+        conn,
+        project_id,
+        event_type,
+        resource_id,
+        "local_user".to_owned(),
+        details,
+    )
+}
+
+pub fn record_event_in_transaction_as_owned<'a>(
+    conn: &'a mut SqliteConnection,
+    project_id: String,
+    event_type: String,
+    resource_id: Option<String>,
+    actor: String,
+    details: Value,
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
     async move {
-        let actor = "local_user".to_owned();
+        let actor = actor.trim().to_owned();
+        if actor.is_empty() || actor.len() > 128 {
+            return Err(sqlx::Error::Protocol(
+                "Audit actor must contain 1..=128 bytes".to_string(),
+            ));
+        }
         let previous: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
         )
@@ -223,15 +246,15 @@ pub async fn record_event_in_transaction_owned(
         .await?;
         Ok(())
     }
-    .await
 }
-pub async fn record_event_in_transaction(
-    conn: &mut SqliteConnection,
+
+pub fn record_event_in_transaction<'a>(
+    conn: &'a mut SqliteConnection,
     project_id: &str,
     event_type: &str,
     resource_id: Option<&str>,
     details: Value,
-) -> Result<(), sqlx::Error> {
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
     record_event_in_transaction_owned(
         conn,
         project_id.to_owned(),
@@ -239,59 +262,24 @@ pub async fn record_event_in_transaction(
         resource_id.map(str::to_owned),
         details,
     )
-    .await
 }
-pub async fn record_event_in_transaction_as(
-    conn: &mut SqliteConnection,
+
+pub fn record_event_in_transaction_as<'a>(
+    conn: &'a mut SqliteConnection,
     project_id: &str,
     event_type: &str,
     resource_id: Option<&str>,
     actor: &str,
     details: Value,
-) -> Result<(), sqlx::Error> {
-    let project_id = project_id.to_owned();
-    let event_type = event_type.to_owned();
-    let resource_id = resource_id.map(str::to_owned);
-    let actor = actor.trim().to_owned();
-    if actor.is_empty() || actor.len() > 128 {
-        return Err(sqlx::Error::Protocol(
-            "Audit actor must contain 1..=128 bytes".to_string(),
-        ));
-    }
-    let previous: Option<String> = sqlx::query_scalar(
-        "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
+    record_event_in_transaction_as_owned(
+        conn,
+        project_id.to_owned(),
+        event_type.to_owned(),
+        resource_id.map(str::to_owned),
+        actor.to_owned(),
+        details,
     )
-    .bind(project_id.clone())
-    .fetch_optional(&mut *conn)
-    .await?;
-    let created_at = now();
-    let id = Uuid::new_v4().to_string();
-    let details_json = details.to_string();
-    let event_hash = audit_event_hash_v2(
-        &id,
-        &project_id,
-        &event_type,
-        resource_id.as_deref(),
-        &actor,
-        previous.as_deref(),
-        created_at,
-        &details_json,
-    );
-    sqlx::query(
-        "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)"
-    )
-    .bind(id)
-    .bind(project_id)
-    .bind(event_type)
-    .bind(resource_id)
-    .bind(actor)
-    .bind(details_json)
-    .bind(previous)
-    .bind(event_hash)
-    .bind(created_at)
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
 }
 fn audit_event_hash_v2(
     id: &str,
@@ -338,13 +326,13 @@ fn audit_event_hash_v1(
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
-async fn append_audit(
-    conn: &mut SqliteConnection,
+fn append_audit<'a>(
+    conn: &'a mut SqliteConnection,
     project_id: &str,
     event_type: &str,
     resource_id: Option<&str>,
     details: Value,
-) -> Result<(), sqlx::Error> {
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
     append_audit_owned(
         conn,
         project_id.to_owned(),
@@ -353,17 +341,16 @@ async fn append_audit(
         "local_user".to_owned(),
         details,
     )
-    .await
 }
 
-async fn append_audit_as(
-    conn: &mut SqliteConnection,
+fn append_audit_as<'a>(
+    conn: &'a mut SqliteConnection,
     project_id: &str,
     event_type: &str,
     resource_id: Option<&str>,
     actor: &str,
     details: Value,
-) -> Result<(), sqlx::Error> {
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
     append_audit_owned(
         conn,
         project_id.to_owned(),
@@ -372,17 +359,16 @@ async fn append_audit_as(
         actor.trim().to_owned(),
         details,
     )
-    .await
 }
 
-async fn append_audit_owned(
-    conn: &mut SqliteConnection,
+fn append_audit_owned<'a>(
+    conn: &'a mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     actor: String,
     details: Value,
-) -> Result<(), sqlx::Error> {
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
     async move {
         let previous: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
@@ -419,7 +405,6 @@ async fn append_audit_owned(
         .await?;
         Ok(())
     }
-    .await
 }
 
 #[cfg(test)]
@@ -816,45 +801,16 @@ pub fn record_event_as(
             .begin()
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        append_audit_as(
+        record_event_in_transaction_as_owned(
             &mut *tx,
-            &project_id,
-            &event_type,
-            resource_id.as_deref(),
-            &actor,
-            details.clone(),
+            project_id,
+            event_type,
+            resource_id,
+            actor,
+            details,
         )
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if let Some(source) = cross_system_source_for_audit_event(&event_type) {
-            let payload = if details.is_object() {
-                details
-            } else {
-                json!({"details": details})
-            };
-            crate::cross_system_ledger::append_trusted_event_in_transaction(
-                &mut *tx,
-                &project_id,
-                crate::cross_system_ledger::EventIngestRequest {
-                    source: source.into(),
-                    event_type: event_type.clone(),
-                    external_event_id: Uuid::new_v4().to_string(),
-                    correlation_id: Some(audit_event_correlation_id(
-                        &event_type,
-                        &project_id,
-                        resource_id.as_deref(),
-                        &payload,
-                    )),
-                    actor: Some(actor),
-                    occurred_at_unix: None,
-                    payload,
-                    evidence_refs: Vec::new(),
-                },
-                now(),
-            )
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        }
         tx.commit()
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
