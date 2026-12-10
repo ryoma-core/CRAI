@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest;
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -1985,12 +1985,12 @@ fn controlled_verification_reports_failure(verification: Option<&Value>) -> bool
 }
 
 async fn controlled_verification_is_acceptable(
-    tx: &mut Transaction<'_, Sqlite>,
-    project_id: &str,
-    run_id: &str,
-    verification: Option<&Value>,
+    tx: &mut SqliteConnection,
+    project_id: String,
+    run_id: String,
+    verification: Option<Value>,
 ) -> Result<bool, sqlx::Error> {
-    let Some(value) = verification else {
+    let Some(value) = verification.as_ref() else {
         return Ok(false);
     };
     if value.get("status").and_then(Value::as_str) != Some("succeeded")
@@ -2005,6 +2005,7 @@ async fn controlled_verification_is_acceptable(
         .get("check_id")
         .and_then(Value::as_str)
         .filter(|v| !v.trim().is_empty())
+        .map(str::to_owned)
     else {
         return Ok(false);
     };
@@ -2015,9 +2016,9 @@ async fn controlled_verification_is_acceptable(
          WHERE c.id=? AND c.project_id=? AND a.run_id=?",
     )
     .bind(check_id)
-    .bind(project_id)
-    .bind(run_id)
-    .fetch_optional(&mut **tx)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(check) = check else { return Ok(false) };
     let status: String = check.get("status");
@@ -2033,10 +2034,10 @@ async fn controlled_verification_is_acceptable(
              WHERE project_id=? AND agent_run_id=?
          ) AND status='applied'",
     )
-    .bind(project_id)
-    .bind(project_id)
-    .bind(run_id)
-    .fetch_one(&mut **tx)
+    .bind(project_id.clone())
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .fetch_one(&mut *tx)
     .await?;
     Ok(status == "succeeded"
         && exit_code == Some(0)
@@ -2046,24 +2047,24 @@ async fn controlled_verification_is_acceptable(
 }
 
 pub async fn record_completion_judgement_in_transaction(
-    tx: &mut Transaction<'_, Sqlite>,
-    project_id: &str,
-    run_id: &str,
-    run_status: &str,
-    results: &Value,
+    tx: &mut SqliteConnection,
+    project_id: String,
+    run_id: String,
+    run_status: String,
+    results: Value,
 ) -> Result<Value, sqlx::Error> {
     let task_ids:Vec<String>=sqlx::query_scalar(
         "SELECT DISTINCT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? ORDER BY task_id"
-    ).bind(project_id).bind(run_id).fetch_all(&mut **tx).await?;
+    ).bind(project_id.clone()).bind(run_id.clone()).fetch_all(&mut *tx).await?;
     let mut links = Vec::new();
     for task_id in &task_ids {
         let mut task_links = sqlx::query(
             "SELECT id,task_id,criterion_id,status,test_kind,test_ref,compiler_check_id
              FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY criterion_id,id",
         )
-        .bind(project_id)
-        .bind(task_id)
-        .fetch_all(&mut **tx)
+        .bind(project_id.clone())
+        .bind(task_id.clone())
+        .fetch_all(&mut *tx)
         .await?;
         links.append(&mut task_links);
     }
@@ -2098,10 +2099,10 @@ pub async fn record_completion_judgement_in_transaction(
              WHERE project_id=? AND agent_run_id=?
          ) AND status='applied'",
     )
-    .bind(project_id)
-    .bind(project_id)
-    .bind(run_id)
-    .fetch_one(&mut **tx)
+    .bind(project_id.clone())
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .fetch_one(&mut *tx)
     .await?;
     let review_after_latest_patch = review_index.is_some_and(|index| {
         latest_applied_patch_index.is_none_or(|patch_index| index > patch_index)
@@ -2118,7 +2119,7 @@ pub async fn record_completion_judgement_in_transaction(
         .rev()
         .find(|v| v.get("type").and_then(Value::as_str) == Some("controlled_verification"));
     let verification_ok =
-        controlled_verification_is_acceptable(tx, project_id, run_id, verification).await?;
+        controlled_verification_is_acceptable(tx, project_id.clone(), run_id.clone(), verification.cloned()).await?;
     let verification_failed = controlled_verification_reports_failure(verification);
     let any_failed = links
         .iter()
@@ -2135,7 +2136,7 @@ pub async fn record_completion_judgement_in_transaction(
             "reject",
             "At least one mapped acceptance test or executable verification failed.",
         )
-    } else if matches!(run_status, "completed" | "awaiting_user_verification")
+    } else if matches!(run_status.as_str(), "completed" | "awaiting_user_verification")
         && all_dispatched_tasks_mapped
         && all_links_passed
         && review_ok
@@ -2157,23 +2158,23 @@ pub async fn record_completion_judgement_in_transaction(
         "independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
         "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
         "controlled_verification_failed":verification_failed,
-        "agent_run_status":run_status});
-    let input = json!({"run_id":run_id,"results":results,"evidence":evidence}).to_string();
+        "agent_run_status":run_status.clone()});
+    let input = json!({"run_id":run_id.clone(),"results":results.clone(),"evidence":evidence.clone()}).to_string();
     let input_sha256 = hex::encode(sha2::Sha256::digest(input.as_bytes()));
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
     sqlx::query("INSERT INTO independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES(?,?,?,'crai-deterministic-evidence-judge/1',?,?,?,?,?) ON CONFLICT(project_id,run_id,judge_identity,input_sha256) DO NOTHING")
-        .bind(&id).bind(project_id).bind(run_id).bind(verdict).bind(rationale).bind(evidence.to_string()).bind(&input_sha256).bind(now)
-        .execute(&mut **tx).await?;
+        .bind(&id).bind(project_id.clone()).bind(run_id.clone()).bind(verdict).bind(rationale).bind(evidence.to_string()).bind(&input_sha256).bind(now)
+        .execute(&mut *tx).await?;
     record_internal_engineering_event_in_transaction(
-        tx,project_id,Some(run_id),None,"completion_judge","judgement_recorded",
-        if verdict=="reject"{"warning"}else{"info"},None,
+        tx,project_id.clone(),Some(run_id.clone()),None,"completion_judge".to_owned(),"judgement_recorded".to_owned(),
+        if verdict=="reject"{"warning".to_owned()}else{"info".to_owned()},None,
         json!({"verdict":verdict,"acceptance_link_count":links.len(),
             "dispatched_task_count":task_ids.len(),"review_acceptable":review_ok,
             "review_after_latest_patch":review_after_latest_patch,"controlled_verification_passed":verification_ok})
     ).await?;
     Ok(
-        json!({"run_id":run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,
+        json!({"run_id":run_id.clone(),"verdict":verdict,"rationale":rationale,"evidence":evidence,
         "input_sha256":input_sha256,"judge_identity":"crai-deterministic-evidence-judge/1",
         "independent_of_agent_model":true,"recorded":true,
         "enforcement":"acceptance-mapped runs require approve; unmapped legacy runs retain the existing completion gate"}),
