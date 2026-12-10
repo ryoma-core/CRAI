@@ -282,13 +282,22 @@ async fn shared_resource_admission_limit(pool: &SqlitePool, configured: usize) -
     .bind(now.saturating_sub(120))
     .fetch_all(pool)
     .await;
-    let Ok(rows) = rows else { return configured; };
+    let Ok(rows) = rows else {
+        return configured;
+    };
     let mut severity = "normal";
     for raw in rows {
-        let status = serde_json::from_str::<Value>(&raw).ok()
-            .and_then(|value| value.get("status").and_then(Value::as_str).map(str::to_string));
+        let status = serde_json::from_str::<Value>(&raw).ok().and_then(|value| {
+            value
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
         match status.as_deref() {
-            Some("critical") => { severity = "critical"; break; }
+            Some("critical") => {
+                severity = "critical";
+                break;
+            }
             Some("warning") if severity != "critical" => severity = "warning",
             _ => {}
         }
@@ -721,7 +730,9 @@ impl RuntimeManager {
         let now = unix_time_seconds().unwrap_or(0).max(0) as u64;
         let expires = self.resource_pressure_expires_unix.load(Ordering::Acquire);
         if expires > now {
-            self.adaptive_max_in_flight.load(Ordering::Acquire).clamp(1, self.max_in_flight)
+            self.adaptive_max_in_flight
+                .load(Ordering::Acquire)
+                .clamp(1, self.max_in_flight)
         } else {
             self.max_in_flight
         }
@@ -753,14 +764,17 @@ impl RuntimeManager {
             return;
         }
         if severity_rank != current_rank {
-            self.resource_pressure_severity.store(severity_rank, Ordering::Release);
-            self.resource_pressure_changed_unix.store(now, Ordering::Release);
+            self.resource_pressure_severity
+                .store(severity_rank, Ordering::Release);
+            self.resource_pressure_changed_unix
+                .store(now, Ordering::Release);
         }
         // Re-apply the effective cap even after the previous TTL expired. The
         // severity rank may already be normal while the cached adaptive value
         // still contains the expired warning/critical limit.
         self.adaptive_max_in_flight.store(limit, Ordering::Release);
-        self.resource_pressure_expires_unix.store(now.saturating_add(120), Ordering::Release);
+        self.resource_pressure_expires_unix
+            .store(now.saturating_add(120), Ordering::Release);
     }
 
     async fn acquire_resource_admission(
@@ -771,11 +785,14 @@ impl RuntimeManager {
             let limit = self.effective_in_flight_limit();
             let active = self.active_admissions.load(Ordering::Acquire);
             if active < limit
-                && self.active_admissions.compare_exchange(
-                    active, active + 1, Ordering::AcqRel, Ordering::Acquire
-                ).is_ok()
+                && self
+                    .active_admissions
+                    .compare_exchange(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
             {
-                if self.active_admissions.load(Ordering::Acquire) <= self.effective_in_flight_limit() {
+                if self.active_admissions.load(Ordering::Acquire)
+                    <= self.effective_in_flight_limit()
+                {
                     return Ok(RuntimeResourceAdmission {
                         active: self.active_admissions.clone(),
                         last_latency_ms: self.last_lease_duration_ms.clone(),
@@ -983,7 +1000,8 @@ impl RuntimeManager {
                 })?
                 .map_err(|_| "Runtime request admission is unavailable".to_string())?;
         let admission_wait_ms = queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        self.last_queue_wait_ms.store(admission_wait_ms, Ordering::Release);
+        self.last_queue_wait_ms
+            .store(admission_wait_ms, Ordering::Release);
         drop(queue_waiter);
         let mut request_slot = Some(request_slot);
 
@@ -2701,7 +2719,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod resource_admission_tests {
     use super::*;
@@ -2718,7 +2735,10 @@ mod resource_admission_tests {
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,
                 observed_at_unix INTEGER NOT NULL,diagnosis_json TEXT NOT NULL
              )",
-        ).execute(&pool).await.unwrap();
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let now = unix_time_seconds().unwrap();
         sqlx::query(r#"INSERT INTO engineering_resource_samples VALUES('a','project-a',?,'{"status":"warning"}')"#)
             .bind(now).execute(&pool).await.unwrap();
@@ -2738,7 +2758,10 @@ mod resource_admission_tests {
         assert_eq!(shared_resource_admission_limit(&pool, 4).await, 2);
 
         sqlx::query("UPDATE engineering_resource_samples SET observed_at_unix=?")
-            .bind(now - 180).execute(&pool).await.unwrap();
+            .bind(now - 180)
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(shared_resource_admission_limit(&pool, 4).await, 4);
     }
 
@@ -2756,16 +2779,33 @@ mod resource_admission_tests {
         manager.set_resource_pressure("partial");
         assert_eq!(manager.effective_in_flight_limit(), 1);
         manager.set_resource_pressure("warning");
-        assert_eq!(manager.effective_in_flight_limit(), 1, "critical-to-warning transition is held during cooldown");
-        manager.resource_pressure_changed_unix.store(1, Ordering::Release);
+        assert_eq!(
+            manager.effective_in_flight_limit(),
+            1,
+            "critical-to-warning transition is held during cooldown"
+        );
+        manager
+            .resource_pressure_changed_unix
+            .store(1, Ordering::Release);
         manager.set_resource_pressure("warning");
-        assert_eq!(manager.effective_in_flight_limit(), ((maximum + 1) / 2).max(1));
+        assert_eq!(
+            manager.effective_in_flight_limit(),
+            ((maximum + 1) / 2).max(1)
+        );
         manager.set_resource_pressure("normal");
-        assert_eq!(manager.effective_in_flight_limit(), ((maximum + 1) / 2).max(1), "warning-to-normal transition is held during cooldown");
-        manager.resource_pressure_changed_unix.store(1, Ordering::Release);
+        assert_eq!(
+            manager.effective_in_flight_limit(),
+            ((maximum + 1) / 2).max(1),
+            "warning-to-normal transition is held during cooldown"
+        );
+        manager
+            .resource_pressure_changed_unix
+            .store(1, Ordering::Release);
         manager.set_resource_pressure("normal");
         assert_eq!(manager.effective_in_flight_limit(), maximum);
-        manager.resource_pressure_expires_unix.store(1, Ordering::Release);
+        manager
+            .resource_pressure_expires_unix
+            .store(1, Ordering::Release);
         assert_eq!(manager.effective_in_flight_limit(), maximum);
     }
 }

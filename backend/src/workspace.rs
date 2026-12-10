@@ -2314,11 +2314,11 @@ mod tests {
     use super::{
         allowed_task_transitions, atomic_replace, batch_apply_preflight_all_match,
         batch_apply_preflight_matches, batch_rollback_preflight_matches,
-        batch_rollback_preflight_state, insert_patch_lock,
-        project_conversation_is_archived, rejected_patch_fingerprint_matches,
-        restore_file_if_hash_matches, should_dispatch_next_dag_wave, valid_relative_file_path,
-        valid_task_status, valid_task_title, valid_task_transition, valid_verification_evidence,
-        BatchApplyPreflight, Uuid, RESTORE_ARCHIVE_SQL,
+        batch_rollback_preflight_state, insert_patch_lock, project_conversation_is_archived,
+        rejected_patch_fingerprint_matches, restore_file_if_hash_matches,
+        should_dispatch_next_dag_wave, valid_relative_file_path, valid_task_status,
+        valid_task_title, valid_task_transition, valid_verification_evidence, BatchApplyPreflight,
+        Uuid, RESTORE_ARCHIVE_SQL,
     };
 
     #[test]
@@ -3847,18 +3847,20 @@ static PATCH_ROLLBACK_FAULT_INJECTION: std::sync::Mutex<Option<(String, usize)>>
 
 #[cfg(test)]
 pub(crate) fn inject_patch_rollback_interruption_after(batch_id: &str, restored_files: usize) {
-    *PATCH_ROLLBACK_FAULT_INJECTION.lock().expect("rollback fault mutex poisoned") =
+    *PATCH_ROLLBACK_FAULT_INJECTION
+        .lock()
+        .expect("rollback fault mutex poisoned") =
         Some((batch_id.to_string(), restored_files.max(1)));
 }
 
 #[cfg(test)]
-static PATCH_ROLLBACK_AUDIT_FAILURE: std::sync::Mutex<Option<String>> =
-    std::sync::Mutex::new(None);
+static PATCH_ROLLBACK_AUDIT_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 pub(crate) fn inject_patch_rollback_audit_failure(batch_id: &str) {
-    *PATCH_ROLLBACK_AUDIT_FAILURE.lock().expect("rollback audit fault mutex poisoned") =
-        Some(batch_id.to_string());
+    *PATCH_ROLLBACK_AUDIT_FAILURE
+        .lock()
+        .expect("rollback audit fault mutex poisoned") = Some(batch_id.to_string());
 }
 
 /// Resumes or completes a batch rollback only when every file matches either
@@ -4064,9 +4066,10 @@ pub async fn rollback_patch_batch(
                 let mut fault = PATCH_ROLLBACK_FAULT_INJECTION
                     .lock()
                     .expect("rollback fault mutex poisoned");
-                if fault.as_ref().is_some_and(|(target, count)| {
-                    target == &batch_id && *count == restored.len()
-                }) {
+                if fault
+                    .as_ref()
+                    .is_some_and(|(target, count)| target == &batch_id && *count == restored.len())
+                {
                     *fault = None;
                     true
                 } else {

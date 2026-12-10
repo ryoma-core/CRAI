@@ -66,10 +66,12 @@ pub(crate) async fn persist_shared_agent_workspace(
             .first()
             .copied()
             .map(str::to_string)
-            .unwrap_or_else(|| if status == "failed" {
-                "user_intervention_or_recovery".into()
-            } else {
-                "none".into()
+            .unwrap_or_else(|| {
+                if status == "failed" {
+                    "user_intervention_or_recovery".into()
+                } else {
+                    "none".into()
+                }
             })
     };
     let section_id = format!("{}:{}:{}", role, stage, cycle);
@@ -111,7 +113,11 @@ pub(crate) async fn persist_shared_agent_workspace(
 
     if let Some(next_owner) = recipients.first().copied() {
         let handoff_id = format!("{}:handoff:{}", next_owner, cycle);
-        let next_status = if status == "running" { "planned" } else { "pending" };
+        let next_status = if status == "running" {
+            "planned"
+        } else {
+            "pending"
+        };
         let next_action = if status == "running" {
             "await_current_role_completion"
         } else {

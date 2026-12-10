@@ -3351,15 +3351,17 @@ async fn report_asset_pipeline_failure(
     Ok(())
 }
 
-
 async fn run_image_generation_job(
     client: &Client,
     config: &Config,
     job: AgentJob,
 ) -> Result<(), String> {
-    let root = config.directories.get(&config.asset_project_id)
+    let root = config
+        .directories
+        .get(&config.asset_project_id)
         .ok_or("No local directory registered for this Asset Project")?;
-    let root = PathBuf::from(root).canonicalize()
+    let root = PathBuf::from(root)
+        .canonicalize()
         .map_err(|error| format!("Resolve Asset Project root: {error}"))?;
     let work = safe_job_dir(&root, &job.id)?;
     let image_path = work.join("generated-image.png");
@@ -3377,42 +3379,85 @@ async fn run_image_generation_job(
     if token.len() < 32 || token.len() > 256 {
         return Err("CRAI_IMAGE_PROVIDER_TOKEN must contain 32-256 characters".into());
     }
-    let expected_model = env::var("CRAI_IMAGE_PROVIDER_MODEL")
-        .unwrap_or_else(|_| "comfyui-workflow".to_string());
-    let image_kind = job.parameters.get("image_kind").and_then(Value::as_str).unwrap_or("concept_art");
-    if !matches!(image_kind, "concept_art" | "texture_base_color" | "texture_normal" | "texture_roughness" | "texture_metallic" | "texture_ao") {
+    let expected_model =
+        env::var("CRAI_IMAGE_PROVIDER_MODEL").unwrap_or_else(|_| "comfyui-workflow".to_string());
+    let image_kind = job
+        .parameters
+        .get("image_kind")
+        .and_then(Value::as_str)
+        .unwrap_or("concept_art");
+    if !matches!(
+        image_kind,
+        "concept_art"
+            | "texture_base_color"
+            | "texture_normal"
+            | "texture_roughness"
+            | "texture_metallic"
+            | "texture_ao"
+    ) {
         return Err("Unsupported image_kind".into());
     }
-    let resolution = job.parameters.get("resolution").and_then(Value::as_u64).unwrap_or(1024);
+    let resolution = job
+        .parameters
+        .get("resolution")
+        .and_then(Value::as_u64)
+        .unwrap_or(1024);
     if !matches!(resolution, 512 | 768 | 1024) {
         return Err("Image resolution must be 512, 768, or 1024".into());
     }
-    let seed = job.parameters.get("seed").and_then(Value::as_u64).unwrap_or_else(|| {
-        let digest = Sha256::digest(job.id.as_bytes());
-        u64::from_le_bytes(digest[..8].try_into().expect("SHA-256 prefix")) & i64::MAX as u64
-    });
-    let negative_prompt = job.parameters.get("negative_prompt").and_then(Value::as_str).unwrap_or("");
+    let seed = job
+        .parameters
+        .get("seed")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| {
+            let digest = Sha256::digest(job.id.as_bytes());
+            u64::from_le_bytes(digest[..8].try_into().expect("SHA-256 prefix")) & i64::MAX as u64
+        });
+    let negative_prompt = job
+        .parameters
+        .get("negative_prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if negative_prompt.len() > 4000 {
         return Err("negative_prompt exceeds 4 KiB".into());
     }
-    let health = client.get(format!("{provider}/health"))
+    let health = client
+        .get(format!("{provider}/health"))
         .header("X-CRAI-Provider-Token", &token)
         .timeout(Duration::from_secs(15))
-        .send().await.map_err(|error| format!("Image provider health request failed: {error}"))?;
+        .send()
+        .await
+        .map_err(|error| format!("Image provider health request failed: {error}"))?;
     if !health.status().is_success() {
-        return Err(format!("Image provider health check failed: HTTP {}", health.status()));
+        return Err(format!(
+            "Image provider health check failed: HTTP {}",
+            health.status()
+        ));
     }
-    let health_data = health.json::<Value>().await
+    let health_data = health
+        .json::<Value>()
+        .await
         .map_err(|error| format!("Invalid image provider health response: {error}"))?;
     if health_data.get("ready").and_then(Value::as_bool) != Some(true)
-        || health_data.get("model").and_then(Value::as_str) != Some(expected_model.as_str()) {
+        || health_data.get("model").and_then(Value::as_str) != Some(expected_model.as_str())
+    {
         return Err("Image provider is not ready or model identity does not match".into());
     }
-    let expected_workflow_sha = health_data.get("workflow_sha256").and_then(Value::as_str).unwrap_or("");
-    if expected_workflow_sha.len() != 64 || !expected_workflow_sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("Image provider health response has no valid workflow SHA-256 fingerprint".into());
+    let expected_workflow_sha = health_data
+        .get("workflow_sha256")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if expected_workflow_sha.len() != 64
+        || !expected_workflow_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(
+            "Image provider health response has no valid workflow SHA-256 fingerprint".into(),
+        );
     }
-    let request = client.post(format!("{provider}/generate"))
+    let request = client
+        .post(format!("{provider}/generate"))
         .header("X-CRAI-Provider-Token", &token)
         .header("X-CRAI-Request-Id", &job.id)
         .json(&json!({
@@ -3445,31 +3490,55 @@ async fn run_image_generation_job(
     if !response.status().is_success() {
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
-        return Err(format!("Image provider rejected generation (HTTP {status}): {}", detail.chars().take(1000).collect::<String>()));
+        return Err(format!(
+            "Image provider rejected generation (HTTP {status}): {}",
+            detail.chars().take(1000).collect::<String>()
+        ));
     }
-    let returned_model = response.headers().get("X-CRAI-Model")
+    let returned_model = response
+        .headers()
+        .get("X-CRAI-Model")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
     if returned_model != expected_model {
         return Err("Image provider output model identity is missing or mismatched".into());
     }
-    let returned_seed = response.headers().get("X-CRAI-Seed").and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok()).unwrap_or(seed);
-    let returned_workflow_sha = response.headers().get("X-CRAI-Workflow-SHA256")
-        .and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
+    let returned_seed = response
+        .headers()
+        .get("X-CRAI-Seed")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(seed);
+    let returned_workflow_sha = response
+        .headers()
+        .get("X-CRAI-Workflow-SHA256")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     if returned_workflow_sha.as_str() != expected_workflow_sha {
         return Err("Image provider workflow changed between health check and generation".into());
     }
-    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok()).unwrap_or("");
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
     if !content_type.starts_with("image/png") {
-        return Err(format!("Image provider returned unsupported content type: {content_type}"));
+        return Err(format!(
+            "Image provider returned unsupported content type: {content_type}"
+        ));
     }
-    if response.content_length().is_some_and(|length| length > 128 * 1024 * 1024) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > 128 * 1024 * 1024)
+    {
         return Err("Generated image exceeds the 128 MiB output limit".into());
     }
-    let bytes = response.bytes().await.map_err(|error| format!("Read generated image: {error}"))?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("Read generated image: {error}"))?;
     if bytes.len() < 24 || bytes.len() > 128 * 1024 * 1024 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("Image provider output is not a bounded PNG".into());
     }
