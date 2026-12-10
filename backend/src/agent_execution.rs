@@ -2669,7 +2669,7 @@ async fn set_execution_stage(
     .bind(stage.clone()).bind(budget).bind(stage.clone()).bind(now)
     .bind(stage.clone()).bind(now.saturating_add(budget))
     .bind(now).bind(run_id.clone()).bind(project_id.clone())
-    .execute(&pool).await.map_err(|error|error.to_string())?;
+    .execute(&mut *connection).await.map_err(|error|error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run execution state is missing".into());
     }
@@ -3252,7 +3252,7 @@ async fn search_project_symbols(
 }
 
 async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
+    let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
     let scan = sqlx::query(
         "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
          FROM workspace_scan_runs WHERE id=? AND project_id=?"
@@ -6147,17 +6147,19 @@ async fn run_tool_followup_inner(
         state.embedding_provider.clone(),
     )
     .await;
+    let active_task_id = request_payload
+        .get("crai_active_task_id")
+        .or_else(|| request_payload.get("crai_task_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let role_state_context = build_agent_role_state_context(
-        &state.agent_db,
-        project_id,
-        run_id,
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
         role,
-        stage,
+        stage.to_owned(),
         current_action_count,
-        request_payload
-            .get("crai_active_task_id")
-            .or_else(|| request_payload.get("crai_task_id"))
-            .and_then(Value::as_str),
+        active_task_id.clone(),
     )
     .await;
     if !experience_context.is_empty() {
@@ -6174,13 +6176,10 @@ async fn run_tool_followup_inner(
         }
     }
     let bus_context = build_agent_message_bus_context(
-        &state.agent_db,
-        project_id,
-        run_id,
-        request_payload
-            .get("crai_active_task_id")
-            .or_else(|| request_payload.get("crai_task_id"))
-            .and_then(Value::as_str),
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        active_task_id,
         role,
     )
     .await;
@@ -11135,7 +11134,7 @@ async fn execute_resumable_round(
     } else {
         "action_round_2"
     };
-    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload).await?;
+    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload.clone()).await?;
     let mut checkpoint_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
@@ -15782,13 +15781,13 @@ mod tests {
             "#
         ).execute(&db).await.unwrap();
         let context = build_agent_role_state_context(
-            &db,
-            "p",
-            "r",
+            db.clone(),
+            "p".to_owned(),
+            "r".to_owned(),
             AgentRole::Developer,
-            "tool_feedback",
+            "tool_feedback".to_owned(),
             3,
-            Some("task-42"),
+            Some("task-42".to_owned()),
         )
         .await;
         assert!(context.contains("Found a null dereference"));
@@ -15797,24 +15796,16 @@ mod tests {
         assert!(!context.contains("Must not leak"));
         assert!(context.contains("\"status\":\"warning\""));
         let excluded = build_agent_role_state_context(
-            &db,
-            "p",
-            "r",
-            AgentRole::Reviewer,
-            "independent_consultation",
-            1,
-            Some("task-42"),
+            db.clone(), "p".to_owned(), "r".to_owned(),
+            AgentRole::Reviewer, "independent_consultation".to_owned(), 1,
+            Some("task-42".to_owned()),
         )
         .await;
         assert!(!excluded.contains("Found a null dereference"));
         let tester_independent = build_agent_role_state_context(
-            &db,
-            "p",
-            "r",
-            AgentRole::Tester,
-            "final_synthesis",
-            2,
-            Some("task-42"),
+            db.clone(), "p".to_owned(), "r".to_owned(),
+            AgentRole::Tester, "final_synthesis".to_owned(), 2,
+            Some("task-42".to_owned()),
         )
         .await;
         assert!(tester_independent.contains("Test worker timed out"));
@@ -16896,11 +16887,8 @@ mod inter_agent_context_tests {
         ).execute(&pool).await.unwrap();
 
         let context = build_agent_message_bus_context(
-            &pool,
-            "project-1",
-            "run-1",
-            Some("task-1"),
-            AgentRole::Reviewer,
+            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
+            Some("task-1".to_owned()), AgentRole::Reviewer,
         )
         .await;
         assert!(context.contains("task-message-3"));
@@ -16910,11 +16898,8 @@ mod inter_agent_context_tests {
         assert!(!context.contains("wrong-recipient"));
         assert!(context.find("task-message-3").unwrap() < context.find("task-message-22").unwrap());
         assert!(build_agent_message_bus_context(
-            &pool,
-            "project-1",
-            "run-1",
-            None,
-            AgentRole::Reviewer
+            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
+            None, AgentRole::Reviewer
         )
         .await
         .is_empty());
@@ -17042,19 +17027,13 @@ mod inter_agent_delivery_tests {
             serde_json::from_str(&message.get::<String, _>("evidence_refs_json")).unwrap();
         assert_eq!(refs[0]["locator"], "src/lib.rs");
         let reviewer_context = build_agent_message_bus_context(
-            &pool,
-            "project-1",
-            "run-1",
-            Some("task-1"),
-            AgentRole::Reviewer,
+            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
+            Some("task-1".to_owned()), AgentRole::Reviewer,
         )
         .await;
         let tester_context = build_agent_message_bus_context(
-            &pool,
-            "project-1",
-            "run-1",
-            Some("task-1"),
-            AgentRole::Tester,
+            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
+            Some("task-1".to_owned()), AgentRole::Tester,
         )
         .await;
         assert!(reviewer_context.contains("Implementation completed"));
@@ -17602,13 +17581,13 @@ mod inter_agent_evidence_resolution_tests {
         let findings = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-1","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":digest.clone()}]
         }]});
-        let verified = verify_specialist_findings_evidence(&pool, "p", findings).await;
+        let verified = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), findings).await;
         assert_eq!(verified["status"], "validated");
         assert_eq!(verified["findings"][0]["evidence_verified"], true);
         let forged = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-2","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)}]
         }]});
-        let rejected = verify_specialist_findings_evidence(&pool, "p", forged).await;
+        let rejected = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), forged).await;
         assert_eq!(rejected["status"], "evidence_unverified");
         assert_eq!(rejected["findings"][0]["evidence_verified"], false);
 
@@ -17622,7 +17601,7 @@ mod inter_agent_evidence_resolution_tests {
         let excessive = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-3","evidence_refs":excessive_refs
         }]});
-        let truncated = verify_specialist_findings_evidence(&pool, "p", excessive).await;
+        let truncated = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), excessive).await;
         assert_eq!(truncated["status"], "evidence_unverified");
         assert_eq!(
             truncated["findings"][0]["evidence_refs"]
@@ -17634,7 +17613,7 @@ mod inter_agent_evidence_resolution_tests {
         assert_eq!(truncated["findings"][0]["evidence_verified"], false);
 
         let empty = json!({"status":"validated","role":"Reviewer","findings":[]});
-        let empty_result = verify_specialist_findings_evidence(&pool, "p", empty).await;
+        let empty_result = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), empty).await;
         assert_eq!(empty_result["status"], "evidence_unverified");
         assert_eq!(
             empty_result["evidence_verification"]["reason"],
@@ -18655,7 +18634,7 @@ mod dag_lease_identity_regression_tests {
                 "project-1".to_owned(),
                 run_id.to_owned(),
                 "action_round_1".to_owned(),
-                &payload,
+                payload.clone(),
             )
             .await
             .unwrap_err();
