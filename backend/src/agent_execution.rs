@@ -4069,7 +4069,7 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
     )
 }
 
-async fn dispatch_action(
+fn dispatch_action(
     state: Arc<AppState>,
     project_id: String,
     run_id: String,
@@ -4077,7 +4077,8 @@ async fn dispatch_action(
     action_index: usize,
     action: AgentAction,
     idempotency_key: Option<String>,
-) -> Result<Value, String> {
+) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
+    async move {
     if action_round == 1
         && matches!(
             &action,
@@ -4610,6 +4611,7 @@ fn describe_action(action: &AgentAction) -> String {
         AgentAction::RequestVerification { reason } => {
             format!("Requested user-controlled verification: {reason}")
         }
+    }
     }
 }
 
