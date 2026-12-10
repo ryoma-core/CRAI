@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
+use sqlx::{Row, SqliteConnection};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -1169,7 +1169,7 @@ fn system_permission_audit_hash(
 }
 
 async fn append_system_permission_audit(
-    tx: &mut Transaction<'_, Sqlite>,
+    conn: &mut SqliteConnection,
     grant_id: &str,
     event_type: &str,
     actor: &str,
@@ -1179,7 +1179,7 @@ async fn append_system_permission_audit(
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
     )
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *conn)
     .await?;
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
@@ -1205,7 +1205,7 @@ async fn append_system_permission_audit(
     .bind(previous_hash)
     .bind(event_hash)
     .bind(created_at_unix)
-    .execute(&mut **tx)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
@@ -1251,7 +1251,7 @@ pub async fn require_system_permission(
         ));
     };
     append_system_permission_audit(
-        &mut tx,
+        &mut *tx,
         &grant_id,
         "used",
         "local_runtime",
@@ -1414,7 +1414,7 @@ pub async fn create_system_grant(
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     append_system_permission_audit(
-        &mut tx,
+        &mut *tx,
         &id,
         "granted",
         "local_user",
@@ -1459,7 +1459,7 @@ pub async fn revoke_system_grant(
         ));
     }
     append_system_permission_audit(
-        &mut tx,
+        &mut *tx,
         &grant_id,
         "revoked",
         "local_user",

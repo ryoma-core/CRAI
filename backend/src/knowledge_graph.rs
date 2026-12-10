@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -239,7 +239,7 @@ pub struct GraphIngestRequest {
 }
 
 async fn ensure_entity(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    conn: &mut SqliteConnection,
     input: &GraphEntityInput,
     now: i64,
 ) -> Result<String, String> {
@@ -264,7 +264,7 @@ async fn ensure_entity(
          FROM knowledge_graph_entities WHERE identity_key=?",
     )
     .bind(identity_key)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| e.to_string())?;
     if existing
@@ -312,13 +312,13 @@ async fn ensure_entity(
     )
     .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key).bind(identity_key)
     .bind(&aliases_json).bind(now).bind(now)
-    .fetch_one(&mut **tx)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|e| e.to_string())?;
     if aliases_changed {
         sqlx::query("DELETE FROM knowledge_graph_entity_aliases WHERE entity_id=?")
             .bind(&entity_id)
-            .execute(&mut **tx)
+            .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
         for alias in &aliases {
@@ -335,7 +335,7 @@ async fn ensure_entity(
             .bind(alias)
             .bind(&alias_key)
             .bind(now)
-            .execute(&mut **tx)
+            .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
         }
@@ -367,7 +367,7 @@ pub async fn ingest(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut entity_ids = std::collections::HashMap::<String, String>::new();
     for entity in &request.entities {
-        let id = ensure_entity(&mut tx, entity, now)
+        let id = ensure_entity(&mut *tx, entity, now)
             .await
             .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         entity_ids.insert(entity.identity_key.trim().to_string(), id);

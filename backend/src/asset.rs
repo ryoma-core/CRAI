@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 use std::{
     env,
     path::PathBuf,
@@ -620,7 +620,7 @@ pub struct EnrollRequest {
 /// The conditional update is retained as a second guard even though the immediate
 /// transaction serializes competing enrollments across backend processes.
 async fn consume_pairing_code(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    conn: &mut SqliteConnection,
     code_hash: &str,
     timestamp: i64,
 ) -> Result<Option<String>, sqlx::Error> {
@@ -630,7 +630,7 @@ async fn consume_pairing_code(
     )
     .bind(code_hash)
     .bind(timestamp)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let Some(project_id) = project_id else {
@@ -644,7 +644,7 @@ async fn consume_pairing_code(
     .bind(timestamp)
     .bind(code_hash)
     .bind(timestamp)
-    .execute(&mut **tx)
+    .execute(&mut *conn)
     .await?;
 
     if consumed.rows_affected() != 1 {
@@ -685,7 +685,7 @@ pub async fn enroll_agent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let project_id = consume_pairing_code(&mut tx, &hash(&code), timestamp)
+    let project_id = consume_pairing_code(&mut *tx, &hash(&code), timestamp)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or_else(|| {
@@ -4396,7 +4396,7 @@ mod pairing_code_lifecycle_tests {
 
         let mut first = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut first, "code-hash", 100)
+            consume_pairing_code(&mut *first, "code-hash", 100)
                 .await
                 .unwrap(),
             Some("project-1".to_string())
@@ -4405,7 +4405,7 @@ mod pairing_code_lifecycle_tests {
 
         let mut second = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut second, "code-hash", 100)
+            consume_pairing_code(&mut *second, "code-hash", 100)
                 .await
                 .unwrap(),
             None
@@ -4462,7 +4462,7 @@ mod pairing_code_lifecycle_tests {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| error.to_string())?;
-            let result = super::consume_pairing_code(&mut tx, "race-code-hash", 100)
+            let result = super::consume_pairing_code(&mut *tx, "race-code-hash", 100)
                 .await
                 .map_err(|error| error.to_string())?;
             tx.commit().await.map_err(|error| error.to_string())?;
@@ -4498,13 +4498,13 @@ mod pairing_code_lifecycle_tests {
 
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut tx, "expired-hash", 100)
+            consume_pairing_code(&mut *tx, "expired-hash", 100)
                 .await
                 .unwrap(),
             None
         );
         assert_eq!(
-            consume_pairing_code(&mut tx, "unknown-hash", 100)
+            consume_pairing_code(&mut *tx, "unknown-hash", 100)
                 .await
                 .unwrap(),
             None
