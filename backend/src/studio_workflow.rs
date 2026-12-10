@@ -1437,8 +1437,12 @@ async fn claim_ready_tasks_impl(
         let Some(task) = tasks_by_id.get(task_id.as_str()).copied() else {
             continue;
         };
-        let role =
-            crate::agent_execution::AgentRole::scheduler_role(&task.details).unwrap_or("Developer");
+        // The role is derived from task-owned JSON. Keep it owned across the
+        // SQLx awaits below so the scheduler future does not retain a borrowed
+        // string from the task snapshot while it is spawned on Tokio.
+        let role = crate::agent_execution::AgentRole::scheduler_role(&task.details)
+            .unwrap_or("Developer")
+            .to_owned();
         // Unique per dispatch, even when a worker reuses its stable worker_id.
         let lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
         let updated = sqlx::query(
@@ -1482,11 +1486,11 @@ async fn claim_ready_tasks_impl(
         .execute(&mut *tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        agent_control::record_event_in_transaction_owned(
+        agent_control::record_event_in_transaction(
             &mut *tx,
-            project_id.clone(),
-            "agent_task.dispatched".to_owned(),
-            Some(task_id.to_owned()),
+            &project_id,
+            "agent_task.dispatched",
+            Some(task_id.as_str()),
             json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let task_value = json!({
