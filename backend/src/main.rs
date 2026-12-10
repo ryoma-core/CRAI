@@ -2416,7 +2416,10 @@ async fn acquire_knowledge_source(
     let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Agent database connection failed", "details": error.to_string() })),
+            Json(json!({
+                "error": "Agent database connection failed",
+                "details": error.to_string()
+            })),
         )
     })?;
     let mut transaction = (&mut *transaction_connection).begin().await.map_err(|error| {
