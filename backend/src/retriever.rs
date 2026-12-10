@@ -1469,7 +1469,7 @@ mod tests {
         )
         .unwrap();
         let queries = vec!["alpha token".to_string(), "beta token".to_string()];
-        let results = retriever.search_hybrid_queries(&queries, 3).await;
+        let results = retriever.search_hybrid_queries(queries.clone(), 3).await;
         let ids = results
             .iter()
             .map(|chunk| chunk.chunk_id.as_str())
@@ -1552,7 +1552,7 @@ mod tests {
         );
 
         let (results, trace) = retriever
-            .search_hybrid_queries_with_trace(&["query with no lexical overlap".to_string()], 2)
+            .search_hybrid_queries_with_trace(vec!["query with no lexical overlap".to_string()], 2)
             .await;
         assert!(results
             .iter()
@@ -1847,7 +1847,7 @@ mod tests {
                 .unwrap();
         let queries = vec!["alpha retrieval".to_string()];
         let (chunks, trace) = retriever
-            .search_hybrid_queries_with_trace(&queries, 1)
+            .search_hybrid_queries_with_trace(queries.clone(), 1)
             .await;
 
         assert_eq!(
