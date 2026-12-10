@@ -370,11 +370,11 @@ async fn build_agent_role_state_context(
         .bind(project_id.clone())
         .bind(run_id.clone())
         .bind(task_id.to_owned())
-        .bind(exclude_role.as_str())
+        .bind(exclude_role.as_str().to_owned())
         .bind(exclude_stage.clone())
         .bind(exclude_cycle as i64)
         .bind(exclude_peer_specialists as i64)
-        .bind(exclude_role.as_str())
+        .bind(exclude_role.as_str().to_owned())
         .fetch_all(&mut *connection)
         .await
         {
