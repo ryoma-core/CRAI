@@ -2689,6 +2689,7 @@ async fn set_execution_stage_fenced(
     let Some(dispatch_id) = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
+        .map(str::to_owned)
     else {
         let has_task_identity = ["crai_task_id", "crai_active_task_id"]
             .iter()
@@ -2710,11 +2711,13 @@ async fn set_execution_stage_fenced(
         .or_else(|| request_payload.get("crai_active_task_id"))
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
         .ok_or_else(|| "Execution stage update has no task identity".to_string())?;
     let owner = request_payload
         .get("crai_task_lease_owner")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
+        .map(str::to_owned)
         .ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
     let epoch = request_payload
         .get("crai_task_lease_epoch")
@@ -2729,11 +2732,11 @@ async fn set_execution_stage_fenced(
            AND status='running' AND lease_owner=? AND lease_epoch=?
            AND lease_expires_at_unix>=?",
     )
-    .bind(dispatch_id.to_owned())
+    .bind(dispatch_id)
     .bind(project_id.clone())
-    .bind(task_id.to_owned())
+    .bind(task_id)
     .bind(run_id.clone())
-    .bind(owner.to_owned())
+    .bind(owner)
     .bind(epoch)
     .bind(now_unix())
     .execute(&mut *tx)
