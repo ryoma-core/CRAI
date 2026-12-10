@@ -7824,7 +7824,7 @@ async fn run_additional_action_cycles(
                 "[{reviewer_label} findings]\n{reviewer_feedback}\n\n[{tester_label} findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
                 consensus
             );
-            run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (&specialist_feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Developer, true)
+            run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), specialist_feedback.clone(), results.clone(), all_actions.len(), AgentRole::Developer, true)
             .await?
         } else {
             run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::additional_cycle(cycle), true)
@@ -7938,15 +7938,15 @@ async fn run_additional_action_cycles(
                 text
             }
             Err(error) => {
-                persist_agent_role_state(
-                    &state.agent_db,
-                    project_id,
-                    run_id,
+                persist_agent_role_state_owned(
+                    state.agent_db.clone(),
+                    project_id.clone(),
+                    run_id.clone(),
                     AgentRole::Reviewer,
-                    "post_change_review",
+                    "post_change_review".to_owned(),
                     all_actions.len(),
-                    "failed",
-                    &json!({"error":truncate_text(&error,1200)}),
+                    "failed".to_owned(),
+                    json!({"error":truncate_text(&error,1200)}),
                 )
                 .await?;
                 format!("Reviewer post-change review unavailable: {error}")
@@ -7967,15 +7967,15 @@ async fn run_additional_action_cycles(
                 text
             }
             Err(error) => {
-                persist_agent_role_state(
-                    &state.agent_db,
-                    project_id,
-                    run_id,
+                persist_agent_role_state_owned(
+                    state.agent_db.clone(),
+                    project_id.clone(),
+                    run_id.clone(),
                     AgentRole::Tester,
-                    "post_change_verification_review",
+                    "post_change_verification_review".to_owned(),
                     all_actions.len(),
-                    "failed",
-                    &json!({"error":truncate_text(&error,1200)}),
+                    "failed".to_owned(),
+                    json!({"error":truncate_text(&error,1200)}),
                 )
                 .await?;
                 format!("Tester post-change review unavailable: {error}")
