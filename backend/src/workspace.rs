@@ -4595,26 +4595,13 @@ pub async fn apply_patch_batch(
         ));
     }
 
-    let mut tx_connection = match state.agent_db.acquire().await {
-        Ok(connection) => connection,
-        Err(error) => {
-            for patch in prepared.iter().rev() {
-                if let Ok(current) = tokio::fs::read(&patch.file).await {
-                    if patch_engine::sha256_hex(&current) == patch.proposed_hash {
-                        let _ = atomic_replace(&patch.file, patch.original.as_bytes()).await;
-                    }
-                }
-            }
-            for held in &locked {
-                release_patch_lock(&state, held).await;
-            }
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
-        }
-    };
-    let mut tx = match (&mut *tx_connection).begin().await {
+    // Let SQLx own the pooled connection for the transaction. Holding a
+    // separate PoolConnection while also releasing locks through the pool can
+    // deadlock a single-connection Agent DB pool, and makes explicit drop
+    // ordering fragile on the transaction-begin error path.
+    let mut tx = match state.agent_db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
-            drop(tx_connection);
             for patch in prepared.iter().rev() {
                 if let Ok(current) = tokio::fs::read(&patch.file).await {
                     if patch_engine::sha256_hex(&current) == patch.proposed_hash {
@@ -4736,9 +4723,6 @@ pub async fn apply_patch_batch(
     }
     if let Some(error) = db_error {
         tx.rollback().await.ok();
-        // release_patch_lock uses the pool; return the manually acquired
-        // connection first so a single-connection pool cannot strand the lock.
-        drop(tx_connection);
         let mut rollback_errors = Vec::new();
         for patch in prepared.iter().rev() {
             match tokio::fs::read(&patch.file).await {
@@ -4767,9 +4751,6 @@ pub async fn apply_patch_batch(
         ));
     }
     if let Err(error) = tx.commit().await {
-        // The transaction is consumed, but its manually acquired pool
-        // connection remains held until this guard is dropped.
-        drop(tx_connection);
         let mut rollback_errors = Vec::new();
         for patch in prepared.iter().rev() {
             match tokio::fs::read(&patch.file).await {
@@ -4797,9 +4778,6 @@ pub async fn apply_patch_batch(
             format!("Batch status commit failed: {error}{suffix}"),
         ));
     }
-    // The transaction has committed. Return the manually acquired connection
-    // before release_patch_lock performs a fresh pool acquisition.
-    drop(tx_connection);
     for held in &locked {
         release_patch_lock(&state, held).await;
     }
