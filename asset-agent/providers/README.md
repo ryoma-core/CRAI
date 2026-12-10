@@ -1,42 +1,37 @@
-# CRAI Image-to-3D Provider (Windows)
+# CRAI Image Intelligence Provider (Windows)
 
-CRAI's local Asset Agent and all core inference run on Windows. Image-to-3D is an optional specialist capability and is not required for CRAI startup, chat, retrieval, embedding, Blender workflows, or Bevy integration.
+The adapter uses a separately installed ComfyUI instance and an API-format workflow JSON. CRAI does not install ComfyUI, download model weights, or choose a model license.
 
-## Stable Fast 3D (experimental Windows support)
+## Configure ComfyUI
 
-Upstream: https://github.com/Stability-AI/stable-fast-3d
+Install ComfyUI and the selected checkpoint/workflow using its official Windows instructions. Export the workflow in API format. It must contain a positive conditioning node (text input), negative conditioning node (text input), Empty Latent Image node (width/height), sampler (seed or noise_seed), and Save Image output node. Node IDs are configured explicitly because ComfyUI graphs are model-specific.
 
-Stable Fast 3D is the only image-to-3D adapter currently documented for Windows use. Upstream Windows support is experimental; do not assume compatibility. Validate the exact Windows version, Python, PyTorch, CUDA toolkit/runtime, NVIDIA driver, and GPU before enabling it. The upstream README reports approximately 6 GB VRAM for a single image at default settings; actual memory use varies with image and settings.
+## Start the CRAI adapter
 
-The model is gated and distributed under the Stability AI Community License. Obtain model access and review the license for the intended use before enabling the provider.
+PowerShell example:
 
-### Install and start
+    $env:CRAI_IMAGE_HOST = "127.0.0.1"
+    $env:CRAI_IMAGE_PORT = "8091"
+    $env:CRAI_IMAGE_PROVIDER_TOKEN = "<random secret, 32-256 characters>"
+    $env:CRAI_IMAGE_PROVIDER_URL = "http://127.0.0.1:8091"
+    $env:CRAI_IMAGE_PROVIDER_MODEL = "comfyui-workflow"
+    $env:CRAI_IMAGE_WORKFLOW_PATH = "C:\CRAI\workflows\image_api.json"
+    $env:CRAI_COMFYUI_URL = "http://127.0.0.1:8188"
+    $env:CRAI_COMFYUI_POSITIVE_NODE = "6"
+    $env:CRAI_COMFYUI_NEGATIVE_NODE = "7"
+    $env:CRAI_COMFYUI_LATENT_NODE = "5"
+    $env:CRAI_COMFYUI_SAMPLER_NODE = "3"
+    $env:CRAI_COMFYUI_OUTPUT_NODE = "9"
+    python .\asset-agent\providers\comfyui_image_service.py
 
-Follow the official repository installation instructions and request access to `stabilityai/stable-fast-3d` on Hugging Face. Start the CRAI adapter from the supported Windows Python environment:
+Set the same provider token, URL, and model in the Asset Agent process environment before starting crai-asset-agent run. Never put secrets in Asset Job parameters or repository files.
 
-```powershell
-$env:CRAI_3D_HOST = "127.0.0.1"
-$env:CRAI_3D_PORT = "8090"
-$env:CRAI_3D_PROVIDER_TOKEN = "a-long-random-secret"
-python .\asset-agent\providers\stable_fast_3d_service.py
-```
+## Jobs
 
-Configure the Windows Asset Agent:
+Create an image_generation Asset Job. The job brief is the prompt. Parameters:
+- image_kind: concept_art, texture_base_color, texture_normal, texture_roughness, texture_metallic, or texture_ao.
+- resolution: 512, 768, or 1024.
+- negative_prompt: optional, maximum 4 KiB.
+- seed: optional unsigned 63-bit integer; omitted seeds are derived from the Job ID.
 
-```powershell
-$env:CRAI_3D_PROVIDER_URL = "http://127.0.0.1:8090"
-$env:CRAI_3D_PROVIDER_MODEL = "stabilityai/stable-fast-3d"
-$env:CRAI_3D_PROVIDER_TOKEN = "a-long-random-secret"
-```
-
-Keep the service loopback-bound unless remote access is intentionally configured with authentication and firewall restrictions. Never commit provider tokens.
-
-The adapter uses the authenticated `/health` and `/generate` contract, validates the returned GLB header and declared length, and passes the result to Blender for structural QA, preview rendering, and project export. Structural QA does not establish visual quality, retopology quality, rigging quality, or Bevy compatibility. A Bevy-side reload check and human review are still required.
-
-## Platform boundary
-
-- CRAI generation LLM and embedding inference: Windows-native.
-- CRAI Backend, Frontend, and Asset Agent local execution: Windows.
-- Blender and Bevy asset validation: Windows workstation.
-- Image-to-3D provider: optional Windows process, enabled only after local compatibility validation.
-- All provider processes must execute natively on Windows.
+Outputs are generated-image.png and image-generation-report.json. Generated Normal/Roughness/Metallic/AO images are not automatically physically correct. Validate channel semantics and color space, then bind them through Material Intelligence before production use.
