@@ -1559,7 +1559,7 @@ async fn search_knowledge_sources(
     Json(request): Json<KnowledgeWebSearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let query = request.query.trim();
+    let query = request.query.trim().to_owned();
     if query.is_empty() || query.len() > 2048 {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1578,7 +1578,7 @@ async fn search_knowledge_sources(
         )
     })?;
     let request_id = request.request_id;
-    if let Some(id) = request_id.as_deref() {
+    if let Some(id) = request_id.clone() {
         let mut connection = state.agent_db.acquire().await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "Research request connection failed", "details": error.to_string() })),
@@ -1589,7 +1589,7 @@ async fn search_knowledge_sources(
              WHERE id = ?",
         )
         .bind(unix_timestamp()?)
-        .bind(id.to_owned())
+        .bind(id.clone())
         .execute(&mut *connection)
         .await
         .map_err(|error| (
@@ -1606,7 +1606,7 @@ async fn search_knowledge_sources(
         }
     }
     let provider = knowledge_search::SearxngProvider::new(endpoint);
-    match knowledge_search::KnowledgeSearchProvider::search(&provider, query, request.limit).await {
+    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await {
         Ok(candidates) => {
             let now = unix_timestamp()?;
             let mut persisted_candidates = Vec::with_capacity(candidates.len());
@@ -1644,12 +1644,12 @@ async fn search_knowledge_sources(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "Search candidates could not be persisted", "details": error.to_string() })),
                 ))?;
-                if let Some(request_id) = request_id.as_deref() {
+                if let Some(request_id) = request_id.clone() {
                     let persisted_id: String = sqlx::query_scalar(
                         "SELECT id FROM knowledge_research_candidates
                          WHERE research_request_id = ? AND canonical_url = ?",
                     )
-                    .bind(request_id.to_owned())
+                    .bind(request_id.clone())
                     .bind(candidate.url.clone())
                     .fetch_one(&mut *connection)
                     .await
@@ -1662,7 +1662,7 @@ async fn search_knowledge_sources(
                 persisted_candidates.push(candidate);
             }
             let candidates = persisted_candidates;
-            if let Some(id) = request_id.as_deref() {
+            if let Some(id) = request_id.clone() {
                 let mut connection = state.agent_db.acquire().await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "Research completion connection failed", "details": error.to_string() })),
@@ -1673,7 +1673,7 @@ async fn search_knowledge_sources(
                      WHERE id = ?",
                 )
                 .bind(unix_timestamp()?)
-                .bind(id.to_owned())
+                .bind(id.clone())
                 .execute(&mut *connection)
                 .await
                 .map_err(|error| (
@@ -1688,7 +1688,7 @@ async fn search_knowledge_sources(
             })))
         }
         Err(error) => {
-            if let Some(id) = request_id.as_deref() {
+            if let Some(id) = request_id.clone() {
                 if let Ok(mut connection) = state.agent_db.acquire().await {
                     let _ = sqlx::query(
                         "UPDATE knowledge_research_requests
@@ -1697,7 +1697,7 @@ async fn search_knowledge_sources(
                     )
                     .bind(error.clone())
                     .bind(unix_timestamp()?)
-                    .bind(id.to_owned())
+                    .bind(id.clone())
                     .execute(&mut *connection)
                     .await;
                 }
