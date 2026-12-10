@@ -4563,6 +4563,7 @@ fn dispatch_action(
         })),
     }
 }
+}
 
 fn action_name(action: &AgentAction) -> &'static str {
     match action {
