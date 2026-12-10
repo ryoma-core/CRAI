@@ -33,6 +33,9 @@ pub(crate) const MAX_AGENT_RUN_DURATION_SECONDS: i64 = 3600;
 const AGENT_RUNTIME_POOL_LEASE_TTL_SECS: i64 = 120;
 const AGENT_RUNTIME_POOL_LEASE_RENEW_SECS: u64 = 30;
 
+#[inline(always)]
+pub(crate) fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentRole {
     Architect,
@@ -6465,19 +6468,20 @@ async fn run_tool_followup_inner(
         .unwrap_or_default()
         .to_string();
     let experience_query = format!("{} {}", current_question, previous_answer);
-    let experience_context = build_project_experience_context(
+    let experience_future = build_project_experience_context(
         state.agent_db.clone(),
         project_id.to_owned(),
         experience_query,
         state.embedding_provider.clone(),
-    )
-    .await;
+    );
+    assert_send_future(&experience_future);
+    let experience_context = experience_future.await;
     let active_task_id = request_payload
         .get("crai_active_task_id")
         .or_else(|| request_payload.get("crai_task_id"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let role_state_context = build_agent_role_state_context(
+    let role_state_future = build_agent_role_state_context(
         state.agent_db.clone(),
         project_id.to_owned(),
         run_id.to_owned(),
@@ -6485,8 +6489,9 @@ async fn run_tool_followup_inner(
         stage.to_owned(),
         current_action_count,
         active_task_id.clone(),
-    )
-    .await;
+    );
+    assert_send_future(&role_state_future);
+    let role_state_context = role_state_future.await;
     if !experience_context.is_empty() {
         if let Some(system) = messages
             .iter_mut()
@@ -6500,14 +6505,15 @@ async fn run_tool_followup_inner(
             messages.insert(0, json!({"role":"system","content":experience_context}));
         }
     }
-    let bus_context = build_agent_message_bus_context(
+    let bus_context_future = build_agent_message_bus_context(
         state.agent_db.clone(),
         project_id.to_owned(),
         run_id.to_owned(),
         active_task_id,
         role,
-    )
-    .await;
+    );
+    assert_send_future(&bus_context_future);
+    let bus_context = bus_context_future.await;
     if !bus_context.is_empty() {
         if let Some(system) = messages
             .iter_mut()
@@ -8488,18 +8494,20 @@ async fn run_additional_action_cycles(
                 format!("Tester post-change review unavailable: {error}")
             }
         };
-        let reviewer_findings = verify_specialist_findings_evidence(
+        let reviewer_findings_future = verify_specialist_findings_evidence(
             state.agent_db.clone(),
             project_id.to_owned(),
             parse_specialist_findings(&reviewer_feedback, "Reviewer"),
-        )
-        .await;
-        let tester_findings = verify_specialist_findings_evidence(
+        );
+        assert_send_future(&reviewer_findings_future);
+        let reviewer_findings = reviewer_findings_future.await;
+        let tester_findings_future = verify_specialist_findings_evidence(
             state.agent_db.clone(),
             project_id.to_owned(),
             parse_specialist_findings(&tester_feedback, "Tester"),
-        )
-        .await;
+        );
+        assert_send_future(&tester_findings_future);
+        let tester_findings = tester_findings_future.await;
         let mut consensus = build_conflict_consensus(&reviewer_findings, &tester_findings);
         consensus["independent_runtime_consultation"] = json!(independent_final_review_is_complete);
         let verdict = independent_review_verdict(
@@ -12158,10 +12166,12 @@ pub(crate) async fn resume_run_impl(
         stored_results = json!([]);
     }
     let mut results = stored_results.as_array().cloned().unwrap_or_default();
-    let (has_approved_jobs, approved_jobs_terminal) =
-        hydrate_approved_job_results(state.agent_db.clone(), project_id.clone(), &mut results)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let hydrate_future =
+        hydrate_approved_job_results(state.agent_db.clone(), project_id.clone(), &mut results);
+    assert_send_future(&hydrate_future);
+    let (has_approved_jobs, approved_jobs_terminal) = hydrate_future
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if has_approved_jobs && !approved_jobs_terminal {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -12474,7 +12484,7 @@ pub(crate) async fn resume_run_impl(
     let mut action_rounds = 0usize;
     if let Some(actions) = round1.as_ref() {
         action_rounds = 1;
-        if let Err(error) = execute_resumable_round(
+        let round_future = execute_resumable_round(
             state.clone(),
             project_id.clone(),
             run_id.clone(),
@@ -12484,9 +12494,9 @@ pub(crate) async fn resume_run_impl(
             all_actions.clone(),
             &mut results,
             request_payload.clone(),
-        )
-        .await
-        {
+        );
+        assert_send_future(&round_future);
+        if let Err(error) = round_future.await {
             execution_error = Some(error);
         }
     }
