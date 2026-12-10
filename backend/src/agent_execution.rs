@@ -9082,11 +9082,11 @@ async fn finalize_agent_run(
             completion_judge_required_for_run(dispatched_task_count, mapped_acceptance_count);
         let candidate_results = Value::Array(compact_action_results(results));
         match crate::engineering_intelligence::record_completion_judgement_in_transaction(
-            &mut tx,
-            &project_id,
-            &run_id,
-            "completed",
-            &candidate_results,
+            &mut *tx,
+            project_id.clone(),
+            run_id.clone(),
+            "completed".to_owned(),
+            candidate_results.clone(),
         )
         .await
         {
