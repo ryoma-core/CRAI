@@ -3284,7 +3284,13 @@ mod tests {
         ]);
         let mut tx = pool.begin().await.unwrap();
         let judgement =
-            record_completion_judgement_in_transaction(&mut *tx, "p".to_owned(), "r".to_owned(), "completed".to_owned(), results.clone())
+            record_completion_judgement_in_transaction(
+                &mut *tx,
+                "p".to_owned(),
+                "r".to_owned(),
+                "completed".to_owned(),
+                results.clone(),
+            )
                 .await
                 .unwrap();
         assert_eq!(judgement["verdict"], "reject");
