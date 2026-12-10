@@ -4613,7 +4613,6 @@ fn describe_action(action: &AgentAction) -> String {
             format!("Requested user-controlled verification: {reason}")
         }
     }
-    }
 }
 
 async fn persist_action_experiences(
