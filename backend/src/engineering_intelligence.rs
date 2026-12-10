@@ -2208,11 +2208,11 @@ pub async fn run_completion_judge(
     let results: Value =
         serde_json::from_str(&run.get::<String, _>("result_json")).unwrap_or(json!([]));
     let mut judgement = record_completion_judgement_in_transaction(
-        &mut tx,
-        &project_id,
-        &run_id,
-        &run_status,
-        &results,
+        &mut *tx,
+        project_id.clone(),
+        run_id.clone(),
+        run_status.clone(),
+        results.clone(),
     )
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2882,7 +2882,7 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .execute(&pool).await.map_err(|e|e.to_string())?;
             let claim = json!({"status":"succeeded","passed":true,"exit_code":0,"timed_out":false,"output_limited":false,"check_id":"c1"});
             let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-            let accepted = controlled_verification_is_acceptable(&mut tx, "p", "r", Some(&claim))
+            let accepted = controlled_verification_is_acceptable(&mut *tx, "p".to_owned(), "r".to_owned(), Some(claim.clone()))
                 .await
                 .map_err(|e| e.to_string())?;
             tx.rollback().await.map_err(|e| e.to_string())?;
@@ -3245,7 +3245,7 @@ mod tests {
         ]);
         let mut tx = pool.begin().await.unwrap();
         let judgement =
-            record_completion_judgement_in_transaction(&mut tx, "p", "r", "completed", &results)
+            record_completion_judgement_in_transaction(&mut *tx, "p".to_owned(), "r".to_owned(), "completed".to_owned(), results.clone())
                 .await
                 .unwrap();
         assert_eq!(judgement["verdict"], "reject");
@@ -3264,11 +3264,11 @@ mod tests {
             results[1].clone()
         ]);
         let deferred = record_completion_judgement_in_transaction(
-            &mut tx,
-            "p",
-            "r",
-            "awaiting_user_verification",
-            &stale_review,
+            &mut *tx,
+            "p".to_owned(),
+            "r".to_owned(),
+            "awaiting_user_verification".to_owned(),
+            stale_review.clone(),
         )
         .await
         .unwrap();
@@ -3283,11 +3283,11 @@ mod tests {
             results[1].clone()
         ]);
         let approved = record_completion_judgement_in_transaction(
-            &mut tx,
-            "p",
-            "r",
-            "awaiting_user_verification",
-            &fresh_review,
+            &mut *tx,
+            "p".to_owned(),
+            "r".to_owned(),
+            "awaiting_user_verification".to_owned(),
+            fresh_review.clone(),
         )
         .await
         .unwrap();
@@ -3298,11 +3298,11 @@ mod tests {
             .await
             .unwrap();
         let unmapped_task = record_completion_judgement_in_transaction(
-            &mut tx,
-            "p",
-            "r",
-            "awaiting_user_verification",
-            &fresh_review,
+            &mut *tx,
+            "p".to_owned(),
+            "r".to_owned(),
+            "awaiting_user_verification".to_owned(),
+            fresh_review.clone(),
         )
         .await
         .unwrap();
@@ -3324,11 +3324,11 @@ mod tests {
              "passed":true,"exit_code":1,"timed_out":false,"output_limited":false}
         ]);
         let rejected = record_completion_judgement_in_transaction(
-            &mut tx,
-            "p",
-            "r",
-            "awaiting_user_verification",
-            &failed_verification,
+            &mut *tx,
+            "p".to_owned(),
+            "r".to_owned(),
+            "awaiting_user_verification".to_owned(),
+            failed_verification.clone(),
         )
         .await
         .unwrap();
@@ -3512,7 +3512,7 @@ mod controlled_verification_provenance_tests {
             "passed":true,"exit_code":0,"timed_out":false,"output_limited":false});
         let mut tx = pool.begin().await.unwrap();
         assert!(
-            !controlled_verification_is_acceptable(&mut tx, "p", "run-1", Some(&claim))
+            !controlled_verification_is_acceptable(&mut *tx, "p".to_owned(), "run-1".to_owned(), Some(claim.clone()))
                 .await
                 .unwrap()
         );
@@ -3523,7 +3523,7 @@ mod controlled_verification_provenance_tests {
         .await
         .unwrap();
         assert!(
-            !controlled_verification_is_acceptable(&mut tx, "p", "run-1", Some(&claim))
+            !controlled_verification_is_acceptable(&mut *tx, "p".to_owned(), "run-1".to_owned(), Some(claim.clone()))
                 .await
                 .unwrap()
         );
@@ -3534,7 +3534,7 @@ mod controlled_verification_provenance_tests {
         .await
         .unwrap();
         assert!(
-            controlled_verification_is_acceptable(&mut tx, "p", "run-1", Some(&claim))
+            controlled_verification_is_acceptable(&mut *tx, "p".to_owned(), "run-1".to_owned(), Some(claim.clone()))
                 .await
                 .unwrap()
         );
