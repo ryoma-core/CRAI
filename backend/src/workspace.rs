@@ -875,25 +875,6 @@ fn batch_rollback_preflight_state(
     }
 }
 
-fn batch_rollback_preflight_matches(
-    current: &[u8],
-    applied_hash: &str,
-    original: &str,
-    expected_hash: &str,
-    proposed: &str,
-    proposed_hash: &str,
-) -> bool {
-    batch_rollback_preflight_state(
-        current,
-        applied_hash,
-        original,
-        expected_hash,
-        proposed,
-        proposed_hash,
-    )
-    .is_some()
-}
-
 async fn insert_patch_lock(
     agent_db: &sqlx::SqlitePool,
     project_id: &str,
