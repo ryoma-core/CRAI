@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now_unix() -> i64 {
@@ -16,15 +17,15 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
 /// Callers must provide the caller's existing transaction so role-state,
 /// message delivery, and workspace projection remain one atomic transition.
 pub(crate) async fn persist_shared_agent_workspace(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &str,
-    task_id: &str,
-    role: &str,
-    stage: &str,
+    tx: &mut SqliteConnection,
+    project_id: String,
+    task_id: String,
+    role: String,
+    stage: String,
     cycle: usize,
-    status: &str,
-    output: &Value,
-    recipients: &[&'static str],
+    status: String,
+    output: Value,
+    recipients: Vec<&'static str>,
     details: &mut Option<Value>,
 ) -> Result<(), String> {
     let mut document = details.take().unwrap_or_else(|| json!({}));
@@ -74,10 +75,10 @@ pub(crate) async fn persist_shared_agent_workspace(
     let section_id = format!("{}:{}:{}", role, stage, cycle);
     let section = json!({
         "section_id":section_id.clone(),
-        "owner":role,
-        "stage":stage,
+        "owner":role.as_str(),
+        "stage":stage.as_str(),
         "cycle":cycle,
-        "status":match status {
+        "status":match status.as_str() {
             "completed" => "completed",
             "warning" => "review_required",
             "failed" => "blocked",
@@ -95,7 +96,7 @@ pub(crate) async fn persist_shared_agent_workspace(
         .ok_or("Task _agent_workspace.sections must be an array")?;
     let existing_index = sections.iter().rposition(|item| {
         item.get("section_id").and_then(Value::as_str) == Some(section_id.as_str())
-            || (item.get("owner").and_then(Value::as_str) == Some(role)
+            || (item.get("owner").and_then(Value::as_str) == Some(role.as_str())
                 && item.get("cycle").and_then(Value::as_u64) == Some(cycle as u64)
                 && matches!(
                     item.get("status").and_then(Value::as_str),
@@ -153,9 +154,9 @@ pub(crate) async fn persist_shared_agent_workspace(
         "UPDATE project_tasks SET details_json=? WHERE id=? AND project_id=?"
     )
     .bind(encoded)
-    .bind(task_id.to_owned())
-    .bind(project_id.to_owned())
-    .execute(&mut **tx)
+    .bind(task_id)
+    .bind(project_id)
+    .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
