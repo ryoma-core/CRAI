@@ -2541,46 +2541,46 @@ mod tests {
             Some(true),
             "an exact original hash indicates a prior interrupted rollback step"
         );
-        assert!(batch_rollback_preflight_matches(
+        assert!(batch_rollback_preflight_state(
             proposed.as_bytes(),
             &proposed_hash,
             original,
             &expected,
             proposed,
             &proposed_hash,
-        ));
-        assert!(batch_rollback_preflight_matches(
+        ).is_some());
+        assert!(batch_rollback_preflight_state(
             original.as_bytes(),
             &proposed_hash,
             original,
             &expected,
             proposed,
             &proposed_hash,
-        ));
-        assert!(!batch_rollback_preflight_matches(
+        ).is_some());
+        assert!(!batch_rollback_preflight_state(
             b"external",
             &proposed_hash,
             original,
             &expected,
             proposed,
             &proposed_hash,
-        ));
-        assert!(!batch_rollback_preflight_matches(
+        ).is_some());
+        assert!(!batch_rollback_preflight_state(
             proposed.as_bytes(),
             "wrong-hash",
             original,
             &expected,
             proposed,
             &proposed_hash,
-        ));
-        assert!(!batch_rollback_preflight_matches(
+        ).is_some());
+        assert!(!batch_rollback_preflight_state(
             proposed.as_bytes(),
             &proposed_hash,
             "tampered",
             &expected,
             proposed,
             &proposed_hash,
-        ));
+        ).is_some());
     }
 
     #[tokio::test]
