@@ -1947,3 +1947,114 @@ Use the final source at aa75493 and descendants as the correct implementation.
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - PRE-CHANGE RECONCILIATION AND CI REVIEW
+====================================================================
+
+BK. RECONCILIATION BEFORE FURTHER CODE CHANGES
+---------------------------------------------
+Both ChatGPT and master copies of this document were read before additional
+code changes. At the time of review both files had the same blob SHA:
+30c9b14a360f56fe214d141a41fa8c11ac568ab6 (83,091 characters).
+
+Current master application history reviewed:
+- a0d3023: initialize engineering-intelligence schema in three recovery test
+  fixtures; correct execution-plan Asset Agent sequence index.
+- 1275c70: add agent_run_id to execution-span dispatch test fixture.
+- 2174f7a: initial BM25 bind-order adjustment.
+- ff534df: drop single pooled SQLite connection after rollback in fault test.
+- b9c202f: add message IDs to Message Bus context fixture.
+- aa75493: final BM25 bind ordering across CTE SELECT, category WHERE, outer
+  SELECT scoring and LIMIT placeholders.
+The first BM25 change was superseded/refined by aa75493.
+
+BL. HISTORICAL CI EVIDENCE
+--------------------------
+Fetched the full log for failed run #96:
+https://github.com/ryoma-core/CRAI/actions/runs/48549893354
+
+Confirmed:
+- cargo fmt: PASS
+- cargo check: PASS
+- cargo test: FAIL, 992 passed, 9 failed, 2 ignored
+- release build: SKIPPED because tests failed
+- frontend production build: PASS
+
+The original nine failures and exact messages remain as previously recorded.
+This is the baseline evidence, not the current post-fix result.
+
+BM. CURRENT VERIFICATION RUN #103
+---------------------------------
+Run #103 tests application commit:
+aa7549334de6d212093d872cf4633863ea8099ae
+https://github.com/ryoma-core/CRAI/actions/runs/48553124130
+
+At the latest check:
+- Rust formatting: PASS
+- cargo check: PASS
+- cargo test --all-targets: IN PROGRESS
+- release build: pending
+- frontend production build: PASS
+
+Runs #97 through #102 were cancelled and are not validation evidence.
+The documentation synchronization commit on master uses [skip ci] so it
+does not supersede run #103.
+
+BN. WORKSPACE PATCH HTTP 409 - INVESTIGATION STATE
+--------------------------------------------------
+The failing assertion is the FIRST rollback request at main.rs line 10581,
+immediately after:
+- apply HTTP response is asserted successful;
+- the on-disk file is read back and equals "updated\n";
+- GET batch detail returns status "applied";
+- GET file detail returns proposal status "applied".
+
+Source trace confirms:
+1. apply_patch_batch preflights every file's expected/original/proposed hashes.
+2. It atomically writes proposed bytes and independently verifies the
+   post-write SHA-256.
+3. It updates each proposal to status='applied' and applied_sha256=proposed_hash
+   inside the Agent DB transaction.
+4. It changes batch status to 'applied' in that same transaction.
+5. It releases each proposal's patch lock after commit.
+6. rollback_patch_batch then checks permission, batch status/rollback marker,
+   item count, proposal status, rollback lock, applied_sha256, stored content
+   hashes, and current file hash before restoring.
+7. The test's earlier assertions make several rollback rejection conditions
+   unlikely, but do not expose applied_sha256 or patch-lock rows.
+
+The original test assertion did not print the JSON error body, so run #96 only
+shows 409 and cannot establish which rollback precondition rejected it.
+No implementation hypothesis is promoted to confirmed at this stage.
+
+Remaining plausible branches to discriminate:
+- permission check returned a conflict (for example a one-time grant conflict,
+  although the fixture declares one_time=0 and project scope);
+- a stale project_patch_locks row remained after apply;
+- applied_sha256 or stored hash fields do not match the rollback preflight;
+- root/file resolution rejected the post-apply file;
+- batch/rollback marker state differs from the GET detail representation.
+
+Next action after run #103 completes:
+1. Add the JSON response body to the failing rollback assertion so the next
+   CI failure identifies the exact API error.
+2. If the error points to a state/hash precondition, query the test DB state
+   immediately before rollback and assert the relevant status, hash, and lock
+   rows in the fixture.
+3. Fix only the proven cause. Preserve fail-closed rollback behavior.
+4. Rerun CI and record the new result.
+
+BO. CURRENT ACTIONS TAKEN IN THIS REVIEW
+----------------------------------------
+- No application source changes were made during this pre-change audit.
+- Read both analysis document copies and confirmed they were synchronized.
+- Read full historical run #96 backend logs.
+- Re-traced rollback handler and apply handler source paths.
+- Re-traced project permission scope matching and grant consumption logic.
+- Confirmed current run #103 has formatting and cargo check passed, with tests
+  still running at the time of inspection.
+
+END OF SESSION UPDATE
+====================================================================
