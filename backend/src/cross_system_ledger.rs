@@ -254,96 +254,96 @@ pub fn append_trusted_event_in_transaction<'a>(
 ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'a {
     let project_id = project_id.to_owned();
     async move {
-    let event = validate_event(request, received_at_unix)?;
-    let existing = sqlx::query(
-        "SELECT id,event_hash,event_type,correlation_id,actor,occurred_at_unix,payload_json,evidence_refs_json
-         FROM cross_system_events
-         WHERE project_id=? AND source=? AND external_event_id=?",
-    )
-    .bind(project_id.clone())
-    .bind(event.source.clone())
-    .bind(event.external_event_id.clone())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| format!("Existing event lookup failed: {error}"))?;
+        let event = validate_event(request, received_at_unix)?;
+        let existing = sqlx::query(
+            "SELECT id,event_hash,event_type,correlation_id,actor,occurred_at_unix,payload_json,evidence_refs_json
+             FROM cross_system_events
+             WHERE project_id=? AND source=? AND external_event_id=?",
+        )
+        .bind(project_id.clone())
+        .bind(event.source.clone())
+        .bind(event.external_event_id.clone())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| format!("Existing event lookup failed: {error}"))?;
 
-    if let Some(row) = existing {
-        let persisted_digest = event_payload_sha256(
-            &row.get::<String, _>("payload_json"),
-            &row.get::<String, _>("evidence_refs_json"),
-        );
-        let identity = global_policy::ProducerEventIdentity {
-            source: event.source.clone(),
-            external_event_id: event.external_event_id.clone(),
-            event_type: event.event_type.clone(),
-            payload_sha256: event.payload_sha256.clone(),
-        };
-        let payload_disposition =
-            global_policy::classify_producer_event(&identity, Some(&persisted_digest))
-                .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
-        let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
-            && row.get::<String, _>("event_type") == event.event_type
-            && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
-            && row.get::<String, _>("actor") == event.actor
-            && (!event.occurred_at_explicit
-                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix);
-        if !same_event {
-            return Err("external_event_id was already used for a different event payload".into());
+        if let Some(row) = existing {
+            let persisted_digest = event_payload_sha256(
+                &row.get::<String, _>("payload_json"),
+                &row.get::<String, _>("evidence_refs_json"),
+            );
+            let identity = global_policy::ProducerEventIdentity {
+                source: event.source.clone(),
+                external_event_id: event.external_event_id.clone(),
+                event_type: event.event_type.clone(),
+                payload_sha256: event.payload_sha256.clone(),
+            };
+            let payload_disposition =
+                global_policy::classify_producer_event(&identity, Some(&persisted_digest))
+                    .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
+            let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
+                && row.get::<String, _>("event_type") == event.event_type
+                && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
+                && row.get::<String, _>("actor") == event.actor
+                && (!event.occurred_at_explicit
+                    || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix);
+            if !same_event {
+                return Err("external_event_id was already used for a different event payload".into());
+            }
+            return Ok(json!({
+                "id":row.get::<String,_>("id"),
+                "event_hash":row.get::<String,_>("event_hash"),
+                "idempotent_replay":true
+            }));
         }
-        return Ok(json!({
-            "id":row.get::<String,_>("id"),
-            "event_hash":row.get::<String,_>("event_hash"),
-            "idempotent_replay":true
-        }));
-    }
 
-    let causation_id =
-        validate_causation_parent(connection, project_id.clone(), event.payload_json.clone()).await?;
-    let previous_hash: Option<String> = sqlx::query_scalar(
-        "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
-    )
-    .bind(project_id.to_owned())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| format!("Previous event hash lookup failed: {error}"))?;
-    let id = Uuid::new_v4().to_string();
-    let hash = event_hash(
-        &id,
-        &project_id,
-        &event,
-        previous_hash.as_deref(),
-        received_at_unix,
-    );
-    sqlx::query(
-        "INSERT INTO cross_system_events(
-            id,project_id,source,event_type,external_event_id,correlation_id,actor,
-            occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
-         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    )
-    .bind(id.clone())
-    .bind(project_id.to_owned())
-    .bind(event.source.clone())
-    .bind(event.event_type.clone())
-    .bind(event.external_event_id.clone())
-    .bind(event.correlation_id.clone())
-    .bind(event.actor.clone())
-    .bind(event.occurred_at_unix)
-    .bind(event.payload_json.clone())
-    .bind(event.evidence_refs_json.clone())
-    .bind(previous_hash.clone())
-    .bind(hash.clone())
-    .bind(received_at_unix)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| format!("Cross-system event insert failed: {error}"))?;
+        let causation_id =
+            validate_causation_parent(connection, project_id.clone(), event.payload_json.clone()).await?;
+        let previous_hash: Option<String> = sqlx::query_scalar(
+            "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .bind(project_id.to_owned())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| format!("Previous event hash lookup failed: {error}"))?;
+        let id = Uuid::new_v4().to_string();
+        let hash = event_hash(
+            &id,
+            &project_id,
+            &event,
+            previous_hash.as_deref(),
+            received_at_unix,
+        );
+        sqlx::query(
+            "INSERT INTO cross_system_events(
+                id,project_id,source,event_type,external_event_id,correlation_id,actor,
+                occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
+             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        )
+        .bind(id.clone())
+        .bind(project_id.to_owned())
+        .bind(event.source.clone())
+        .bind(event.event_type.clone())
+        .bind(event.external_event_id.clone())
+        .bind(event.correlation_id.clone())
+        .bind(event.actor.clone())
+        .bind(event.occurred_at_unix)
+        .bind(event.payload_json.clone())
+        .bind(event.evidence_refs_json.clone())
+        .bind(previous_hash.clone())
+        .bind(hash.clone())
+        .bind(received_at_unix)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Cross-system event insert failed: {error}"))?;
 
-    Ok(json!({
-        "id":id,
-        "event_hash":hash,
-        "previous_hash":previous_hash,
-        "causation_id":causation_id,
-        "idempotent_replay":false
-    }))
+        Ok(json!({
+            "id":id,
+            "event_hash":hash,
+            "previous_hash":previous_hash,
+            "causation_id":causation_id,
+            "idempotent_replay":false
+        }))
     }
 }
 
