@@ -951,14 +951,15 @@ pub async fn ingest_event(
         })));
     }
 
-    let causation_id = validate_causation_parent(&mut *tx, project_id.clone(), event.payload_json.clone())
-        .await
-        .map_err(|message| {
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"error":message})),
-            )
-        })?;
+    let causation_id =
+        validate_causation_parent(&mut *tx, project_id.clone(), event.payload_json.clone())
+            .await
+            .map_err(|message| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"error":message})),
+                )
+            })?;
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
     )
