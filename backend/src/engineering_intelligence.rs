@@ -1332,6 +1332,7 @@ pub async fn record_llm_runtime_metrics(
     task_id: Option<String>,
     dispatch_id: Option<String>,
 ) -> Result<(), String> {
+    let mut connection = pool.acquire().await.map_err(|error| format!("Acquire LLM metrics connection: {error}"))?;
     let metrics = [
         request_latency_ms,
         inference_latency_ms,
@@ -1364,7 +1365,7 @@ pub async fn record_llm_runtime_metrics(
     .bind(task_id.map(|value| value.chars().take(128).collect::<String>()))
     .bind(dispatch_id.map(|value| value.chars().take(128).collect::<String>()))
     .bind(now)
-    .execute(&pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("LLM runtime telemetry insert failed: {error}"))?;
     sqlx::query(
@@ -1380,7 +1381,7 @@ pub async fn record_llm_runtime_metrics(
     .bind(project_id.clone())
     .bind(now.saturating_sub(7 * 24 * 60 * 60))
     .bind(project_id.clone())
-    .execute(&pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("LLM runtime telemetry retention failed: {error}"))?;
     Ok(())
