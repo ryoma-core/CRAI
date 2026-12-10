@@ -1175,7 +1175,7 @@ async fn persist_agent_role_state_owned(
         .as_deref()
         .map(|id| format!("task:{id}:{stage}"))
         .unwrap_or_else(|| stage.clone());
-    if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
+    if !matches!(role_name.as_str(), "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
     if !matches!(
@@ -2455,7 +2455,7 @@ async fn persist_agent_role_state_fenced(
     }
     let role_name = role.as_str().to_owned();
     let persisted_stage = format!("task:{task_id}:{stage}");
-    if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
+    if !matches!(role_name.as_str(), "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
     if !matches!(
@@ -9203,7 +9203,7 @@ async fn record_repair_strategy_outcomes(
         ).bind(project_id.clone()).bind(failure_class.clone()).bind(strategy_id.clone()).bind(strategy_text.clone())
          .bind(if outcome=="verified_success" {1i64} else {0i64})
          .bind(if outcome=="unresolved" {1i64} else {0i64})
-         .bind(outcome).bind(summary.clone())
+         .bind(outcome.clone()).bind(summary.clone())
          .bind(if outcome=="verified_success" {Some(run_id.clone())} else {None})
          .bind(if outcome=="verified_success" {verification_evidence_sha256.clone()} else {String::new()})
          .bind(now_unix())

@@ -1313,7 +1313,7 @@ async fn claim_ready_tasks_impl(
              WHERE id=? AND project_id=? AND status IN ('claimed','running')
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?",
         )
-        .bind(next_status)
+        .bind(next_status.to_owned())
         .bind(retry_after)
         .bind(now)
         .bind(dispatch_id.clone())
@@ -1471,7 +1471,7 @@ async fn claim_ready_tasks_impl(
         .bind(dispatch_id.clone())
         .bind(project_id.clone())
         .bind(task_id.to_owned())
-        .bind(role)
+        .bind(role.to_owned())
         .bind(next_attempt)
         .bind(lease_owner.clone())
         .bind(expires)
