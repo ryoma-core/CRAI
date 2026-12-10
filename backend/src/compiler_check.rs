@@ -1215,10 +1215,10 @@ fn run_bounded_command(
 }
 
 async fn auto_attach_acceptance_evidence(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &str,
-    check_id: &str,
-    command_display: &str,
+    tx: &mut SqliteConnection,
+    project_id: String,
+    check_id: String,
+    command_display: String,
     is_test: bool,
     output: &ExecutionOutput,
     started_at_unix: i64,
@@ -1231,10 +1231,10 @@ async fn auto_attach_acceptance_evidence(
              OR (?=0 AND test_kind='compiler_check'))
          ORDER BY task_id,criterion_id,id",
     )
-    .bind(project_id)
-    .bind(command_display)
+    .bind(project_id.clone())
+    .bind(command_display.clone())
     .bind(if is_test { 1_i64 } else { 0_i64 })
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await?;
     let mut attached = 0usize;
     for row in rows {
@@ -1246,9 +1246,9 @@ async fn auto_attach_acceptance_evidence(
              FROM project_patch_batches
              WHERE project_id=? AND task_id=? AND status='applied'",
         )
-        .bind(project_id)
+        .bind(project_id.clone())
         .bind(&task_id)
-        .fetch_one(&mut **tx)
+        .fetch_one(&mut *tx)
         .await?;
         let fresh = latest_patch_at.is_none_or(|patched_at| started_at_unix > patched_at);
         let succeeded = output.status == "succeeded"
@@ -1276,21 +1276,21 @@ async fn auto_attach_acceptance_evidence(
              WHERE id=? AND project_id=? AND task_id=? AND test_kind=? AND test_ref=?",
         )
         .bind(evidence_status)
-        .bind(check_id)
+        .bind(check_id.clone())
         .bind(evidence.to_string())
         .bind(finished_at_unix)
         .bind(&link_id)
-        .bind(project_id)
+        .bind(project_id.clone())
         .bind(&task_id)
         .bind(&test_kind)
-        .bind(command_display)
-        .execute(&mut **tx)
+        .bind(command_display.clone())
+        .execute(&mut *tx)
         .await?;
         if updated.rows_affected() == 1 {
             attached += 1;
             crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
-                &mut **tx,
-                project_id.to_owned(),
+                tx,
+                project_id.clone(),
                 None,
                 Some(task_id.clone()),
                 "acceptance".to_owned(),
@@ -1306,8 +1306,8 @@ async fn auto_attach_acceptance_evidence(
             )
             .await?;
             agent_control::record_event_in_transaction(
-                &mut **tx,
-                project_id,
+                tx,
+                &project_id,
                 "acceptance.evidence_auto_attached",
                 Some(&link_id),
                 json!({"task_id":task_id.clone(),"check_id":check_id,"status":evidence_status,
@@ -1316,11 +1316,11 @@ async fn auto_attach_acceptance_evidence(
             .await?;
             let linked_batches=sqlx::query_scalar::<_,String>(
                 "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
-            ).bind(project_id).bind(&task_id).fetch_all(&mut **tx).await?;
+            ).bind(project_id.clone()).bind(&task_id).fetch_all(&mut *tx).await?;
             for batch_id in linked_batches {
                 crate::semantic_repair_lineage::record_in_transaction(
-                    &mut **tx,
-                    project_id,
+                    tx,
+                    &project_id,
                     Some(task_id.as_str()),
                     &batch_id,
                     "verification_attached",
@@ -1338,10 +1338,10 @@ async fn auto_attach_acceptance_evidence(
 }
 
 async fn persist_check_result(
-    pool: &SqlitePool,
-    project_id: &str,
-    check_id: &str,
-    command_display: &str,
+    pool: SqlitePool,
+    project_id: String,
+    check_id: String,
+    command_display: String,
     is_test: bool,
     output: &ExecutionOutput,
     parsed: &ParsedDiagnostics,
@@ -1349,7 +1349,8 @@ async fn persist_check_result(
     finished_at_unix: i64,
     duration_ms: i64,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx_connection = pool.acquire().await?;
+    let mut tx = (&mut *tx_connection).begin().await?;
 
     sqlx::query(
         "INSERT INTO compiler_checks
@@ -1358,9 +1359,9 @@ async fn persist_check_result(
           started_at_unix, finished_at_unix, duration_ms)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(check_id)
-    .bind(project_id)
-    .bind(command_display)
+    .bind(check_id.clone())
+    .bind(project_id.clone())
+    .bind(command_display.clone())
     .bind(&output.status)
     .bind(output.exit_code)
     .bind(if output.timed_out { 1_i64 } else { 0_i64 })
@@ -1380,10 +1381,10 @@ async fn persist_check_result(
     // Freshness is evaluated independently for each task so an old check cannot pass a
     // mapping whose Patch Batch was applied later.
     let auto_attached_count = auto_attach_acceptance_evidence(
-        &mut tx,
-        project_id,
-        check_id,
-        command_display,
+        &mut *tx,
+        project_id.clone(),
+        check_id.clone(),
+        command_display.clone(),
         is_test,
         output,
         started_at_unix,
@@ -1392,16 +1393,16 @@ async fn persist_check_result(
     .await?;
 
     append_audit_in_transaction(
-        &mut tx,
-        project_id,
+        &mut *tx,
+        project_id.clone(),
         if command_display.contains(" --test ") {
-            "integration_test.completed"
+            "integration_test.completed".to_owned()
         } else if is_test {
-            "cargo_test.completed"
+            "cargo_test.completed".to_owned()
         } else {
-            "compiler_check.completed"
+            "compiler_check.completed".to_owned()
         },
-        Some(check_id),
+        Some(check_id.clone()),
         json!({
             "command": command_display,
             "status": output.status,
@@ -1515,7 +1516,7 @@ async fn create_check_inner(
 
     let check_id = Uuid::new_v4().to_string();
     let project_root =
-        authorize_and_record_start(&state, &project_id, &check_id, &command_display).await?;
+        authorize_and_record_start(state.clone(), project_id.clone(), check_id.clone(), command_display.clone()).await?;
     crate::cross_system_ledger::global_policy::evaluate_non_job_execution(
         "compiler_check",
         if is_test { "cargo_test" } else { "cargo_check" },
@@ -1575,10 +1576,10 @@ async fn create_check_inner(
     let finished_at_unix = now_unix();
 
     if let Err(_) = persist_check_result(
-        &state.agent_db,
-        &project_id,
-        &check_id,
-        &command_display,
+        state.agent_db.clone(),
+        project_id.clone(),
+        check_id.clone(),
+        command_display.clone(),
         is_test,
         &output,
         &parsed,
