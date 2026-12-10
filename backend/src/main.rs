@@ -7784,7 +7784,7 @@ async fn chat(
             // Project-specific implementation questions are never answered from
             // generic model knowledge alone. Collect real filesystem evidence
             // before the request is sent to llama.cpp.
-            if let Some(query) = user_query.as_deref() {
+            if let Some(query) = user_query.clone() {
                 let project_code_embeddings_enabled = env::var("CRAI_PROJECT_CODE_EMBEDDINGS")
                     .map(|value| {
                         matches!(
@@ -7802,14 +7802,14 @@ async fn chat(
                     state.agent_db.clone(),
                     project_id.to_owned(),
                     root.clone(),
-                    query.to_owned(),
+                    query.clone(),
                     project_embedding_provider,
                 )
                 .await;
                 project_context.push_str(&semantic_context);
-                if project_evidence::requires_project_evidence(query) {
+                if project_evidence::requires_project_evidence(&query) {
                     let evidence_root = root.clone();
-                    let evidence_query = query.to_string();
+                    let evidence_query = query.clone();
                     let evidence = tokio::task::spawn_blocking(move || {
                         project_evidence::collect(&evidence_root, &evidence_query)
                     })
@@ -8036,7 +8036,7 @@ async fn chat(
     let mut retrieval_run_metadata: Option<Value> = None;
     let mut query_execution_guard: Option<database::QueryExecutionGuard> = None;
 
-    if let Some(query) = user_query.as_deref() {
+    if let Some(query) = user_query.clone() {
         query_execution_id = Some(Uuid::new_v4().to_string());
         retrieval_run_id = Some(Uuid::new_v4().to_string());
         let retriever = state.retriever.read().await.clone();
@@ -8045,9 +8045,9 @@ async fn chat(
             .map(|plan| plan.retrieval_top_k)
             .unwrap_or(20);
         let adaptive_retrieval =
-            query_planner::AdaptiveRetrievalProfile::for_question(query, base_retrieval_top_k);
+            query_planner::AdaptiveRetrievalProfile::for_question(&query, base_retrieval_top_k);
         let retrieval_top_k = adaptive_retrieval.recommended_top_k;
-        let query_plan = query_planner::QueryPlan::from_question(query);
+        let query_plan = query_planner::QueryPlan::from_question(&query);
         let queries = query_plan.queries.clone();
         let query_count = queries.len();
 
@@ -8058,7 +8058,7 @@ async fn chat(
                 .as_deref()
                 .expect("QueryExecution ID was initialized")
                 .to_owned(),
-            query.to_owned(),
+            query.clone(),
             "query-planner/1.0.0".to_owned(),
             query_plan.decomposed,
             queries.clone(),
@@ -8245,7 +8245,7 @@ async fn chat(
         let secondary_vector_usable = retriever.secondary_vector_index_usable();
         let vector_usable = primary_vector_usable || secondary_vector_usable;
         let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
-            query,
+            &query,
             payload.get("project_id").and_then(Value::as_str).is_some(),
             primary_vector_usable,
             secondary_vector_usable,
@@ -8266,7 +8266,7 @@ async fn chat(
                 symbol_search_context = program_analysis::search_project_symbols(
                     agent_db.clone(),
                     project_id.to_owned(),
-                    query.to_owned(),
+                    query.clone(),
                     12,
                 )
                 .await
