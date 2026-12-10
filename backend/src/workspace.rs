@@ -6,7 +6,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{Connection, Row};
 use std::{collections::HashSet, sync::Arc};
 use uuid::Uuid;
 
@@ -546,7 +546,8 @@ pub async fn apply_patch_proposal(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
     let transaction_result: Result<(), String> = async {
-        let mut tx = state.agent_db.begin().await.map_err(|error| error.to_string())?;
+        let mut tx_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+        let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
         let update = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
             .bind(&actual_hash).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
             .map_err(|error| error.to_string())?;
@@ -4132,7 +4133,24 @@ pub async fn rollback_patch_batch(
         ));
     }
 
-    let mut tx = match state.agent_db.begin().await {
+    let mut tx_connection = match state.agent_db.acquire().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            for restored_index in restored.iter().rev() {
+                let item = &files[*restored_index];
+                if let Ok(current) = tokio::fs::read(&item.file).await {
+                    if patch_engine::sha256_hex(&current) == item.original_hash {
+                        let _ = atomic_replace(&item.file, item.proposed.as_bytes()).await;
+                    }
+                }
+            }
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
+    let mut tx = match (&mut *tx_connection).begin().await {
         Ok(tx) => tx,
         Err(error) => {
             for restored_index in restored.iter().rev() {
@@ -4573,7 +4591,23 @@ pub async fn apply_patch_batch(
         ));
     }
 
-    let mut tx = match state.agent_db.begin().await {
+    let mut tx_connection = match state.agent_db.acquire().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            for patch in prepared.iter().rev() {
+                if let Ok(current) = tokio::fs::read(&patch.file).await {
+                    if patch_engine::sha256_hex(&current) == patch.proposed_hash {
+                        let _ = atomic_replace(&patch.file, patch.original.as_bytes()).await;
+                    }
+                }
+            }
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
+    let mut tx = match (&mut *tx_connection).begin().await {
         Ok(tx) => tx,
         Err(error) => {
             for patch in prepared.iter().rev() {
