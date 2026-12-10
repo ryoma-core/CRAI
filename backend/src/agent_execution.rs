@@ -4639,78 +4639,78 @@ fn persist_action_experiences(
     results: Vec<Value>,
 ) -> impl std::future::Future<Output = ()> + Send + 'static {
     async move {
-    for index in 0..actions.len() {
-        let action = actions[index].clone();
-        let Ok(mut connection) = pool.acquire().await else {
-            continue;
-        };
-        let result = results
-            .iter()
-            .rev()
-            .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
-            .cloned()
-            .unwrap_or_else(|| json!({"status":"unknown"}));
-        let outcome = result
-            .pointer("/result/toolchain_execution/status")
-            .and_then(Value::as_str)
-            .or_else(|| result.pointer("/result/status").and_then(Value::as_str))
-            .or_else(|| result.get("status").and_then(Value::as_str))
-            .unwrap_or("unknown")
-            .to_owned();
-        let detail = describe_action(&action);
-        let summary = if outcome == "failed" || outcome == "rejected" {
-            let error = result
-                .get("error")
+        for index in 0..actions.len() {
+            let action = actions[index].clone();
+            let Ok(mut connection) = pool.acquire().await else {
+                continue;
+            };
+            let result = results
+                .iter()
+                .rev()
+                .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
+                .cloned()
+                .unwrap_or_else(|| json!({"status":"unknown"}));
+            let outcome = result
+                .pointer("/result/toolchain_execution/status")
                 .and_then(Value::as_str)
-                .unwrap_or("Action failed without a diagnostic");
-            format!(
-                "{detail} failed: {}",
-                error.chars().take(600).collect::<String>()
+                .or_else(|| result.pointer("/result/status").and_then(Value::as_str))
+                .or_else(|| result.get("status").and_then(Value::as_str))
+                .unwrap_or("unknown")
+                .to_owned();
+            let detail = describe_action(&action);
+            let summary = if outcome == "failed" || outcome == "rejected" {
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Action failed without a diagnostic");
+                format!(
+                    "{detail} failed: {}",
+                    error.chars().take(600).collect::<String>()
+                )
+            } else if outcome == "recovered" {
+                format!("{detail}; a previous failure was recovered during Agent Run resume")
+            } else {
+                match &action {
+                    AgentAction::ProposePatchBatch { .. } => {
+                        let batch_id = result
+                            .pointer("/result/batch_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        format!("{detail}; batch_id={batch_id}; user approval is still required")
+                    }
+                    AgentAction::RequestVerification { .. } => {
+                        format!("{detail}; no process was executed")
+                    }
+                    _ => format!("{detail}; action status={outcome}"),
+                }
+            };
+            let id = format!("{run_id}:action:{index}");
+            let confidence = if outcome == "completed" || outcome == "recovered" {
+                0.65_f64
+            } else if outcome == "failed" {
+                0.85_f64
+            } else {
+                0.5_f64
+            };
+            let action_type = action_name(&action).to_owned();
+            let _ = sqlx::query(
+                "INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+                 VALUES(?,?,?,?,?,?,?,?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
+                    confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
             )
-        } else if outcome == "recovered" {
-            format!("{detail}; a previous failure was recovered during Agent Run resume")
-        } else {
-            match &action {
-                AgentAction::ProposePatchBatch { .. } => {
-                    let batch_id = result
-                        .pointer("/result/batch_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    format!("{detail}; batch_id={batch_id}; user approval is still required")
-                }
-                AgentAction::RequestVerification { .. } => {
-                    format!("{detail}; no process was executed")
-                }
-                _ => format!("{detail}; action status={outcome}"),
-            }
-        };
-        let id = format!("{run_id}:action:{index}");
-        let confidence = if outcome == "completed" || outcome == "recovered" {
-            0.65_f64
-        } else if outcome == "failed" {
-            0.85_f64
-        } else {
-            0.5_f64
-        };
-        let action_type = action_name(&action).to_owned();
-        let _ = sqlx::query(
-            "INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
-             VALUES(?,?,?,?,?,?,?,?)
-             ON CONFLICT(id) DO UPDATE SET
-                action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
-                confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
-        )
-        .bind(id)
-        .bind(project_id.clone())
-        .bind(run_id.clone())
-        .bind(action_type)
-        .bind(outcome)
-        .bind(summary)
-        .bind(confidence)
-        .bind(now_unix())
-        .execute(&mut *connection)
-        .await;
-    }
+            .bind(id)
+            .bind(project_id.clone())
+            .bind(run_id.clone())
+            .bind(action_type)
+            .bind(outcome)
+            .bind(summary)
+            .bind(confidence)
+            .bind(now_unix())
+            .execute(&mut *connection)
+            .await;
+        }
     }
 }
 
