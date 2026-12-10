@@ -2681,11 +2681,14 @@ mod verification_weight_tests {
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
 pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
     let mut sections = Vec::<String>::new();
+    let Ok(mut connection) = pool.acquire().await else {
+        return String::new();
+    };
     if let Ok(Some(row)) = sqlx::query(
         "SELECT personality_json, philosophy_json, communication_json, boundaries_json
          FROM cognitive_profiles WHERE id = 'default'",
     )
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *connection)
     .await
     {
         let mut profile = serde_json::Map::new();
@@ -2749,7 +2752,7 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                 retrieval_query = retrieval_query.bind(term.clone());
             }
         }
-        if let Ok(rows) = retrieval_query.fetch_all(&pool).await {
+        if let Ok(rows) = retrieval_query.fetch_all(&mut *connection).await {
             let mut ranked = Vec::<(f64, String, String)>::new();
             for row in rows {
                 let id: String = row.get("id");
@@ -2835,7 +2838,7 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                     "SELECT id FROM cognitive_memory_nodes WHERE source_experience_id=?",
                 )
                 .bind(selected_id)
-                .fetch_optional(&pool)
+                .fetch_optional(&mut *connection)
                 .await
                 .ok()
                 .flatten();
@@ -2860,7 +2863,7 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                 )
                 .bind(&source_node_id)
                 .bind(selected_id)
-                .fetch_all(&pool)
+                .fetch_all(&mut *connection)
                 .await;
                 let Ok(related_rows) = related_rows else {
                     continue;
