@@ -1204,16 +1204,12 @@ async fn claim_ready_tasks_impl(
         ));
     }
     let requested = requested_raw as usize;
-    let mut project_connection = acquire_scheduler_connection(agent_db.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
         .bind(project_id.clone())
-        .fetch_optional(&mut *project_connection)
+        .fetch_optional(&agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-    drop(project_connection);
     let worker_id = payload
         .get("worker_id")
         .and_then(Value::as_str)
@@ -1242,10 +1238,7 @@ async fn claim_ready_tasks_impl(
     // Claim cycles read the current lease set before inserting new dispatches.
     // Reserve SQLite's writer slot up front so concurrent workers cannot both
     // build decisions from the same deferred read snapshot and fail on upgrade.
-    let mut claim_connection = acquire_scheduler_connection(agent_db.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let mut tx = (&mut *claim_connection)
+    let mut tx = agent_db
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -1501,11 +1494,11 @@ async fn claim_ready_tasks_impl(
         .execute(&mut *tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        agent_control::record_event_in_transaction(
+        agent_control::record_event_in_transaction_owned(
             &mut *tx,
-            &project_id,
-            "agent_task.dispatched",
-            Some(task_id.as_str()),
+            project_id.clone(),
+            "agent_task.dispatched".to_owned(),
+            Some(task_id.clone()),
             json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let task_value = json!({
