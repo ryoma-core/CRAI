@@ -8692,7 +8692,7 @@ async fn record_repair_strategy_outcomes(
          .bind(if outcome=="verified_success" {1i64} else {0i64})
          .bind(if outcome=="unresolved" {1i64} else {0i64})
          .bind(outcome).bind(&summary)
-         .bind(if outcome=="verified_success" {Some(run_id)} else {None})
+         .bind(if outcome=="verified_success" {Some(run_id.clone())} else {None})
          .bind(if outcome=="verified_success" {verification_evidence_sha256.as_str()} else {""})
          .bind(now_unix())
          .execute(&mut *tx).await.map_err(|error|error.to_string())?;
@@ -10397,6 +10397,26 @@ pub async fn process_chat_response(
         "cancelled": cancelled
     });
     Ok(())
+}
+
+pub async fn process_chat_response_owned(
+    state: Arc<AppState>,
+    project_id: String,
+    conversation_id: Option<String>,
+    user_request: String,
+    request_payload: Value,
+    mut response: Value,
+) -> Result<Value, ApiError> {
+    process_chat_response(
+        &state,
+        &project_id,
+        conversation_id.as_deref(),
+        &user_request,
+        &request_payload,
+        &mut response,
+    )
+    .await?;
+    Ok(response)
 }
 
 fn should_infer_first_round(
@@ -13563,7 +13583,7 @@ mod tests {
             "cancelled".to_owned(),
             "cancelled".to_owned(),
             "evidence_first_diagnosis".to_owned(),
-            "No automatic repair"
+            "No automatic repair".to_owned()
         )
         .await
         .unwrap());
@@ -13627,7 +13647,7 @@ mod tests {
             "compile error A".to_owned(),
             "compile_or_type_error".to_owned(),
             "compiler_diagnostic_localization".to_owned(),
-            "Inspect compiler diagnostics and fix the smallest affected symbol."
+            "Inspect compiler diagnostics and fix the smallest affected symbol.".to_owned()
         )
         .await
         .unwrap());
@@ -13651,7 +13671,7 @@ mod tests {
             "test failure B".to_owned(),
             "test_assertion_or_panic".to_owned(),
             "failing_test_reproduction".to_owned(),
-            "Trace the failing assertion and preserve it as a regression test."
+            "Trace the failing assertion and preserve it as a regression test.".to_owned()
         )
         .await
         .unwrap());
@@ -13663,7 +13683,7 @@ mod tests {
             "asset failure C".to_owned(),
             "blender_scene_or_animation_validation".to_owned(),
             "evaluated_blender_animation_repair".to_owned(),
-            "Inspect evaluated Blender animation and skinning."
+            "Inspect evaluated Blender animation and skinning.".to_owned()
         )
         .await
         .unwrap());
@@ -13675,7 +13695,7 @@ mod tests {
             "fourth failure D".to_owned(),
             "bevy_asset_or_scene_runtime".to_owned(),
             "bevy_scene_import_repair".to_owned(),
-            "Inspect Bevy scene loading and spawn evidence."
+            "Inspect Bevy scene loading and spawn evidence.".to_owned()
         )
         .await
         .unwrap());
@@ -13745,7 +13765,7 @@ mod tests {
             "audit test".to_owned(),
             "compile_or_type_error".to_owned(),
             "compiler_diagnostic_localization".to_owned(),
-            "Inspect compiler diagnostics."
+            "Inspect compiler diagnostics.".to_owned()
         )
         .await
         .is_err());
@@ -15040,7 +15060,7 @@ mod tests {
             "compiler type error".to_owned(),
             "compile_or_type_error".to_owned(),
             "compiler_diagnostic_localization".to_owned(),
-            "Inspect compiler diagnostics and patch the smallest affected symbol."
+            "Inspect compiler diagnostics and patch the smallest affected symbol.".to_owned()
         )
         .await
         .unwrap());

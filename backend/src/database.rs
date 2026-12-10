@@ -2207,6 +2207,13 @@ impl QueryExecutionGuard {
             interval.tick().await;
             loop {
                 interval.tick().await;
+                let mut heartbeat_connection = match heartbeat_pool.acquire().await {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        eprintln!("QueryExecution heartbeat could not acquire a connection for {heartbeat_id}: {error}");
+                        continue;
+                    }
+                };
                 match sqlx::query(
                     "UPDATE query_executions SET lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved') AND lease_expires_at > CURRENT_TIMESTAMP"
                 )
@@ -2214,7 +2221,7 @@ impl QueryExecutionGuard {
                 .bind(&heartbeat_backend)
                 .bind(&heartbeat_owner)
                 .bind(fencing_token)
-                .execute(&heartbeat_pool)
+                .execute(&mut *heartbeat_connection)
                 .await {
                     Ok(result) if result.rows_affected() == 1 => {}
                     Ok(_) => {
@@ -2272,6 +2279,13 @@ impl Drop for QueryExecutionGuard {
                     "failure_reason": "request exited before QueryExecution was finalized",
                     "retryable": true
                 }).to_string();
+                let mut connection = match pool.acquire().await {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        eprintln!("Failed to acquire QueryExecution failure connection for {id}: {error}");
+                        return;
+                    }
+                };
                 if let Err(error) = sqlx::query(
                     "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved')"
                 )
@@ -2280,7 +2294,7 @@ impl Drop for QueryExecutionGuard {
                 .bind(&backend)
                 .bind(&owner)
                 .bind(token)
-                .execute(&pool)
+                .execute(&mut *connection)
                 .await {
                     eprintln!("Failed to persist QueryExecution failure state for {id}: {error}");
                 }

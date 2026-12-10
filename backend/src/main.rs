@@ -8893,13 +8893,13 @@ async fn chat(
         payload["crai_cognitive_intent"] = json!(cognitive_plan.intent.as_str());
         payload["crai_prompt_policy"] = prompt_policy_metadata.clone();
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
-        agent_execution::process_chat_response(
-            &state,
-            &project_id,
-            conversation_id,
-            &question,
-            &payload,
-            &mut body,
+        body = agent_execution::process_chat_response_owned(
+            state.clone(),
+            project_id.clone(),
+            conversation_id.map(str::to_owned),
+            question.clone(),
+            payload.clone(),
+            body,
         )
         .await?;
         // Tool-feedback completions replace the first model answer. Re-run all
