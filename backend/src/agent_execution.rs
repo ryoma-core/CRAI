@@ -11834,40 +11834,40 @@ fn request_agent_run_cancel(
     let project_id = project_id.to_owned();
     let run_id = run_id.to_owned();
     async move {
-    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
+        let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+        let mut tx = (&mut *tx_connection)
+            .begin()
+            .await
+            .map_err(|error| error.to_string())?;
+        let updated = sqlx::query(
+            "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
+        )
+        .bind(requested_at_unix)
+        .bind(requested_at_unix)
+        .bind(run_id.clone())
+        .bind(project_id.clone())
+        .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
-    let updated = sqlx::query(
-        "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
-         WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
-    )
-    .bind(requested_at_unix)
-    .bind(requested_at_unix)
-    .bind(run_id.clone())
-    .bind(project_id.clone())
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    if updated.rows_affected() == 1 {
-        if let Err(error) = agent_control::record_event_in_transaction_owned(
-            &mut *tx,
-            project_id.to_owned(),
-            "agent_run.cancel_requested".to_owned(),
-            Some(run_id.to_owned()),
-            json!({"run_id":run_id,"requested_at_unix":requested_at_unix}),
-        )
-        .await
-        {
-            let _ = tx.rollback().await;
-            return Err(format!("Could not audit Agent Run cancellation: {error}"));
+        if updated.rows_affected() == 1 {
+            if let Err(error) = agent_control::record_event_in_transaction_owned(
+                &mut *tx,
+                project_id.to_owned(),
+                "agent_run.cancel_requested".to_owned(),
+                Some(run_id.to_owned()),
+                json!({"run_id":run_id,"requested_at_unix":requested_at_unix}),
+            )
+            .await
+            {
+                let _ = tx.rollback().await;
+                return Err(format!("Could not audit Agent Run cancellation: {error}"));
+            }
+            tx.commit().await.map_err(|error| error.to_string())?;
+            return Ok(true);
         }
-        tx.commit().await.map_err(|error| error.to_string())?;
-        return Ok(true);
-    }
-    tx.rollback().await.map_err(|error| error.to_string())?;
-    Ok(false)
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        Ok(false)
     }
 }
 
