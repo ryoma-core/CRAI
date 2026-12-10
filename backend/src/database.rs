@@ -2290,9 +2290,9 @@ impl Drop for QueryExecutionGuard {
                     "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved')"
                 )
                 .bind(outcome)
-                .bind(&id)
-                .bind(&backend)
-                .bind(&owner)
+                .bind(id.clone())
+                .bind(backend.clone())
+                .bind(owner.clone())
                 .bind(token)
                 .execute(&mut *connection)
                 .await {

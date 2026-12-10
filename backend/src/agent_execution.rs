@@ -5542,7 +5542,7 @@ async fn record_runtime_probe_health(
     runtime_url: String,
     succeeded: bool,
 ) -> Result<(), String> {
-    if canonical_runtime_identity(runtime_url).is_none() {
+    if canonical_runtime_identity(&runtime_url).is_none() {
         return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
     }
     let now = unix_now_seconds();
@@ -5756,8 +5756,8 @@ impl Drop for AgentRuntimePoolPermit {
 }
 
 async fn claim_agent_runtime_pool_lease(
-    pool: &sqlx::SqlitePool,
-    runtime_url: &str,
+    pool: sqlx::SqlitePool,
+    runtime_url: String,
 ) -> Result<Option<String>, String> {
     claim_agent_runtime_pool_lease_with_capacity(
         pool,
@@ -5768,13 +5768,13 @@ async fn claim_agent_runtime_pool_lease(
 }
 
 async fn claim_agent_runtime_pool_lease_with_capacity(
-    pool: &sqlx::SqlitePool,
-    runtime_url: &str,
+    pool: sqlx::SqlitePool,
+    runtime_url: String,
     capacity: usize,
 ) -> Result<Option<String>, String> {
     let now = unix_now_seconds();
     let capacity = capacity.clamp(1, 64) as i64;
-    let endpoint = runtime_url.trim_end_matches('/');
+    let endpoint = runtime_url.trim_end_matches('/').to_owned();
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -5787,7 +5787,7 @@ async fn claim_agent_runtime_pool_lease_with_capacity(
     let active: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE runtime_url=? AND lease_expires_at_unix>?",
     )
-    .bind(endpoint)
+    .bind(endpoint.clone())
     .bind(now)
     .fetch_one(&mut *tx)
     .await
@@ -5799,7 +5799,7 @@ async fn claim_agent_runtime_pool_lease_with_capacity(
     sqlx::query(
         "INSERT INTO agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix) VALUES(?,?,?,?)",
     )
-    .bind(&lease_id)
+    .bind(lease_id.clone())
     .bind(endpoint)
     .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
     .bind(now)
@@ -5947,7 +5947,7 @@ async fn select_agent_runtime_candidate(
     for (_, _, candidate) in load_ranked {
         let local_pool = agent_runtime_pool_semaphore(&candidate)?;
         if let Ok(local_permit) = local_pool.try_acquire_owned() {
-            if let Some(lease_id) = claim_agent_runtime_pool_lease(pool, &candidate).await? {
+            if let Some(lease_id) = claim_agent_runtime_pool_lease(pool.clone(), candidate.clone()).await? {
                 return Ok((
                     candidate,
                     Some(AgentRuntimePoolPermit::new(pool.clone(), lease_id, local_permit)),
