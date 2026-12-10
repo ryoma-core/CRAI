@@ -8656,7 +8656,7 @@ async fn record_repair_strategy_outcomes(
     let rows = sqlx::query(
         "SELECT attempt_id,failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
          WHERE project_id=? AND run_id=? AND outcome='pending'"
-    ).bind(project_id).bind(run_id.to_owned()).fetch_all(&mut *tx).await.map_err(|error|error.to_string())?;
+    ).bind(project_id.clone()).bind(run_id.to_owned()).fetch_all(&mut *tx).await.map_err(|error|error.to_string())?;
     for row in rows {
         let attempt_id: String = row.get("attempt_id");
         let failure_class: String = row.get("failure_class");
@@ -8667,7 +8667,7 @@ async fn record_repair_strategy_outcomes(
              SET outcome=?,outcome_summary=?,verification_evidence_json=?,verification_evidence_sha256=?,updated_at_unix=?
              WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
         ).bind(outcome).bind(&summary).bind(&verification_evidence_json).bind(&verification_evidence_sha256)
-         .bind(now_unix()).bind(&attempt_id).bind(project_id).bind(run_id.to_owned())
+         .bind(now_unix()).bind(&attempt_id).bind(project_id.clone()).bind(run_id.to_owned())
          .execute(&mut *tx).await
          .map_err(|error|error.to_string())?;
         if updated.rows_affected() != 1 {
@@ -8688,7 +8688,7 @@ async fn record_repair_strategy_outcomes(
                 last_verified_run_id=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verified_run_id ELSE agent_repair_strategy_memory.last_verified_run_id END,
                 last_verification_evidence_sha256=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verification_evidence_sha256 ELSE agent_repair_strategy_memory.last_verification_evidence_sha256 END,
                 updated_at_unix=excluded.updated_at_unix"
-        ).bind(project_id).bind(&failure_class).bind(&strategy_id).bind(&strategy_text)
+        ).bind(project_id.clone()).bind(&failure_class).bind(&strategy_id).bind(&strategy_text)
          .bind(if outcome=="verified_success" {1i64} else {0i64})
          .bind(if outcome=="unresolved" {1i64} else {0i64})
          .bind(outcome).bind(&summary)
@@ -8801,18 +8801,18 @@ async fn claim_repair_attempt(
     .bind(&attempt_id)
     .bind(project_id.clone())
     .bind(run_id.clone())
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(run_id.to_owned())
     .bind(error_fingerprint.clone())
     .bind(truncate_text(&error_summary, 1200))
     .bind(now)
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(run_id.to_owned())
     .bind(run_id.to_owned())
-    .bind(project_id)
-    .bind(project_id)
+    .bind(project_id.clone())
+    .bind(project_id.clone())
     .bind(run_id.to_owned())
-    .bind(error_fingerprint)
+    .bind(error_fingerprint.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -8823,7 +8823,7 @@ async fn claim_repair_attempt(
     let attempt_number: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(run_id.to_owned())
     .fetch_one(&mut *tx)
     .await
@@ -8838,7 +8838,7 @@ async fn claim_repair_attempt(
              updated_at_unix=excluded.updated_at_unix,interrupted_at_unix=NULL,last_error=''",
     )
     .bind(Uuid::new_v4().to_string())
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(run_id.to_owned())
     .bind(&attempt_id)
     .bind(now)
@@ -8853,7 +8853,7 @@ async fn claim_repair_attempt(
     )
     .bind(now)
     .bind(run_id.to_owned())
-    .bind(project_id)
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -8865,7 +8865,7 @@ async fn claim_repair_attempt(
         "INSERT INTO agent_repair_strategy_attempts
          (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix)
          VALUES(?,?,?,?,?,?,'pending','',?)"
-    ).bind(&attempt_id).bind(project_id).bind(run_id.to_owned()).bind(failure_class)
+    ).bind(&attempt_id).bind(project_id.clone()).bind(run_id.to_owned()).bind(failure_class)
      .bind(strategy_id.clone()).bind(strategy_text.clone()).bind(now)
      .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
