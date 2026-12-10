@@ -3443,7 +3443,10 @@ async fn run_image_generation_job(
         let detail = response.text().await.unwrap_or_default();
         return Err(format!("Image provider rejected generation (HTTP {status}): {}", detail.chars().take(1000).collect::<String>()));
     }
-    let returned_model = response.headers().get("X-CRAI-Model").and_then(|value| value.to_str().ok()).unwrap_or("");
+    let returned_model = response.headers().get("X-CRAI-Model")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     if returned_model != expected_model {
         return Err("Image provider output model identity is missing or mismatched".into());
     }
