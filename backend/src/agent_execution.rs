@@ -9725,8 +9725,12 @@ pub async fn process_chat_response(
     let resume_available = resumable_payload.is_some();
     let request_payload_json = resumable_payload.unwrap_or_else(|| "{}".into());
     let initial_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
-    let mut run_tx = state
+    let mut run_connection = state
         .agent_db
+        .acquire()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut run_tx = (&mut *run_connection)
         .begin()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -9914,7 +9918,7 @@ pub async fn process_chat_response(
         None
     };
     let architect_runtime_url =
-        AgentRole::Architect.runtime_url_for_request(request_payload, &state.runtime_url);
+        AgentRole::Architect.runtime_url_for_request(&request_payload, &state.runtime_url);
     let requested_model = request_payload.get("model").and_then(Value::as_str);
     let mut runtime_identity =
         probe_runtime_model_identity_owned(state.client.clone(), architect_runtime_url.clone(), requested_model.map(str::to_owned)).await;
@@ -10213,7 +10217,7 @@ pub async fn process_chat_response(
                                                             response, budget,
                                                         );
                                                     }
-                                                    match run_tool_followup(state, (project_id).to_owned(), (&run_id).to_owned(), (request_payload).to_owned(), (&cycle_feedback).to_owned(), (&results).to_owned(), actions.len(), AgentRole::Reviewer, false)
+                                                    match run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), cycle_feedback.clone(), results.clone(), actions.len(), AgentRole::Reviewer, false)
                                                     .await
                                                     {
                                                         Ok((
