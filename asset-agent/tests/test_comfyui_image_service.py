@@ -42,3 +42,10 @@ def test_patch_node_rejects_unknown_input():
 
     with pytest.raises(RuntimeError, match="has no input"):
         SERVICE.patch_node(workflow, "5", "height", 512)
+
+
+def test_material_builder_blender_script_is_valid_python_syntax():
+    import ast
+
+    script_path = SERVICE_PATH.parents[1] / "scripts" / "create_material_builder.py"
+    ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))

@@ -18,7 +18,7 @@ if (-not $ConfirmAssetPipelineExecution) {
 if ([string]::IsNullOrWhiteSpace($ControlToken) -or $ControlToken.Length -lt 32 -or $ControlToken.Length -gt 256) {
     throw 'ControlToken or CRAI_CONTROL_TOKEN must contain 32-256 characters.'
 }
-if ($BlenderJobType -notin @('static_prop','humanoid_character','modular_environment','animation_authoring','rig_retargeting','facial_animation','texture_atlas','lod_generation')) {
+if ($BlenderJobType -notin @('static_prop','humanoid_character','modular_environment','animation_authoring','rig_retargeting','facial_animation','texture_atlas','material_builder','lod_generation')) {
     throw 'BlenderJobType is not supported by asset_pipeline_e2e.'
 }
 $backendUri = $null

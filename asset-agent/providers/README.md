@@ -22,6 +22,7 @@ PowerShell example:
     $env:CRAI_IMAGE_PROVIDER_TOKEN = "<random secret, 32-256 characters>"
     $env:CRAI_IMAGE_PROVIDER_URL = "http://127.0.0.1:8091"
     $env:CRAI_IMAGE_PROVIDER_MODEL = "comfyui-workflow"
+    $env:CRAI_IMAGE_MODEL = "comfyui-workflow"
     $env:CRAI_IMAGE_WORKFLOW_PATH = "C:\CRAI\workflows\image_api.json"
     $env:CRAI_COMFYUI_URL = "http://127.0.0.1:8188"
     $env:CRAI_COMFYUI_POSITIVE_NODE = "6"
