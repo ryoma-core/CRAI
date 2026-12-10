@@ -3512,7 +3512,7 @@ mod tests {
             "CREATE TABLE agent_task_dispatches(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
                 status TEXT NOT NULL,lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
-                lease_expires_at_unix INTEGER NOT NULL)",
+                lease_expires_at_unix INTEGER NOT NULL,agent_run_id TEXT)",
         )
         .execute(&pool)
         .await
