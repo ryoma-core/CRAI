@@ -7362,17 +7362,21 @@ pub async fn build_project_experience_context(
         Ok(groups) => groups,
         Err(error) => {
             eprintln!("Project Experience Memory consolidation refresh failed: {error}");
+            let Ok(mut connection) = pool.acquire().await else {
+                return String::new();
+            };
             let Ok(rows) = sqlx::query(
                 "SELECT action_type,outcome,summary,confidence,created_at_unix
                  FROM agent_experiences
                  WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 100",
             )
             .bind(project_id.clone())
-            .fetch_all(&pool)
+            .fetch_all(&mut *connection)
             .await
             else {
                 return String::new();
             };
+            drop(connection);
             let observations = rows
                 .into_iter()
                 .map(|row| {
@@ -8155,12 +8159,13 @@ async fn repair_attempt_count(
     project_id: String,
     run_id: String,
 ) -> Result<i64, String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
     )
     .bind(project_id)
     .bind(run_id.to_owned())
-    .fetch_one(&pool)
+    .fetch_one(&mut *connection)
     .await
     .map_err(|error| error.to_string())
 }
@@ -9214,6 +9219,7 @@ async fn persist_run_feedback(
     run_id: String,
     tool_feedback: String,
 ) -> Result<(), String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'",
@@ -9222,7 +9228,7 @@ async fn persist_run_feedback(
     .bind(now_unix())
     .bind(run_id.to_owned())
     .bind(project_id)
-    .execute(&pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
@@ -10848,6 +10854,7 @@ async fn agent_run_patch_state(
     project_id: String,
     run_id: String,
 ) -> Result<(bool, bool, bool, bool), String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT b.status FROM agent_run_patch_batches l
          JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
@@ -10855,7 +10862,7 @@ async fn agent_run_patch_state(
     )
     .bind(project_id.clone())
     .bind(run_id.clone())
-    .fetch_all(&pool)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     let has_links = !rows.is_empty();
@@ -10876,6 +10883,7 @@ async fn agent_run_patch_summaries(
     project_id: String,
     run_id: String,
 ) -> Result<Vec<Value>, String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT b.id,b.title,b.status,b.file_count,b.total_bytes
          FROM agent_run_patch_batches l
@@ -10884,7 +10892,7 @@ async fn agent_run_patch_summaries(
     )
     .bind(project_id)
     .bind(run_id)
-    .fetch_all(&pool)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     Ok(rows
@@ -10931,14 +10939,15 @@ async fn hydrate_approved_job_results(
             }
             continue;
         };
+        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
         let row = sqlx::query(
             "SELECT j.status,j.job_type,j.result_json
              FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
              WHERE j.id=? AND p.target_project_id=?",
         )
         .bind(job_id.to_owned())
-        .bind(&project_id)
-        .fetch_optional(&pool)
+        .bind(project_id.clone())
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
         let Some(row) = row else {
