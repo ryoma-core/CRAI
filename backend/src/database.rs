@@ -2,7 +2,7 @@ use serde_json::Value;
 use sha2::Digest;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-    Row, SqlitePool,
+    Connection, Row, SqlitePool,
 };
 use std::{
     path::{Path, PathBuf},
