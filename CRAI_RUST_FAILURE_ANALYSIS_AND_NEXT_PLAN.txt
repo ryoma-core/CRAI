@@ -2466,3 +2466,146 @@ The source change is committed, but it is NOT yet CI-verified.
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - RUN #108 AUDIT-FAILURE RETRY AND ROLLBACK
+TRANSACTION LIFECYCLE FIX
+====================================================================
+
+CH. RUN #108 FINAL RESULT
+-------------------------
+Run #108:
+https://github.com/ryoma-core/CRAI/actions/runs/48557274943
+Tested SHA:
+03e896929f570419b3ed0d4663972cd00c9e377e
+
+Results:
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend tests: FAIL, 1000 passed, 1 failed, 2 ignored
+- Backend release build: SKIPPED
+- Frontend production build: PASS
+
+Only failing test:
+workspace_patch_batch_http_tests::patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle
+
+Exact failing assertion:
+src/main.rs:10803
+retry after audit failure:
+{"error":"A file patch is already being processed"}
+left: 409
+right: 200
+
+The first rollback attempt is deliberately injected to fail audit persistence.
+That request returns the expected HTTP 500. The test verifies that the
+filesystem was compensated back to the applied bytes and that rollback
+metadata was not committed. The subsequent retry must succeed, but fails
+while reacquiring the same proposal lock.
+
+CI progression:
+- The previous E0505 compile error is resolved by Pool::begin(); cargo check
+  now passes.
+- The regression is now isolated to one rollback audit-failure recovery test.
+
+CI #108 does not prove all other cases green, but 1000 tests passed and only
+the one lifecycle assertion failed.
+
+CI. CONFIRMED ROOT CAUSE: ROLLBACK RETAINS A MANUAL POOL CONNECTION
+--------------------------------------------------------------------
+Source trace in rollback_patch_batch:
+
+1. Rollback acquires proposal locks using acquire_patch_lock().
+2. It restores files with hash-guarded atomic replacement.
+3. It manually acquires tx_connection from state.agent_db.
+4. It starts a Transaction borrowing that PoolConnection:
+   (&mut *tx_connection).begin().await
+5. Test-only audit failure injection sets db_error after rollback metadata,
+   lineage, and audit work have been attempted inside the transaction.
+6. Error path calls tx.rollback().await.ok().
+7. It then hash-checks and compensates files back to applied content.
+8. It calls release_patch_lock(), which independently uses state.agent_db
+   and therefore needs another pool acquisition.
+9. Agent DB pool is configured with max_connections(1).
+10. The separate tx_connection guard is still held in this rollback function.
+    The pool acquisition inside release_patch_lock cannot obtain a connection.
+    release_patch_lock discards its SQL error, leaving the lock row behind.
+11. Retry's INSERT OR IGNORE cannot acquire the same proposal lock and returns
+    HTTP 409: "A file patch is already being processed".
+
+This is the same connection lifecycle defect previously fixed in
+apply_patch_batch, but in the rollback handler. The new test exercises a path
+that the Apply-specific regression assertion did not cover.
+
+CJ. FIX COMMITS APPLIED TO MASTER
+---------------------------------
+Primary code commit:
+49134c8c76df33d4b100c2bd3cfb23073bf36056
+fix(workspace): release rollback locks after pool transaction
+
+Change:
+- Replace rollback_patch_batch's manual acquire() plus borrowed begin()
+  with state.agent_db.begin().
+- This makes the Transaction own the SQLx pool connection lifecycle.
+- Transaction rollback/commit completes before the later pool-based Lock
+  cleanup calls.
+- Preserve file restoration compensation and hash checks.
+
+Follow-up contract-preservation commit:
+54e63a3373a9fd6c7b8fc3de43b2f15c7f4b21cc
+refactor(workspace): preserve patch lock cleanup call contract
+
+Reason:
+- A temporary helper edit changed release_patch_lock's return type, which
+  would have changed call-site behavior and introduced unused Result values.
+- The helper was restored to its original async fn returning (), retaining
+  the existing call contract.
+- Only transaction ownership in rollback_patch_batch is intended to change.
+
+Important:
+These changes are committed but NOT yet CI-verified. Confirm the current
+source has release_patch_lock returning () and rollback_patch_batch using
+Pool::begin() with no tx_connection guard.
+
+CK. BROADER CONNECTION-LIFECYCLE AUDIT FINDING
+----------------------------------------------
+workspace.rs still contains two other manual transaction/PoolConnection
+patterns around earlier helper/handler areas (source around lines ~549 and
+~646 in the previous source snapshot), besides the former rollback handler.
+Do not change them based only on matching syntax. Inspect what each handler
+does after commit/rollback and whether it performs another pool acquisition
+before the PoolConnection guard drops.
+
+Also note that release_patch_lock currently ignores DELETE errors. This
+obscures lock-cleanup failures and makes the original pool starvation appear
+as a later 409. A future safe improvement should consider a fallible helper
+or structured cleanup error reporting, but it must be designed carefully:
+- every lock acquisition success must have one corresponding cleanup attempt;
+- don't hide cleanup failure on paths reporting success;
+- don't mask the primary operation failure during compensation;
+- preserve ownership fencing so one operation cannot delete another operation's
+  lock if lock semantics are strengthened in a later change.
+
+CL. NEXT ACTION PLAN
+--------------------
+1. Inspect the newest workflow triggered by commit 49134c8 and follow-up
+   54e63a3. The latest run must include both commits.
+2. Verify formatting and cargo check.
+3. Verify the previously failing audit-failure retry test now passes:
+   - first rollback attempt returns the injected HTTP 500;
+   - file is restored to applied bytes after compensation;
+   - no rollback marker is committed;
+   - retry returns HTTP 200;
+   - file ends at original bytes;
+   - no project_patch_locks row remains.
+4. Verify complete backend test suite and release build.
+5. Review remaining manual acquire/begin patterns in workspace.rs for
+   pool re-entry before changing any more code.
+6. If the same 409 remains, inspect pool max_connections and direct
+   project_patch_locks rows immediately after failed audit compensation.
+7. Record exact workflow run URL, tested SHA, totals, and any new causes.
+8. Sync the cumulative document to master with [skip ci].
+
+END OF SESSION UPDATE
+====================================================================
