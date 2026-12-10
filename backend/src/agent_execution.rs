@@ -3903,19 +3903,14 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
 }
 
 async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, String> {
-    let mut connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| error.to_string())?;
+    let agent_db = state.agent_db.clone();
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(project_id.clone())
-        .fetch_optional(&mut *connection)
+        .bind(project_id.to_owned())
+        .fetch_optional(&agent_db)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Project not found".to_string())?;
     let root: Option<String> = row.get("root_path");
-    drop(connection);
     let root = root.ok_or_else(|| "Project directory is not connected".to_string())?;
     tokio::fs::canonicalize(root)
         .await
@@ -12142,6 +12137,7 @@ pub(crate) async fn resume_run_impl(
     enforce_user_permission: bool,
     recovery_lease_owner: Option<String>,
 ) -> ApiResult {
+    let agent_db = state.agent_db.clone();
     if enforce_user_permission {
         agent_control::require_permission(&state, &project_id, "workspace.write", "project")
             .await?;
@@ -12150,11 +12146,6 @@ pub(crate) async fn resume_run_impl(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let mut initial_connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query(
         "SELECT status,request_payload_json,initial_answer,tool_feedback_text,
                 actions_json,result_json,error_text,cancel_requested_at_unix
@@ -12162,11 +12153,10 @@ pub(crate) async fn resume_run_impl(
     )
     .bind(run_id.clone())
     .bind(project_id.clone())
-    .fetch_optional(&mut *initial_connection)
+    .fetch_optional(&agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
-    drop(initial_connection);
     let current_status: String = row.get("status");
     let repair_attempts =
         repair_attempt_count(state.agent_db.clone(), project_id.clone(), run_id.clone())
@@ -12290,12 +12280,7 @@ pub(crate) async fn resume_run_impl(
         .map(str::to_owned)
     {
         let now = now_unix();
-        let mut dispatch_connection = state
-            .agent_db
-            .acquire()
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let mut dispatch_tx = (&mut *dispatch_connection)
+        let mut dispatch_tx = agent_db
             .begin()
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -12390,21 +12375,15 @@ pub(crate) async fn resume_run_impl(
         }));
     }
 
-    let mut round_connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let round_rows = sqlx::query(
         "SELECT action_round,actions_json,action_count
          FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round",
     )
     .bind(run_id.clone())
     .bind(project_id.clone())
-    .fetch_all(&mut *round_connection)
+    .fetch_all(&agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    drop(round_connection);
     let mut round1: Option<Vec<AgentAction>> = None;
     let mut round2: Option<Vec<AgentAction>> = None;
     for round in round_rows {
@@ -12457,28 +12436,22 @@ pub(crate) async fn resume_run_impl(
             resume_lease_owner.clone(),
         ) {
             let now = now_unix();
-            let reset = match state.agent_db.acquire().await {
-                Ok(mut reset_connection) => sqlx::query(
-                    "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                     retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                     WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
-                )
-                .bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.clone())
-                .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0)).bind(now)
-                .execute(&mut *reset_connection).await,
-                Err(error) => Err(error),
-            };
+            let reset = sqlx::query(
+                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                 retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+                 WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
+            )
+            .bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.clone())
+            .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0)).bind(now)
+            .execute(&agent_db).await;
             if matches!(reset, Ok(result) if result.rows_affected() == 1) {
-                let _ = match state.agent_db.acquire().await {
-                    Ok(mut task_connection) => sqlx::query(
-                        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
-                           AND project_id=? AND status='in_progress'"
-                    )
-                    .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(project_id.clone())
-                    .execute(&mut *task_connection).await,
-                    Err(error) => Err(error),
-                };
+                let _ = sqlx::query(
+                    "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                     WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                       AND project_id=? AND status='in_progress'"
+                )
+                .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(project_id.clone())
+                .execute(&agent_db).await;
             }
         }
         return Err(api_error(
