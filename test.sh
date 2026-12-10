@@ -436,6 +436,35 @@ backend_cargo_check_with_lock_recovery() {
     return 0
 }
 
+prepare_standalone_lockfiles() {
+    if [ "$CRAI_TEST_GROUP" != "all" ] || [ "$CRAI_TEST_MODE" != "full" ]; then
+        log "[INFO] Standalone lockfile preparation is limited to full all-domain runs."
+        return 0
+    fi
+
+    local manifest
+    for manifest in \
+        "$ROOT_DIR/asset-agent/Cargo.toml" \
+        "$ROOT_DIR/game-e2e-sdk/Cargo.toml"; do
+        local lockfile="$(dirname "$manifest")/Cargo.lock"
+        if [ ! -f "$lockfile" ]; then
+            log "[INFO] Generating missing standalone lockfile: $lockfile"
+            cargo generate-lockfile --manifest-path "$manifest" 2>&1 | tee -a "$PIPELINE_LOG"
+            local lock_status=${PIPESTATUS[0]}
+            if [ "$lock_status" -ne 0 ]; then
+                log "[ERROR] Could not generate $lockfile (exit=$lock_status)."
+                return "$lock_status"
+            fi
+        else
+            log "[OK] Existing standalone lockfile: $lockfile"
+        fi
+    done
+}
+
+if [ "$CRAI_TEST_GROUP" = "all" ] && [ "$CRAI_TEST_MODE" = "full" ]; then
+    run_step "Standalone Rust Lockfile Preparation" prepare_standalone_lockfiles
+fi
+
 if [ "$CRAI_TEST_GROUP" = "backend-release" ]; then
     # Exercise the optimized production profile explicitly without forcing every
     # memory-constrained full-suite run to compile a second artifact profile.
