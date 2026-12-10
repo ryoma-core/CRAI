@@ -709,11 +709,14 @@ fn validate_reconciliation_request(
         }
         if event.event_type.as_deref().is_some_and(|value| {
             !bounded_identifier(value.trim(), 128)
-                || !value.trim().bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || b"._:-".contains(&byte)
-                })
+                || !value
+                    .trim()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
         }) {
-            return Err("expected event_type must use the supported bounded event type syntax".into());
+            return Err(
+                "expected event_type must use the supported bounded event type syntax".into(),
+            );
         }
         if event.payload_sha256.as_deref().is_some_and(|digest| {
             digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -737,12 +740,13 @@ pub async fn reconcile_events(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let (source, expected_events) = validate_reconciliation_request(request).map_err(|message| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error":message})),
-        )
-    })?;
+    let (source, expected_events) =
+        validate_reconciliation_request(request).map_err(|message| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error":message})),
+            )
+        })?;
     let placeholders = vec!["?"; expected_events.len()].join(",");
     let statement = format!(
         "SELECT external_event_id,id,event_hash,event_type,payload_json,evidence_refs_json
@@ -766,13 +770,16 @@ pub async fn reconcile_events(
         let payload_json: String = row.get("payload_json");
         let evidence_refs_json: String = row.get("evidence_refs_json");
         let payload_sha256 = event_payload_sha256(&payload_json, &evidence_refs_json);
-        present_by_id.insert(external_id.clone(), json!({
-            "external_event_id":external_id,
-            "event_id":row.get::<String,_>("id"),
-            "event_hash":row.get::<String,_>("event_hash"),
-            "event_type":row.get::<String,_>("event_type"),
-            "payload_sha256":payload_sha256
-        }));
+        present_by_id.insert(
+            external_id.clone(),
+            json!({
+                "external_event_id":external_id,
+                "event_id":row.get::<String,_>("id"),
+                "event_hash":row.get::<String,_>("event_hash"),
+                "event_type":row.get::<String,_>("event_type"),
+                "payload_sha256":payload_sha256
+            }),
+        );
     }
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
@@ -781,10 +788,22 @@ pub async fn reconcile_events(
             missing.push(expected.external_event_id.clone());
             continue;
         };
-        let actual_type = actual.get("event_type").and_then(Value::as_str).unwrap_or("");
-        let actual_digest = actual.get("payload_sha256").and_then(Value::as_str).unwrap_or("");
-        let type_mismatch = expected.event_type.as_deref().is_some_and(|value| value != actual_type);
-        let digest_mismatch = expected.payload_sha256.as_deref().is_some_and(|value| value != actual_digest);
+        let actual_type = actual
+            .get("event_type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let actual_digest = actual
+            .get("payload_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let type_mismatch = expected
+            .event_type
+            .as_deref()
+            .is_some_and(|value| value != actual_type);
+        let digest_mismatch = expected
+            .payload_sha256
+            .as_deref()
+            .is_some_and(|value| value != actual_digest);
         if type_mismatch || digest_mismatch {
             mismatched.push(json!({
                 "external_event_id":expected.external_event_id,
@@ -797,7 +816,8 @@ pub async fn reconcile_events(
             }));
         }
     }
-    let present = expected_events.iter()
+    let present = expected_events
+        .iter()
         .filter_map(|expected| present_by_id.get(&expected.external_event_id).cloned())
         .collect::<Vec<_>>();
     let present_count = present.len();
@@ -1418,7 +1438,10 @@ mod reconciliation_tests {
         .unwrap();
         assert_eq!(source, "runtime");
         assert_eq!(expected.len(), 1);
-        assert_eq!(expected[0].event_type.as_deref(), Some("inference.completed"));
+        assert_eq!(
+            expected[0].event_type.as_deref(),
+            Some("inference.completed")
+        );
         assert_eq!(expected[0].payload_sha256.as_deref(), Some(digest.as_str()));
 
         assert!(validate_reconciliation_request(EventReconciliationRequest {
@@ -1429,7 +1452,8 @@ mod reconciliation_tests {
                 event_type: None,
                 payload_sha256: Some("not-a-digest".into()),
             }],
-        }).is_err());
+        })
+        .is_err());
     }
 }
 

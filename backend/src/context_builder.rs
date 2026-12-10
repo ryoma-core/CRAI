@@ -1115,8 +1115,8 @@ mod citation_tests {
             .map(|index| RetrievedChunk {
                 chunk_id: format!("chunk-{index}"),
                 document_id: "doc-1".to_string(),
-            category: "General".to_string(),
-            subcategory: "Unclassified".to_string(),
+                category: "General".to_string(),
+                subcategory: "Unclassified".to_string(),
 
                 source_path: "Windows/Internals/kernel.md".to_string(),
                 extension: "md".to_string(),

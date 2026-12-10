@@ -637,11 +637,17 @@ pub async fn build_generation_secondary_embeddings(
             && batch_memory_bytes.saturating_add(chunk_bytes) > max_batch_memory_bytes
         {
             batch_number += 1;
-            generated += embed_batch(&provider, &model_id, &mut batch, &mut store, &checkpoint_dir)
-                .await
-                .map_err(|error| {
-                    format!("Secondary memory-bounded batch {batch_number} failed: {error}")
-                })?;
+            generated += embed_batch(
+                &provider,
+                &model_id,
+                &mut batch,
+                &mut store,
+                &checkpoint_dir,
+            )
+            .await
+            .map_err(|error| {
+                format!("Secondary memory-bounded batch {batch_number} failed: {error}")
+            })?;
             batch.clear();
             batch_memory_bytes = 0;
         }
@@ -650,11 +656,15 @@ pub async fn build_generation_secondary_embeddings(
         if batch.len() >= batch_limit {
             batch_number += 1;
             let batch_started = Instant::now();
-            generated += embed_batch(&provider, &model_id, &mut batch, &mut store, &checkpoint_dir)
-                .await
-                .map_err(|error| {
-                    format!("Secondary embedding batch {batch_number} failed: {error}")
-                })?;
+            generated += embed_batch(
+                &provider,
+                &model_id,
+                &mut batch,
+                &mut store,
+                &checkpoint_dir,
+            )
+            .await
+            .map_err(|error| format!("Secondary embedding batch {batch_number} failed: {error}"))?;
             batch_limit = adapt_embedding_batch_size(batch_limit, ceiling, batch_started.elapsed());
             batch.clear();
             batch_memory_bytes = 0;
@@ -662,11 +672,17 @@ pub async fn build_generation_secondary_embeddings(
     }
     if !batch.is_empty() {
         batch_number += 1;
-        generated += embed_batch(&provider, &model_id, &mut batch, &mut store, &checkpoint_dir)
-            .await
-            .map_err(|error| {
-                format!("Secondary final embedding batch {batch_number} failed: {error}")
-            })?;
+        generated += embed_batch(
+            &provider,
+            &model_id,
+            &mut batch,
+            &mut store,
+            &checkpoint_dir,
+        )
+        .await
+        .map_err(|error| {
+            format!("Secondary final embedding batch {batch_number} failed: {error}")
+        })?;
     }
 
     store.retain_chunk_ids(seen.iter().map(String::as_str));

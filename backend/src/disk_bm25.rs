@@ -82,7 +82,6 @@ struct ChunkSourceRecord {
     content: String,
 }
 
-
 fn classify_chunk_metadata(source_path: &str, extension: &str) -> (String, String) {
     let normalized = source_path.replace('\\', "/").to_ascii_lowercase();
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
@@ -573,9 +572,7 @@ impl DiskBm25Index {
                 .map(|index| format!("?{index}"))
                 .collect::<Vec<_>>()
                 .join(",");
-            let query = format!(
-                "SELECT chunk_id FROM chunks WHERE chunk_id IN ({placeholders})"
-            );
+            let query = format!("SELECT chunk_id FROM chunks WHERE chunk_id IN ({placeholders})");
             let mut statement = match connection.prepare(&query) {
                 Ok(statement) => statement,
                 Err(error) => {
@@ -583,10 +580,10 @@ impl DiskBm25Index {
                     continue;
                 }
             };
-            let rows = match statement.query_map(
-                rusqlite::params_from_iter(batch.iter().copied()),
-                |row| row.get::<_, String>(0),
-            ) {
+            let rows = match statement
+                .query_map(rusqlite::params_from_iter(batch.iter().copied()), |row| {
+                    row.get::<_, String>(0)
+                }) {
                 Ok(rows) => rows,
                 Err(error) => {
                     eprintln!("BM25 batch Chunk ID validation query failed: {error}");
@@ -892,15 +889,12 @@ impl DiskBm25Index {
         let mut category_filter_values = Vec::<rusqlite::types::Value>::new();
         if let Some(category) = category.filter(|value| !value.trim().is_empty()) {
             category_filter_sql.push_str(" AND d.category = ?");
-            category_filter_values.push(rusqlite::types::Value::Text(
-                category.trim().to_string(),
-            ));
+            category_filter_values.push(rusqlite::types::Value::Text(category.trim().to_string()));
         }
         if let Some(subcategory) = subcategory.filter(|value| !value.trim().is_empty()) {
             category_filter_sql.push_str(" AND d.subcategory = ?");
-            category_filter_values.push(rusqlite::types::Value::Text(
-                subcategory.trim().to_string(),
-            ));
+            category_filter_values
+                .push(rusqlite::types::Value::Text(subcategory.trim().to_string()));
         }
         values.extend(category_filter_values);
 
@@ -1443,8 +1437,18 @@ mod tests {
         let source = root.join("chunks.jsonl");
         let mut file = File::create(&source).unwrap();
         for (id, category, subcategory, content) in [
-            ("rust", "Rust", "Ownership", "Rust ownership borrowing lifetime"),
-            ("windows", "Windows", "Process", "Windows process handle memory"),
+            (
+                "rust",
+                "Rust",
+                "Ownership",
+                "Rust ownership borrowing lifetime",
+            ),
+            (
+                "windows",
+                "Windows",
+                "Process",
+                "Windows process handle memory",
+            ),
             ("rust-async", "Rust", "Async", "Rust async runtime future"),
         ] {
             writeln!(file, "{}", serde_json::json!({
@@ -1455,12 +1459,17 @@ mod tests {
         let index = DiskBm25Index::build_for_chunks(&source).unwrap();
         let rust = index.search_in_category("Rust ownership", 10, "Rust", Some("Ownership"));
         assert_eq!(
-            rust.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(),
+            rust.iter()
+                .map(|hit| hit.document_id.as_str())
+                .collect::<Vec<_>>(),
             vec!["rust"]
         );
         let windows = index.search_in_category("Windows process", 10, "Windows", None);
         assert_eq!(
-            windows.iter().map(|hit| hit.document_id.as_str()).collect::<Vec<_>>(),
+            windows
+                .iter()
+                .map(|hit| hit.document_id.as_str())
+                .collect::<Vec<_>>(),
             vec!["windows"]
         );
         let metadata = index.load_chunk("rust").unwrap();
@@ -1476,5 +1485,4 @@ mod tests {
         drop(index);
         fs::remove_dir_all(root).unwrap();
     }
-
 }

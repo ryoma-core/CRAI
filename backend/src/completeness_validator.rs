@@ -61,7 +61,8 @@ fn parse_bulleted_line(line: &str, ordinal: u32) -> Option<NumberedItem> {
         .or_else(|| text.strip_prefix("+ "))
         .or_else(|| text.strip_prefix("• "))?;
     item = item.trim_start();
-    if let Some(rest) = item.strip_prefix("[ ] ")
+    if let Some(rest) = item
+        .strip_prefix("[ ] ")
         .or_else(|| item.strip_prefix("[x] "))
         .or_else(|| item.strip_prefix("[X] "))
     {
@@ -219,9 +220,7 @@ mod tests {
 
     #[test]
     fn extracts_bulleted_and_checklist_sections() {
-        let items = extract_numbered_items(
-            "- Ownership\n- [ ] Borrowing\n- [x] Lifetime",
-        );
+        let items = extract_numbered_items("- Ownership\n- [ ] Borrowing\n- [x] Lifetime");
         assert_eq!(items.len(), 3);
         assert!(items.iter().all(|item| !item.explicit_number));
         assert_eq!(items[1].label, "borrowing");
@@ -250,7 +249,10 @@ mod tests {
         });
         validate_response(&mut response, "- Ownership\n- Borrowing");
         assert_eq!(response["crai_completeness"]["status"], "incomplete");
-        assert_eq!(response["crai_completeness"]["missing_sections"][0], "- borrowing");
+        assert_eq!(
+            response["crai_completeness"]["missing_sections"][0],
+            "- borrowing"
+        );
     }
 
     #[test]

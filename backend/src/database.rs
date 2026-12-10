@@ -2073,8 +2073,18 @@ pub async fn persist_retrieval_run(
             )
             .bind(id.clone())
             .bind(hit.get("query_index").and_then(Value::as_u64).unwrap_or(0) as i64)
-            .bind(hit.get("channel").and_then(Value::as_str).unwrap_or("unknown").to_owned())
-            .bind(hit.get("chunk_id").and_then(Value::as_str).unwrap_or("").to_owned())
+            .bind(
+                hit.get("channel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+            )
+            .bind(
+                hit.get("chunk_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            )
             .bind(hit.get("rank").and_then(Value::as_u64).unwrap_or(0) as i64)
             .bind(hit.get("score").and_then(Value::as_f64))
             .bind(hit.get("distance").and_then(Value::as_f64))
