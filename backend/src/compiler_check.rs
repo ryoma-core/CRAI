@@ -2147,10 +2147,10 @@ mod tests {
     async fn denied_attempt_is_audited_in_its_own_temporary_database() {
         let (_temp, pool) = test_pool().await;
         append_audit(
-            &pool,
-            "test-project",
-            "compiler_check.denied",
-            Some("test-check"),
+            pool.clone(),
+            "test-project".to_owned(),
+            "compiler_check.denied".to_owned(),
+            Some("test-check".to_owned()),
             json!({ "reason": "permission_missing" }),
         )
         .await
@@ -2196,10 +2196,10 @@ mod tests {
         };
         let parsed = parse_cargo_json_lines("");
         let result = persist_check_result(
-            &pool,
-            "test-project",
-            "check-atomic",
-            COMMAND_DISPLAY,
+            pool.clone(),
+            "test-project".to_owned(),
+            "check-atomic".to_owned(),
+            COMMAND_DISPLAY.to_owned(),
             false,
             &output,
             &parsed,
@@ -2255,10 +2255,10 @@ mod tests {
             malformed_json_lines: 0,
         };
         persist_check_result(
-            &pool,
-            "test-project",
-            "cargo-test-1",
-            CARGO_TEST_DISPLAY,
+            pool.clone(),
+            "test-project".to_owned(),
+            "cargo-test-1".to_owned(),
+            CARGO_TEST_DISPLAY.to_owned(),
             true,
             &output,
             &parsed,
@@ -2367,10 +2367,10 @@ mod acceptance_auto_link_tests {
         };
         let mut tx = pool.begin().await.unwrap();
         let attached = auto_attach_acceptance_evidence(
-            &mut tx,
-            "p",
-            "check-1",
-            "cargo test --locked --all-targets --no-fail-fast",
+            &mut *tx,
+            "p".to_owned(),
+            "check-1".to_owned(),
+            "cargo test --locked --all-targets --no-fail-fast".to_owned(),
             true,
             &output,
             300,
