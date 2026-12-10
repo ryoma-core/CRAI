@@ -7490,37 +7490,41 @@ pub async fn build_project_experience_context(
 }
 
 async fn persist_round_plan(
-    state: &AppState,
-    project_id: &str,
-    run_id: &str,
+    state: Arc<AppState>,
+    project_id: String,
+    run_id: String,
     action_round: usize,
-    round_actions: &[AgentAction],
-    all_actions: &[AgentAction],
-    tool_feedback: Option<&str>,
-    request_payload: &Value,
+    round_actions: Vec<AgentAction>,
+    all_actions: Vec<AgentAction>,
+    tool_feedback: Option<String>,
+    request_payload: Value,
 ) -> Result<(), String> {
     if round_actions.is_empty() {
         return Err("Cannot persist an empty Agent action round".into());
     }
-    let round_json = serde_json::to_string(round_actions).map_err(|error| error.to_string())?;
-    let all_json = serde_json::to_string(all_actions).map_err(|error| error.to_string())?;
-    let mut tx = state
+    let round_json = serde_json::to_string(&round_actions).map_err(|error| error.to_string())?;
+    let all_json = serde_json::to_string(&all_actions).map_err(|error| error.to_string())?;
+    let mut tx_connection = state
         .agent_db
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut *tx, project_id.to_owned(), run_id.to_owned(), request_payload.clone()).await?;
+    guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
-    ).bind(all_json).bind(tool_feedback.map(str::to_owned)).bind(now_unix()).bind(run_id.to_owned()).bind(project_id.to_owned())
+    ).bind(all_json).bind(tool_feedback).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting a new action round".into());
     }
     let existing_plan = sqlx::query_scalar::<_,String>(
         "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=?"
-    ).bind(run_id.to_owned()).bind(project_id.to_owned()).bind(action_round as i64)
+    ).bind(run_id.clone()).bind(project_id.clone()).bind(action_round as i64)
         .fetch_optional(&mut *tx).await.map_err(|error|error.to_string())?;
     if existing_plan
         .as_deref()
@@ -7533,7 +7537,7 @@ async fn persist_round_plan(
             "INSERT INTO agent_run_rounds
              (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
              VALUES(?,?,?,?,?,'planned',?,?)"
-        ).bind(run_id.to_owned()).bind(project_id.to_owned()).bind(action_round as i64).bind(round_json)
+        ).bind(run_id.clone()).bind(project_id.clone()).bind(action_round as i64).bind(round_json)
             .bind(round_actions.len() as i64).bind(now_unix()).bind(now_unix())
             .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     }
@@ -9974,14 +9978,14 @@ pub async fn process_chat_response(
         }
         if !actions.is_empty() {
             if let Err(error) = persist_round_plan(
-                &state,
-                &project_id,
-                &run_id,
+                state.clone(),
+                project_id.clone(),
+                run_id.clone(),
                 1,
-                &actions,
-                &actions,
+                actions.clone(),
+                actions.clone(),
                 None,
-                &request_payload,
+                request_payload.clone(),
             )
             .await
             {
@@ -10085,14 +10089,14 @@ pub async fn process_chat_response(
                     let mut combined_actions = actions.clone();
                     combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan(
-                        &state,
-                        &project_id,
-                        &run_id,
+                        state.clone(),
+                        project_id.clone(),
+                        run_id.clone(),
                         2,
-                        &round_two_actions,
-                        &combined_actions,
-                        Some(&analysis),
-                        &request_payload,
+                        round_two_actions.clone(),
+                        combined_actions.clone(),
+                        Some(analysis.clone()),
+                        request_payload.clone(),
                     )
                     .await
                     {
@@ -11668,14 +11672,14 @@ pub(crate) async fn resume_run_impl(
     if should_infer_first_round(round1.is_some(), round2.is_some(), all_actions.len()) {
         let planned = all_actions.clone();
         if let Err(error) = persist_round_plan(
-            &state,
-            &project_id,
-            &run_id,
+            state.clone(),
+            project_id.clone(),
+            run_id.clone(),
             1,
-            &planned,
-            &all_actions,
+            planned.clone(),
+            all_actions.clone(),
             None,
-            &request_payload,
+            request_payload.clone(),
         )
         .await
         {
@@ -11751,14 +11755,14 @@ pub(crate) async fn resume_run_impl(
                     let mut combined_actions = all_actions.clone();
                     combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan(
-                        &state,
-                        &project_id,
-                        &run_id,
+                        state.clone(),
+                        project_id.clone(),
+                        run_id.clone(),
                         2,
-                        &next_actions,
-                        &combined_actions,
-                        Some(&analysis),
-                        &request_payload,
+                        next_actions.clone(),
+                        combined_actions.clone(),
+                        Some(analysis.clone()),
+                        request_payload.clone(),
                     )
                     .await
                     {
@@ -11924,14 +11928,14 @@ pub(crate) async fn resume_run_impl(
                                 let mut combined_actions = all_actions.clone();
                                 combined_actions.extend(next_actions.iter().cloned());
                                 match persist_round_plan(
-                                    &state,
-                                    &project_id,
-                                    &run_id,
+                                    state.clone(),
+                                    project_id.clone(),
+                                    run_id.clone(),
                                     2,
-                                    &next_actions,
-                                    &combined_actions,
-                                    Some(&analysis),
-                                    &request_payload,
+                                    next_actions.clone(),
+                                    combined_actions.clone(),
+                                    Some(analysis.clone()),
+                                    request_payload.clone(),
                                 )
                                 .await
                                 {
