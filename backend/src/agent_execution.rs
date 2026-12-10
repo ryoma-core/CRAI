@@ -1177,10 +1177,7 @@ async fn persist_agent_role_state_owned(
         .as_deref()
         .map(|id| format!("task:{id}:{stage}"))
         .unwrap_or_else(|| stage.clone());
-    if !matches!(
-        role_name,
-        "Architect" | "Developer" | "Reviewer" | "Tester"
-    ) {
+    if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
     if !matches!(
@@ -2461,10 +2458,7 @@ async fn persist_agent_role_state_fenced(
     // Keep the role label static across SQLx awaits; binding sites allocate owned values.
     let role_name = role.as_str();
     let persisted_stage = format!("task:{task_id}:{stage}");
-    if !matches!(
-        role_name,
-        "Architect" | "Developer" | "Reviewer" | "Tester"
-    ) {
+    if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
     if !matches!(
