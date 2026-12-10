@@ -8191,7 +8191,7 @@ async fn run_additional_action_cycles(
             } else {
                 "Tester (sequential pass)"
             };
-            let specialist_feedback=format!(
+            let specialist_feedback = format!(
                 "[{reviewer_label} findings]\n{reviewer_feedback}\n\n[{tester_label} findings]\n{tester_feedback}\n\n[Structured cross-role consensus]\n{}",
                 consensus
             );
@@ -10758,9 +10758,7 @@ pub async fn process_chat_response(
                                                     }
                                                 } else {
                                                     for budget in &cycle_budgets {
-                                                        record_followup_context_budget(
-                                                            &mut response, budget,
-                                                        );
+                                                        record_followup_context_budget(&mut response, budget);
                                                     }
                                                     match run_tool_followup(
                                                         state.clone(),
@@ -10788,10 +10786,7 @@ pub async fn process_chat_response(
                                                                 None,
                                                                 &final_answer,
                                                             );
-                                                            record_followup_context_budget(
-                                                                &mut response,
-                                                                &budget_metadata,
-                                                            );
+                                                            record_followup_context_budget(&mut response, &budget_metadata);
                                                             deferred_actions |= deferred;
                                                             if let Some(message) = response
                                                                 .pointer_mut("/choices/0/message")
