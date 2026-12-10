@@ -2705,3 +2705,66 @@ CQ. NEXT ACTION PLAN
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - RUN #119 RUSTFMT FAILURE AND FOLLOW-UP
+====================================================================
+
+CR. RUN #119 RESULT
+-------------------
+Run #119:
+https://github.com/ryoma-core/CRAI/actions/runs/48569903822
+Tested SHA:
+2be252ca4ae7fe26beb73ab9a4a3b3fad3fe73cc
+
+Results:
+- Rust formatting: FAIL
+- Backend cargo check: SKIPPED
+- Backend Clippy: SKIPPED
+- Backend tests: SKIPPED
+- Backend release build: SKIPPED
+- Frontend lint: PASS
+- Frontend production build: PASS
+
+CR. CONFIRMED CAUSE
+-------------------
+The five updated test assertions were semantically correct but did not
+match rustfmt layout. The formatter requires the method call on a new line:
+
+    )
+    .is_some());
+
+The source had:
+
+    ).is_some());
+
+This was a formatting-only failure. No new compiler or runtime issue was
+reached in this run because the workflow stops at cargo fmt --check.
+
+CS. FORMATTING FIX APPLIED
+--------------------------
+Commit:
+12c4e81c1731141ece2424fbe4f2a25f6086a429
+style(workspace): format rollback preflight assertions
+
+All five assertion endings were updated to the exact rustfmt layout.
+No behavior or production code changed.
+
+CT. NEXT VERIFICATION
+---------------------
+A new master push automatically triggers the full CRAI CI workflow.
+Inspect the run for commit 12c4e81 and require:
+- Rust formatting PASS;
+- cargo check PASS;
+- Clippy all-targets PASS;
+- complete backend tests PASS;
+- release build PASS;
+- frontend lint/build PASS.
+
+Do not report CI success until the run is completed and all required jobs
+are green. Record any next failure with exact log evidence before changing
+source.
+
+END OF SESSION UPDATE
+====================================================================
