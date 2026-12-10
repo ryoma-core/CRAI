@@ -9150,10 +9150,9 @@ async fn chat(
         }
     }
 
-    if let (Some(execution_id), Some(guard)) = (
-        query_execution_id.clone(),
-        query_execution_guard.as_ref(),
-    ) {
+    if let (Some(execution_id), Some(guard)) =
+        (query_execution_id.clone(), query_execution_guard.as_ref())
+    {
         // Snapshot the guard identity before awaiting database I/O. The guard
         // owns a heartbeat task and must not be borrowed across this await.
         let guard_owner = guard.owner_instance_id().to_owned();
@@ -9198,10 +9197,9 @@ async fn chat(
         effective_tokens,
     )
     .await;
-    if let (Some(execution_id), Some(guard)) = (
-        query_execution_id.clone(),
-        query_execution_guard.as_ref(),
-    ) {
+    if let (Some(execution_id), Some(guard)) =
+        (query_execution_id.clone(), query_execution_guard.as_ref())
+    {
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
         let review_update = match user_db.acquire().await {
