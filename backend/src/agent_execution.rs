@@ -7988,8 +7988,8 @@ async fn run_additional_action_cycles(
         )
         .await;
         let tester_findings = verify_specialist_findings_evidence(
-            &state.agent_db,
-            project_id,
+            state.agent_db.clone(),
+            project_id.to_owned(),
             parse_specialist_findings(&tester_feedback, "Tester"),
         )
         .await;
