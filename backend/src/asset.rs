@@ -1117,6 +1117,7 @@ pub async fn create_job(
     if job_type != "static_prop"
         && job_type != "humanoid_character"
         && job_type != "image_to_3d"
+        && job_type != "image_generation"
         && job_type != "modular_environment"
         && job_type != "animation_authoring"
         && job_type != "rig_retargeting"
@@ -1145,6 +1146,22 @@ pub async fn create_job(
     } else {
         json!({})
     };
+    if job_type == "image_generation" {
+        let image_kind = params.get("image_kind").and_then(Value::as_str).unwrap_or("concept_art");
+        if !matches!(image_kind, "concept_art" | "texture_base_color" | "texture_normal" | "texture_roughness" | "texture_metallic" | "texture_ao") {
+            return Err(err(StatusCode::BAD_REQUEST, "image_kind must be concept_art or a supported PBR texture map"));
+        }
+        let resolution = params.get("resolution").and_then(Value::as_u64).unwrap_or(1024);
+        if !matches!(resolution, 512 | 768 | 1024) {
+            return Err(err(StatusCode::BAD_REQUEST, "image_generation resolution must be 512, 768, or 1024"));
+        }
+        if params.get("negative_prompt").and_then(Value::as_str).is_some_and(|value| value.len() > 4000) {
+            return Err(err(StatusCode::BAD_REQUEST, "negative_prompt must not exceed 4 KiB"));
+        }
+        if params.get("seed").is_some_and(|value| value.as_u64().is_none_or(|seed| seed > i64::MAX as u64)) {
+            return Err(err(StatusCode::BAD_REQUEST, "seed must be an unsigned 63-bit integer"));
+        }
+    }
     let policy_job_class = if matches!(
         job_type.as_str(),
         "cargo_test"
@@ -2664,8 +2681,8 @@ pub async fn upload_artifact(
     let content_type = match filename.as_str() {
         "asset.glb" => "model/gltf-binary",
         "asset.blend" => "application/octet-stream",
-        "preview.png" => "image/png",
-        "quality-report.json"
+        "preview.png" | "generated-image.png" => "image/png",
+        "quality-report.json" | "image-generation-report.json"
         | "vision-report.json"
         | "bevy-reload-report.json"
         | "cargo-test-report.json"
@@ -2813,6 +2830,8 @@ pub async fn get_artifact(
         "asset.glb"
             | "asset.blend"
             | "preview.png"
+            | "generated-image.png"
+            | "image-generation-report.json"
             | "quality-report.json"
             | "vision-report.json"
             | "bevy-reload-report.json"

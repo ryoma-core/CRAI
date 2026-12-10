@@ -3350,6 +3350,154 @@ async fn report_asset_pipeline_failure(
     Ok(())
 }
 
+
+async fn run_image_generation_job(
+    client: &Client,
+    config: &Config,
+    job: AgentJob,
+) -> Result<(), String> {
+    let root = config.directories.get(&config.asset_project_id)
+        .ok_or("No local directory registered for this Asset Project")?;
+    let root = PathBuf::from(root).canonicalize()
+        .map_err(|error| format!("Resolve Asset Project root: {error}"))?;
+    let work = safe_job_dir(&root, &job.id)?;
+    let image_path = work.join("generated-image.png");
+    let report_path = work.join("image-generation-report.json");
+    for path in [&image_path, &report_path] {
+        if path.exists() {
+            fs::remove_file(path).map_err(|error| format!("Remove stale image output: {error}"))?;
+        }
+    }
+    let provider = env::var("CRAI_IMAGE_PROVIDER_URL")
+        .map_err(|_| "CRAI_IMAGE_PROVIDER_URL is not configured".to_string())?;
+    let provider = provider.trim().trim_end_matches('/');
+    let token = env::var("CRAI_IMAGE_PROVIDER_TOKEN")
+        .map_err(|_| "CRAI_IMAGE_PROVIDER_TOKEN is not configured".to_string())?;
+    if token.len() < 32 || token.len() > 256 {
+        return Err("CRAI_IMAGE_PROVIDER_TOKEN must contain 32-256 characters".into());
+    }
+    let expected_model = env::var("CRAI_IMAGE_PROVIDER_MODEL")
+        .unwrap_or_else(|_| "comfyui-workflow".to_string());
+    let image_kind = job.parameters.get("image_kind").and_then(Value::as_str).unwrap_or("concept_art");
+    if !matches!(image_kind, "concept_art" | "texture_base_color" | "texture_normal" | "texture_roughness" | "texture_metallic" | "texture_ao") {
+        return Err("Unsupported image_kind".into());
+    }
+    let resolution = job.parameters.get("resolution").and_then(Value::as_u64).unwrap_or(1024);
+    if !matches!(resolution, 512 | 768 | 1024) {
+        return Err("Image resolution must be 512, 768, or 1024".into());
+    }
+    let seed = job.parameters.get("seed").and_then(Value::as_u64).unwrap_or_else(|| {
+        let digest = Sha256::digest(job.id.as_bytes());
+        u64::from_le_bytes(digest[..8].try_into().expect("SHA-256 prefix")) & i64::MAX as u64
+    });
+    let negative_prompt = job.parameters.get("negative_prompt").and_then(Value::as_str).unwrap_or("");
+    if negative_prompt.len() > 4000 {
+        return Err("negative_prompt exceeds 4 KiB".into());
+    }
+    let health = client.get(format!("{provider}/health"))
+        .header("X-CRAI-Provider-Token", &token)
+        .timeout(Duration::from_secs(15))
+        .send().await.map_err(|error| format!("Image provider health request failed: {error}"))?;
+    if !health.status().is_success() {
+        return Err(format!("Image provider health check failed: HTTP {}", health.status()));
+    }
+    let health_data = health.json::<Value>().await
+        .map_err(|error| format!("Invalid image provider health response: {error}"))?;
+    if health_data.get("ready").and_then(Value::as_bool) != Some(true)
+        || health_data.get("model").and_then(Value::as_str) != Some(expected_model.as_str()) {
+        return Err("Image provider is not ready or model identity does not match".into());
+    }
+    let request = client.post(format!("{provider}/generate"))
+        .header("X-CRAI-Provider-Token", &token)
+        .header("X-CRAI-Request-Id", &job.id)
+        .json(&json!({
+            "request_id": job.id,
+            "prompt": job.brief,
+            "negative_prompt": negative_prompt,
+            "image_kind": image_kind,
+            "resolution": resolution,
+            "seed": seed
+        }))
+        .timeout(Duration::from_secs(900));
+    let mut send_future = Box::pin(request.send());
+    let response = loop {
+        tokio::select! {
+            result = &mut send_future => break result.map_err(|error| format!("Image generation request failed: {error}"))?,
+            _ = sleep(Duration::from_secs(2)) => {
+                let cancel_response = api(client, config, &format!("/api/asset-agent/jobs/{}/cancel-status", job.id)).send().await;
+                if let Ok(cancel_response) = cancel_response {
+                    if cancel_response.status().is_success() {
+                        if let Ok(state) = cancel_response.json::<Value>().await {
+                            if state.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                                return Err("Image generation cancelled by user".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if !response.status().is_success() {
+        let status = response.status();
+        let detail = response.text().await.unwrap_or_default();
+        return Err(format!("Image provider rejected generation (HTTP {status}): {}", detail.chars().take(1000).collect::<String>()));
+    }
+    let returned_model = response.headers().get("X-CRAI-Model").and_then(|value| value.to_str().ok()).unwrap_or("");
+    if returned_model != expected_model {
+        return Err("Image provider output model identity is missing or mismatched".into());
+    }
+    let returned_seed = response.headers().get("X-CRAI-Seed").and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok()).unwrap_or(seed);
+    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok()).unwrap_or("");
+    if !content_type.starts_with("image/png") {
+        return Err(format!("Image provider returned unsupported content type: {content_type}"));
+    }
+    if response.content_length().is_some_and(|length| length > 128 * 1024 * 1024) {
+        return Err("Generated image exceeds the 128 MiB output limit".into());
+    }
+    let bytes = response.bytes().await.map_err(|error| format!("Read generated image: {error}"))?;
+    if bytes.len() < 24 || bytes.len() > 128 * 1024 * 1024 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("Image provider output is not a bounded PNG".into());
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().map_err(|_| "Invalid PNG width")?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().map_err(|_| "Invalid PNG height")?);
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return Err("Generated PNG dimensions are outside the supported range".into());
+    }
+    fs::write(&image_path, &bytes).map_err(|error| format!("Write generated image: {error}"))?;
+    let report = json!({
+        "schema_version": 1, "kind": "image_generation", "job_id": job.id,
+        "image_kind": image_kind, "provider_model": returned_model, "seed": returned_seed,
+        "width": width, "height": height, "content_type": "image/png", "size_bytes": bytes.len(),
+        "sha256": hex::encode(Sha256::digest(&bytes)), "prompt": job.brief,
+        "negative_prompt": negative_prompt,
+        "limitations": [
+            "Generated texture maps are image outputs, not proof of physically correct PBR values.",
+            "UV alignment, color-space interpretation, seamless tiling, and material binding require downstream Material Intelligence QA."
+        ]
+    });
+    fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)
+        .map_err(|error| format!("Write image-generation report: {error}"))?;
+    upload_artifact(client, config, &job.id, &image_path, "generated-image.png", "image/png").await?;
+    upload_artifact(client, config, &job.id, &report_path, "image-generation-report.json", "application/json").await?;
+    let image_relative = image_path.strip_prefix(&root).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/");
+    let report_relative = report_path.strip_prefix(&root).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/");
+    post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
+        "success": true, "output_files": [image_relative, report_relative],
+        "blender_version": Value::Null, "quality_report": Value::Null,
+        "verification_report": {
+            "kind": "image_generation", "passed": true, "image_kind": image_kind,
+            "model": returned_model, "seed": returned_seed, "width": width, "height": height,
+            "sha256": hex::encode(Sha256::digest(&bytes))
+        },
+        "exit_code": 0,
+        "log_tail": format!("Generated {image_kind} PNG ({width}x{height}) with {returned_model}, seed {returned_seed}."),
+        "error": Value::Null
+    })).await?;
+    Ok(())
+}
+
 async fn run_job(client: &Client, config: &Config, job: AgentJob) -> Result<(), String> {
     run_job_internal(client, config, job, true).await
 }
@@ -3434,6 +3582,9 @@ async fn run_job_internal(
             .await;
         }
         return Ok(());
+    }
+    if job.job_type == "image_generation" {
+        return run_image_generation_job(client, config, job).await;
     }
     if job.job_type == "blender_interactive_review" {
         let root = config
