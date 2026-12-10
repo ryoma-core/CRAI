@@ -3350,6 +3350,7 @@ async fn analyze_symbol_impact(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+    drop(connection);
     let needle = symbol.trim();
     let matches_symbol = |candidate: &str| {
         candidate == needle
@@ -3745,6 +3746,7 @@ async fn project_root(state: Arc<AppState>, project_id: String) -> Result<PathBu
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Project not found".to_string())?;
     let root: Option<String> = row.get("root_path");
+    drop(connection);
     let root = root.ok_or_else(|| "Project directory is not connected".to_string())?;
     tokio::fs::canonicalize(root)
         .await
@@ -3979,6 +3981,7 @@ async fn dispatch_action(
             .fetch_optional(&mut *existing_connection)
             .await
             .map_err(|error| error.to_string())?;
+                drop(existing_connection);
             if let Some(existing) = existing {
                 let job_id: String = existing.get("job_id");
                 let asset_project_id: String = existing.get("asset_project_id");
@@ -4041,6 +4044,9 @@ async fn dispatch_action(
             .fetch_one(&mut *directory_connection)
             .await
             .map_err(|error| error.to_string())?;
+            drop(directory_connection);
+            drop(linked_projects_connection);
+                drop(existing_job_connection);
             if directory_count == 0 {
                 return Err(
                     "Register a local Asset Project directory before requesting a Toolchain Job"
@@ -4126,6 +4132,7 @@ async fn dispatch_action(
             .fetch_optional(&mut *existing_connection)
             .await
             .map_err(|error| error.to_string())?;
+                drop(existing_connection);
             if let Some(existing) = existing {
                 let job_id: String = existing.get("job_id");
                 let asset_project_id: String = existing.get("asset_project_id");
@@ -4186,6 +4193,9 @@ async fn dispatch_action(
             .fetch_one(&mut *directory_connection)
             .await
             .map_err(|error| error.to_string())?;
+            drop(directory_connection);
+            drop(linked_projects_connection);
+                drop(existing_job_connection);
             if directory_count == 0 {
                 return Err(
                     "Register a local Asset Project directory before requesting a Asset Job".into(),
@@ -11164,6 +11174,7 @@ async fn execute_resumable_round(
     .fetch_all(&mut *checkpoint_connection)
     .await
     .map_err(|error| error.to_string())?;
+    drop(checkpoint_connection);
     let completed: BTreeSet<usize> = rows
         .into_iter()
         .map(|row| row.get::<i64, _>("action_index") as usize)
@@ -11551,6 +11562,7 @@ pub(crate) async fn resume_run_impl(
     .fetch_all(&mut *round_connection)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    drop(round_connection);
     let mut round1: Option<Vec<AgentAction>> = None;
     let mut round2: Option<Vec<AgentAction>> = None;
     for round in round_rows {
