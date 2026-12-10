@@ -11152,29 +11152,29 @@ fn agent_run_cancel_requested(
 }
 
 async fn execute_resumable_round(
-    state: &Arc<AppState>,
-    project_id: &str,
-    run_id: &str,
+    state: Arc<AppState>,
+    project_id: String,
+    run_id: String,
     action_round: usize,
     offset: usize,
     round_actions: Vec<AgentAction>,
     all_actions: Vec<AgentAction>,
     results: &mut Vec<Value>,
-    request_payload: &Value,
+    request_payload: Value,
 ) -> Result<(), String> {
     let stage = if action_round == 1 {
         "action_round_1"
     } else {
         "action_round_2"
     };
-    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload.clone()).await?;
+    set_execution_stage_fenced(state.agent_db.clone(), project_id.clone(), run_id.clone(), stage.to_owned(), request_payload.clone()).await?;
     let mut checkpoint_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
     )
-    .bind(run_id.to_owned())
-    .bind(project_id.to_owned())
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .bind(action_round as i64)
     .fetch_all(&mut *checkpoint_connection)
     .await
@@ -11191,10 +11191,10 @@ async fn execute_resumable_round(
             .begin()
             .await
             .map_err(|error| error.to_string())?;
-        guard_dispatch_lease_tx(&mut *tx, project_id.to_owned(), run_id.to_owned(), request_payload.clone()).await?;
+        guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
-        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.to_owned()).bind(project_id)
+        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
          .execute(&mut *tx).await.map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;
     }
@@ -11202,10 +11202,10 @@ async fn execute_resumable_round(
         if completed.contains(&index) {
             continue;
         }
-        if agent_run_cancel_requested(&state.agent_db, project_id, run_id).await? {
+        if agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
             return Err("Agent Run cancellation requested by user".into());
         }
-        require_execution_stage_budget(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
+        require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone()).await?;
         let global_index = offset + index;
         for previous in results
             .iter_mut()
@@ -11218,16 +11218,16 @@ async fn execute_resumable_round(
         }
         assert_dispatch_lease(
             state.agent_db.clone(),
-            project_id.to_owned(),
-            run_id.to_owned(),
+            project_id.clone(),
+            run_id.clone(),
             request_payload.clone(),
         )
         .await?;
         let action_key = format!("{run_id}:{action_round}:{index}");
         let result = match dispatch_action(
-            state,
-            project_id,
-            run_id,
+            &state,
+            &project_id,
+            &run_id,
             action_round,
             index,
             action.clone(),
@@ -11241,8 +11241,8 @@ async fn execute_resumable_round(
         results.push(result);
         persist_action_checkpoint(
             state.agent_db.clone(),
-            project_id.to_owned(),
-            run_id.to_owned(),
+            project_id.clone(),
+            run_id.clone(),
             action_round,
             index,
             round_actions.len(),
@@ -11253,16 +11253,16 @@ async fn execute_resumable_round(
         )
         .await?;
     }
-    require_execution_stage_budget(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
+    require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone()).await?;
     let mut tx = state
         .agent_db
         .begin()
         .await
         .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut *tx, project_id.to_owned(), run_id.to_owned(), request_payload.clone()).await?;
+    guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
-    ).bind(now_unix()).bind(run_id.to_owned()).bind(project_id).bind(action_round as i64)
+    ).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone()).bind(action_round as i64)
      .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
