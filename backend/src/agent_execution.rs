@@ -4394,7 +4394,7 @@ async fn dispatch_action(
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
                  VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
             ).bind(job_id.clone()).bind(asset_project_id.clone()).bind(job_type.clone()).bind(title.clone()).bind(brief.clone())
-                .bind(serde_json::to_string(parameters).map_err(|error|error.to_string())?).bind(now).bind(now)
+                .bind(serde_json::to_string(&parameters).map_err(|error|error.to_string())?).bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
                 "INSERT INTO agent_run_asset_jobs
@@ -11716,9 +11716,9 @@ async fn request_agent_run_cancel(
     if updated.rows_affected() == 1 {
         if let Err(error) = agent_control::record_event_in_transaction_owned(
             &mut *tx,
-            project_id.clone(),
+            project_id.to_owned(),
             "agent_run.cancel_requested".to_owned(),
-            Some(run_id.clone()),
+            Some(run_id.to_owned()),
             json!({"run_id":run_id,"requested_at_unix":requested_at_unix}),
         )
         .await

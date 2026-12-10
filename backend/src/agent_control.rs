@@ -222,6 +222,27 @@ pub async fn record_event_in_transaction_owned(
     .await?;
     Ok(())
 }
+pub fn record_event_in_transaction<'a>(
+    conn: &'a mut SqliteConnection,
+    project_id: &'a str,
+    event_type: &'a str,
+    resource_id: Option<&'a str>,
+    details: Value,
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
+    let project_id = project_id.to_owned();
+    let event_type = event_type.to_owned();
+    let resource_id = resource_id.map(str::to_owned);
+    async move {
+        record_event_in_transaction_owned(
+            conn,
+            project_id,
+            event_type,
+            resource_id,
+            details,
+        )
+        .await
+    }
+}
 pub async fn record_event_in_transaction_as(
     conn: &mut SqliteConnection,
     project_id: &str,
