@@ -2186,3 +2186,93 @@ BT. NEXT PLAN
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - FOLLOW-UP RUN #105 AND CURRENT DIAGNOSTICS
+====================================================================
+
+BU. APPLICATION FIXES INCLUDED IN RUN #105
+------------------------------------------
+Run #105:
+https://github.com/ryoma-core/CRAI/actions/runs/48554425517
+Tested application head:
+dee409d37b70dc1fcebabff949e6dbf20a44085b
+
+This head contains:
+- 888901a: completed 8-column dispatch fixture INSERT with explicit columns.
+- dee409d: print the rollback HTTP JSON response in the failing assertion.
+
+At the latest workflow inspection:
+- Rust formatting: PASS
+- Backend cargo check: IN PROGRESS
+- Backend tests: PENDING
+- Backend release build: PENDING
+- Frontend build: PASS
+No final run result is claimed yet.
+
+Run #104 for 888901a was cancelled by the later push of dee409d, so #105 is
+the only relevant active validation run.
+
+BV. EXECUTION-SPAN FIX REVIEW
+----------------------------
+The eight-column / seven-value fixture mismatch was fixed with an explicit
+eight-column INSERT including agent_run_id='run-1'. This matches the later
+start_agent_execution_span call's Some("run-1") argument.
+
+The source was re-read after commit and the actual SQL now has eight target
+columns and eight supplied values. Await the full backend test run for proof.
+
+BW. WORKSPACE PATCH SOURCE TRACE - MORE DETAIL
+-----------------------------------------------
+The lock helper uses:
+INSERT OR IGNORE INTO project_patch_locks (...)
+SELECT id, project_id, operation
+FROM project_patch_proposals
+WHERE id=? AND project_id=? AND status=?
+
+The table has a PRIMARY KEY on proposal_id. Therefore a stale lock row can
+make rollback lock acquisition return false and HTTP 409. However, both apply
+and rollback paths contain explicit release_patch_lock calls, and the HTTP
+test has already confirmed apply returned success. A stale lock remains a
+candidate, not a confirmed cause.
+
+The rollback handler's 409-returning branches before file restoration include:
+- batch state/rollback marker;
+- root path disconnected;
+- item count;
+- each proposal status;
+- patch lock acquisition;
+- missing applied_sha256;
+- hash preflight mismatch.
+
+The permission helper is called before the rollback handler's local checks.
+The fixture grants workspace.write at project scope with one_time=0. This
+makes permission denial/one-time-consumption conflict less likely, but does not
+replace reading the actual error payload.
+
+Next diagnostic is the response payload assertion introduced in dee409d.
+If the payload is insufficient, add direct DB assertions before rollback for:
+- batch status and rollback marker;
+- proposal status, expected_sha256, proposed_sha256, applied_sha256;
+- project_patch_locks rows for the proposal;
+- SHA-256 of actual file bytes.
+
+Preserve strict rejection when the file content is neither exact original nor
+exact applied bytes. Do not clean locks blindly or bypass hash validation.
+
+BX. VERIFIED AND UNVERIFIED STATUS
+----------------------------------
+Confirmed by source review:
+- execution-span fixture INSERT now supplies eight fields;
+- Workspace Patch rollback assertion now displays the returned JSON on failure;
+- run #105 includes both source commits above.
+
+Awaiting CI evidence:
+- execution-span targeted test passes;
+- actual Workspace Patch 409 cause;
+- complete cargo test pass;
+- release build pass.
+
+END OF SESSION UPDATE
+====================================================================
