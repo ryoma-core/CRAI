@@ -9606,13 +9606,13 @@ impl Drop for AgentOrchestrationSpanGuard {
 }
 
 pub async fn process_chat_response(
-    state: &Arc<AppState>,
-    project_id: &str,
-    conversation_id: Option<&str>,
-    user_request: &str,
-    request_payload: &Value,
-    response: &mut Value,
-) -> Result<(), ApiError> {
+    state: Arc<AppState>,
+    project_id: String,
+    conversation_id: Option<String>,
+    user_request: String,
+    request_payload: Value,
+    mut response: Value,
+) -> Result<Value, ApiError> {
     let mut content = response
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -9721,7 +9721,7 @@ pub async fn process_chat_response(
 
     let run_id = Uuid::new_v4().to_string();
     let now = now_unix();
-    let resumable_payload = build_resumable_request_payload(request_payload);
+    let resumable_payload = build_resumable_request_payload(&request_payload);
     let resume_available = resumable_payload.is_some();
     let request_payload_json = resumable_payload.unwrap_or_else(|| "{}".into());
     let initial_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
@@ -9736,7 +9736,7 @@ pub async fn process_chat_response(
             tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
          ) VALUES(?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
     )
-        .bind(run_id.clone()).bind(project_id.to_owned()).bind(conversation_id.map(str::to_owned)).bind(truncate_text(user_request,8192))
+        .bind(run_id.clone()).bind(project_id.clone()).bind(conversation_id.clone()).bind(truncate_text(&user_request,8192))
         .bind(request_payload_json.clone()).bind(clean_content.clone()).bind(initial_actions_json.clone())
         .bind(now).bind(now).execute(&mut *run_tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
@@ -9753,7 +9753,7 @@ pub async fn process_chat_response(
          VALUES(?,?,?,?,0,0,?,?,?,?,1)",
     )
     .bind(run_id.clone())
-    .bind(project_id.to_owned())
+    .bind(project_id.clone())
     .bind(execution_plan_document().to_string())
     .bind(initial_stage)
     .bind(initial_budget)
@@ -9817,7 +9817,7 @@ pub async fn process_chat_response(
         .bind(now.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
         .bind(now)
         .bind(dispatch_id.to_owned())
-        .bind(project_id.to_owned())
+        .bind(project_id.clone())
         .bind(task_id.to_owned())
         .bind(lease_owner.to_owned())
         .bind(lease_epoch)
@@ -9840,11 +9840,11 @@ pub async fn process_chat_response(
     }
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *run_tx,
-        project_id,
+        &project_id,
         "agent_run.started",
         Some(&run_id),
         json!({
-            "run_id":run_id,"conversation_id":conversation_id,
+            "run_id":run_id,"conversation_id":conversation_id.clone(),
             "request_bytes":user_request.len(),"resume_available":resume_available,
             "planned_action_count":actions.len()
         }),
@@ -9877,7 +9877,7 @@ pub async fn process_chat_response(
                  ORDER BY started_at_unix_ms DESC LIMIT 1
              ) AND agent_run_id IS NULL",
         )
-        .bind(run_id.clone()).bind(project_id.to_owned()).bind(dispatch_id.to_owned()).bind(owner.to_owned()).bind(epoch)
+        .bind(run_id.clone()).bind(project_id.clone()).bind(dispatch_id.to_owned()).bind(owner.to_owned()).bind(epoch)
         .execute(&mut *span_connection).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if linked.rows_affected() != 1 {
@@ -9930,7 +9930,7 @@ pub async fn process_chat_response(
     }
     persist_agent_role_state(
         &state.agent_db,
-        project_id,
+        &project_id,
         &run_id,
         AgentRole::Architect,
         "initial_analysis",
@@ -9970,8 +9970,8 @@ pub async fn process_chat_response(
         }
         if !actions.is_empty() {
             if let Err(error) = persist_round_plan(
-                state,
-                project_id,
+                &state,
+                &project_id,
                 &run_id,
                 1,
                 &actions,
@@ -9989,8 +9989,8 @@ pub async fn process_chat_response(
         }
         if !checkpoint_failed {
             if let Err(error) = execute_resumable_round(
-                Arc::clone(state),
-                project_id.to_owned(),
+                state.clone(),
+                project_id.clone(),
                 run_id.clone(),
                 1,
                 0,
@@ -10003,7 +10003,7 @@ pub async fn process_chat_response(
             {
                 checkpoint_failed = true;
                 cancellation_requested |=
-                    agent_run_cancel_requested(&state.agent_db, project_id, &run_id)
+                    agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
                         .await
                         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
                 results
@@ -10019,7 +10019,7 @@ pub async fn process_chat_response(
     };
     let mut deferred_actions = false;
     let mut action_rounds = if actions.is_empty() { 0usize } else { 1usize };
-    cancellation_requested |= agent_run_cancel_requested(&state.agent_db, project_id, &run_id)
+    cancellation_requested |= agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if cancellation_requested {
@@ -10030,7 +10030,7 @@ pub async fn process_chat_response(
             "reason":"Action checkpoint persistence failed; no additional actions were dispatched"
         }));
     } else if !actions.is_empty() && parse_error.is_none() {
-        match run_tool_followup(state, (project_id).to_owned(), (&run_id).to_owned(), (request_payload).to_owned(), (&clean_content).to_owned(), (&results).to_owned(), actions.len(), AgentRole::Developer, true)
+        match run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), clean_content.clone(), results.clone(), actions.len(), AgentRole::Developer, true)
         .await
         {
             Ok((analysis, next_actions, deferred, budget_metadata)) => {
@@ -10041,12 +10041,12 @@ pub async fn process_chat_response(
                     None,
                     &analysis,
                 );
-                record_followup_context_budget(response, &budget_metadata);
+                record_followup_context_budget(&mut response, &budget_metadata);
                 deferred_actions |= deferred;
                 followup_status = "completed";
                 if next_actions.is_empty() {
                     if let Err(error) =
-                        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
+                        persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
                     {
                         followup_status = "failed";
                         results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
@@ -10059,7 +10059,7 @@ pub async fn process_chat_response(
                     }
                 } else if !action_budget_allows(actions.len(), next_actions.len()) {
                     if let Err(error) =
-                        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
+                        persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
                     {
                         followup_status = "failed";
                         results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
@@ -10081,8 +10081,8 @@ pub async fn process_chat_response(
                     let mut combined_actions = actions.clone();
                     combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan(
-                        state,
-                        project_id,
+                        &state,
+                        &project_id,
                         &run_id,
                         2,
                         &round_two_actions,
@@ -10106,8 +10106,8 @@ pub async fn process_chat_response(
                             actions = combined_actions;
                             action_rounds = 2;
                             match execute_resumable_round(
-                                Arc::clone(state),
-                                project_id.to_owned(),
+                                state.clone(),
+                                project_id.clone(),
                                 run_id.clone(),
                                 2,
                                 offset,
@@ -10153,8 +10153,8 @@ pub async fn process_chat_response(
                                         let mut cycle_feedback = analysis.clone();
                                         let mut cycle_budgets = Vec::new();
                                         match run_additional_action_cycles(
-                                            Arc::clone(state),
-                                            project_id.to_owned(),
+                                            state.clone(),
+                                            project_id.clone(),
                                             run_id.clone(),
                                             request_payload.clone(),
                                             &mut cycle_feedback,
@@ -10280,7 +10280,7 @@ pub async fn process_chat_response(
     }
 
     let (has_patch_links, pending_patch, applied_patch, rejected_patch) =
-        match agent_run_patch_state(state.agent_db.clone(), project_id.to_owned(), run_id.clone()).await {
+        match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await {
             Ok(state) => state,
             Err(error) => {
                 results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
@@ -10296,7 +10296,7 @@ pub async fn process_chat_response(
                 == Some(true)
         })
     };
-    cancellation_requested |= agent_run_cancel_requested(&state.agent_db, project_id, &run_id)
+    cancellation_requested |= agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if cancellation_requested
@@ -10432,7 +10432,7 @@ pub async fn process_chat_response(
     };
     let (status, cancelled) = finalize_agent_run(
         state.agent_db.clone(),
-        project_id.to_owned(),
+        project_id.clone(),
         run_id.clone(),
         status.to_owned(),
         actions_json.clone(),
@@ -10456,8 +10456,8 @@ pub async fn process_chat_response(
     let repair_strategy_memory_warning =
         record_repair_strategy_outcomes(
             state.agent_db.clone(),
-            project_id.to_owned(),
-            run_id.to_owned(),
+            project_id.clone(),
+            run_id.clone(),
             results.clone(),
             status.to_owned(),
         )
@@ -10491,7 +10491,7 @@ pub async fn process_chat_response(
         "additional_actions_deferred": deferred_actions,
         "cancelled": cancelled
     });
-    Ok(())
+    Ok(response)
 }
 
 pub async fn process_chat_response_owned(
@@ -10500,18 +10500,17 @@ pub async fn process_chat_response_owned(
     conversation_id: Option<String>,
     user_request: String,
     request_payload: Value,
-    mut response: Value,
+    response: Value,
 ) -> Result<Value, ApiError> {
     process_chat_response(
-        &state,
-        &project_id,
-        conversation_id.as_deref(),
-        &user_request,
-        &request_payload,
-        &mut response,
+        state,
+        project_id,
+        conversation_id,
+        user_request,
+        request_payload,
+        response,
     )
-    .await?;
-    Ok(response)
+    .await
 }
 
 fn should_infer_first_round(
