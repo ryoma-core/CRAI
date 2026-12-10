@@ -1606,7 +1606,8 @@ async fn search_knowledge_sources(
         }
     }
     let provider = knowledge_search::SearxngProvider::new(endpoint);
-    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await {
+    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await
+    {
         Ok(candidates) => {
             let now = unix_timestamp()?;
             let mut persisted_candidates = Vec::with_capacity(candidates.len());
