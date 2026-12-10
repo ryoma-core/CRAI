@@ -3458,7 +3458,7 @@ async fn run_image_generation_job(
         .and_then(|value| value.parse::<u64>().ok()).unwrap_or(seed);
     let returned_workflow_sha = response.headers().get("X-CRAI-Workflow-SHA256")
         .and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
-    if returned_workflow_sha != expected_workflow_sha {
+    if returned_workflow_sha.as_str() != expected_workflow_sha {
         return Err("Image provider workflow changed between health check and generation".into());
     }
     let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
