@@ -1096,24 +1096,30 @@ pub async fn search_project_symbols(
         return Ok(json!({"status":"skipped","reason":"no_searchable_terms","results":[]}));
     }
 
-    let scan_id: Option<String> = sqlx::query_scalar(
+    let scan_id: Option<String> = {
+        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
+        sqlx::query_scalar(
         "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
     )
     .bind(project_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|error| error.to_string())?;
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?
+    };
     let Some(scan_id) = scan_id else {
         return Ok(json!({"status":"unavailable","reason":"project_not_scanned","results":[]}));
     };
 
-    let rows = sqlx::query(
+    let rows = {
+        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
+        sqlx::query(
         "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
     )
     .bind(&scan_id)
-    .fetch_all(&pool)
-    .await
-    .map_err(|error| error.to_string())?;
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?
+    };
 
     let mut matches = Vec::new();
     let mut malformed_records = 0usize;
