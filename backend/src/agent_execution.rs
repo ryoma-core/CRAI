@@ -2105,7 +2105,9 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                                     if metadata.len() > *remaining_bytes {
                                         json!({"status":"skipped_budget","reason":"recipient_evidence_byte_budget_exhausted"})
                                     } else {
-                                        match tokio::fs::File::open(path.clone()).await {
+                                        let file_open_future = tokio::fs::File::open(path.clone());
+                                        assert_send_future(&file_open_future);
+                                        match file_open_future.await {
                                             Ok(file) => {
                                                 let mut reader = file.take(MAX_READ_BYTES + 1);
                                                 let mut bytes = Vec::new();
@@ -3952,7 +3954,9 @@ async fn inspect_project_file(
     }
     // Re-check the size while reading so a concurrently growing file cannot
     // bypass the metadata limit and allocate an unbounded buffer.
-    let mut reader = tokio::fs::File::open(path.clone())
+    let file_open_future = tokio::fs::File::open(path.clone());
+    assert_send_future(&file_open_future);
+    let mut reader = file_open_future
         .await
         .map_err(|error| error.to_string())?
         .take(MAX_READ_BYTES + 1);
@@ -4969,7 +4973,9 @@ pub async fn build_project_code_context(
         if !metadata.is_file() || metadata.len() > 256 * 1024 {
             continue;
         }
-        let Ok(bytes) = tokio::fs::read(canonical.clone()).await else {
+        let file_read_future = tokio::fs::read(canonical.clone());
+        assert_send_future(&file_read_future);
+        let Ok(bytes) = file_read_future.await else {
             continue;
         };
         let current_sha256 = hex::encode(Sha256::digest(&bytes));
