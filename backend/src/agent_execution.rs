@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{Connection, Row};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -1188,7 +1188,8 @@ async fn persist_agent_role_state_owned(
     // The run-level and task-scoped records are two views of one logical state
     // transition. Persist them atomically so a failed task-scoped write cannot
     // leave the global role projection ahead of the authoritative task record.
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     let result = async {
         if let Some(task_id) = task_id.as_deref() {
             let identity_valid: i64 = sqlx::query_scalar(
@@ -2346,7 +2347,8 @@ async fn persist_agent_role_state_fenced(
         .and_then(Value::as_i64)
         .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     let lease = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
@@ -2719,7 +2721,8 @@ async fn set_execution_stage_fenced(
         .and_then(Value::as_i64)
         .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     let guard = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
@@ -7555,7 +7558,8 @@ async fn append_round_two_actions(
     if new_actions.is_empty() || !action_budget_allows(all_actions.len(), new_actions.len()) {
         return Err("Additional Agent actions exceed the remaining run budget".into());
     }
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
     let existing = sqlx::query(
         "SELECT actions_json,action_count,status FROM agent_run_rounds
@@ -8703,7 +8707,8 @@ async fn record_repair_strategy_outcomes(
         "pending" if run_status == "awaiting_approval" => "awaiting_approval",
         _ => "active",
     };
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     sqlx::query(
         "UPDATE agent_repair_runs
          SET status=?,updated_at_unix=?,last_error=?,
@@ -8851,7 +8856,8 @@ async fn claim_repair_attempt(
     {
         return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
     }
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     let now = now_unix();
     let attempt_id = Uuid::new_v4().to_string();
 
@@ -8988,7 +8994,8 @@ async fn finalize_agent_run(
     final_answer: &mut String,
     dispatch_lease: Option<(String, String, i64)>,
 ) -> Result<(String, bool), String> {
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     // Acquire the SQLite write transaction while validating the dispatch
     // fencing token, before changing agent_runs. A stale Worker must not
     // finalize its Agent Run and only then discover its lease was reassigned.
@@ -9360,7 +9367,8 @@ async fn assert_dispatch_lease(
     {
         return Ok(());
     }
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
     tx.commit().await.map_err(|error| error.to_string())
 }
@@ -9389,7 +9397,8 @@ async fn persist_action_checkpoint(
         .last()
         .map(|result| compact_action_result(result, &mut checkpoint_budget).to_string())
         .unwrap_or_else(|| "null".to_string());
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_run_checkpoints
@@ -9470,7 +9479,8 @@ pub(crate) async fn recover_stale_agent_runs(
     let now = now_unix();
     let cutoff = now.saturating_sub(STALE_AFTER_SECONDS);
     let message = "Agent Run exceeded the one-hour execution window plus five-minute recovery grace. Completed action checkpoints were preserved. No action was automatically replayed.".to_owned();
-    let mut tx = pool.begin().await?;
+    let mut tx_connection = pool.acquire().await?;
+    let mut tx = (&mut *tx_connection).begin().await?;
     let stale_rows = sqlx::query(
         "SELECT id,updated_at_unix FROM agent_runs
          WHERE project_id=? AND status='running' AND updated_at_unix < ?
@@ -11046,7 +11056,8 @@ async fn claim_agent_run_resume(
     run_id: String,
     repair_budget_exhausted: bool,
 ) -> Result<bool, String> {
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     let now = now_unix();
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
@@ -11093,7 +11104,8 @@ async fn request_agent_run_cancel(
     run_id: &str,
     requested_at_unix: i64,
 ) -> Result<bool, String> {
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
