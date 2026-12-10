@@ -5963,7 +5963,7 @@ async fn select_agent_runtime_candidate(
             let local_permit = local_pool
                 .try_acquire_owned()
                 .map_err(|_| "Shared runtime fallback is at local Agent pool capacity".to_string())?;
-            let lease_id = claim_agent_runtime_pool_lease(pool, &fallback)
+            let lease_id = claim_agent_runtime_pool_lease(pool.clone(), fallback.clone())
                 .await?
                 .ok_or_else(|| "Shared runtime fallback is at cross-process Agent pool capacity".to_string())?;
             return Ok((
@@ -6113,13 +6113,13 @@ async fn run_tool_followup_inner(
                 let local_permit = failover_pool.try_acquire_owned().map_err(|_| {
                     "Runtime failover endpoint is at local Agent pool capacity".to_string()
                 })?;
-                let lease_id = claim_agent_runtime_pool_lease(&state.agent_db, &leased_url)
+                let lease_id = claim_agent_runtime_pool_lease(state.agent_db.clone(), leased_url.clone())
                     .await?
                     .ok_or_else(|| {
                         "Runtime failover endpoint is at cross-process Agent pool capacity".to_string()
                     })?;
                 _runtime_pool_permit = Some(AgentRuntimePoolPermit::new(
-                    &state.agent_db,
+                    state.agent_db.clone(),
                     lease_id,
                     local_permit,
                 ));
@@ -18455,8 +18455,8 @@ mod agent_runtime_pool_lease_tests {
         .unwrap();
 
         let (left, right) = tokio::join!(
-            claim_agent_runtime_pool_lease_with_capacity(&first, "http://127.0.0.1:8082/", 1),
-            claim_agent_runtime_pool_lease_with_capacity(&second, "http://127.0.0.1:8082", 1)
+            claim_agent_runtime_pool_lease_with_capacity(first.clone(), "http://127.0.0.1:8082/".to_owned(), 1),
+            claim_agent_runtime_pool_lease_with_capacity(second.clone(), "http://127.0.0.1:8082".to_owned(), 1)
         );
         let left = left.unwrap();
         let right = right.unwrap();
@@ -18490,7 +18490,7 @@ mod agent_runtime_pool_lease_tests {
             .await
             .unwrap();
 
-        let lease = claim_agent_runtime_pool_lease_with_capacity(&pool, "http://127.0.0.1:8082", 1)
+        let lease = claim_agent_runtime_pool_lease_with_capacity(pool.clone(), "http://127.0.0.1:8082".to_owned(), 1)
             .await
             .unwrap();
         assert!(lease.is_some());
