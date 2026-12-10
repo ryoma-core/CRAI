@@ -7539,9 +7539,7 @@ async fn chat(
             root_path.clone(),
         );
         assert_send_future(&agent_context_future);
-        let mut agent_work_context = agent_context_future
-            .await
-        .map_err(|error| {
+        let mut agent_work_context = agent_context_future.await.map_err(|error| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
@@ -7622,18 +7620,18 @@ async fn chat(
             assert_send_future(&task_package_future);
             let task_package = task_package_future
                 .await
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":error.to_string()})),
-                )
-            })?
-            .ok_or_else(|| {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error":"Claimed project task no longer exists"})),
-                )
-            })?;
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":error.to_string()})),
+                    )
+                })?
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error":"Claimed project task no longer exists"})),
+                    )
+                })?;
             if task_package["task"]["status"] != "in_progress" {
                 return Err((
                     StatusCode::CONFLICT,
