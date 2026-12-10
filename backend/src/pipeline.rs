@@ -938,26 +938,26 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
     Err("Knowledge build lock changed repeatedly while acquiring it; retry the operation".into())
 }
 
-fn knowledge_build_process_is_running(pid: u32) -> Result<bool, String> {
+fn knowledge_build_process_is_running(_pid: u32) -> Result<bool, String> {
     #[cfg(windows)]
     {
-        let filter = format!("PID eq {pid}");
+        let filter = format!("PID eq {_pid}");
         let output = std::process::Command::new("tasklist")
             .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
             .output()
             .map_err(|error| {
-                format!("Unable to inspect Knowledge build owner PID {pid}: {error}")
+                format!("Unable to inspect Knowledge build owner PID {_pid}: {error}")
             })?;
         if !output.status.success() {
             return Err(format!(
-                "tasklist failed while inspecting Knowledge build owner PID {pid}"
+                "tasklist failed while inspecting Knowledge build owner PID {_pid}"
             ));
         }
         let output = String::from_utf8_lossy(&output.stdout);
         return Ok(output.lines().any(|line| {
             line.split(',')
                 .nth(1)
-                .map(|value| value.trim().trim_matches('"') == pid.to_string())
+                .map(|value| value.trim().trim_matches('"') == _pid.to_string())
                 .unwrap_or(false)
         }));
     }

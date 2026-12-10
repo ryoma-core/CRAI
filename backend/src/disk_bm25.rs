@@ -1,7 +1,7 @@
 use crate::bm25::{
     is_explicit_identifier, is_query_stopword, normalize_phrase, tokenize, SearchResult,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
