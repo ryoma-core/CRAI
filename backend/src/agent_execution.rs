@@ -17836,7 +17836,7 @@ mod inter_agent_context_tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE agent_inter_messages(
-                project_id TEXT, run_id TEXT, task_id TEXT, recipient_role TEXT,
+                id TEXT PRIMARY KEY, project_id TEXT, run_id TEXT, task_id TEXT, recipient_role TEXT,
                 sequence INTEGER, sender_role TEXT, message_type TEXT, body TEXT,
                 evidence_refs_json TEXT, created_at_unix INTEGER
             )",
@@ -17847,16 +17847,16 @@ mod inter_agent_context_tests {
         for sequence in 1..=22_i64 {
             sqlx::query(
                 "INSERT INTO agent_inter_messages
-                 (project_id,run_id,task_id,recipient_role,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix)
-                 VALUES('project-1','run-1','task-1','Reviewer',?,'Developer','handoff',?,'[]',?)"
-            ).bind(sequence).bind(format!("task-message-{sequence}")).bind(sequence)
+                 (id,project_id,run_id,task_id,recipient_role,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix)
+                 VALUES(?,'project-1','run-1','task-1','Reviewer',?,'Developer','handoff',?,'[]',?)"
+            ).bind(format!("message-{sequence}")).bind(sequence).bind(format!("task-message-{sequence}")).bind(sequence)
                 .execute(&pool).await.unwrap();
         }
         sqlx::query(
             "INSERT INTO agent_inter_messages
-             (project_id,run_id,task_id,recipient_role,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix)
-             VALUES('project-1','run-1','task-2','Reviewer',1,'Developer','handoff','wrong-task','[]',1),
-                   ('project-1','run-1','task-1','Tester',99,'Developer','handoff','wrong-recipient','[]',99)"
+             (id,project_id,run_id,task_id,recipient_role,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix)
+             VALUES('wrong-task-id','project-1','run-1','task-2','Reviewer',1,'Developer','handoff','wrong-task','[]',1),
+                   ('wrong-recipient-id','project-1','run-1','task-1','Tester',99,'Developer','handoff','wrong-recipient','[]',99)"
         ).execute(&pool).await.unwrap();
 
         let context = build_agent_message_bus_context(
