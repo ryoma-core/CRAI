@@ -2091,6 +2091,7 @@ async fn verify_specialist_findings_evidence(
         .await
         .ok()
         .flatten();
+    drop(connection);
     let root =
         root_row.and_then(|row| row.try_get::<Option<String>, _>("root_path").ok().flatten());
     let canonical_root = match root {
@@ -2277,7 +2278,7 @@ async fn build_agent_message_bus_context(
             references,
             &mut remaining_evidence_bytes,
             &mut remaining_evidence_refs,
-            Some((sender_role.as_str(), project_id, run_id, task_id)),
+            Some((sender_role.as_str(), project_id.as_str(), run_id.as_str(), task_id.as_str())),
             persisted_attestations,
         )
         .await;
@@ -3181,7 +3182,7 @@ async fn search_project_symbols(
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
-    ).bind(&scan_id).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+    ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
     let scanned_files = rows.len();
     let terms = query_terms(query);
     let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
@@ -3259,7 +3260,7 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
     let scan = sqlx::query(
         "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
          FROM workspace_scan_runs WHERE id=? AND project_id=?"
-    ).bind(&scan_id).bind(project_id).fetch_one(&mut *connection).await
+    ).bind(scan_id.clone()).bind(project_id.to_owned()).fetch_one(&mut *connection).await
         .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
