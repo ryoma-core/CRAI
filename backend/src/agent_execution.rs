@@ -71,7 +71,6 @@ impl AgentRole {
         }
     }
 
-
     fn as_str(self) -> &'static str {
         match self {
             Self::Architect => "Architect",
@@ -311,7 +310,9 @@ async fn build_agent_role_state_context(
     // prefixed with "task:". Compare global rows against the unprefixed stage;
     // task-scoped exclusions are handled by the task table.
     let persisted_exclude_stage = exclude_stage.clone();
-    let Ok(mut connection) = pool.acquire().await else { return String::new(); };
+    let Ok(mut connection) = pool.acquire().await else {
+        return String::new();
+    };
     let exclude_peer_specialists = matches!(exclude_role, AgentRole::Reviewer | AgentRole::Tester);
     let Ok(rows) = sqlx::query(
         "SELECT role,stage,cycle,status,output_json
@@ -404,7 +405,7 @@ async fn build_agent_role_state_context(
     }
     if let Some(task_id) = task_id {
         if let Ok(Some(encoded)) = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
+            "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?",
         )
         .bind(task_id.to_owned())
         .bind(project_id.to_owned())
@@ -1177,7 +1178,10 @@ async fn persist_agent_role_state_owned(
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
-    if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
+    if !matches!(
+        status.as_str(),
+        "running" | "completed" | "warning" | "failed"
+    ) {
         return Err(format!("Unsupported persistent Agent state: {status}"));
     }
     let encoded = serde_json::to_string(&output).map_err(|error| error.to_string())?;
@@ -1189,7 +1193,10 @@ async fn persist_agent_role_state_owned(
     // transition. Persist them atomically so a failed task-scoped write cannot
     // leave the global role projection ahead of the authoritative task record.
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     let result = async {
         if let Some(task_id) = task_id.as_deref() {
             let identity_valid: i64 = sqlx::query_scalar(
@@ -1322,20 +1329,51 @@ fn specialist_task_text(task_details: Option<&Value>) -> String {
 fn specialist_suitability_score(role: AgentRole, task_text: &str) -> usize {
     let keywords: &[&str] = match role {
         AgentRole::Reviewer => &[
-            "security", "authorization", "permission", "correctness", "regression",
-            "compatibility", "concurrency", "race", "invariant", "review", "risk",
-            "unsafe", "authentication", "privacy",
+            "security",
+            "authorization",
+            "permission",
+            "correctness",
+            "regression",
+            "compatibility",
+            "concurrency",
+            "race",
+            "invariant",
+            "review",
+            "risk",
+            "unsafe",
+            "authentication",
+            "privacy",
         ],
         AgentRole::Tester => &[
-            "test", "testing", "coverage", "integration", "end-to-end", "e2e",
-            "acceptance", "failure", "boundary", "edge case", "scenario", "reproduction",
+            "test",
+            "testing",
+            "coverage",
+            "integration",
+            "end-to-end",
+            "e2e",
+            "acceptance",
+            "failure",
+            "boundary",
+            "edge case",
+            "scenario",
+            "reproduction",
         ],
         AgentRole::Developer => &[
-            "implement", "implementation", "refactor", "bug", "fix", "performance",
-            "optimization", "code change",
+            "implement",
+            "implementation",
+            "refactor",
+            "bug",
+            "fix",
+            "performance",
+            "optimization",
+            "code change",
         ],
         AgentRole::Architect => &[
-            "architecture", "system design", "schema design", "migration", "tradeoff",
+            "architecture",
+            "system design",
+            "schema design",
+            "migration",
+            "tradeoff",
             "technical design",
         ],
         AgentRole::AssetAgent => &[],
@@ -1361,7 +1399,10 @@ fn specialist_history_bonus(role: AgentRole, task_details: Option<&Value>) -> us
     if total < 8 {
         return 0;
     }
-    let completed = history.get("completed").and_then(Value::as_u64).unwrap_or(0) as f64;
+    let completed = history
+        .get("completed")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as f64;
     let warning = history.get("warning").and_then(Value::as_u64).unwrap_or(0) as f64;
     let successes = completed + warning * 0.5;
     let n = total as f64;
@@ -1417,12 +1458,15 @@ async fn load_specialist_history(
     }
     let mut history = serde_json::Map::new();
     for (role, (completed, warning, failed)) in stats {
-        history.insert(role, json!({
-            "completed":completed,
-            "warning":warning,
-            "failed":failed,
-            "total":completed.saturating_add(warning).saturating_add(failed)
-        }));
+        history.insert(
+            role,
+            json!({
+                "completed":completed,
+                "warning":warning,
+                "failed":failed,
+                "total":completed.saturating_add(warning).saturating_add(failed)
+            }),
+        );
     }
     Some(Value::Object(history))
 }
@@ -1439,7 +1483,10 @@ fn best_fit_specialist_recipients(
         AgentRole::AssetAgent => &[],
     };
     if candidates.len() <= 1 {
-        return candidates.iter().map(|candidate| candidate.as_str()).collect();
+        return candidates
+            .iter()
+            .map(|candidate| candidate.as_str())
+            .collect();
     }
 
     let task_text = specialist_task_text(task_details);
@@ -1480,7 +1527,9 @@ fn validate_specialist_failover_graph(
             .as_array()
             .ok_or_else(|| format!("Failover targets for {source} must be an array"))?;
         if target_values.len() > 3 {
-            return Err(format!("Failover targets for {source} may contain at most three roles"));
+            return Err(format!(
+                "Failover targets for {source} may contain at most three roles"
+            ));
         }
         let mut unique: Vec<String> = Vec::new();
         for target in target_values {
@@ -1490,9 +1539,14 @@ fn validate_specialist_failover_graph(
             let target_role = AgentRole::from_scheduler_name(target_name)
                 .ok_or_else(|| format!("Unsupported specialist failover role: {target_name}"))?;
             if target_role == source_role {
-                return Err(format!("Specialist failover for {source} cannot target itself"));
+                return Err(format!(
+                    "Specialist failover for {source} cannot target itself"
+                ));
             }
-            if !unique.iter().any(|existing| existing.as_str() == target_name) {
+            if !unique
+                .iter()
+                .any(|existing| existing.as_str() == target_name)
+            {
                 unique.push(target_name.to_string());
             }
         }
@@ -1564,9 +1618,7 @@ fn terminal_role_recipients(
     role: AgentRole,
     task_details: Option<&Value>,
 ) -> Result<Vec<&'static str>, String> {
-    if let Some(policy_value) =
-        task_details.and_then(|details| details.get("recipient_policy"))
-    {
+    if let Some(policy_value) = task_details.and_then(|details| details.get("recipient_policy")) {
         let policy = policy_value
             .as_str()
             .ok_or("Task recipient_policy must be a string")?;
@@ -1615,7 +1667,6 @@ fn terminal_role_recipients(
         AgentRole::AssetAgent => Vec::new(),
     })
 }
-
 
 /// Updates the task's single shared Agent Workspace document. Agent role outputs
 /// are immutable evidence; this backend-owned projection is the single-writer
@@ -1880,7 +1931,10 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                         .map(str::to_owned);
                     let byte_length = attestation.get("byte_length").and_then(Value::as_u64);
                     let verified_at = attestation.get("verified_at_unix").and_then(Value::as_i64);
-                    let preview = attestation.get("preview").and_then(Value::as_str).map(str::to_owned);
+                    let preview = attestation
+                        .get("preview")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                     let persisted = attestation_id
                         .as_deref()
                         .and_then(|id| persisted_attestations.and_then(|items| items.get(id)));
@@ -1905,32 +1959,34 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                     // present in the authoritative DB row for this exact message.
                     // It checks the artifact path and recorded length, but never
                     // reopens the file contents or recomputes SHA-256 on this path.
-                    let artifact_exists = if valid_relative_path(locator)
-                        && !sensitive_project_path(locator)
-                    {
-                        if let Some(root) = canonical_root {
-                            match tokio::fs::canonicalize(root.join(locator)).await {
-                                Ok(path)
-                                    if path.starts_with(root)
-                                        && !sensitive_project_path(
-                                            &path.strip_prefix(root).unwrap_or(&path).to_string_lossy(),
-                                        ) =>
-                                {
-                                    matches!(
-                                        tokio::fs::metadata(path).await,
-                                        Ok(metadata)
-                                            if metadata.is_file()
-                                                && byte_length == Some(metadata.len())
-                                    )
+                    let artifact_exists =
+                        if valid_relative_path(locator) && !sensitive_project_path(locator) {
+                            if let Some(root) = canonical_root {
+                                match tokio::fs::canonicalize(root.join(locator)).await {
+                                    Ok(path)
+                                        if path.starts_with(root)
+                                            && !sensitive_project_path(
+                                                &path
+                                                    .strip_prefix(root)
+                                                    .unwrap_or(&path)
+                                                    .to_string_lossy(),
+                                            ) =>
+                                    {
+                                        matches!(
+                                            tokio::fs::metadata(path).await,
+                                            Ok(metadata)
+                                                if metadata.is_file()
+                                                    && byte_length == Some(metadata.len())
+                                        )
+                                    }
+                                    _ => false,
                                 }
-                                _ => false,
+                            } else {
+                                false
                             }
                         } else {
                             false
-                        }
-                    } else {
-                        false
-                    };
+                        };
                     let trusted = attestation.get("status").and_then(Value::as_str)
                         == Some("verified")
                         && attestation.get("producer_role").and_then(Value::as_str)
@@ -1939,7 +1995,9 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                             == Some(project_id)
                         && attestation.get("run_id").and_then(Value::as_str) == Some(run_id)
                         && attestation.get("task_id").and_then(Value::as_str) == Some(task_id)
-                        && attestation_id.as_deref().is_some_and(|value| !value.is_empty())
+                        && attestation_id
+                            .as_deref()
+                            .is_some_and(|value| !value.is_empty())
                         && byte_length.is_some()
                         && verified_at.is_some_and(|value| value > 0)
                         && attestation_hash.as_deref().is_some_and(|value| {
@@ -1954,16 +2012,19 @@ async fn verify_inter_agent_evidence_refs_with_trust(
                         && artifact_exists;
                     if trusted {
                         if let Some(object) = item.as_object_mut() {
-                            object.insert("verification".into(), json!({
-                                "status":"producer_verified",
-                                "sha256":attestation_hash,
-                                "byte_length":byte_length,
-                                "producer_role":sender_role,
-                                "verified_at_unix":verified_at,
-                                "attestation_id":attestation_id,
-                                "verification_method":"producer_sha256_at_publish",
-                                "preview":preview
-                            }));
+                            object.insert(
+                                "verification".into(),
+                                json!({
+                                    "status":"producer_verified",
+                                    "sha256":attestation_hash,
+                                    "byte_length":byte_length,
+                                    "producer_role":sender_role,
+                                    "verified_at_unix":verified_at,
+                                    "attestation_id":attestation_id,
+                                    "verification_method":"producer_sha256_at_publish",
+                                    "preview":preview
+                                }),
+                            );
                         }
                         continue;
                     }
@@ -2073,8 +2134,14 @@ async fn verify_inter_agent_evidence_refs(
     remaining_refs: &mut usize,
 ) -> Value {
     verify_inter_agent_evidence_refs_with_trust(
-        canonical_root, references, remaining_bytes, remaining_refs, None, None,
-    ).await
+        canonical_root,
+        references,
+        remaining_bytes,
+        remaining_refs,
+        None,
+        None,
+    )
+    .await
 }
 
 async fn verify_specialist_findings_evidence(
@@ -2085,7 +2152,9 @@ async fn verify_specialist_findings_evidence(
     if findings.get("status").and_then(Value::as_str) != Some("validated") {
         return findings;
     }
-    let Ok(mut connection) = pool.acquire().await else { return findings; };
+    let Ok(mut connection) = pool.acquire().await else {
+        return findings;
+    };
     let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
         .bind(project_id.clone())
         .fetch_optional(&mut *connection)
@@ -2187,7 +2256,9 @@ async fn build_agent_message_bus_context(
     let Some(task_id) = task_id else {
         return String::new();
     };
-    let Ok(mut connection) = pool.acquire().await else { return String::new(); };
+    let Ok(mut connection) = pool.acquire().await else {
+        return String::new();
+    };
     let rows = match sqlx::query(
         "SELECT id,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix
         FROM agent_inter_messages WHERE project_id=? AND run_id=? AND task_id=? AND recipient_role=?
@@ -2279,7 +2350,12 @@ async fn build_agent_message_bus_context(
             references,
             &mut remaining_evidence_bytes,
             &mut remaining_evidence_refs,
-            Some((sender_role.as_str(), project_id.as_str(), run_id.as_str(), task_id.as_str())),
+            Some((
+                sender_role.as_str(),
+                project_id.as_str(),
+                run_id.as_str(),
+                task_id.as_str(),
+            )),
             persisted_attestations,
         )
         .await;
@@ -2306,25 +2382,29 @@ async fn persist_agent_role_state_fenced(
         .and_then(Value::as_str)
         .map(str::to_owned)
     else {
-        let has_task_identity = ["crai_task_id", "crai_active_task_id"]
-            .iter()
-            .any(|key| {
-                request_payload
-                    .get(*key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|task_id| !task_id.trim().is_empty())
-            })
-            || output
-                .get("task_id")
+        let has_task_identity = ["crai_task_id", "crai_active_task_id"].iter().any(|key| {
+            request_payload
+                .get(*key)
                 .and_then(Value::as_str)
-                .is_some_and(|task_id| !task_id.trim().is_empty());
+                .is_some_and(|task_id| !task_id.trim().is_empty())
+        }) || output
+            .get("task_id")
+            .and_then(Value::as_str)
+            .is_some_and(|task_id| !task_id.trim().is_empty());
         if has_task_identity {
             return Err(
                 "Task-scoped role checkpoint is missing its dispatch lease identity".into(),
             );
         }
         return persist_agent_role_state(
-            &pool, &project_id, &run_id, role, &stage, cycle, &status, &output,
+            &pool,
+            &project_id,
+            &run_id,
+            role,
+            &stage,
+            cycle,
+            &status,
+            &output,
         )
         .await;
     };
@@ -2348,7 +2428,10 @@ async fn persist_agent_role_state_fenced(
         .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     let lease = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
@@ -2376,7 +2459,10 @@ async fn persist_agent_role_state_fenced(
     if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
     }
-    if !matches!(status.as_str(), "running" | "completed" | "warning" | "failed") {
+    if !matches!(
+        status.as_str(),
+        "running" | "completed" | "warning" | "failed"
+    ) {
         return Err(format!("Unsupported persistent Agent state: {status}"));
     }
     let encoded = serde_json::to_string(&output).map_err(|error| error.to_string())?;
@@ -2425,7 +2511,7 @@ async fn persist_agent_role_state_fenced(
     }
     if status == "running" {
         let encoded_details: Option<String> = sqlx::query_scalar(
-            "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
+            "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?",
         )
         .bind(task_id.clone())
         .bind(project_id.clone())
@@ -2691,20 +2777,24 @@ async fn set_execution_stage_fenced(
         .and_then(Value::as_str)
         .map(str::to_owned)
     else {
-        let has_task_identity = ["crai_task_id", "crai_active_task_id"]
-            .iter()
-            .any(|key| {
-                request_payload
-                    .get(*key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|task_id| !task_id.trim().is_empty())
-            });
+        let has_task_identity = ["crai_task_id", "crai_active_task_id"].iter().any(|key| {
+            request_payload
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|task_id| !task_id.trim().is_empty())
+        });
         if has_task_identity {
             return Err(
                 "Task-scoped execution stage update is missing its dispatch lease identity".into(),
             );
         }
-        return set_execution_stage(pool.clone(), project_id.clone(), run_id.clone(), stage.clone()).await;
+        return set_execution_stage(
+            pool.clone(),
+            project_id.clone(),
+            run_id.clone(),
+            stage.clone(),
+        )
+        .await;
     };
     let task_id = request_payload
         .get("crai_task_id")
@@ -2725,7 +2815,10 @@ async fn set_execution_stage_fenced(
         .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     let guard = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
@@ -3184,7 +3277,11 @@ async fn search_project_symbols(
     limit: usize,
 ) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
-    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+    let mut connection = state
+        .agent_db
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
@@ -3262,7 +3359,11 @@ async fn search_project_symbols(
 
 async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
-    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+    let mut connection = state
+        .agent_db
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
     let scan = sqlx::query(
         "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
          FROM workspace_scan_runs WHERE id=? AND project_id=?"
@@ -3351,7 +3452,11 @@ async fn analyze_symbol_impact(
     limit: usize,
 ) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
-    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+    let mut connection = state
+        .agent_db
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
@@ -3744,7 +3849,11 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
 }
 
 async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, String> {
-    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+    let mut connection = state
+        .agent_db
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(project_id.clone())
         .fetch_optional(&mut *connection)
@@ -3950,18 +4059,16 @@ async fn dispatch_action(
             inspect_project_architecture(&state, &project_id).await
         }
         AgentAction::RunCompilerCheck {} => {
-            let Json(value) = crate::compiler_check::create_check_for_agent(
-                state.clone(),
-                project_id.clone(),
-            )
-            .await
-            .map_err(|(_, Json(error))| {
-                error
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Compiler check execution was rejected")
-                    .to_string()
-            })?;
+            let Json(value) =
+                crate::compiler_check::create_check_for_agent(state.clone(), project_id.clone())
+                    .await
+                    .map_err(|(_, Json(error))| {
+                        error
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Compiler check execution was rejected")
+                            .to_string()
+                    })?;
             Ok(value)
         }
         AgentAction::RequestToolchainJob {
@@ -3969,13 +4076,18 @@ async fn dispatch_action(
             title,
             brief,
         } => {
-            let action_key = idempotency_key.as_deref()
+            let action_key = idempotency_key
+                .as_deref()
                 .ok_or_else(|| {
                     "Toolchain Job requests require a stable Agent Action idempotency key"
                         .to_string()
                 })?
                 .to_string();
-            let mut existing_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            let mut existing_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
             let existing = sqlx::query(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?",
@@ -3990,7 +4102,11 @@ async fn dispatch_action(
             if let Some(existing) = existing {
                 let job_id: String = existing.get("job_id");
                 let asset_project_id: String = existing.get("asset_project_id");
-                let mut existing_job_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+                let mut existing_job_connection = state
+                    .agent_db
+                    .acquire()
+                    .await
+                    .map_err(|error| error.to_string())?;
                 let row = sqlx::query(
                     "SELECT status,job_type,result_json FROM asset_jobs
                      WHERE id=? AND asset_project_id=?",
@@ -4028,11 +4144,16 @@ async fn dispatch_action(
             }
 
             let (_, pending_patch, _, _) =
-                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await?;
+                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
+                    .await?;
             if pending_patch {
                 return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
             }
-            let mut linked_projects_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            let mut linked_projects_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
             let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
             ).bind(project_id.clone()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
@@ -4042,7 +4163,11 @@ async fn dispatch_action(
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
                 _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Toolchain Job.".into()),
             };
-            let mut directory_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            let mut directory_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
             let directory_count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
             )
@@ -4057,17 +4182,20 @@ async fn dispatch_action(
                         .into(),
                 );
             }
-            agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.clone(), "workspace.write".to_owned(), "project".to_owned())
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or(
-                            "workspace.write permission is required to create a Toolchain Job",
-                        )
-                        .to_string()
-                })?;
+            agent_control::require_permission_with_pool(
+                state.agent_db.clone(),
+                project_id.clone(),
+                "workspace.write".to_owned(),
+                "project".to_owned(),
+            )
+            .await
+            .map_err(|(_, Json(error))| {
+                error
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("workspace.write permission is required to create a Toolchain Job")
+                    .to_string()
+            })?;
             crate::cross_system_ledger::global_policy::evaluate_job_creation(
                 "toolchain",
                 &job_type,
@@ -4076,8 +4204,15 @@ async fn dispatch_action(
             )?;
             let now = now_unix();
             let job_id = Uuid::new_v4().to_string();
-            let mut tx_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
-            let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+            let mut tx_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut tx = (&mut *tx_connection)
+                .begin()
+                .await
+                .map_err(|error| error.to_string())?;
             sqlx::query(
                 "INSERT INTO asset_jobs
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
@@ -4118,12 +4253,17 @@ async fn dispatch_action(
             brief,
             parameters,
         } => {
-            let action_key = idempotency_key.as_deref()
+            let action_key = idempotency_key
+                .as_deref()
                 .ok_or_else(|| {
                     "Asset Job requests require a stable Agent Action idempotency key".to_string()
                 })?
                 .to_string();
-            let mut existing_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            let mut existing_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
             let existing = sqlx::query(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?",
@@ -4138,7 +4278,11 @@ async fn dispatch_action(
             if let Some(existing) = existing {
                 let job_id: String = existing.get("job_id");
                 let asset_project_id: String = existing.get("asset_project_id");
-                let mut existing_job_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+                let mut existing_job_connection = state
+                    .agent_db
+                    .acquire()
+                    .await
+                    .map_err(|error| error.to_string())?;
                 let row = sqlx::query(
                     "SELECT status,job_type,result_json FROM asset_jobs
                      WHERE id=? AND asset_project_id=?",
@@ -4176,11 +4320,16 @@ async fn dispatch_action(
             }
 
             let (_, pending_patch, _, _) =
-                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await?;
+                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
+                    .await?;
             if pending_patch {
                 return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
             }
-            let mut linked_projects_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            let mut linked_projects_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
             let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
             ).bind(project_id.clone()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
@@ -4190,7 +4339,11 @@ async fn dispatch_action(
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
                 _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Asset Job.".into()),
             };
-            let mut directory_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            let mut directory_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
             let directory_count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
             )
@@ -4204,15 +4357,20 @@ async fn dispatch_action(
                     "Register a local Asset Project directory before requesting a Asset Job".into(),
                 );
             }
-            agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.clone(), "workspace.write".to_owned(), "project".to_owned())
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("workspace.write permission is required to create a Asset Job")
-                        .to_string()
-                })?;
+            agent_control::require_permission_with_pool(
+                state.agent_db.clone(),
+                project_id.clone(),
+                "workspace.write".to_owned(),
+                "project".to_owned(),
+            )
+            .await
+            .map_err(|(_, Json(error))| {
+                error
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("workspace.write permission is required to create a Asset Job")
+                    .to_string()
+            })?;
             crate::cross_system_ledger::global_policy::evaluate_job_creation(
                 "asset",
                 &job_type,
@@ -4221,8 +4379,15 @@ async fn dispatch_action(
             )?;
             let now = now_unix();
             let job_id = Uuid::new_v4().to_string();
-            let mut tx_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
-            let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+            let mut tx_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut tx = (&mut *tx_connection)
+                .begin()
+                .await
+                .map_err(|error| error.to_string())?;
             sqlx::query(
                 "INSERT INTO asset_jobs
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
@@ -4293,7 +4458,11 @@ async fn dispatch_action(
                 .get("batch_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "Patch Batch response did not contain batch_id".to_string())?;
-            let mut linked_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            let mut linked_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
             let linked = sqlx::query(
                 "INSERT OR IGNORE INTO agent_run_patch_batches
                  (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
@@ -4312,7 +4481,11 @@ async fn dispatch_action(
             })?;
             drop(linked_connection);
             if linked.rows_affected() == 0 {
-                let mut existing_run_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+                let mut existing_run_connection = state
+                    .agent_db
+                    .acquire()
+                    .await
+                    .map_err(|error| error.to_string())?;
                 let existing_run: Option<String> = sqlx::query_scalar(
                     "SELECT run_id FROM agent_run_patch_batches WHERE batch_id=? AND project_id=?",
                 )
@@ -4395,7 +4568,9 @@ async fn persist_action_experiences(
     results: Vec<Value>,
 ) {
     for (index, action) in actions.iter().enumerate() {
-        let Ok(mut connection) = pool.acquire().await else { continue; };
+        let Ok(mut connection) = pool.acquire().await else {
+            continue;
+        };
         let result = results
             .iter()
             .rev()
@@ -4498,7 +4673,10 @@ pub async fn build_project_code_context(
     }
 
     let scan = match {
-        let mut connection = match pool.acquire().await { Ok(connection) => connection, Err(_) => return String::new() };
+        let mut connection = match pool.acquire().await {
+            Ok(connection) => connection,
+            Err(_) => return String::new(),
+        };
         sqlx::query(
         "SELECT id,root_path,truncated,scan_errors,total_files FROM workspace_scan_runs WHERE project_id=?
          ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
@@ -4523,7 +4701,10 @@ pub async fn build_project_code_context(
     }
 
     let rows = match {
-        let mut connection = match pool.acquire().await { Ok(connection) => connection, Err(_) => return String::new() };
+        let mut connection = match pool.acquire().await {
+            Ok(connection) => connection,
+            Err(_) => return String::new(),
+        };
         sqlx::query(
         "SELECT s.path,s.language,s.analysis_json,w.sha256,w.size_bytes
          FROM workspace_semantic_files s
@@ -5498,7 +5679,6 @@ async fn probe_runtime_model_identity_owned(
     probe_runtime_model_identity(&client, &runtime_url, requested_model.as_deref()).await
 }
 
-
 #[derive(Clone, Copy)]
 struct RuntimeProbeHealth {
     consecutive_failures: u8,
@@ -5548,7 +5728,10 @@ async fn record_runtime_probe_health(
         return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
     }
     let now = unix_now_seconds();
-    let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Agent runtime probe health connection: {error}"))?;
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("Acquire Agent runtime probe health connection: {error}"))?;
     sqlx::query(
         "INSERT INTO agent_runtime_probe_health(
             runtime_url,consecutive_failures,open_until_unix,updated_at_unix,probe_lease_until_unix
@@ -5618,7 +5801,10 @@ async fn runtime_probe_candidates(
 ) -> Result<Vec<String>, String> {
     let now_unix = unix_now_seconds();
     let now = std::time::Instant::now();
-    let mut connection = pool.acquire().await.map_err(|error| format!("Acquire runtime probe connection: {error}"))?;
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("Acquire runtime probe connection: {error}"))?;
     let rows = sqlx::query(
         "SELECT runtime_url,consecutive_failures,open_until_unix
          FROM agent_runtime_probe_health",
@@ -5746,7 +5932,9 @@ impl Drop for AgentRuntimePoolPermit {
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let Ok(mut connection) = pool.acquire().await else { return; };
+                let Ok(mut connection) = pool.acquire().await else {
+                    return;
+                };
                 let _ = sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id=?")
                     .bind(lease_id)
                     .execute(&mut *connection)
@@ -5761,12 +5949,8 @@ async fn claim_agent_runtime_pool_lease(
     pool: sqlx::SqlitePool,
     runtime_url: String,
 ) -> Result<Option<String>, String> {
-    claim_agent_runtime_pool_lease_with_capacity(
-        pool,
-        runtime_url,
-        agent_runtime_pool_capacity(),
-    )
-    .await
+    claim_agent_runtime_pool_lease_with_capacity(pool, runtime_url, agent_runtime_pool_capacity())
+        .await
 }
 
 async fn claim_agent_runtime_pool_lease_with_capacity(
@@ -5814,7 +5998,6 @@ async fn claim_agent_runtime_pool_lease_with_capacity(
     Ok(Some(lease_id))
 }
 
-
 fn agent_runtime_pool_semaphore(
     runtime_url: &str,
 ) -> Result<std::sync::Arc<tokio::sync::Semaphore>, String> {
@@ -5844,7 +6027,8 @@ fn preserves_runtime_isolation(candidate: &str, shared_runtime: &str) -> bool {
 
 fn sort_runtime_candidates_by_load(candidates: &mut [(i64, Duration, String)]) {
     candidates.sort_by(|left, right| {
-        left.0.cmp(&right.0)
+        left.0
+            .cmp(&right.0)
             .then_with(|| left.1.cmp(&right.1))
             .then_with(|| left.2.cmp(&right.2))
     });
@@ -5898,8 +6082,12 @@ async fn select_agent_runtime_candidate(
         let requested_model = requested_model.clone();
         probes.spawn(async move {
             let started = std::time::Instant::now();
-            let identity =
-                probe_runtime_model_identity_owned(client.clone(), candidate.clone(), requested_model.clone()).await;
+            let identity = probe_runtime_model_identity_owned(
+                client.clone(),
+                candidate.clone(),
+                requested_model.clone(),
+            )
+            .await;
             (started.elapsed(), candidate, identity)
         });
     }
@@ -5931,7 +6119,9 @@ async fn select_agent_runtime_candidate(
     // authoritative atomic capacity check because load can change after ranking.
     let mut load_ranked = Vec::with_capacity(healthy.len());
     for (latency, candidate) in healthy {
-        let mut load_connection = pool.acquire().await
+        let mut load_connection = pool
+            .acquire()
+            .await
             .map_err(|error| format!("Acquire runtime load connection: {error}"))?;
         let active_leases: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_runtime_pool_leases
@@ -5949,10 +6139,16 @@ async fn select_agent_runtime_candidate(
     for (_, _, candidate) in load_ranked {
         let local_pool = agent_runtime_pool_semaphore(&candidate)?;
         if let Ok(local_permit) = local_pool.try_acquire_owned() {
-            if let Some(lease_id) = claim_agent_runtime_pool_lease(pool.clone(), candidate.clone()).await? {
+            if let Some(lease_id) =
+                claim_agent_runtime_pool_lease(pool.clone(), candidate.clone()).await?
+            {
                 return Ok((
                     candidate,
-                    Some(AgentRuntimePoolPermit::new(pool.clone(), lease_id, local_permit)),
+                    Some(AgentRuntimePoolPermit::new(
+                        pool.clone(),
+                        lease_id,
+                        local_permit,
+                    )),
                 ));
             }
         }
@@ -5962,12 +6158,14 @@ async fn select_agent_runtime_candidate(
         let fallback = fallback_runtime_url.trim_end_matches('/').to_string();
         if role.runtime_pool_is_configured(&request_payload) {
             let local_pool = agent_runtime_pool_semaphore(&fallback)?;
-            let local_permit = local_pool
-                .try_acquire_owned()
-                .map_err(|_| "Shared runtime fallback is at local Agent pool capacity".to_string())?;
+            let local_permit = local_pool.try_acquire_owned().map_err(|_| {
+                "Shared runtime fallback is at local Agent pool capacity".to_string()
+            })?;
             let lease_id = claim_agent_runtime_pool_lease(pool.clone(), fallback.clone())
                 .await?
-                .ok_or_else(|| "Shared runtime fallback is at cross-process Agent pool capacity".to_string())?;
+                .ok_or_else(|| {
+                    "Shared runtime fallback is at cross-process Agent pool capacity".to_string()
+                })?;
             return Ok((
                 fallback,
                 Some(AgentRuntimePoolPermit::new(pool, lease_id, local_permit)),
@@ -6058,10 +6256,21 @@ async fn run_tool_followup_inner(
         request_payload.clone(),
     )
     .await?;
-    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload.clone()).await?;
-    let remaining = execution_stage_budget_remaining(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned())
-        .await?
-        .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
+    set_execution_stage_fenced(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        stage.to_owned(),
+        request_payload.clone(),
+    )
+    .await?;
+    let remaining = execution_stage_budget_remaining(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+    )
+    .await?
+    .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
     if remaining <= 0 {
         return Err(format!("Agent Run {stage} stage budget exhausted"));
     }
@@ -6115,11 +6324,13 @@ async fn run_tool_followup_inner(
                 let local_permit = failover_pool.try_acquire_owned().map_err(|_| {
                     "Runtime failover endpoint is at local Agent pool capacity".to_string()
                 })?;
-                let lease_id = claim_agent_runtime_pool_lease(state.agent_db.clone(), leased_url.clone())
-                    .await?
-                    .ok_or_else(|| {
-                        "Runtime failover endpoint is at cross-process Agent pool capacity".to_string()
-                    })?;
+                let lease_id =
+                    claim_agent_runtime_pool_lease(state.agent_db.clone(), leased_url.clone())
+                        .await?
+                        .ok_or_else(|| {
+                            "Runtime failover endpoint is at cross-process Agent pool capacity"
+                                .to_string()
+                        })?;
                 _runtime_pool_permit = Some(AgentRuntimePoolPermit::new(
                     state.agent_db.clone(),
                     lease_id,
@@ -6396,14 +6607,22 @@ async fn run_tool_followup_inner(
     } else {
         json!({"enabled":false})
     };
-    let mut budget =
-        crate::context_budget::apply_owned(state.client.clone(), runtime_url.clone(), &mut payload, followup_tokens)
-            .await;
+    let mut budget = crate::context_budget::apply_owned(
+        state.client.clone(),
+        runtime_url.clone(),
+        &mut payload,
+        followup_tokens,
+    )
+    .await;
     budget["prompt_policy"] = prompt_policy_metadata.clone();
     budget["prompt_policy_comparison"] = prompt_policy_comparison;
     let requested_model = payload.get("model").and_then(Value::as_str);
-    let mut runtime_identity =
-        probe_runtime_model_identity_owned(state.client.clone(), runtime_url.clone(), requested_model.map(str::to_owned)).await;
+    let mut runtime_identity = probe_runtime_model_identity_owned(
+        state.client.clone(),
+        runtime_url.clone(),
+        requested_model.map(str::to_owned),
+    )
+    .await;
     runtime_identity["runtime_url"] = canonical_runtime_identity(&runtime_url)
         .map(Value::String)
         .unwrap_or(Value::Null);
@@ -6516,13 +6735,13 @@ async fn run_tool_followup_inner(
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         let error = format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
         if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
-        state.agent_db.clone(),
-        project_id.to_owned(),
-        run_id.to_owned(),
-        observability_task_id.map(str::to_owned),
-        role.as_str().to_owned(),
-        "request_failed".to_owned(),
-        "warning".to_owned(),
+            state.agent_db.clone(),
+            project_id.to_owned(),
+            run_id.to_owned(),
+            observability_task_id.map(str::to_owned),
+            role.as_str().to_owned(),
+            "request_failed".to_owned(),
+            "warning".to_owned(),
             Some(0),
             json!({"error":truncate_text(&error,1200),"reason":"context_budget_exceeded"}),
         )
@@ -6538,10 +6757,13 @@ async fn run_tool_followup_inner(
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=240).contains(value))
         .unwrap_or(180);
-    let remaining_before_dispatch =
-        execution_stage_budget_remaining(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned())
-            .await?
-            .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
+    let remaining_before_dispatch = execution_stage_budget_remaining(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+    )
+    .await?
+    .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
     let timeout_seconds =
         bounded_followup_timeout(configured_timeout_seconds, remaining_before_dispatch)?;
     let runtime_request_started = std::time::Instant::now();
@@ -6580,13 +6802,13 @@ async fn run_tool_followup_inner(
                 .as_millis()
                 .min(i64::MAX as u128) as i64;
             if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
-        state.agent_db.clone(),
-        project_id.to_owned(),
-        run_id.to_owned(),
-        observability_task_id.map(str::to_owned),
-        role.as_str().to_owned(),
-        "request_failed".to_owned(),
-        "error".to_owned(),
+                state.agent_db.clone(),
+                project_id.to_owned(),
+                run_id.to_owned(),
+                observability_task_id.map(str::to_owned),
+                role.as_str().to_owned(),
+                "request_failed".to_owned(),
+                "error".to_owned(),
                 Some(elapsed),
                 json!({"error":truncate_text(&error,1200),"stage":stage}),
             )
@@ -6607,7 +6829,12 @@ async fn run_tool_followup_inner(
     runtime_identity["request_elapsed_ms"] =
         json!(runtime_request_started.elapsed().as_millis() as u64);
     budget["runtime_identity"] = runtime_identity.clone();
-    require_execution_stage_budget(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned()).await?;
+    require_execution_stage_budget(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+    )
+    .await?;
     if !status.is_success() {
         let error = format!("Tool feedback completion returned HTTP {}", status.as_u16());
         let elapsed = runtime_request_started
@@ -6796,9 +7023,7 @@ fn is_failure_experience_outcome(outcome: &str) -> bool {
     )
 }
 
-fn consolidate_experience_snapshot(
-    rows: Vec<(String, String, String, f64, i64)>,
-) -> Vec<Value> {
+fn consolidate_experience_snapshot(rows: Vec<(String, String, String, f64, i64)>) -> Vec<Value> {
     let mut groups = BTreeMap::<(String, String), ExperienceAggregate>::new();
     let mut action_totals = BTreeMap::<String, (usize, usize)>::new();
     for (action_type, outcome, summary, confidence, created_at) in rows {
@@ -6823,8 +7048,7 @@ fn consolidate_experience_snapshot(
         let summary_tokens = experience_summary_tokens(&summary);
         if !summary_tokens.is_empty() {
             let matching_cluster = group.semantic_clusters.iter().position(|cluster| {
-                experience_token_similarity(&cluster.representative_tokens, &summary_tokens)
-                    >= 0.55
+                experience_token_similarity(&cluster.representative_tokens, &summary_tokens) >= 0.55
             });
             let cluster = if let Some(index) = matching_cluster {
                 &mut group.semantic_clusters[index]
@@ -6837,7 +7061,10 @@ fn consolidate_experience_snapshot(
                     representative_tokens: summary_tokens.clone(),
                     examples: Vec::new(),
                 });
-                group.semantic_clusters.last_mut().expect("cluster was just inserted")
+                group
+                    .semantic_clusters
+                    .last_mut()
+                    .expect("cluster was just inserted")
             };
             cluster.count = cluster.count.saturating_add(1);
             if cluster.examples.len() < 3
@@ -6848,7 +7075,10 @@ fn consolidate_experience_snapshot(
         }
 
         if group.observations.len() < 3
-            && !group.observations.iter().any(|existing| existing == &summary)
+            && !group
+                .observations
+                .iter()
+                .any(|existing| existing == &summary)
         {
             group.observations.push(summary.chars().take(600).collect());
         }
@@ -6894,7 +7124,6 @@ fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update(value);
 }
 
-
 /// Installs per-project change revisions for Agent Experience snapshots.
 /// The triggers make every SQL writer participate, including ON CONFLICT updates.
 async fn ensure_agent_experience_revision_tracking(
@@ -6926,32 +7155,41 @@ async fn ensure_agent_experience_revision_tracking(
         "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
             project_id TEXT PRIMARY KEY,
             revision INTEGER NOT NULL CHECK(revision >= 0)
-         );"
-    ).execute(&mut *tx).await?;
+         );",
+    )
+    .execute(&mut *tx)
+    .await?;
 
     let columns = sqlx::query("PRAGMA table_info(agent_experience_consolidations)")
         .fetch_all(&mut *tx)
         .await?;
     let has_source_revision = columns.iter().any(|row| {
-        row.get::<String, _>("name").eq_ignore_ascii_case("source_revision")
+        row.get::<String, _>("name")
+            .eq_ignore_ascii_case("source_revision")
     });
     if !has_source_revision {
         sqlx::query(
             "ALTER TABLE agent_experience_consolidations
-             ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 0 CHECK(source_revision >= 0)"
-        ).execute(&mut *tx).await?;
+             ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 0 CHECK(source_revision >= 0)",
+        )
+        .execute(&mut *tx)
+        .await?;
     }
 
     // Existing projects start dirty once so their legacy digest snapshots are
     // upgraded to the revision-aware format. Re-running this migration is inert.
     sqlx::query(
         "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
-         SELECT project_id,1 FROM agent_experiences GROUP BY project_id"
-    ).execute(&mut *tx).await?;
+         SELECT project_id,1 FROM agent_experiences GROUP BY project_id",
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
-         SELECT project_id,1 FROM agent_experience_consolidations"
-    ).execute(&mut *tx).await?;
+         SELECT project_id,1 FROM agent_experience_consolidations",
+    )
+    .execute(&mut *tx)
+    .await?;
 
     sqlx::raw_sql(
         "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_insert
@@ -6976,8 +7214,10 @@ async fn ensure_agent_experience_revision_tracking(
            VALUES(OLD.project_id,0);
            UPDATE agent_experience_revisions SET revision=revision+1
            WHERE project_id=OLD.project_id;
-         END;"
-    ).execute(&mut *tx).await?;
+         END;",
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }
 
@@ -6992,17 +7232,17 @@ async fn refresh_project_experience_consolidation(
     let cached = {
         let mut connection = pool.acquire().await?;
         sqlx::query(
-        "SELECT COALESCE(revision_state.revision,0) AS current_revision,
+            "SELECT COALESCE(revision_state.revision,0) AS current_revision,
                 consolidation.source_revision,consolidation.consolidated_json
          FROM (SELECT ? AS project_id) requested
          LEFT JOIN agent_experience_revisions revision_state
            ON revision_state.project_id=requested.project_id
          LEFT JOIN agent_experience_consolidations consolidation
-           ON consolidation.project_id=requested.project_id"
-    )
-    .bind(project_id.clone())
-    .fetch_one(&mut *connection)
-    .await?
+           ON consolidation.project_id=requested.project_id",
+        )
+        .bind(project_id.clone())
+        .fetch_one(&mut *connection)
+        .await?
     };
     let current_revision: i64 = cached.get("current_revision");
     let cached_revision: Option<i64> = cached.try_get("source_revision").ok().flatten();
@@ -7019,14 +7259,14 @@ async fn refresh_project_experience_consolidation(
     // observed the same dirty revision converge on the first committed snapshot.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let source_revision: i64 = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)"
+        "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)",
     )
     .bind(project_id.clone())
     .fetch_one(&mut *tx)
     .await?;
     let existing_snapshot = sqlx::query(
         "SELECT source_revision,consolidated_json
-         FROM agent_experience_consolidations WHERE project_id=?"
+         FROM agent_experience_consolidations WHERE project_id=?",
     )
     .bind(project_id.clone())
     .fetch_optional(&mut *tx)
@@ -7095,8 +7335,8 @@ async fn refresh_project_experience_consolidation(
     }
 
     let groups = consolidate_experience_snapshot(observations);
-    let snapshot = serde_json::to_string(&groups)
-        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    let snapshot =
+        serde_json::to_string(&groups).map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     sqlx::query(
         "INSERT INTO agent_experience_consolidations(
             project_id,source_count,source_digest,consolidated_json,consolidated_at_unix,source_revision
@@ -7124,14 +7364,10 @@ fn consolidate_experience_observations(
     rows: Vec<(String, String, String, f64, i64)>,
     terms: &[String],
 ) -> Vec<Value> {
-    let mut groups =
-        BTreeMap::<(String, String), (usize, f64, i64, usize, Vec<String>)>::new();
+    let mut groups = BTreeMap::<(String, String), (usize, f64, i64, usize, Vec<String>)>::new();
 
     for (action_type, outcome, summary, confidence, created_at) in rows {
-        let score = lexical_score(
-            &format!("{action_type} {outcome} {summary}"),
-            terms,
-        );
+        let score = lexical_score(&format!("{action_type} {outcome} {summary}"), terms);
         if score == 0 {
             continue;
         }
@@ -7151,10 +7387,7 @@ fn consolidate_experience_observations(
     let mut ranked = groups
         .into_iter()
         .map(
-            |(
-                (action_type, outcome),
-                (count, confidence_sum, last_seen, score, observations),
-            )| {
+            |((action_type, outcome), (count, confidence_sum, last_seen, score, observations))| {
                 let average_confidence = if count == 0 {
                     0.0
                 } else {
@@ -7175,12 +7408,13 @@ fn consolidate_experience_observations(
             },
         )
         .collect::<Vec<_>>();
-    ranked.sort_by(|left, right| {
-        right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1))
-    });
-    ranked.into_iter().take(3).map(|(_, _, value)| value).collect()
+    ranked.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+    ranked
+        .into_iter()
+        .take(3)
+        .map(|(_, _, value)| value)
+        .collect()
 }
-
 
 async fn enrich_experience_groups_with_embeddings(
     pool: sqlx::SqlitePool,
@@ -7197,49 +7431,75 @@ async fn enrich_experience_groups_with_embeddings(
         .unwrap_or(0.82);
 
     let source_digest = {
-        let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience digest connection: {error}"))?;
+        let mut connection = pool
+            .acquire()
+            .await
+            .map_err(|error| format!("Acquire Experience digest connection: {error}"))?;
         sqlx::query_scalar::<_, String>(
-        "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
-    )
-    .bind(project_id.clone())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?
+            "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
+        )
+        .bind(project_id.clone())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?
     };
 
     if let Some(source_digest) = source_digest.as_deref() {
         let cached = {
-            let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience embedding cache connection: {error}"))?;
+            let mut connection = pool.acquire().await.map_err(|error| {
+                format!("Acquire Experience embedding cache connection: {error}")
+            })?;
             sqlx::query_scalar::<_, String>(
-            "SELECT clusters_json FROM agent_experience_embedding_consolidations
+                "SELECT clusters_json FROM agent_experience_embedding_consolidations
              WHERE project_id=? AND source_digest=? AND model_id=?",
-        )
-        .bind(project_id.clone())
-        .bind(source_digest.to_owned())
-        .bind(provider.model_id().to_owned())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| format!("Experience embedding cache query failed: {error}"))?
+            )
+            .bind(project_id.clone())
+            .bind(source_digest.to_owned())
+            .bind(provider.model_id().to_owned())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| format!("Experience embedding cache query failed: {error}"))?
         };
         if let Some(cached) = cached {
             let entries = serde_json::from_str::<Vec<Value>>(&cached)
                 .map_err(|error| format!("Experience embedding cache is invalid JSON: {error}"))?;
             for group in groups {
-                let action = group.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
-                let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default().to_string();
+                let action = group
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let outcome = group
+                    .get("outcome")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
                 let is_failure = is_failure_experience_outcome(&outcome);
                 if let Some(entry) = entries.iter().find(|entry| {
                     entry.get("action").and_then(Value::as_str) == Some(action.as_str())
                         && entry.get("outcome").and_then(Value::as_str) == Some(outcome.as_str())
                 }) {
                     if let Some(object) = group.as_object_mut() {
-                        let cached_clusters = entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new()));
+                        let cached_clusters = entry
+                            .get("clusters")
+                            .cloned()
+                            .unwrap_or(Value::Array(Vec::new()));
                         object.insert("embedding_clusters".into(), cached_clusters.clone());
                         object.insert("embedding_model_id".into(), json!(provider.model_id()));
                         if is_failure {
-                            let repeated = cached_clusters.as_array().into_iter().flatten()
-                                .filter(|cluster| cluster.get("observation_count").and_then(Value::as_u64).unwrap_or(0) >= 2)
-                                .cloned().collect::<Vec<_>>();
+                            let repeated = cached_clusters
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|cluster| {
+                                    cluster
+                                        .get("observation_count")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0)
+                                        >= 2
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>();
                             object.insert("failure_pattern_candidates".into(), json!(repeated));
                         }
                     }
@@ -7250,27 +7510,40 @@ async fn enrich_experience_groups_with_embeddings(
     }
 
     let rows = {
-        let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience source connection: {error}"))?;
+        let mut connection = pool
+            .acquire()
+            .await
+            .map_err(|error| format!("Acquire Experience source connection: {error}"))?;
         sqlx::query(
-        "SELECT action_type,outcome,summary FROM agent_experiences
+            "SELECT action_type,outcome,summary FROM agent_experiences
          WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?",
-    )
-    .bind(project_id.clone())
-    .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| format!("Experience embedding source query failed: {error}"))?
+        )
+        .bind(project_id.clone())
+        .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| format!("Experience embedding source query failed: {error}"))?
     };
-    if rows.is_empty() { return Ok(()); }
+    if rows.is_empty() {
+        return Ok(());
+    }
 
-    let observations = rows.into_iter().map(|row| (
-        row.get::<String, _>("action_type"),
-        row.get::<String, _>("outcome"),
-        row.get::<String, _>("summary"),
-    )).collect::<Vec<_>>();
+    let observations = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<String, _>("action_type"),
+                row.get::<String, _>("outcome"),
+                row.get::<String, _>("summary"),
+            )
+        })
+        .collect::<Vec<_>>();
     let mut embeddings = Vec::with_capacity(observations.len());
     for batch in observations.chunks(EMBEDDING_BATCH_SIZE) {
-        let inputs = batch.iter().map(|(_, _, summary)| summary.chars().take(2048).collect::<String>()).collect::<Vec<_>>();
+        let inputs = batch
+            .iter()
+            .map(|(_, _, summary)| summary.chars().take(2048).collect::<String>())
+            .collect::<Vec<_>>();
         if inputs.iter().any(|input| input.trim().is_empty()) {
             return Err("Experience embedding input contains an empty summary".into());
         }
@@ -7281,38 +7554,60 @@ async fn enrich_experience_groups_with_embeddings(
         embeddings.extend(vectors);
     }
     let dimensions = embeddings.first().map(Vec::len).unwrap_or(0);
-    if dimensions == 0 || embeddings.iter().any(|vector| vector.len() != dimensions || vector.iter().any(|value| !value.is_finite())) {
+    if dimensions == 0
+        || embeddings.iter().any(|vector| {
+            vector.len() != dimensions || vector.iter().any(|value| !value.is_finite())
+        })
+    {
         return Err("Experience embedding vectors have invalid or inconsistent dimensions".into());
     }
     fn normalize(vector: &[f32]) -> Option<Vec<f32>> {
         let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
-        (norm.is_finite() && norm > f32::EPSILON).then(|| vector.iter().map(|value| value / norm).collect())
+        (norm.is_finite() && norm > f32::EPSILON)
+            .then(|| vector.iter().map(|value| value / norm).collect())
     }
     fn cosine(left: &[f32], right: &[f32]) -> f32 {
         left.iter().zip(right).map(|(a, b)| a * b).sum()
     }
     #[derive(Default)]
-    struct Cluster { centroid: Vec<f32>, count: usize, examples: Vec<String> }
+    struct Cluster {
+        centroid: Vec<f32>,
+        count: usize,
+        examples: Vec<String>,
+    }
 
     let mut clusters = BTreeMap::<(String, String), Vec<Cluster>>::new();
     for ((action, outcome, summary), embedding) in observations.into_iter().zip(embeddings) {
-        let Some(vector) = normalize(&embedding) else { continue };
+        let Some(vector) = normalize(&embedding) else {
+            continue;
+        };
         let candidates = clusters.entry((action, outcome)).or_default();
-        let matching = candidates.iter().enumerate()
+        let matching = candidates
+            .iter()
+            .enumerate()
             .map(|(index, cluster)| (index, cosine(&cluster.centroid, &vector)))
             .filter(|(_, score)| *score >= cosine_threshold)
-            .max_by(|left, right| left.1.total_cmp(&right.1)).map(|(index, _)| index);
-        let cluster = if let Some(index) = matching { &mut candidates[index] } else {
-            candidates.push(Cluster { centroid: vector.clone(), ..Cluster::default() });
+            .max_by(|left, right| left.1.total_cmp(&right.1))
+            .map(|(index, _)| index);
+        let cluster = if let Some(index) = matching {
+            &mut candidates[index]
+        } else {
+            candidates.push(Cluster {
+                centroid: vector.clone(),
+                ..Cluster::default()
+            });
             candidates.last_mut().expect("new embedding cluster")
         };
-        if cluster.count == 0 { cluster.centroid = vector; }
-        else {
+        if cluster.count == 0 {
+            cluster.centroid = vector;
+        } else {
             let previous_count = cluster.count as f32;
             for (center, value) in cluster.centroid.iter_mut().zip(&vector) {
                 *center = (*center * previous_count + *value) / (previous_count + 1.0);
             }
-            if let Some(normalized) = normalize(&cluster.centroid) { cluster.centroid = normalized; }
+            if let Some(normalized) = normalize(&cluster.centroid) {
+                cluster.centroid = normalized;
+            }
         }
         cluster.count = cluster.count.saturating_add(1);
         if cluster.examples.len() < 3 && !cluster.examples.iter().any(|item| item == &summary) {
@@ -7321,41 +7616,66 @@ async fn enrich_experience_groups_with_embeddings(
     }
     let mut cache_entries = Vec::new();
     for (key, group_clusters) in &clusters {
-        let values = group_clusters.iter().map(|cluster| {
-            let mut fingerprint = Sha256::new();
-            fingerprint.update(provider.model_id().as_bytes());
-            fingerprint.update(key.0.as_bytes());
-            fingerprint.update(key.1.as_bytes());
-            for value in &cluster.centroid {
-                fingerprint.update(value.to_bits().to_le_bytes());
-            }
-            json!({
-                "cluster_id": hex::encode(fingerprint.finalize()),
-                "observation_count": cluster.count,
-                "similarity_method": "embedding_cosine_v1",
-                "model_id": provider.model_id(),
-                "cosine_threshold": cosine_threshold,
-                "examples": cluster.examples.clone()
+        let values = group_clusters
+            .iter()
+            .map(|cluster| {
+                let mut fingerprint = Sha256::new();
+                fingerprint.update(provider.model_id().as_bytes());
+                fingerprint.update(key.0.as_bytes());
+                fingerprint.update(key.1.as_bytes());
+                for value in &cluster.centroid {
+                    fingerprint.update(value.to_bits().to_le_bytes());
+                }
+                json!({
+                    "cluster_id": hex::encode(fingerprint.finalize()),
+                    "observation_count": cluster.count,
+                    "similarity_method": "embedding_cosine_v1",
+                    "model_id": provider.model_id(),
+                    "cosine_threshold": cosine_threshold,
+                    "examples": cluster.examples.clone()
+                })
             })
-        }).collect::<Vec<_>>();
-        cache_entries.push(json!({"action":key.0.clone(),"outcome":key.1.clone(),"clusters":values}));
+            .collect::<Vec<_>>();
+        cache_entries
+            .push(json!({"action":key.0.clone(),"outcome":key.1.clone(),"clusters":values}));
     }
     for group in groups {
-        let action = group.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
-        let outcome = group.get("outcome").and_then(Value::as_str).unwrap_or_default().to_string();
+        let action = group
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let outcome = group
+            .get("outcome")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let is_failure = is_failure_experience_outcome(&outcome);
         if let Some(entry) = cache_entries.iter().find(|entry| {
             entry.get("action").and_then(Value::as_str) == Some(action.as_str())
                 && entry.get("outcome").and_then(Value::as_str) == Some(outcome.as_str())
         }) {
             if let Some(object) = group.as_object_mut() {
-                let computed_clusters = entry.get("clusters").cloned().unwrap_or(Value::Array(Vec::new()));
+                let computed_clusters = entry
+                    .get("clusters")
+                    .cloned()
+                    .unwrap_or(Value::Array(Vec::new()));
                 object.insert("embedding_clusters".into(), computed_clusters.clone());
                 object.insert("embedding_model_id".into(), json!(provider.model_id()));
                 if is_failure {
-                    let repeated = computed_clusters.as_array().into_iter().flatten()
-                        .filter(|cluster| cluster.get("observation_count").and_then(Value::as_u64).unwrap_or(0) >= 2)
-                        .cloned().collect::<Vec<_>>();
+                    let repeated = computed_clusters
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|cluster| {
+                            cluster
+                                .get("observation_count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                                >= 2
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
                     object.insert("failure_pattern_candidates".into(), json!(repeated));
                 }
             }
@@ -7364,7 +7684,10 @@ async fn enrich_experience_groups_with_embeddings(
     if let Some(source_digest) = source_digest {
         let encoded = serde_json::to_string(&cache_entries)
             .map_err(|error| format!("Experience embedding cache serialization failed: {error}"))?;
-        let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience cache persistence connection: {error}"))?;
+        let mut connection = pool
+            .acquire()
+            .await
+            .map_err(|error| format!("Acquire Experience cache persistence connection: {error}"))?;
         sqlx::query(
             "INSERT INTO agent_experience_embedding_consolidations
              (project_id,source_digest,model_id,clusters_json,created_at_unix)
@@ -7398,7 +7721,12 @@ pub async fn build_project_experience_context(
     if terms.is_empty() {
         return String::new();
     }
-    let mut groups = match refresh_project_experience_consolidation(pool.clone(), project_id.clone()).await {
+    let mut groups = match refresh_project_experience_consolidation(
+        pool.clone(),
+        project_id.clone(),
+    )
+    .await
+    {
         Ok(groups) => groups,
         Err(error) => {
             eprintln!("Project Experience Memory consolidation refresh failed: {error}");
@@ -7452,8 +7780,13 @@ pub async fn build_project_experience_context(
         }
     };
     if let Some(provider) = embedding_provider {
-        if let Err(error) =
-            enrich_experience_groups_with_embeddings(pool.clone(), project_id.clone(), &mut groups, provider.clone()).await
+        if let Err(error) = enrich_experience_groups_with_embeddings(
+            pool.clone(),
+            project_id.clone(),
+            &mut groups,
+            provider.clone(),
+        )
+        .await
         {
             eprintln!("Project Experience Memory embedding clustering unavailable; lexical fallback retained: {error}");
         }
@@ -7474,9 +7807,7 @@ pub async fn build_project_experience_context(
             })
         })
         .collect::<Vec<_>>();
-    ranked.sort_by(|left, right| {
-        right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1))
-    });
+    ranked.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
     let examples = ranked
         .into_iter()
         .take(3)
@@ -7516,7 +7847,13 @@ async fn persist_round_plan(
         .begin()
         .await
         .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
+    guard_dispatch_lease_tx(
+        &mut *tx,
+        project_id.clone(),
+        run_id.clone(),
+        request_payload.clone(),
+    )
+    .await?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
@@ -7560,8 +7897,17 @@ async fn append_round_two_actions(
         return Err("Additional Agent actions exceed the remaining run budget".into());
     }
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(
+        &mut *tx,
+        project_id.clone(),
+        run_id.clone(),
+        request_payload.clone(),
+    )
+    .await?;
     let existing = sqlx::query(
         "SELECT actions_json,action_count,status FROM agent_run_rounds
          WHERE run_id=? AND project_id=? AND action_round=2",
@@ -7858,13 +8204,25 @@ async fn run_additional_action_cycles(
         );
         *deferred_actions |= deferred;
         if next_actions.is_empty() {
-            persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), feedback.clone()).await?;
+            persist_run_feedback(
+                state.agent_db.clone(),
+                project_id.clone(),
+                run_id.clone(),
+                feedback.clone(),
+            )
+            .await?;
             stopped_early = true;
             break;
         }
         if !action_budget_allows(all_actions.len(), next_actions.len()) {
             *deferred_actions = true;
-            persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), feedback.clone()).await?;
+            persist_run_feedback(
+                state.agent_db.clone(),
+                project_id.clone(),
+                run_id.clone(),
+                feedback.clone(),
+            )
+            .await?;
             results.push(json!({
                 "type":"additional_actions","status":"deferred",
                 "reason":format!("Total action budget is limited to {MAX_TOTAL_ACTIONS} per Agent Run")
@@ -8024,7 +8382,13 @@ async fn run_additional_action_cycles(
             truncate_text(&tester_feedback,6000),
             consensus
         ));
-        persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), feedback.clone()).await?;
+        persist_run_feedback(
+            state.agent_db.clone(),
+            project_id.clone(),
+            run_id.clone(),
+            feedback.clone(),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -8709,7 +9073,10 @@ async fn record_repair_strategy_outcomes(
         _ => "active",
     };
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     sqlx::query(
         "UPDATE agent_repair_runs
          SET status=?,updated_at_unix=?,last_error=?,
@@ -8858,7 +9225,10 @@ async fn claim_repair_attempt(
         return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
     }
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     let now = now_unix();
     let attempt_id = Uuid::new_v4().to_string();
 
@@ -8996,7 +9366,10 @@ async fn finalize_agent_run(
     dispatch_lease: Option<(String, String, i64)>,
 ) -> Result<(String, bool), String> {
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     // Acquire the SQLite write transaction while validating the dispatch
     // fencing token, before changing agent_runs. A stale Worker must not
     // finalize its Agent Run and only then discover its lease was reassigned.
@@ -9252,8 +9625,10 @@ async fn finalize_agent_run(
                 .and_then(|value| value.as_array().map(Vec::len))
                 .unwrap_or(0),
             "result_count":results.len()
-        })
-    ).await {
+        }),
+    )
+    .await
+    {
         let _ = tx.rollback().await;
         return Err(format!("Could not audit Agent Run finalization: {error}"));
     }
@@ -9312,14 +9687,12 @@ async fn guard_dispatch_lease_tx(
         .and_then(Value::as_str)
         .map(str::to_owned)
     else {
-        let has_task_identity = ["crai_task_id", "crai_active_task_id"]
-            .iter()
-            .any(|key| {
-                request_payload
-                    .get(*key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|task_id| !task_id.trim().is_empty())
-            });
+        let has_task_identity = ["crai_task_id", "crai_active_task_id"].iter().any(|key| {
+            request_payload
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|task_id| !task_id.trim().is_empty())
+        });
         if has_task_identity {
             return Err("Task-scoped DAG mutation is missing its dispatch lease identity".into());
         }
@@ -9347,9 +9720,17 @@ async fn guard_dispatch_lease_tx(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
            AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
-    ).bind(dispatch_id.to_owned()).bind(project_id.to_owned()).bind(task_id.to_owned())
-     .bind(run_id.to_owned()).bind(owner.to_owned()).bind(epoch).bind(now_unix())
-     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    )
+    .bind(dispatch_id.to_owned())
+    .bind(project_id.to_owned())
+    .bind(task_id.to_owned())
+    .bind(run_id.to_owned())
+    .bind(owner.to_owned())
+    .bind(epoch)
+    .bind(now_unix())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     if guarded.rows_affected() != 1 {
         return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());
     }
@@ -9369,8 +9750,17 @@ async fn assert_dispatch_lease(
         return Ok(());
     }
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(
+        &mut *tx,
+        project_id.clone(),
+        run_id.clone(),
+        request_payload.clone(),
+    )
+    .await?;
     tx.commit().await.map_err(|error| error.to_string())
 }
 
@@ -9399,8 +9789,17 @@ async fn persist_action_checkpoint(
         .map(|result| compact_action_result(result, &mut checkpoint_budget).to_string())
         .unwrap_or_else(|| "null".to_string());
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(
+        &mut *tx,
+        project_id.clone(),
+        run_id.clone(),
+        request_payload.clone(),
+    )
+    .await?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_run_checkpoints
          (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
@@ -9511,7 +9910,7 @@ pub(crate) async fn recover_stale_agent_runs(
                  SET status='interrupted',ended_at_unix_ms=?,
                      duration_ms=MAX(0,?-started_at_unix_ms),
                      failure_stage='stale_agent_run_recovery'
-                 WHERE project_id=? AND agent_run_id=? AND status='running'"
+                 WHERE project_id=? AND agent_run_id=? AND status='running'",
             )
             .bind(ended_at_unix_ms)
             .bind(ended_at_unix_ms)
@@ -9582,9 +9981,15 @@ impl AgentOrchestrationSpanGuard {
             return Ok(true);
         }
         let result = crate::engineering_intelligence::finish_agent_execution_span(
-            self.pool.clone(), self.span_id.clone(), self.dispatch_id.clone(), self.lease_owner.clone(),
-            self.lease_epoch, status.to_owned(), failure_stage.map(str::to_owned),
-        ).await?;
+            self.pool.clone(),
+            self.span_id.clone(),
+            self.dispatch_id.clone(),
+            self.lease_owner.clone(),
+            self.lease_epoch,
+            status.to_owned(),
+            failure_stage.map(str::to_owned),
+        )
+        .await?;
         self.finalized = true;
         Ok(result)
     }
@@ -9603,9 +10008,15 @@ impl Drop for AgentOrchestrationSpanGuard {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = crate::engineering_intelligence::finish_agent_execution_span(
-                    pool, span_id, dispatch_id, lease_owner, lease_epoch,
-                    "interrupted".to_owned(), Some("agent_run_exited_before_finalization".to_owned()),
-                ).await;
+                    pool,
+                    span_id,
+                    dispatch_id,
+                    lease_owner,
+                    lease_epoch,
+                    "interrupted".to_owned(),
+                    Some("agent_run_exited_before_finalization".to_owned()),
+                )
+                .await;
             });
         }
         self.finalized = true;
@@ -9873,11 +10284,20 @@ pub async fn process_chat_response(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if let (Some(dispatch_id), Some(owner), Some(epoch)) = (
-        request_payload.get("crai_task_dispatch_id").and_then(Value::as_str),
-        request_payload.get("crai_task_lease_owner").and_then(Value::as_str),
-        request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64),
+        request_payload
+            .get("crai_task_dispatch_id")
+            .and_then(Value::as_str),
+        request_payload
+            .get("crai_task_lease_owner")
+            .and_then(Value::as_str),
+        request_payload
+            .get("crai_task_lease_epoch")
+            .and_then(Value::as_i64),
     ) {
-        let mut span_connection = state.agent_db.acquire().await
+        let mut span_connection = state
+            .agent_db
+            .acquire()
+            .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let linked = sqlx::query(
             "UPDATE agent_execution_spans SET agent_run_id=?
@@ -9888,28 +10308,57 @@ pub async fn process_chat_response(
                  ORDER BY started_at_unix_ms DESC LIMIT 1
              ) AND agent_run_id IS NULL",
         )
-        .bind(run_id.clone()).bind(project_id.clone()).bind(dispatch_id.to_owned()).bind(owner.to_owned()).bind(epoch)
-        .execute(&mut *span_connection).await
+        .bind(run_id.clone())
+        .bind(project_id.clone())
+        .bind(dispatch_id.to_owned())
+        .bind(owner.to_owned())
+        .bind(epoch)
+        .execute(&mut *span_connection)
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if linked.rows_affected() != 1 {
-            eprintln!("No unlinked LLM invocation span matched Agent Run {run_id} and its dispatch lease");
+            eprintln!(
+                "No unlinked LLM invocation span matched Agent Run {run_id} and its dispatch lease"
+            );
         }
     }
     let mut orchestration_span = if let Some(dispatch_id) = request_payload
-        .get("crai_task_dispatch_id").and_then(Value::as_str)
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
     {
-        let task_id = request_payload.get("crai_task_id").and_then(Value::as_str)
-            .or_else(|| request_payload.get("crai_active_task_id").and_then(Value::as_str));
-        let owner = request_payload.get("crai_task_lease_owner").and_then(Value::as_str);
-        let epoch = request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64);
+        let task_id = request_payload
+            .get("crai_task_id")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                request_payload
+                    .get("crai_active_task_id")
+                    .and_then(Value::as_str)
+            });
+        let owner = request_payload
+            .get("crai_task_lease_owner")
+            .and_then(Value::as_str);
+        let epoch = request_payload
+            .get("crai_task_lease_epoch")
+            .and_then(Value::as_i64);
         match (task_id, owner, epoch) {
             (Some(task_id), Some(owner), Some(epoch)) if epoch >= 1 => {
-                let role = request_payload.get("crai_agent_role").and_then(Value::as_str)
+                let role = request_payload
+                    .get("crai_agent_role")
+                    .and_then(Value::as_str)
                     .unwrap_or("Developer");
                 let span_id = crate::engineering_intelligence::start_agent_execution_span(
-                    state.agent_db.clone(), project_id.to_owned(), task_id.to_owned(), dispatch_id.to_owned(), Some(run_id.clone()),
-                    "agent_orchestration".to_owned(), role.to_owned(), owner.to_owned(), epoch,
-                ).await.map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+                    state.agent_db.clone(),
+                    project_id.to_owned(),
+                    task_id.to_owned(),
+                    dispatch_id.to_owned(),
+                    Some(run_id.clone()),
+                    "agent_orchestration".to_owned(),
+                    role.to_owned(),
+                    owner.to_owned(),
+                    epoch,
+                )
+                .await
+                .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
                 Some(AgentOrchestrationSpanGuard {
                     pool: state.agent_db.clone(),
                     span_id,
@@ -9919,7 +10368,12 @@ pub async fn process_chat_response(
                     finalized: false,
                 })
             }
-            _ => return Err(api_error(StatusCode::CONFLICT, "Task dispatch lease identity is incomplete for Agent span")),
+            _ => {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "Task dispatch lease identity is incomplete for Agent span",
+                ))
+            }
         }
     } else {
         None
@@ -9927,8 +10381,12 @@ pub async fn process_chat_response(
     let architect_runtime_url =
         AgentRole::Architect.runtime_url_for_request(&request_payload, &state.runtime_url);
     let requested_model = request_payload.get("model").and_then(Value::as_str);
-    let mut runtime_identity =
-        probe_runtime_model_identity_owned(state.client.clone(), architect_runtime_url.clone(), requested_model.map(str::to_owned)).await;
+    let mut runtime_identity = probe_runtime_model_identity_owned(
+        state.client.clone(),
+        architect_runtime_url.clone(),
+        requested_model.map(str::to_owned),
+    )
+    .await;
     if let Some(actual_model) = response.get("model").and_then(Value::as_str) {
         runtime_identity["response_model"] = json!(actual_model);
         let requested_matches = runtime_identity
@@ -10056,8 +10514,13 @@ pub async fn process_chat_response(
                 deferred_actions |= deferred;
                 followup_status = "completed";
                 if next_actions.is_empty() {
-                    if let Err(error) =
-                        persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
+                    if let Err(error) = persist_run_feedback(
+                        state.agent_db.clone(),
+                        project_id.clone(),
+                        run_id.clone(),
+                        analysis.clone(),
+                    )
+                    .await
                     {
                         followup_status = "failed";
                         results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
@@ -10069,8 +10532,13 @@ pub async fn process_chat_response(
                         message.insert("content".to_string(), json!(analysis));
                     }
                 } else if !action_budget_allows(actions.len(), next_actions.len()) {
-                    if let Err(error) =
-                        persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
+                    if let Err(error) = persist_run_feedback(
+                        state.agent_db.clone(),
+                        project_id.clone(),
+                        run_id.clone(),
+                        analysis.clone(),
+                    )
+                    .await
                     {
                         followup_status = "failed";
                         results.push(json!({"type":"tool_feedback_persistence","status":"failed","error":error}));
@@ -10291,7 +10759,9 @@ pub async fn process_chat_response(
     }
 
     let (has_patch_links, pending_patch, applied_patch, rejected_patch) =
-        match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await {
+        match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
+            .await
+        {
             Ok(state) => state,
             Err(error) => {
                 results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
@@ -10464,24 +10934,38 @@ pub async fn process_chat_response(
     if cancelled {
         followup_status = "cancelled";
     }
-    let repair_strategy_memory_warning =
-        record_repair_strategy_outcomes(
-            state.agent_db.clone(),
-            project_id.clone(),
-            run_id.clone(),
-            results.clone(),
-            status.to_owned(),
-        )
-            .await
-            .err();
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
+        state.agent_db.clone(),
+        project_id.clone(),
+        run_id.clone(),
+        results.clone(),
+        status.to_owned(),
+    )
+    .await
+    .err();
     response["choices"][0]["message"]["content"] = json!(final_answer);
 
-    persist_action_experiences(state.agent_db.clone(), project_id.to_owned(), run_id.clone(), actions.clone(), results.clone()).await;
+    persist_action_experiences(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.clone(),
+        actions.clone(),
+        results.clone(),
+    )
+    .await;
 
     if let Some(span) = orchestration_span.as_mut() {
-        let span_status = if cancelled { "cancelled" } else if status == "failed" { "failed" } else { "completed" };
+        let span_status = if cancelled {
+            "cancelled"
+        } else if status == "failed" {
+            "failed"
+        } else {
+            "completed"
+        };
         let failure_stage = (span_status == "failed").then_some("agent_run_failed");
-        let finalized = span.finish(span_status, failure_stage).await
+        let finalized = span
+            .finish(span_status, failure_stage)
+            .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if !finalized {
             eprintln!("Agent orchestration span was not finalized because its dispatch lease identity changed");
@@ -10896,8 +11380,11 @@ pub async fn attach_verification(
     }
 
     let repair_memory_result = record_repair_strategy_outcomes(
-        state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(),
-        results.as_array().cloned().unwrap_or_default(), run_status.to_owned(),
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        results.as_array().cloned().unwrap_or_default(),
+        run_status.to_owned(),
     )
     .await;
 
@@ -11067,7 +11554,10 @@ async fn claim_agent_run_resume(
     repair_budget_exhausted: bool,
 ) -> Result<bool, String> {
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     let now = now_unix();
     let updated = sqlx::query(
         "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
@@ -11115,7 +11605,10 @@ async fn request_agent_run_cancel(
     requested_at_unix: i64,
 ) -> Result<bool, String> {
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
@@ -11189,8 +11682,19 @@ async fn execute_resumable_round(
     } else {
         "action_round_2"
     };
-    set_execution_stage_fenced(state.agent_db.clone(), project_id.clone(), run_id.clone(), stage.to_owned(), request_payload.clone()).await?;
-    let mut checkpoint_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+    set_execution_stage_fenced(
+        state.agent_db.clone(),
+        project_id.clone(),
+        run_id.clone(),
+        stage.to_owned(),
+        request_payload.clone(),
+    )
+    .await?;
+    let mut checkpoint_connection = state
+        .agent_db
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
@@ -11213,7 +11717,13 @@ async fn execute_resumable_round(
             .begin()
             .await
             .map_err(|error| error.to_string())?;
-        guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
+        guard_dispatch_lease_tx(
+            &mut *tx,
+            project_id.clone(),
+            run_id.clone(),
+            request_payload.clone(),
+        )
+        .await?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
         ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
@@ -11227,7 +11737,8 @@ async fn execute_resumable_round(
         if agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
             return Err("Agent Run cancellation requested by user".into());
         }
-        require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone()).await?;
+        require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
+            .await?;
         let global_index = offset + index;
         for previous in results
             .iter_mut()
@@ -11275,13 +11786,20 @@ async fn execute_resumable_round(
         )
         .await?;
     }
-    require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone()).await?;
+    require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
+        .await?;
     let mut tx = state
         .agent_db
         .begin()
         .await
         .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(&mut *tx, project_id.clone(), run_id.clone(), request_payload.clone()).await?;
+    guard_dispatch_lease_tx(
+        &mut *tx,
+        project_id.clone(),
+        run_id.clone(),
+        request_payload.clone(),
+    )
+    .await?;
     sqlx::query(
         "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
     ).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone()).bind(action_round as i64)
@@ -11348,7 +11866,11 @@ pub(crate) async fn resume_run_impl(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let mut initial_connection = state.agent_db.acquire().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut initial_connection = state
+        .agent_db
+        .acquire()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query(
         "SELECT status,request_payload_json,initial_answer,tool_feedback_text,
                 actions_json,result_json,error_text,cancel_requested_at_unix
@@ -11362,9 +11884,10 @@ pub(crate) async fn resume_run_impl(
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     drop(initial_connection);
     let current_status: String = row.get("status");
-    let repair_attempts = repair_attempt_count(state.agent_db.clone(), project_id.clone(), run_id.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let repair_attempts =
+        repair_attempt_count(state.agent_db.clone(), project_id.clone(), run_id.clone())
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let repair_exhausted = repair_budget_exhausted(repair_attempts);
     let cancel_requested_at: Option<i64> = row.get("cancel_requested_at_unix");
     if cancel_requested_at.is_some() {
@@ -11534,14 +12057,12 @@ pub(crate) async fn resume_run_impl(
         .fetch_one(&mut *dispatch_tx)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let resumed_lease_owner = resume_lease_owner
-            .as_deref()
-            .ok_or_else(|| {
-                api_error(
-                    StatusCode::CONFLICT,
-                    "Resumed task dispatch has no lease owner token",
-                )
-            })?;
+        let resumed_lease_owner = resume_lease_owner.as_deref().ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                "Resumed task dispatch has no lease owner token",
+            )
+        })?;
         apply_dispatch_lease_identity(&mut request_payload, resumed_lease_owner, resume_epoch)
             .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
         sqlx::query(
@@ -11570,9 +12091,10 @@ pub(crate) async fn resume_run_impl(
                 format!("Stored Agent actions are invalid: {error}"),
             )
         })?;
-    let patch_summaries = agent_run_patch_summaries(state.agent_db.clone(), project_id.clone(), run_id.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let patch_summaries =
+        agent_run_patch_summaries(state.agent_db.clone(), project_id.clone(), run_id.clone())
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !patch_summaries.is_empty() {
         results.push(json!({
             "type":"patch_lifecycle","status":"current_state",
@@ -11580,7 +12102,11 @@ pub(crate) async fn resume_run_impl(
         }));
     }
 
-    let mut round_connection = state.agent_db.acquire().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut round_connection = state
+        .agent_db
+        .acquire()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let round_rows = sqlx::query(
         "SELECT action_round,actions_json,action_count
          FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round",
@@ -11626,9 +12152,14 @@ pub(crate) async fn resume_run_impl(
         all_actions = plan_actions;
     }
 
-    let claimed = claim_agent_run_resume(state.agent_db.clone(), project_id.clone(), run_id.clone(), repair_exhausted)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let claimed = claim_agent_run_resume(
+        state.agent_db.clone(),
+        project_id.clone(),
+        run_id.clone(),
+        repair_exhausted,
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !claimed {
         if let (Some(dispatch_id), Some(lease_owner)) = (
             request_payload
@@ -11666,9 +12197,14 @@ pub(crate) async fn resume_run_impl(
             "Agent Run was resumed by another request or cancelled",
         ));
     }
-    set_execution_stage(state.agent_db.clone(), project_id.clone(), run_id.clone(), "resume_recovery".to_owned())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    set_execution_stage(
+        state.agent_db.clone(),
+        project_id.clone(),
+        run_id.clone(),
+        "resume_recovery".to_owned(),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let mut execution_error: Option<String> = None;
     let mut followup_context_budgets = Vec::<Value>::new();
@@ -11795,8 +12331,13 @@ pub(crate) async fn resume_run_impl(
                     if !next_actions.is_empty() {
                         deferred_actions = true;
                     }
-                    if let Err(error) =
-                        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), analysis.to_owned()).await
+                    if let Err(error) = persist_run_feedback(
+                        state.agent_db.clone(),
+                        project_id.to_owned(),
+                        run_id.to_owned(),
+                        analysis.to_owned(),
+                    )
+                    .await
                     {
                         execution_error = Some(error);
                     }
@@ -11833,7 +12374,9 @@ pub(crate) async fn resume_run_impl(
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     {
         let (_, _, _, rejected_patch) =
-            match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await {
+            match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
+                .await
+            {
                 Ok(state) => state,
                 Err(error) => {
                     execution_error = Some(error);
@@ -11854,12 +12397,21 @@ pub(crate) async fn resume_run_impl(
         if should_repair {
             let (fingerprint, summary) = repair_error_fingerprint(&results, rejected_patch);
             let (strategy_id, strategy_text) = repair_strategy_for_failure(failure_class);
-            let prior_strategy_context =
-                load_repair_strategy_context(state.agent_db.clone(), project_id.clone(), failure_class.to_owned()).await;
+            let prior_strategy_context = load_repair_strategy_context(
+                state.agent_db.clone(),
+                project_id.clone(),
+                failure_class.to_owned(),
+            )
+            .await;
             let claimed = claim_repair_attempt(
-                state.agent_db.clone(), project_id.clone(), run_id.clone(),
-                fingerprint.clone(), summary.clone(), failure_class.to_owned(),
-                strategy_id.to_owned(), strategy_text.to_owned(),
+                state.agent_db.clone(),
+                project_id.clone(),
+                run_id.clone(),
+                fingerprint.clone(),
+                summary.clone(),
+                failure_class.to_owned(),
+                strategy_id.to_owned(),
+                strategy_text.to_owned(),
             )
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -11902,8 +12454,13 @@ pub(crate) async fn resume_run_impl(
                         deferred_actions |= deferred;
                         tool_feedback = analysis.clone();
                         if next_actions.is_empty() {
-                            if let Err(error) =
-                                persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
+                            if let Err(error) = persist_run_feedback(
+                                state.agent_db.clone(),
+                                project_id.clone(),
+                                run_id.clone(),
+                                analysis.clone(),
+                            )
+                            .await
                             {
                                 execution_error = Some(error);
                             }
@@ -11971,8 +12528,13 @@ pub(crate) async fn resume_run_impl(
                             }
                         } else {
                             deferred_actions = true;
-                            if let Err(error) =
-                                persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), analysis.clone()).await
+                            if let Err(error) = persist_run_feedback(
+                                state.agent_db.clone(),
+                                project_id.clone(),
+                                run_id.clone(),
+                                analysis.clone(),
+                            )
+                            .await
                             {
                                 execution_error = Some(error);
                             }
@@ -12069,7 +12631,9 @@ pub(crate) async fn resume_run_impl(
     }));
 
     let (has_patch_links, pending_patch, applied_patch, rejected_patch) =
-        match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone()).await {
+        match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
+            .await
+        {
             Ok(state) => state,
             Err(error) => {
                 results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
@@ -12201,13 +12765,21 @@ pub(crate) async fn resume_run_impl(
         };
         api_error(status, error)
     })?;
-    let repair_strategy_memory_warning =
-        record_repair_strategy_outcomes(state.agent_db.clone(), project_id.clone(), run_id.clone(), results.clone(), status.clone())
-            .await
-            .err();
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
+        state.agent_db.clone(),
+        project_id.clone(),
+        run_id.clone(),
+        results.clone(),
+        status.clone(),
+    )
+    .await
+    .err();
     persist_action_experiences(
-        state.agent_db.clone(), project_id.clone(), run_id.clone(),
-        all_actions.clone(), results.clone(),
+        state.agent_db.clone(),
+        project_id.clone(),
+        run_id.clone(),
+        all_actions.clone(),
+        results.clone(),
     )
     .await;
 
@@ -12594,9 +13166,13 @@ mod tests {
                 .unwrap();
         assert!(competing_recovery.is_empty());
 
-        super::record_runtime_probe_health(restarted_pool.clone(), "http://runtime-a".to_owned(), true)
-            .await
-            .unwrap();
+        super::record_runtime_probe_health(
+            restarted_pool.clone(),
+            "http://runtime-a".to_owned(),
+            true,
+        )
+        .await
+        .unwrap();
         let recovered =
             super::runtime_probe_candidates(&restarted_pool, vec!["http://runtime-a".into()])
                 .await
@@ -12616,7 +13192,10 @@ mod tests {
         ];
         sort_runtime_candidates_by_load(&mut candidates);
         assert_eq!(
-            candidates.iter().map(|item| item.2.as_str()).collect::<Vec<_>>(),
+            candidates
+                .iter()
+                .map(|item| item.2.as_str())
+                .collect::<Vec<_>>(),
             vec!["http://runtime-a", "http://runtime-b", "http://runtime-c"]
         );
     }
@@ -12841,13 +13420,16 @@ mod tests {
         assert_eq!(second_revision, 1);
         assert_eq!(first.len(), 2);
 
-        sqlx::query("UPDATE agent_experiences SET summary='updated failure evidence' WHERE id='exp-3'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let refreshed = refresh_project_experience_consolidation(pool.clone(), "project-1".to_owned())
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE agent_experiences SET summary='updated failure evidence' WHERE id='exp-3'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refreshed =
+            refresh_project_experience_consolidation(pool.clone(), "project-1".to_owned())
+                .await
+                .unwrap();
         let refreshed_digest: String = sqlx::query_scalar(
             "SELECT source_digest FROM agent_experience_consolidations WHERE project_id='project-1'",
         )
@@ -12863,23 +13445,51 @@ mod tests {
         .unwrap();
         assert_eq!(refreshed_revision, second_revision + 1);
         assert!(refreshed.iter().any(|group| {
-            group["outcome"] == "failed"
-                && group["observations"][0] == "updated failure evidence"
+            group["outcome"] == "failed" && group["observations"][0] == "updated failure evidence"
         }));
     }
 
     #[test]
     fn semantic_experience_clusters_group_similar_summaries_deterministically() {
         let groups = consolidate_experience_snapshot(vec![
-            ("build_asset".into(), "failed".into(), "Blender worker timed out during mesh export".into(), 0.8, 10),
-            ("build_asset".into(), "failed".into(), "Blender worker timeout during mesh export".into(), 0.7, 11),
-            ("build_asset".into(), "failed".into(), "Git fetch authentication rejected".into(), 0.9, 12),
-            ("build_asset".into(), "passed".into(), "Blender worker exported mesh successfully".into(), 0.9, 13),
+            (
+                "build_asset".into(),
+                "failed".into(),
+                "Blender worker timed out during mesh export".into(),
+                0.8,
+                10,
+            ),
+            (
+                "build_asset".into(),
+                "failed".into(),
+                "Blender worker timeout during mesh export".into(),
+                0.7,
+                11,
+            ),
+            (
+                "build_asset".into(),
+                "failed".into(),
+                "Git fetch authentication rejected".into(),
+                0.9,
+                12,
+            ),
+            (
+                "build_asset".into(),
+                "passed".into(),
+                "Blender worker exported mesh successfully".into(),
+                0.9,
+                13,
+            ),
         ]);
-        let failed = groups.iter().find(|group| group["outcome"] == "failed").unwrap();
+        let failed = groups
+            .iter()
+            .find(|group| group["outcome"] == "failed")
+            .unwrap();
         let clusters = failed["semantic_clusters"].as_array().unwrap();
         assert_eq!(clusters.len(), 2);
-        assert!(clusters.iter().any(|cluster| cluster["observation_count"] == 2));
+        assert!(clusters
+            .iter()
+            .any(|cluster| cluster["observation_count"] == 2));
         assert!(groups.iter().any(|group| group["outcome"] == "passed"));
     }
 
@@ -12965,11 +13575,13 @@ mod tests {
         assert!(consolidated.iter().any(|item| {
             item["outcome"] == "completed"
                 && item["observation_count"] == 2
-                && item["observations"].as_array().is_some_and(|items| items.len() == 2)
+                && item["observations"]
+                    .as_array()
+                    .is_some_and(|items| items.len() == 2)
         }));
-        assert!(consolidated.iter().any(|item| {
-            item["outcome"] == "failed" && item["observation_count"] == 1
-        }));
+        assert!(consolidated
+            .iter()
+            .any(|item| { item["outcome"] == "failed" && item["observation_count"] == 1 }));
     }
 
     #[test]
@@ -13004,10 +13616,7 @@ mod tests {
             AgentRole::scheduler_role(&json!({"agent_role":"UntrustedRole"})),
             None
         );
-        assert_eq!(
-            AgentRole::scheduler_role(&json!({"agent_role":42})),
-            None
-        );
+        assert_eq!(AgentRole::scheduler_role(&json!({"agent_role":42})), None);
     }
 
     #[tokio::test]
@@ -13103,9 +13712,13 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            agent_run_patch_state(databases.agent.clone(), "scope-b".to_owned(), "scope-run".to_owned())
-                .await
-                .unwrap(),
+            agent_run_patch_state(
+                databases.agent.clone(),
+                "scope-b".to_owned(),
+                "scope-run".to_owned()
+            )
+            .await
+            .unwrap(),
             (false, false, false, false)
         );
         assert!(
@@ -13315,10 +13928,13 @@ mod tests {
                 }
             }),
         ];
-        let (found, terminal) =
-            hydrate_approved_job_results(databases.agent.clone(), "toolchain-project".to_string(), &mut results)
-                .await
-                .unwrap();
+        let (found, terminal) = hydrate_approved_job_results(
+            databases.agent.clone(),
+            "toolchain-project".to_string(),
+            &mut results,
+        )
+        .await
+        .unwrap();
         assert!(found && terminal);
         assert_eq!(results[0]["result"]["status"], "succeeded");
         assert_eq!(results[0]["result"]["approval_required"], false);
@@ -13824,9 +14440,13 @@ mod tests {
         .await
         .unwrap());
         assert_eq!(
-            repair_attempt_count(databases.agent.clone(), "repair-project".to_string(), "repair-run".to_string())
-                .await
-                .unwrap(),
+            repair_attempt_count(
+                databases.agent.clone(),
+                "repair-project".to_string(),
+                "repair-run".to_string()
+            )
+            .await
+            .unwrap(),
             3
         );
         let persisted: i64 =
@@ -14148,11 +14768,12 @@ mod tests {
         .execute(&databases.agent)
         .await
         .unwrap();
-        assert!(
-            recover_stale_agent_runs(databases.agent.clone(), "stale-audit-project".to_string())
-                .await
-                .is_err()
-        );
+        assert!(recover_stale_agent_runs(
+            databases.agent.clone(),
+            "stale-audit-project".to_string()
+        )
+        .await
+        .is_err());
         let status_after_failure: String =
             sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='stale-audit-run'")
                 .fetch_one(&databases.agent)
@@ -14836,13 +15457,15 @@ mod tests {
             AgentRole::Reviewer.runtime_url_for_request(&multi_routes, "http://127.0.0.1:8081"),
             "http://127.0.0.1:8084"
         );
-        assert!(independent_specialist_consultation_enabled_with_fingerprints(
-            &routes,
-            "http://127.0.0.1:8081",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        ));
+        assert!(
+            independent_specialist_consultation_enabled_with_fingerprints(
+                &routes,
+                "http://127.0.0.1:8081",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            )
+        );
         let shared_routes = json!({"crai_agent_runtime_urls":{
             "reviewer":"http://127.0.0.1:8081","tester":"http://127.0.0.1:8081"
         }});
@@ -15115,9 +15738,13 @@ mod tests {
             "concurrent claims must never exceed the per-run repair budget"
         );
         assert_eq!(
-            repair_attempt_count(pool.clone(), "repair-race-project".to_string(), "repair-race-run".to_string())
-                .await
-                .unwrap(),
+            repair_attempt_count(
+                pool.clone(),
+                "repair-race-project".to_string(),
+                "repair-race-run".to_string()
+            )
+            .await
+            .unwrap(),
             3
         );
         let strategy_rows: i64 = sqlx::query_scalar(
@@ -15372,13 +15999,15 @@ mod tests {
                 "tester":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
             }
         });
-        assert!(independent_specialist_consultation_enabled_with_fingerprints(
-            &independent,
-            "http://127.0.0.1:8081",
-            primary,
-            reviewer,
-            tester
-        ));
+        assert!(
+            independent_specialist_consultation_enabled_with_fingerprints(
+                &independent,
+                "http://127.0.0.1:8081",
+                primary,
+                reviewer,
+                tester
+            )
+        );
         assert!(
             !independent_specialist_consultation_enabled_with_fingerprints(
                 &independent,
@@ -15405,13 +16034,15 @@ mod tests {
             "crai_agent_runtime_urls":{"reviewer":"http://127.0.0.1:8081/","tester":"http://127.0.0.1:8083"},
             "crai_agent_runtime_models":{"reviewer":"reviewer-model","tester":"tester-model"}
         });
-        assert!(!independent_specialist_consultation_enabled_with_fingerprints(
-            &reviewer_reuses_primary_runtime,
-            "http://127.0.0.1:8081",
-            primary,
-            reviewer,
-            tester
-        ));
+        assert!(
+            !independent_specialist_consultation_enabled_with_fingerprints(
+                &reviewer_reuses_primary_runtime,
+                "http://127.0.0.1:8081",
+                primary,
+                reviewer,
+                tester
+            )
+        );
     }
 
     #[test]
@@ -15855,15 +16486,23 @@ mod tests {
         assert!(!context.contains("Must not leak"));
         assert!(context.contains("\"status\":\"warning\""));
         let excluded = build_agent_role_state_context(
-            db.clone(), "p".to_owned(), "r".to_owned(),
-            AgentRole::Reviewer, "independent_consultation".to_owned(), 1,
+            db.clone(),
+            "p".to_owned(),
+            "r".to_owned(),
+            AgentRole::Reviewer,
+            "independent_consultation".to_owned(),
+            1,
             Some("task-42".to_owned()),
         )
         .await;
         assert!(!excluded.contains("Found a null dereference"));
         let tester_independent = build_agent_role_state_context(
-            db.clone(), "p".to_owned(), "r".to_owned(),
-            AgentRole::Tester, "final_synthesis".to_owned(), 2,
+            db.clone(),
+            "p".to_owned(),
+            "r".to_owned(),
+            AgentRole::Tester,
+            "final_synthesis".to_owned(),
+            2,
             Some("task-42".to_owned()),
         )
         .await;
@@ -16946,8 +17585,11 @@ mod inter_agent_context_tests {
         ).execute(&pool).await.unwrap();
 
         let context = build_agent_message_bus_context(
-            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
-            Some("task-1".to_owned()), AgentRole::Reviewer,
+            pool.clone(),
+            "project-1".to_owned(),
+            "run-1".to_owned(),
+            Some("task-1".to_owned()),
+            AgentRole::Reviewer,
         )
         .await;
         assert!(context.contains("task-message-3"));
@@ -16957,8 +17599,11 @@ mod inter_agent_context_tests {
         assert!(!context.contains("wrong-recipient"));
         assert!(context.find("task-message-3").unwrap() < context.find("task-message-22").unwrap());
         assert!(build_agent_message_bus_context(
-            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
-            None, AgentRole::Reviewer
+            pool.clone(),
+            "project-1".to_owned(),
+            "run-1".to_owned(),
+            None,
+            AgentRole::Reviewer
         )
         .await
         .is_empty());
@@ -17076,30 +17721,33 @@ mod inter_agent_delivery_tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            recipients,
-            vec!["Reviewer".to_string()]
-        );
+        assert_eq!(recipients, vec!["Reviewer".to_string()]);
         assert_eq!(message.get::<String, _>("sender_role"), "Developer");
         assert_eq!(message.get::<String, _>("message_type"), "handoff");
         let refs: Value =
             serde_json::from_str(&message.get::<String, _>("evidence_refs_json")).unwrap();
         assert_eq!(refs[0]["locator"], "src/lib.rs");
         let reviewer_context = build_agent_message_bus_context(
-            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
-            Some("task-1".to_owned()), AgentRole::Reviewer,
+            pool.clone(),
+            "project-1".to_owned(),
+            "run-1".to_owned(),
+            Some("task-1".to_owned()),
+            AgentRole::Reviewer,
         )
         .await;
         let tester_context = build_agent_message_bus_context(
-            pool.clone(), "project-1".to_owned(), "run-1".to_owned(),
-            Some("task-1".to_owned()), AgentRole::Tester,
+            pool.clone(),
+            "project-1".to_owned(),
+            "run-1".to_owned(),
+            Some("task-1".to_owned()),
+            AgentRole::Tester,
         )
         .await;
         assert!(reviewer_context.contains("Implementation completed"));
         assert!(!tester_context.contains("Implementation completed"));
 
         let encoded_workspace: String = sqlx::query_scalar(
-            "SELECT details_json FROM project_tasks WHERE id='task-1' AND project_id='project-1'"
+            "SELECT details_json FROM project_tasks WHERE id='task-1' AND project_id='project-1'",
         )
         .fetch_one(&pool)
         .await
@@ -17119,7 +17767,9 @@ mod inter_agent_delivery_tests {
                 && section.get("status").and_then(Value::as_str) == Some("pending")
         }));
         assert_eq!(
-            workspace_document.pointer("/_agent_workspace/revision").and_then(Value::as_u64),
+            workspace_document
+                .pointer("/_agent_workspace/revision")
+                .and_then(Value::as_u64),
             Some(1),
             "duplicate terminal callbacks must not advance the shared workspace revision"
         );
@@ -17153,10 +17803,7 @@ mod inter_agent_delivery_tests {
         let configured_recipients:Vec<String>=sqlx::query_scalar(
             "SELECT recipient_role FROM agent_inter_messages WHERE dispatch_id='dispatch-2' ORDER BY sequence"
         ).fetch_all(&pool).await.unwrap();
-        assert_eq!(
-            configured_recipients,
-            vec!["Architect".to_string()]
-        );
+        assert_eq!(configured_recipients, vec!["Architect".to_string()]);
     }
 }
 
@@ -17454,9 +18101,9 @@ mod inter_agent_evidence_resolution_tests {
         verify_specialist_findings_evidence,
     };
     use serde_json::{json, Value};
-    use std::collections::BTreeMap;
     use sha2::{Digest, Sha256};
     use sqlx::sqlite::SqlitePoolOptions;
+    use std::collections::BTreeMap;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -17518,14 +18165,22 @@ mod inter_agent_evidence_resolution_tests {
     }
 
     #[tokio::test]
-    async fn producer_attestation_requires_database_record_and_existing_file_without_consumer_hashing() {
+    async fn producer_attestation_requires_database_record_and_existing_file_without_consumer_hashing(
+    ) {
         use sqlx::sqlite::SqlitePoolOptions;
 
-        let root = std::env::temp_dir().join(format!("crai-consumer-attestation-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-consumer-attestation-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(root.join("src")).await.unwrap();
-        tokio::fs::write(root.join("src/lib.rs"), vec![b'x'; 128]).await.unwrap();
+        tokio::fs::write(root.join("src/lib.rs"), vec![b'x'; 128])
+            .await
+            .unwrap();
         let canonical_root = tokio::fs::canonicalize(&root).await.unwrap();
-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE agent_evidence_attestations(
                 attestation_id TEXT PRIMARY KEY,message_id TEXT NOT NULL,project_id TEXT NOT NULL,
@@ -17533,17 +18188,30 @@ mod inter_agent_evidence_resolution_tests {
                 artifact_locator TEXT NOT NULL,sha256 TEXT NOT NULL,byte_length INTEGER NOT NULL,
                 verified_at_unix INTEGER NOT NULL
             )",
-        ).execute(&pool).await.unwrap();
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let digest = "a".repeat(64);
         sqlx::query(
             "INSERT INTO agent_evidence_attestations VALUES(
                 'attestation-1','message-1','project-1','run-1','task-1','Developer',
                 'src/lib.rs',?,128,123
             )",
-        ).bind(&digest).execute(&pool).await.unwrap();
+        )
+        .bind(&digest)
+        .execute(&pool)
+        .await
+        .unwrap();
         let persisted = BTreeMap::from([(
             "attestation-1".to_string(),
-            ("src/lib.rs".to_string(), digest.clone(), 128u64, 123i64, "Developer".to_string()),
+            (
+                "src/lib.rs".to_string(),
+                digest.clone(),
+                128u64,
+                123i64,
+                "Developer".to_string(),
+            ),
         )]);
         let refs = json!([{
             "kind":"file","locator":"src/lib.rs","sha256":digest,
@@ -17561,11 +18229,15 @@ mod inter_agent_evidence_resolution_tests {
             refs.clone(),
             &mut bytes,
             &mut refs_left,
-            Some(("Developer","project-1","run-1","task-1")),
+            Some(("Developer", "project-1", "run-1", "task-1")),
             Some(&persisted),
-        ).await;
+        )
+        .await;
         assert_eq!(trusted[0]["verification"]["status"], "producer_verified");
-        assert_eq!(bytes, 4096, "trusted producer evidence must not consume file-read budget");
+        assert_eq!(
+            bytes, 4096,
+            "trusted producer evidence must not consume file-read budget"
+        );
 
         let mut fallback_bytes = 4096u64;
         let mut fallback_refs = 4usize;
@@ -17574,10 +18246,14 @@ mod inter_agent_evidence_resolution_tests {
             refs,
             &mut fallback_bytes,
             &mut fallback_refs,
-            Some(("Reviewer","project-1","run-1","task-1")),
+            Some(("Reviewer", "project-1", "run-1", "task-1")),
             Some(&persisted),
-        ).await;
-        assert_ne!(wrong_scope[0]["verification"]["status"], "producer_verified");
+        )
+        .await;
+        assert_ne!(
+            wrong_scope[0]["verification"]["status"],
+            "producer_verified"
+        );
 
         let missing_database_record = BTreeMap::new();
         let mut legacy_bytes = 4096u64;
@@ -17596,7 +18272,9 @@ mod inter_agent_evidence_resolution_tests {
         ).await;
         assert_ne!(legacy[0]["verification"]["status"], "producer_verified");
 
-        tokio::fs::remove_file(root.join("src/lib.rs")).await.unwrap();
+        tokio::fs::remove_file(root.join("src/lib.rs"))
+            .await
+            .unwrap();
         let mut missing_file_bytes = 4096u64;
         let mut missing_file_refs = 4usize;
         let missing_file = verify_inter_agent_evidence_refs_with_trust(
@@ -17604,10 +18282,14 @@ mod inter_agent_evidence_resolution_tests {
             refs_for_missing_file(),
             &mut missing_file_bytes,
             &mut missing_file_refs,
-            Some(("Developer","project-1","run-1","task-1")),
+            Some(("Developer", "project-1", "run-1", "task-1")),
             Some(&persisted),
-        ).await;
-        assert_ne!(missing_file[0]["verification"]["status"], "producer_verified");
+        )
+        .await;
+        assert_ne!(
+            missing_file[0]["verification"]["status"],
+            "producer_verified"
+        );
 
         pool.close().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
@@ -17640,13 +18322,15 @@ mod inter_agent_evidence_resolution_tests {
         let findings = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-1","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":digest.clone()}]
         }]});
-        let verified = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), findings).await;
+        let verified =
+            verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), findings).await;
         assert_eq!(verified["status"], "validated");
         assert_eq!(verified["findings"][0]["evidence_verified"], true);
         let forged = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-2","evidence_refs":[{"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)}]
         }]});
-        let rejected = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), forged).await;
+        let rejected =
+            verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), forged).await;
         assert_eq!(rejected["status"], "evidence_unverified");
         assert_eq!(rejected["findings"][0]["evidence_verified"], false);
 
@@ -17660,7 +18344,8 @@ mod inter_agent_evidence_resolution_tests {
         let excessive = json!({"status":"validated","role":"Reviewer","findings":[{
             "id":"R-3","evidence_refs":excessive_refs
         }]});
-        let truncated = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), excessive).await;
+        let truncated =
+            verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), excessive).await;
         assert_eq!(truncated["status"], "evidence_unverified");
         assert_eq!(
             truncated["findings"][0]["evidence_refs"]
@@ -17672,7 +18357,8 @@ mod inter_agent_evidence_resolution_tests {
         assert_eq!(truncated["findings"][0]["evidence_verified"], false);
 
         let empty = json!({"status":"validated","role":"Reviewer","findings":[]});
-        let empty_result = verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), empty).await;
+        let empty_result =
+            verify_specialist_findings_evidence(pool.clone(), "p".to_owned(), empty).await;
         assert_eq!(empty_result["status"], "evidence_unverified");
         assert_eq!(
             empty_result["evidence_verification"]["reason"],
@@ -18443,7 +19129,6 @@ mod role_state_atomicity_tests {
     }
 }
 
-
 #[cfg(test)]
 mod agent_runtime_pool_lease_tests {
     use super::claim_agent_runtime_pool_lease_with_capacity;
@@ -18484,8 +19169,16 @@ mod agent_runtime_pool_lease_tests {
         .unwrap();
 
         let (left, right) = tokio::join!(
-            claim_agent_runtime_pool_lease_with_capacity(first.clone(), "http://127.0.0.1:8082/".to_owned(), 1),
-            claim_agent_runtime_pool_lease_with_capacity(second.clone(), "http://127.0.0.1:8082".to_owned(), 1)
+            claim_agent_runtime_pool_lease_with_capacity(
+                first.clone(),
+                "http://127.0.0.1:8082/".to_owned(),
+                1
+            ),
+            claim_agent_runtime_pool_lease_with_capacity(
+                second.clone(),
+                "http://127.0.0.1:8082".to_owned(),
+                1
+            )
         );
         let left = left.unwrap();
         let right = right.unwrap();
@@ -18519,18 +19212,22 @@ mod agent_runtime_pool_lease_tests {
             .await
             .unwrap();
 
-        let lease = claim_agent_runtime_pool_lease_with_capacity(pool.clone(), "http://127.0.0.1:8082".to_owned(), 1)
-            .await
-            .unwrap();
+        let lease = claim_agent_runtime_pool_lease_with_capacity(
+            pool.clone(),
+            "http://127.0.0.1:8082".to_owned(),
+            1,
+        )
+        .await
+        .unwrap();
         assert!(lease.is_some());
-        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE id='expired'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE id='expired'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(remaining, 0);
     }
 }
-
 
 #[cfg(test)]
 mod experience_revision_fast_path_tests {
@@ -18566,7 +19263,7 @@ mod experience_revision_fast_path_tests {
              );
              INSERT INTO agent_experiences
                 (id,project_id,action_type,outcome,summary,confidence,created_at_unix)
-             VALUES('e1','p1','build','passed','completed build',0.9,1);"
+             VALUES('e1','p1','build','passed','completed build',0.9,1);",
         )
         .execute(&first_pool)
         .await
@@ -18597,7 +19294,6 @@ mod experience_revision_fast_path_tests {
         let _ = std::fs::remove_file(path);
     }
 }
-
 
 #[cfg(test)]
 mod dag_lease_identity_regression_tests {
@@ -18702,7 +19398,6 @@ mod dag_lease_identity_regression_tests {
     }
 }
 
-
 #[cfg(test)]
 mod stale_agent_span_recovery_tests {
     use super::*;
@@ -18772,7 +19467,6 @@ mod stale_agent_span_recovery_tests {
     }
 }
 
-
 #[cfg(test)]
 mod resumed_dispatch_identity_tests {
     use super::*;
@@ -18823,9 +19517,14 @@ mod resumed_dispatch_identity_tests {
         );
 
         let mut tx = pool.begin().await.unwrap();
-        guard_dispatch_lease_tx(&mut *tx, "project-1".to_owned(), "run-1".to_owned(), payload.clone())
-            .await
-            .unwrap();
+        guard_dispatch_lease_tx(
+            &mut *tx,
+            "project-1".to_owned(),
+            "run-1".to_owned(),
+            payload.clone(),
+        )
+        .await
+        .unwrap();
         tx.rollback().await.unwrap();
     }
 }

@@ -13,14 +13,13 @@ mod answer_evaluation;
 mod answer_human_evaluation;
 mod answer_statistics;
 mod archive_ingest;
-mod cold_archive;
 mod asset;
 mod asset_research;
-mod ryoma_decision;
 mod bm25;
 mod capability_router;
 mod cognitive_core;
 mod cognitive_memory;
+mod cold_archive;
 mod compiler_check;
 mod completeness_validator;
 mod config;
@@ -48,6 +47,7 @@ mod knowledge_search;
 mod knowledge_sync_job;
 mod lock_order;
 mod memory_lifecycle;
+mod native_runtime_telemetry;
 mod patch_engine;
 mod pipeline;
 mod program_analysis;
@@ -59,7 +59,7 @@ mod response_planner;
 mod response_prompt;
 mod retriever;
 mod runtime_manager;
-mod native_runtime_telemetry;
+mod ryoma_decision;
 mod scanner;
 mod semantic_analysis;
 mod semantic_repair_lineage;
@@ -68,11 +68,11 @@ mod source_filter;
 mod structured_cfg;
 mod studio_workflow;
 mod vector_search;
-mod workspace_manager;
 mod workspace;
 mod workspace_diff;
 mod workspace_evaluation;
 mod workspace_intelligence;
+mod workspace_manager;
 mod workspace_planning;
 mod workspace_scanner;
 
@@ -85,12 +85,12 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use reqwest::Client;
-use sqlx::Connection;
 use futures_util::StreamExt;
+use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest;
+use sqlx::Connection;
 use std::path::{Path, PathBuf};
 use std::{env, sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt;
@@ -339,7 +339,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cold_archive_root = cold_archive_root_dir();
     cold_archive::initialize(&databases.user, &cold_archive_root)
         .await
-        .map_err(|error| std::io::Error::other(format!("Cold Archive initialization failed: {error}")))?;
+        .map_err(|error| {
+            std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
+        })?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
@@ -425,7 +427,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
         project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
         asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
-        sync_jobs: knowledge_sync_job::SyncJobManager::open(&knowledge_root).map_err(|error| std::io::Error::other(format!("Sync job state initialization failed: {error}")))?,
+        sync_jobs: knowledge_sync_job::SyncJobManager::open(&knowledge_root).map_err(|error| {
+            std::io::Error::other(format!("Sync job state initialization failed: {error}"))
+        })?,
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
@@ -1169,8 +1173,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/cold-archives", get(cold_archive::list))
         .route("/api/cold-archives/search", get(cold_archive::search))
         .route("/api/cold-archives/compact", post(cold_archive::compact))
-        .route("/api/cold-archives/{archive_id}/verify", get(cold_archive::verify))
-        .route("/api/cold-archives/{archive_id}/conversations", get(cold_archive::list_conversations))
+        .route(
+            "/api/cold-archives/{archive_id}/verify",
+            get(cold_archive::verify),
+        )
+        .route(
+            "/api/cold-archives/{archive_id}/conversations",
+            get(cold_archive::list_conversations),
+        )
         .route(
             "/api/cold-archives/{archive_id}/conversations/{conversation_id}/restore",
             post(cold_archive::restore),
@@ -3185,13 +3195,15 @@ async fn create_knowledge_acquisition_dataset(
     let fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
     let dataset_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({
-            "error": "Dataset database connection could not be acquired",
-            "details": error.to_string()
-        })),
-    ))?;
+    let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Dataset database connection could not be acquired",
+                "details": error.to_string()
+            })),
+        )
+    })?;
     let mut transaction = (&mut *transaction_connection).begin().await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Dataset transaction could not start", "details": error.to_string() })),
@@ -7220,27 +7232,48 @@ struct StreamingAgentSpanGuard {
 }
 impl StreamingAgentSpanGuard {
     async fn finish(&mut self, status: &str, failure_stage: Option<&str>) {
-        if self.finalized { return; }
+        if self.finalized {
+            return;
+        }
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
             if let Err(error) = engineering_intelligence::finish_agent_execution_span(
-                self.pool.clone(), span_id.clone(), dispatch_id.clone(), lease_owner.clone(),
-                *lease_epoch, status.to_owned(), failure_stage.map(str::to_owned),
-            ).await { eprintln!("Streaming Agent span finalization failed: {error}"); }
+                self.pool.clone(),
+                span_id.clone(),
+                dispatch_id.clone(),
+                lease_owner.clone(),
+                *lease_epoch,
+                status.to_owned(),
+                failure_stage.map(str::to_owned),
+            )
+            .await
+            {
+                eprintln!("Streaming Agent span finalization failed: {error}");
+            }
         }
         self.finalized = true;
     }
 }
 impl Drop for StreamingAgentSpanGuard {
     fn drop(&mut self) {
-        if self.finalized { return; }
-        let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.clone() else { return; };
+        if self.finalized {
+            return;
+        }
+        let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.clone() else {
+            return;
+        };
         let pool = self.pool.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = engineering_intelligence::finish_agent_execution_span(
-                    pool, span_id, dispatch_id, lease_owner, lease_epoch,
-                    "cancelled".to_owned(), Some("client_stream_cancelled".to_owned()),
-                ).await;
+                    pool,
+                    span_id,
+                    dispatch_id,
+                    lease_owner,
+                    lease_epoch,
+                    "cancelled".to_owned(),
+                    Some("client_stream_cancelled".to_owned()),
+                )
+                .await;
             });
         }
         self.finalized = true;
@@ -7282,7 +7315,9 @@ impl StreamingLlmMetricsGuard {
         let runtime = match tokio::runtime::Handle::try_current() {
             Ok(runtime) => runtime,
             Err(error) => {
-                eprintln!("Cannot persist streaming LLM telemetry without an active runtime: {error}");
+                eprintln!(
+                    "Cannot persist streaming LLM telemetry without an active runtime: {error}"
+                );
                 return None;
             }
         };
@@ -7354,7 +7389,10 @@ fn sse_chunk_has_first_content_delta(buffer: &mut Vec<u8>, chunk: &[u8]) -> bool
             continue;
         };
         let content = event.pointer("/choices/0/delta/content");
-        if content.and_then(Value::as_str).is_some_and(|value| !value.is_empty()) {
+        if content
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+        {
             return true;
         }
     }
@@ -7367,9 +7405,18 @@ mod sse_instrumentation_tests {
     #[test]
     fn ttft_parser_ignores_comments_empty_deltas_and_done() {
         let mut buffer = Vec::new();
-        assert!(!sse_chunk_has_first_content_delta(&mut buffer, b": keepalive\n"));
-        assert!(!sse_chunk_has_first_content_delta(&mut buffer, b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n"));
-        assert!(!sse_chunk_has_first_content_delta(&mut buffer, b"data: [DONE]\n"));
+        assert!(!sse_chunk_has_first_content_delta(
+            &mut buffer,
+            b": keepalive\n"
+        ));
+        assert!(!sse_chunk_has_first_content_delta(
+            &mut buffer,
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n"
+        ));
+        assert!(!sse_chunk_has_first_content_delta(
+            &mut buffer,
+            b"data: [DONE]\n"
+        ));
     }
 
     #[test]
@@ -7426,7 +7473,11 @@ async fn chat(
     let mut active_agent_role: Option<String> = None;
     let mut task_dispatch_binding: Option<(String, String, String)> = None;
     let mut execution_span_binding: Option<(String, String, String, i64)> = None;
-    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
+    if let Some(project_id) = payload
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
         // Keep project_id owned across awaits so this handler future remains Send.
         let mut project_connection = agent_db.acquire().await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -7450,7 +7501,13 @@ async fn chat(
         // Project conversations receive the same task lifecycle and work-package
         // context as the Studio Workflow API. Reading task metadata is covered by
         // the existing project-scoped workspace.read grant.
-        agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.to_owned(), "workspace.read".to_owned(), "project".to_owned()).await?;
+        agent_control::require_permission_with_pool(
+            state.agent_db.clone(),
+            project_id.to_owned(),
+            "workspace.read".to_owned(),
+            "project".to_owned(),
+        )
+        .await?;
         let mut agent_work_context = studio_workflow::build_agent_work_context(
             state.agent_db.clone(),
             project_id.to_owned(),
@@ -7606,10 +7663,12 @@ async fn chat(
                 lease_epoch,
             )
             .await
-            .map_err(|error| (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Failed to persist Agent execution span","details":error})),
-            ))?;
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Failed to persist Agent execution span","details":error})),
+                )
+            })?;
             execution_span_binding = Some((span_id, dispatch_id.clone(), lease_owner, lease_epoch));
             active_task_id = Some(task_id.clone());
             active_agent_role = Some(dispatch_agent_role.clone());
@@ -7651,7 +7710,10 @@ async fn chat(
                 "*.sln",
             ];
             let mut remaining = PROJECT_MANIFEST_CONTEXT_LIMIT;
-            for name in manifest_names.into_iter().filter(|name| !name.starts_with('*')) {
+            for name in manifest_names
+                .into_iter()
+                .filter(|name| !name.starts_with('*'))
+            {
                 if remaining == 0 {
                     break;
                 }
@@ -7972,7 +8034,10 @@ async fn chat(
             "query-planner/1.0.0".to_owned(),
             query_plan.decomposed,
             queries.clone(),
-            payload.get("project_id").and_then(Value::as_str).map(str::to_owned),
+            payload
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             state.backend_instance_id.clone(),
             execution_owner_id.clone(),
         )
@@ -8008,8 +8073,13 @@ async fn chat(
             .join("\n\n");
         if let Err(error) = memory_lifecycle::store_context(
             user_db.clone(),
-            query_execution_id.clone().expect("QueryExecution ID was initialized"),
-            payload.get("conversation_id").and_then(Value::as_str).map(str::to_owned),
+            query_execution_id
+                .clone()
+                .expect("QueryExecution ID was initialized"),
+            payload
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             json!({
                 "system_context": working_context,
                 "reasoning_plan": dynamic_reasoning_plan
@@ -8019,7 +8089,11 @@ async fn chat(
         {
             eprintln!("Working Memory persistence skipped: {error}");
         }
-        if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(project_id) = payload
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
             // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                 .await?;
@@ -8050,10 +8124,18 @@ async fn chat(
         let mut archive_fallback_hits = Vec::new();
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
-            match cold_archive::search_archives(user_db.clone(), state.archive_root.clone(), archive_query, 5).await {
+            match cold_archive::search_archives(
+                user_db.clone(),
+                state.archive_root.clone(),
+                archive_query,
+                5,
+            )
+            .await
+            {
                 Ok(hits) => {
                     for hit in hits {
-                        let chunk_id = format!("cold-archive:{}:{}", hit.archive_id, hit.message_id);
+                        let chunk_id =
+                            format!("cold-archive:{}:{}", hit.archive_id, hit.message_id);
                         if chunks.iter().any(|chunk| chunk.chunk_id == chunk_id) {
                             continue;
                         }
@@ -8063,7 +8145,10 @@ async fn chat(
                             category: "General".to_string(),
                             subcategory: "Unclassified".to_string(),
 
-                            source_path: format!("cold-archive://{}/{}", hit.archive_id, hit.conversation_id),
+                            source_path: format!(
+                                "cold-archive://{}/{}",
+                                hit.archive_id, hit.conversation_id
+                            ),
                             extension: "archive".to_string(),
                             source_size_bytes: hit.content.len() as u64,
                             chunk_index: 0,
@@ -8142,8 +8227,12 @@ async fn chat(
             .recommended_channels
             .contains(&"symbol")
         {
-            if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            // Keep project_id owned across awaits so this handler future remains Send.
+            if let Some(project_id) = payload
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                // Keep project_id owned across awaits so this handler future remains Send.
                 agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                     .await?;
                 symbol_search_context = program_analysis::search_project_symbols(
@@ -8243,12 +8332,18 @@ async fn chat(
         }));
         database::persist_retrieval_run(
             user_db.clone(),
-            retrieval_run_id.clone().expect("RetrievalRun ID was initialized"),
-            query_execution_id.clone().expect("QueryExecution ID was initialized"),
+            retrieval_run_id
+                .clone()
+                .expect("RetrievalRun ID was initialized"),
+            query_execution_id
+                .clone()
+                .expect("QueryExecution ID was initialized"),
             retriever.generation_id().map(str::to_owned),
             "multi_query_hybrid_rrf".to_owned(),
             retrieval_top_k,
-            retrieval_run_metadata.clone().expect("RetrievalRun metadata was initialized"),
+            retrieval_run_metadata
+                .clone()
+                .expect("RetrievalRun metadata was initialized"),
             state.backend_instance_id.clone(),
             query_execution_guard
                 .as_ref()
@@ -8270,7 +8365,11 @@ async fn chat(
                 })),
             )
         })?;
-        if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(project_id) = payload
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
             // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::record_event_as(
                 &state,
@@ -8501,8 +8600,12 @@ async fn chat(
         ))?;
         chat_runtime_url = lease.base_url().trim_end_matches('/').to_string();
         if let Some(transition) = lease.failover_transition() {
-            if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            // Keep project_id owned across awaits so this handler future remains Send.
+            if let Some(project_id) = payload
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                // Keep project_id owned across awaits so this handler future remains Send.
                 agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                     .await?;
                 let event_type = match transition {
@@ -8663,26 +8766,52 @@ async fn chat(
         let upstream = response.bytes_stream();
         let metrics_guard = StreamingLlmMetricsGuard {
             pool: state.agent_db.clone(),
-            project_id: payload.get("project_id").and_then(Value::as_str).map(str::to_string),
-            model_id: payload.get("model").and_then(Value::as_str).map(str::to_string),
+            project_id: payload
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            model_id: payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             started_at: llm_request_started,
             ttft_ms: None,
-            queue_wait_ms: runtime_lease.as_ref().map(|lease| lease.queue_wait_ms() as f64),
+            queue_wait_ms: runtime_lease
+                .as_ref()
+                .map(|lease| lease.queue_wait_ms() as f64),
             agent_role: active_agent_role.clone(),
             task_id: active_task_id.clone(),
             dispatch_id: task_dispatch_binding.as_ref().map(|(id, _, _)| id.clone()),
             finalized: false,
         };
-        let span_guard = execution_span_binding.clone().map(|binding| StreamingAgentSpanGuard {
-            pool: state.agent_db.clone(), binding: Some(binding), finalized: false,
-        });
+        let span_guard = execution_span_binding
+            .clone()
+            .map(|binding| StreamingAgentSpanGuard {
+                pool: state.agent_db.clone(),
+                binding: Some(binding),
+                finalized: false,
+            });
         // Keep the admission lease alive until the client consumes or cancels
         // the upstream stream. The metrics guard also persists a partial row
         // when the client drops the stream before upstream completion.
         let lease_guard = runtime_lease;
         let stream = futures_util::stream::unfold(
-            (upstream, Vec::<u8>::new(), span_guard, metrics_guard, lease_guard, false),
-            |(mut upstream, mut buffer, mut span_guard, mut metrics_guard, lease_guard, finished)| async move {
+            (
+                upstream,
+                Vec::<u8>::new(),
+                span_guard,
+                metrics_guard,
+                lease_guard,
+                false,
+            ),
+            |(
+                mut upstream,
+                mut buffer,
+                mut span_guard,
+                mut metrics_guard,
+                lease_guard,
+                finished,
+            )| async move {
                 if finished {
                     return None;
                 }
@@ -8694,18 +8823,34 @@ async fn chat(
                             metrics_guard.ttft_ms =
                                 Some(metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0);
                         }
-                        Some((Ok::<_, std::io::Error>(chunk), (
-                            upstream, buffer, span_guard, metrics_guard, lease_guard, false
-                        )))
+                        Some((
+                            Ok::<_, std::io::Error>(chunk),
+                            (
+                                upstream,
+                                buffer,
+                                span_guard,
+                                metrics_guard,
+                                lease_guard,
+                                false,
+                            ),
+                        ))
                     }
                     Some(Err(error)) => {
                         metrics_guard.finish().await;
                         if let Some(guard) = span_guard.as_mut() {
                             guard.finish("failed", Some("stream_transport")).await;
                         }
-                        Some((Err(std::io::Error::other(error.to_string())), (
-                            upstream, buffer, span_guard, metrics_guard, lease_guard, true
-                        )))
+                        Some((
+                            Err(std::io::Error::other(error.to_string())),
+                            (
+                                upstream,
+                                buffer,
+                                span_guard,
+                                metrics_guard,
+                                lease_guard,
+                                true,
+                            ),
+                        ))
                     }
                     None => {
                         metrics_guard.finish().await;
@@ -8715,7 +8860,7 @@ async fn chat(
                         None
                     }
                 }
-            }
+            },
         );
         return Ok(Response::builder()
             .status(status)
@@ -8747,11 +8892,19 @@ async fn chat(
     })?;
 
     if !status.is_success() {
-        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
+        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) =
+            execution_span_binding.as_ref()
+        {
             let _ = engineering_intelligence::finish_agent_execution_span(
-                agent_db.clone(), span_id.clone(), dispatch_id.clone(), lease_owner.clone(), *lease_epoch,
-                "failed".to_owned(), Some("runtime_http".to_owned()),
-            ).await;
+                agent_db.clone(),
+                span_id.clone(),
+                dispatch_id.clone(),
+                lease_owner.clone(),
+                *lease_epoch,
+                "failed".to_owned(),
+                Some("runtime_http".to_owned()),
+            )
+            .await;
         }
         let lifecycle_event = hook_system::dispatch_engine_event(
             &hook_request_id,
@@ -8773,24 +8926,41 @@ async fn chat(
         ));
     }
 
-    if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref() {
+    if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref()
+    {
         let finalized = engineering_intelligence::finish_agent_execution_span(
-            agent_db.clone(), span_id.clone(), dispatch_id.clone(), lease_owner.clone(), *lease_epoch,
-            "completed".to_owned(), None,
-        ).await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Failed to finalize Agent execution span","details":error})),
-        ))?;
+            agent_db.clone(),
+            span_id.clone(),
+            dispatch_id.clone(),
+            lease_owner.clone(),
+            *lease_epoch,
+            "completed".to_owned(),
+            None,
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Failed to finalize Agent execution span","details":error})),
+            )
+        })?;
         if !finalized {
             eprintln!("Agent execution span was not finalized because its dispatch lease identity changed");
         }
     }
     let llm_request_latency_ms = llm_request_started.elapsed().as_secs_f64() * 1000.0;
     let timings = body.get("timings");
-    let prompt_ms = timings.and_then(|value| value.get("prompt_ms")).and_then(Value::as_f64);
-    let predicted_ms = timings.and_then(|value| value.get("predicted_ms")).and_then(Value::as_f64);
-    let predicted_tokens = timings.and_then(|value| value.get("predicted_n")).and_then(Value::as_i64);
-    let llm_inference_latency_ms = prompt_ms.zip(predicted_ms)
+    let prompt_ms = timings
+        .and_then(|value| value.get("prompt_ms"))
+        .and_then(Value::as_f64);
+    let predicted_ms = timings
+        .and_then(|value| value.get("predicted_ms"))
+        .and_then(Value::as_f64);
+    let predicted_tokens = timings
+        .and_then(|value| value.get("predicted_n"))
+        .and_then(Value::as_i64);
+    let llm_inference_latency_ms = prompt_ms
+        .zip(predicted_ms)
         .map(|(prompt, predicted)| prompt + predicted);
     let llm_tokens_per_second = timings
         .and_then(|value| value.get("predicted_per_second"))
@@ -8799,28 +8969,40 @@ async fn chat(
         .or_else(|| {
             let tokens = predicted_tokens?;
             let duration = predicted_ms?;
-            (duration > 0.0 && tokens >= 0)
-                .then_some(tokens as f64 * 1000.0 / duration)
+            (duration > 0.0 && tokens >= 0).then_some(tokens as f64 * 1000.0 / duration)
         });
-    let completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
+    let completion_tokens = body
+        .pointer("/usage/completion_tokens")
+        .and_then(Value::as_i64);
     // The current non-streaming OpenAI-compatible response does not expose a
     // reliable first-token timestamp. Keep TTFT unknown rather than deriving it
     // from total response latency or prompt prefill time.
-    if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
-            // Keep project_id owned across awaits so this handler future remains Send.
+    if let Some(project_id) = payload
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        // Keep project_id owned across awaits so this handler future remains Send.
         if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
             agent_db.clone(),
             project_id.to_owned(),
-            payload.get("model").and_then(Value::as_str).map(str::to_owned),
+            payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             Some(llm_request_latency_ms),
             llm_inference_latency_ms,
             None,
             llm_tokens_per_second,
             completion_tokens,
-            runtime_lease.as_ref().map(|lease| lease.queue_wait_ms() as f64),
+            runtime_lease
+                .as_ref()
+                .map(|lease| lease.queue_wait_ms() as f64),
             active_agent_role.clone(),
             active_task_id.clone(),
-            task_dispatch_binding.as_ref().map(|(dispatch_id, _, _)| dispatch_id.clone()),
+            task_dispatch_binding
+                .as_ref()
+                .map(|(dispatch_id, _, _)| dispatch_id.clone()),
         )
         .await
         {
@@ -8959,7 +9141,9 @@ async fn chat(
             Err(error) => Err(error),
         };
         if let Err(error) = completion_update {
-            eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
+            eprintln!(
+                "Failed to persist generation completion timestamp for {execution_id}: {error}"
+            );
         }
     }
 
@@ -9003,7 +9187,9 @@ async fn chat(
             Err(error) => Err(error),
         };
         if let Err(error) = review_update {
-            eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
+            eprintln!(
+                "Failed to persist reviewer completion timestamp for {execution_id}: {error}"
+            );
         }
     }
 
@@ -9090,7 +9276,11 @@ async fn chat(
         }
         evidence_envelope["contract_validation"] = evidence_contract_validation.clone();
         body["crai_evidence_flow"] = evidence_envelope;
-        if let Some(project_id) = payload.get("project_id").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(project_id) = payload
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
             // Keep project_id owned across awaits so this handler future remains Send.
             agent_control::record_event_as(
                 &state,
@@ -9124,7 +9314,8 @@ async fn chat(
             query_execution_guard
                 .as_ref()
                 .expect("QueryExecution guard must exist")
-                .owner_instance_id().to_owned(),
+                .owner_instance_id()
+                .to_owned(),
             query_execution_guard
                 .as_ref()
                 .expect("QueryExecution guard must exist")
@@ -9143,7 +9334,8 @@ async fn chat(
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
-        if let Err(error) = memory_lifecycle::release_run(user_db.clone(), query_execution_id.clone()).await
+        if let Err(error) =
+            memory_lifecycle::release_run(user_db.clone(), query_execution_id.clone()).await
         {
             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
         }
@@ -9163,7 +9355,9 @@ async fn run_knowledge_pipeline(
     let _guard = state.pipeline_lock.lock().await;
     eprintln!("Knowledge pipeline lock acquired: mode={mode:?}");
     let track_sync_job = matches!(&mode, pipeline::BuildMode::Incremental);
-    if track_sync_job { let _ = state.sync_jobs.set_stage("inventory_and_extraction"); }
+    if track_sync_job {
+        let _ = state.sync_jobs.set_stage("inventory_and_extraction");
+    }
 
     let source_root = knowledge_source_dir();
     let knowledge_root = knowledge_root_dir();
@@ -9276,8 +9470,15 @@ async fn run_knowledge_pipeline(
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("embedding");
         if state.sync_jobs.pause_requested() {
-            state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
-            return Ok(Json(json!({"success":false,"paused":true,"resumable":true,"stage":"embedding","generation_id":stats.generation_id,"message":"Sync paused at a durable stage boundary. Resume reuses verified Extraction checkpoints."})));
+            state.sync_jobs.mark_paused().map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Could not persist Sync pause", "details":error})),
+                )
+            })?;
+            return Ok(Json(
+                json!({"success":false,"paused":true,"resumable":true,"stage":"embedding","generation_id":stats.generation_id,"message":"Sync paused at a durable stage boundary. Resume reuses verified Extraction checkpoints."}),
+            ));
         }
     }
 
@@ -9443,8 +9644,15 @@ async fn run_knowledge_pipeline(
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("retriever_preparation");
         if state.sync_jobs.pause_requested() {
-            state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
-            return Ok(Json(json!({"success":false,"paused":true,"resumable":true,"stage":"retriever_preparation","generation_id":stats.generation_id,"message":"Sync paused after Embedding publication and before Retriever activation."})));
+            state.sync_jobs.mark_paused().map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Could not persist Sync pause", "details":error})),
+                )
+            })?;
+            return Ok(Json(
+                json!({"success":false,"paused":true,"resumable":true,"stage":"retriever_preparation","generation_id":stats.generation_id,"message":"Sync paused after Embedding publication and before Retriever activation."}),
+            ));
         }
     }
 
@@ -9519,8 +9727,15 @@ async fn run_knowledge_pipeline(
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("generation_activation");
         if state.sync_jobs.pause_requested() {
-            state.sync_jobs.mark_paused().map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Could not persist Sync pause", "details":error}))))?;
-            return Ok(Json(json!({"success":false,"paused":true,"resumable":true,"stage":"generation_activation","generation_id":stats.generation_id,"message":"Sync paused before Active Generation pointer replacement."})));
+            state.sync_jobs.mark_paused().map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Could not persist Sync pause", "details":error})),
+                )
+            })?;
+            return Ok(Json(
+                json!({"success":false,"paused":true,"resumable":true,"stage":"generation_activation","generation_id":stats.generation_id,"message":"Sync paused before Active Generation pointer replacement."}),
+            ));
         }
     }
     let mut active = state.retriever.write().await;
@@ -9622,10 +9837,12 @@ async fn sync_knowledge(
 async fn start_knowledge_sync(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let job = state.sync_jobs.begin().map_err(|error| (
-        StatusCode::CONFLICT,
-        Json(json!({"error":"Knowledge Sync job cannot start", "details":error})),
-    ))?;
+    let job = state.sync_jobs.begin().map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"Knowledge Sync job cannot start", "details":error})),
+        )
+    })?;
     let job_id = job.job_id.clone();
     let worker_state = state.clone();
     tokio::spawn(async move {
@@ -9641,7 +9858,7 @@ async fn start_knowledge_sync(
                 let _ = worker_state.sync_jobs.fail(&error);
             }
             Err(error) => {
-                let message = error.1.0.to_string();
+                let message = error.1 .0.to_string();
                 eprintln!("Knowledge Sync job failed: {message}");
                 let _ = worker_state.sync_jobs.fail(&message);
             }
@@ -9661,20 +9878,24 @@ async fn start_knowledge_sync(
 async fn sync_job_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let job = state.sync_jobs.snapshot().map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error":"Could not read Knowledge Sync job", "details":error})),
-    ))?;
+    let job = state.sync_jobs.snapshot().map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Could not read Knowledge Sync job", "details":error})),
+        )
+    })?;
     Ok(Json(json!({"job":job})))
 }
 
 async fn pause_knowledge_sync(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let job = state.sync_jobs.request_pause().map_err(|error| (
-        StatusCode::CONFLICT,
-        Json(json!({"error":"Knowledge Sync pause request rejected", "details":error})),
-    ))?;
+    let job = state.sync_jobs.request_pause().map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"Knowledge Sync pause request rejected", "details":error})),
+        )
+    })?;
     Ok(Json(json!({
         "success": true,
         "pause_requested": true,
@@ -10423,31 +10644,77 @@ mod workspace_patch_batch_http_tests {
                     {"path": "src/third.rs", "proposed_content": "third-updated\n"}
                 ]
             })),
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         let partial_batch_id = partial_batch["batch_id"].as_str().unwrap().to_string();
-        let partial_detail_uri = format!("/api/projects/contract-project/patch-batches/{partial_batch_id}");
-        let (status, _) = send_json(&app, "POST", &format!("{partial_detail_uri}/approve"), None).await;
+        let partial_detail_uri =
+            format!("/api/projects/contract-project/patch-batches/{partial_batch_id}");
+        let (status, _) =
+            send_json(&app, "POST", &format!("{partial_detail_uri}/approve"), None).await;
         assert_eq!(status, StatusCode::OK);
-        let (status, applied_partial) = send_json(&app, "POST", &format!("{partial_detail_uri}/apply"), None).await;
-        assert_eq!(status, StatusCode::OK, "partial rollback fixture apply: {applied_partial}");
+        let (status, applied_partial) =
+            send_json(&app, "POST", &format!("{partial_detail_uri}/apply"), None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "partial rollback fixture apply: {applied_partial}"
+        );
 
         workspace::inject_patch_rollback_interruption_after(&partial_batch_id, 1);
-        let (status, interrupted) = send_json(&app, "POST", &format!("{partial_detail_uri}/rollback"), None).await;
+        let (status, interrupted) = send_json(
+            &app,
+            "POST",
+            &format!("{partial_detail_uri}/rollback"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(interrupted["error"].as_str().unwrap_or_default().contains("Injected rollback interruption"));
-        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\n");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-updated\n");
+        assert!(interrupted["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Injected rollback interruption"));
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(),
+            "third-updated\n"
+        );
         let rollback_marker_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_patch_batch_rollbacks WHERE batch_id=?",
-        ).bind(&partial_batch_id).fetch_one(&state.agent_db).await.unwrap();
-        assert_eq!(rollback_marker_count, 0, "interrupted rollback must not publish a completion marker");
+        )
+        .bind(&partial_batch_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .unwrap();
+        assert_eq!(
+            rollback_marker_count, 0,
+            "interrupted rollback must not publish a completion marker"
+        );
 
-        let (status, resumed_rollback) = send_json(&app, "POST", &format!("{partial_detail_uri}/rollback"), None).await;
-        assert_eq!(status, StatusCode::OK, "resumed rollback: {resumed_rollback}");
+        let (status, resumed_rollback) = send_json(
+            &app,
+            "POST",
+            &format!("{partial_detail_uri}/rollback"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "resumed rollback: {resumed_rollback}"
+        );
         assert_eq!(resumed_rollback["status"], "rolled_back");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(), "original\n");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(), "third-original\n");
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(),
+            "original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/third.rs")).unwrap(),
+            "third-original\n"
+        );
         let (status, resumed_detail) = send_json(&app, "GET", &partial_detail_uri, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(resumed_detail["rollback_status"], "rolled_back");
@@ -10464,39 +10731,54 @@ mod workspace_patch_batch_http_tests {
                 "task_id": null,
                 "files": [{"path": "src/fourth.rs", "proposed_content": "fourth-updated\n"}]
             })),
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         let audit_batch_id = audit_batch["batch_id"].as_str().unwrap().to_string();
-        let audit_detail_uri = format!("/api/projects/contract-project/patch-batches/{audit_batch_id}");
-        let (status, _) = send_json(&app, "POST", &format!("{audit_detail_uri}/approve"), None).await;
+        let audit_detail_uri =
+            format!("/api/projects/contract-project/patch-batches/{audit_batch_id}");
+        let (status, _) =
+            send_json(&app, "POST", &format!("{audit_detail_uri}/approve"), None).await;
         assert_eq!(status, StatusCode::OK);
         let (status, _) = send_json(&app, "POST", &format!("{audit_detail_uri}/apply"), None).await;
         assert_eq!(status, StatusCode::OK);
 
         workspace::inject_patch_rollback_audit_failure(&audit_batch_id);
-        let (status, failed_audit_rollback) = send_json(
-            &app,
-            "POST",
-            &format!("{audit_detail_uri}/rollback"),
-            None,
-        ).await;
+        let (status, failed_audit_rollback) =
+            send_json(&app, "POST", &format!("{audit_detail_uri}/rollback"), None).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(failed_audit_rollback["error"].as_str().unwrap_or_default().contains("Injected rollback audit persistence failure"));
-        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-updated\n");
+        assert!(failed_audit_rollback["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Injected rollback audit persistence failure"));
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(),
+            "fourth-updated\n"
+        );
         let audit_rollback_marker_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_patch_batch_rollbacks WHERE batch_id=?",
-        ).bind(&audit_batch_id).fetch_one(&state.agent_db).await.unwrap();
-        assert_eq!(audit_rollback_marker_count, 0, "failed audit must not commit rollback metadata");
+        )
+        .bind(&audit_batch_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .unwrap();
+        assert_eq!(
+            audit_rollback_marker_count, 0,
+            "failed audit must not commit rollback metadata"
+        );
 
-        let (status, retried_audit_rollback) = send_json(
-            &app,
-            "POST",
-            &format!("{audit_detail_uri}/rollback"),
-            None,
-        ).await;
-        assert_eq!(status, StatusCode::OK, "retry after audit failure: {retried_audit_rollback}");
+        let (status, retried_audit_rollback) =
+            send_json(&app, "POST", &format!("{audit_detail_uri}/rollback"), None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "retry after audit failure: {retried_audit_rollback}"
+        );
         assert_eq!(retried_audit_rollback["status"], "rolled_back");
-        assert_eq!(std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(), "fourth-original\n");
+        assert_eq!(
+            std::fs::read_to_string(project_root.join("src/fourth.rs")).unwrap(),
+            "fourth-original\n"
+        );
 
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE project_id = 'contract-project'",

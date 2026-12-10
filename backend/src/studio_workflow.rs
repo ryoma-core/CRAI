@@ -1037,7 +1037,10 @@ async fn load_task_records(
         .collect())
 }
 
-async fn load_latest_scan(db: SqlitePool, project_id: String) -> Result<Option<Value>, sqlx::Error> {
+async fn load_latest_scan(
+    db: SqlitePool,
+    project_id: String,
+) -> Result<Option<Value>, sqlx::Error> {
     let scan = sqlx::query(
         "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
          FROM workspace_scan_runs
@@ -1432,7 +1435,8 @@ async fn claim_ready_tasks_impl(
         let Some(task) = tasks_by_id.get(task_id).copied() else {
             continue;
         };
-        let role = crate::agent_execution::AgentRole::scheduler_role(&task.details).unwrap_or("Developer");
+        let role =
+            crate::agent_execution::AgentRole::scheduler_role(&task.details).unwrap_or("Developer");
         // Unique per dispatch, even when a worker reuses its stable worker_id.
         let lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
         let updated = sqlx::query(
@@ -1628,9 +1632,9 @@ async fn claim_ready_tasks_impl(
                     .unwrap_or("DAG task Agent Run failed before a terminal response");
                 let mut failure_connection =
                     match acquire_scheduler_connection(state_for_task.agent_db.clone()).await {
-                    Ok(connection) => connection,
-                    Err(_) => return,
-                };
+                        Ok(connection) => connection,
+                        Err(_) => return,
+                    };
                 let mut failure_tx = match (&mut *failure_connection).begin().await {
                     Ok(tx) => tx,
                     Err(_) => return,
@@ -1796,9 +1800,11 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             }
 
             for (project_id, max_parallelism) in projects {
-                if let Err(error) =
-                    crate::agent_execution::recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
-                        .await
+                if let Err(error) = crate::agent_execution::recover_stale_agent_runs(
+                    state.agent_db.clone(),
+                    project_id.clone(),
+                )
+                .await
                 {
                     eprintln!(
                         "Persistent DAG worker stale-run recovery failed for {project_id}: {error}"
@@ -1828,8 +1834,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             // The resume path re-checks approval gates and persisted run state before
             // doing any more work; a pending user approval is never bypassed.
             let resumable = match acquire_scheduler_connection(worker_db.clone()).await {
-                Ok(mut connection) => sqlx::query_as::<_, (String, String, i64)>(
-                    "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
+                Ok(mut connection) => {
+                    sqlx::query_as::<_, (String, String, i64)>(
+                        "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
                      FROM agent_task_dispatches AS dispatch
                      JOIN agent_project_dag_schedulers AS scheduler
                        ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
@@ -1838,15 +1845,16 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                        AND dispatch.attempt<7
                        AND dispatch.retry_after_unix<=?
                      ORDER BY dispatch.updated_at_unix LIMIT 16",
-                )
-                .bind(
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs() as i64,
-                )
-                .fetch_all(&mut *connection)
-                .await,
+                    )
+                    .bind(
+                        SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64,
+                    )
+                    .fetch_all(&mut *connection)
+                    .await
+                }
                 Err(error) => Err(error),
             };
             let resumable = match resumable {
@@ -1861,8 +1869,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64;
-                let active_count: i64 =
-                    match acquire_scheduler_connection(worker_db.clone()).await {
+                let active_count: i64 = match acquire_scheduler_connection(worker_db.clone()).await
+                {
                     Ok(mut connection) => match sqlx::query_scalar(
                         "SELECT COUNT(*) FROM agent_task_dispatches
                          WHERE status IN ('claimed','running')
@@ -1871,7 +1879,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     )
                     .bind(now)
                     .fetch_one(&mut *connection)
-                    .await {
+                    .await
+                    {
                         Ok(count) => count,
                         Err(error) => {
                             eprintln!("Persistent DAG worker could not read active capacity for {project_id}: {error}");
@@ -1888,8 +1897,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 }
                 let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
                 let claimed = match acquire_scheduler_connection(worker_db.clone()).await {
-                    Ok(mut connection) => sqlx::query(
-                        "UPDATE agent_task_dispatches
+                    Ok(mut connection) => {
+                        sqlx::query(
+                            "UPDATE agent_task_dispatches
                          SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
                              lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
                          WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
@@ -1902,18 +1912,19 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                                AND active.lease_expires_at_unix>=?
                                AND active.lease_expires_at_unix<9223372036854775807
                            ) < ?",
-                    )
-                    .bind(recovery_lease_owner.clone())
-                    .bind(now.saturating_add(2 * 60 * 60))
-                    .bind(now)
-                    .bind(dispatch_id.clone())
-                    .bind(attempt)
-                    .bind(now)
-                    .bind(project_id.clone())
-                    .bind(now)
-                    .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
-                    .execute(&mut *connection)
-                    .await,
+                        )
+                        .bind(recovery_lease_owner.clone())
+                        .bind(now.saturating_add(2 * 60 * 60))
+                        .bind(now)
+                        .bind(dispatch_id.clone())
+                        .bind(attempt)
+                        .bind(now)
+                        .bind(project_id.clone())
+                        .bind(now)
+                        .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
+                        .execute(&mut *connection)
+                        .await
+                    }
                     Err(error) => Err(error),
                 };
                 match claimed {
@@ -2256,19 +2267,17 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(
-            renew_dispatch_lease(
-                db.clone(),
-                "valid".to_owned(),
-                "p".to_owned(),
-                "owner-a".to_owned(),
-                7,
-                100,
-                300,
-            )
-                .await
-                .unwrap()
-        );
+        assert!(renew_dispatch_lease(
+            db.clone(),
+            "valid".to_owned(),
+            "p".to_owned(),
+            "owner-a".to_owned(),
+            7,
+            100,
+            300,
+        )
+        .await
+        .unwrap());
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='valid'",
@@ -2279,71 +2288,61 @@ mod tests {
             500,
             "renewal must never shorten an existing lease"
         );
-        assert!(
-            !renew_dispatch_lease(
-                db.clone(),
-                "stale-owner".to_owned(),
-                "p".to_owned(),
-                "owner-a".to_owned(),
-                7,
-                100,
-                300,
-            )
-                .await
-                .unwrap()
-        );
-        assert!(
-            !renew_dispatch_lease(
-                db.clone(),
-                "stale-epoch".to_owned(),
-                "p".to_owned(),
-                "owner-a".to_owned(),
-                7,
-                100,
-                300,
-            )
-                .await
-                .unwrap()
-        );
-        assert!(
-            !renew_dispatch_lease(
-                db.clone(),
-                "expired".to_owned(),
-                "p".to_owned(),
-                "owner-a".to_owned(),
-                7,
-                100,
-                300,
-            )
-                .await
-                .unwrap()
-        );
-        assert!(
-            !renew_dispatch_lease(
-                db.clone(),
-                "terminal".to_owned(),
-                "p".to_owned(),
-                "owner-a".to_owned(),
-                7,
-                100,
-                300,
-            )
-                .await
-                .unwrap()
-        );
-        assert!(
-            renew_dispatch_lease(
-                db.clone(),
-                "longer".to_owned(),
-                "p".to_owned(),
-                "owner-a".to_owned(),
-                7,
-                100,
-                300,
-            )
-                .await
-                .unwrap()
-        );
+        assert!(!renew_dispatch_lease(
+            db.clone(),
+            "stale-owner".to_owned(),
+            "p".to_owned(),
+            "owner-a".to_owned(),
+            7,
+            100,
+            300,
+        )
+        .await
+        .unwrap());
+        assert!(!renew_dispatch_lease(
+            db.clone(),
+            "stale-epoch".to_owned(),
+            "p".to_owned(),
+            "owner-a".to_owned(),
+            7,
+            100,
+            300,
+        )
+        .await
+        .unwrap());
+        assert!(!renew_dispatch_lease(
+            db.clone(),
+            "expired".to_owned(),
+            "p".to_owned(),
+            "owner-a".to_owned(),
+            7,
+            100,
+            300,
+        )
+        .await
+        .unwrap());
+        assert!(!renew_dispatch_lease(
+            db.clone(),
+            "terminal".to_owned(),
+            "p".to_owned(),
+            "owner-a".to_owned(),
+            7,
+            100,
+            300,
+        )
+        .await
+        .unwrap());
+        assert!(renew_dispatch_lease(
+            db.clone(),
+            "longer".to_owned(),
+            "p".to_owned(),
+            "owner-a".to_owned(),
+            7,
+            100,
+            300,
+        )
+        .await
+        .unwrap());
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='longer'",
@@ -2585,7 +2584,10 @@ mod tests {
         .fetch_one(&db)
         .await
         .unwrap();
-        assert_eq!(active, 3, "active work in another project occupies the global slot");
+        assert_eq!(
+            active, 3,
+            "active work in another project occupies the global slot"
+        );
         assert_eq!(scheduler_available_capacity(4, active), 0);
         db.close().await;
     }
@@ -2743,10 +2745,7 @@ mod tests {
         .await
         .unwrap();
 
-        async fn recover(
-            pool: sqlx::SqlitePool,
-            owner: &'static str,
-        ) -> Result<u64, sqlx::Error> {
+        async fn recover(pool: sqlx::SqlitePool, owner: &'static str) -> Result<u64, sqlx::Error> {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let result = sqlx::query(
                 "UPDATE agent_task_dispatches
@@ -2899,58 +2898,50 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(
-            renew_dispatch_lease(
-                db.clone(),
-                "live".to_owned(),
-                "p1".to_owned(),
-                "worker-a".to_owned(),
-                1,
-                150,
-                900,
-            )
-                .await
-                .unwrap()
-        );
-        assert!(
-            !renew_dispatch_lease(
-                db.clone(),
-                "expired".to_owned(),
-                "p1".to_owned(),
-                "worker-a".to_owned(),
-                1,
-                150,
-                900,
-            )
-                .await
-                .unwrap()
-        );
-        assert!(
-            !renew_dispatch_lease(
-                db.clone(),
-                "paused".to_owned(),
-                "p1".to_owned(),
-                "worker-a".to_owned(),
-                1,
-                150,
-                900,
-            )
-                .await
-                .unwrap()
-        );
-        assert!(
-            !renew_dispatch_lease(
-                db.clone(),
-                "stolen".to_owned(),
-                "p1".to_owned(),
-                "worker-a".to_owned(),
-                1,
-                150,
-                900,
-            )
-                .await
-                .unwrap()
-        );
+        assert!(renew_dispatch_lease(
+            db.clone(),
+            "live".to_owned(),
+            "p1".to_owned(),
+            "worker-a".to_owned(),
+            1,
+            150,
+            900,
+        )
+        .await
+        .unwrap());
+        assert!(!renew_dispatch_lease(
+            db.clone(),
+            "expired".to_owned(),
+            "p1".to_owned(),
+            "worker-a".to_owned(),
+            1,
+            150,
+            900,
+        )
+        .await
+        .unwrap());
+        assert!(!renew_dispatch_lease(
+            db.clone(),
+            "paused".to_owned(),
+            "p1".to_owned(),
+            "worker-a".to_owned(),
+            1,
+            150,
+            900,
+        )
+        .await
+        .unwrap());
+        assert!(!renew_dispatch_lease(
+            db.clone(),
+            "stolen".to_owned(),
+            "p1".to_owned(),
+            "worker-a".to_owned(),
+            1,
+            150,
+            900,
+        )
+        .await
+        .unwrap());
         let renewed_until: i64 = sqlx::query_scalar(
             "SELECT lease_expires_at_unix FROM agent_task_dispatches WHERE id='live'",
         )
@@ -3045,9 +3036,14 @@ mod tests {
                      '{\"goal\":\"Persist player progress\",\"acceptance_criteria\":[\"Save survives restart\"],\"priority\":2}')"
         ).execute(&db).await.unwrap();
 
-        let context = build_agent_work_context(db.clone(), "project-1".to_string(), "Example Game".to_string(), Some("/project".to_string()))
-            .await
-            .unwrap();
+        let context = build_agent_work_context(
+            db.clone(),
+            "project-1".to_string(),
+            "Example Game".to_string(),
+            Some("/project".to_string()),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(context["next"]["action"], "start_ready_task");
         assert_eq!(context["work_package"]["task"]["id"], "task-1");
@@ -3338,9 +3334,9 @@ mod tests {
             .as_array()
             .unwrap();
         assert_eq!(runnable.len(), 3);
-        assert!(runnable.iter().any(|task| {
-            task["task_id"] == "e" && task["agent_role"] == "Developer"
-        }));
+        assert!(runnable
+            .iter()
+            .any(|task| { task["task_id"] == "e" && task["agent_role"] == "Developer" }));
         assert_eq!(dag["mode"], "lease_based_single_flight_execution");
     }
 

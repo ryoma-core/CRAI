@@ -823,9 +823,7 @@ pub fn require_permission(
     let project_id = project_id.to_owned();
     let capability = capability.to_owned();
     let resource = resource.to_owned();
-    async move {
-        require_permission_with_pool(pool, project_id, capability, resource).await
-    }
+    async move { require_permission_with_pool(pool, project_id, capability, resource).await }
 }
 
 pub async fn require_permission_with_pool(
