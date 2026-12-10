@@ -810,7 +810,7 @@ pub fn record_event_as(
             .begin()
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        record_event_in_transaction_owned(
+        append_audit_owned(
             &mut *tx,
             project_id,
             event_type,
@@ -868,84 +868,85 @@ pub async fn require_permission_with_pool(
     project_id: String,
     capability: String,
     resource: String,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let mut tx = (&mut *connection)
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) AND (resource_scope='project' OR resource_scope=? OR (length(?)>length(resource_scope) AND substr(?,1,length(resource_scope)+1)=resource_scope || '/')) ORDER BY created_at_unix DESC LIMIT 1")
-        .bind(project_id.clone()).bind(capability.clone()).bind(now()).bind(resource.clone()).bind(resource.clone()).bind(resource.clone())
-        .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let Some(row) = row else {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            format!("Permission denied: {capability} grant required"),
-        ));
-    };
-    let grant_id: String = row.get("id");
-    let scope: String = row.get("resource_scope");
-    let one_time: i64 = row.get("one_time");
-    if !scope_matches(&scope, &resource) {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            "Permission grant does not cover this resource",
-        ));
-    }
-    let consumed_at = now();
-    if one_time != 0 {
-        let updated=sqlx::query("UPDATE project_permission_grants SET consumed_at_unix=? WHERE id=? AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
-            .bind(consumed_at).bind(grant_id.clone()).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected() != 1 {
+) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
+    async move {
+        let mut connection = pool
+            .acquire()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let mut tx = (&mut *connection)
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) AND (resource_scope='project' OR resource_scope=? OR (length(?)>length(resource_scope) AND substr(?,1,length(resource_scope)+1)=resource_scope || '/')) ORDER BY created_at_unix DESC LIMIT 1")
+            .bind(project_id.clone()).bind(capability.clone()).bind(now()).bind(resource.clone()).bind(resource.clone()).bind(resource.clone())
+            .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let Some(row) = row else {
             return Err(err(
-                StatusCode::CONFLICT,
-                "One-time permission grant was already consumed",
+                StatusCode::FORBIDDEN,
+                format!("Permission denied: {capability} grant required"),
+            ));
+        };
+        let grant_id: String = row.get("id");
+        let scope: String = row.get("resource_scope");
+        let one_time: i64 = row.get("one_time");
+        if !scope_matches(&scope, &resource) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Permission grant does not cover this resource",
             ));
         }
-    }
-    append_audit(
-        &mut tx,
-        &project_id,
-        "permission.consumed",
-        Some(&grant_id),
-        json!({"capability":&capability,"resource":&resource,"one_time":one_time!=0,"consumed_at_unix":consumed_at}),
-    )
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if one_time != 0 {
-        crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *tx,
+        let consumed_at = now();
+        if one_time != 0 {
+            let updated=sqlx::query("UPDATE project_permission_grants SET consumed_at_unix=? WHERE id=? AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
+                .bind(consumed_at).bind(grant_id.clone()).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if updated.rows_affected() != 1 {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "One-time permission grant was already consumed",
+                ));
+            }
+        }
+        append_audit(
+            &mut tx,
             &project_id,
-            crate::cross_system_ledger::EventIngestRequest {
-                source: "policy".into(),
-                event_type: "policy.permission.consumed".into(),
-                external_event_id: format!("permission-grant:{grant_id}:consumed"),
-                correlation_id: Some(grant_id.clone()),
-                actor: Some("policy-engine".into()),
-                occurred_at_unix: Some(consumed_at),
-                payload: json!({
-                    "grant_id": &grant_id,
-                    "capability": &capability,
-                    "resource": &resource,
-                    "one_time": true,
-                    "consumed_at_unix": consumed_at
-                }),
-                evidence_refs: vec![format!("permission-grant:{grant_id}")],
-            },
-            consumed_at,
+            "permission.consumed",
+            Some(&grant_id),
+            json!({"capability":&capability,"resource":&resource,"one_time":one_time!=0,"consumed_at_unix":consumed_at}),
         )
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if one_time != 0 {
+            crate::cross_system_ledger::append_trusted_event_in_transaction(
+                &mut *tx,
+                &project_id,
+                crate::cross_system_ledger::EventIngestRequest {
+                    source: "policy".into(),
+                    event_type: "policy.permission.consumed".into(),
+                    external_event_id: format!("permission-grant:{grant_id}:consumed"),
+                    correlation_id: Some(grant_id.clone()),
+                    actor: Some("policy-engine".into()),
+                    occurred_at_unix: Some(consumed_at),
+                    payload: json!({
+                        "grant_id": &grant_id,
+                        "capability": &capability,
+                        "resource": &resource,
+                        "one_time": true,
+                        "consumed_at_unix": consumed_at
+                    }),
+                    evidence_refs: vec![format!("permission-grant:{grant_id}")],
+                },
+                consumed_at,
+            )
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok(())
     }
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(())
 }
-
 #[cfg(test)]
 mod control_auth_tests {
     use super::control_token_matches;
