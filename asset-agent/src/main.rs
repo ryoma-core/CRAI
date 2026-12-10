@@ -3261,6 +3261,7 @@ fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str, Strin
             | "rig_retargeting"
             | "facial_animation"
             | "texture_atlas"
+            | "material_builder"
             | "lod_generation"
     ) {
         Ok(kind)
@@ -3676,6 +3677,7 @@ async fn run_job_internal(
             | "rig_retargeting"
             | "facial_animation"
             | "texture_atlas"
+            | "material_builder"
             | "lod_generation"
     ) {
         return Err(format!("Unsupported job type: {}", job.job_type));
@@ -3755,6 +3757,10 @@ async fn run_job_internal(
         "texture_atlas" => (
             "create_texture_atlas.py",
             include_str!("../scripts/create_texture_atlas.py"),
+        ),
+        "material_builder" => (
+            "create_material_builder.py",
+            include_str!("../scripts/create_material_builder.py"),
         ),
         "lod_generation" => (
             "create_lod_pipeline.py",

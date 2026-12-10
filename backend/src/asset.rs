@@ -1118,6 +1118,7 @@ pub async fn create_job(
         && job_type != "humanoid_character"
         && job_type != "image_to_3d"
         && job_type != "image_generation"
+        && job_type != "material_builder"
         && job_type != "modular_environment"
         && job_type != "animation_authoring"
         && job_type != "rig_retargeting"
@@ -1425,6 +1426,7 @@ pub async fn create_job(
             | "rig_retargeting"
             | "facial_animation"
             | "texture_atlas"
+            | "material_builder"
             | "lod_generation"
     ) || (job_type == "asset_pipeline_e2e"
         && matches!(
@@ -1451,6 +1453,29 @@ pub async fn create_job(
             || !source.to_ascii_lowercase().ends_with(".blend")
         {
             return Err(err(StatusCode::BAD_REQUEST,"This Asset Job requires a safe relative source_blend .blend path inside the Asset Project"));
+        }
+    }
+    if job_type == "material_builder" {
+        let uv_mode = params.get("uv_mode").and_then(Value::as_str).unwrap_or("smart_project");
+        if !matches!(uv_mode, "preserve" | "smart_project") {
+            return Err(err(StatusCode::BAD_REQUEST, "uv_mode must be preserve or smart_project"));
+        }
+        let safe_texture_path = |path: &str| {
+            let extension = std::path::Path::new(path).extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+            !path.trim().is_empty() && path.len() <= 260 && !path.contains("..")
+                && !path.contains(char::from(92)) && !path.starts_with("/") && !path.contains(":")
+                && matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff")
+        };
+        let base_color = params.get("base_color_texture").and_then(Value::as_str).unwrap_or("");
+        if !safe_texture_path(base_color) {
+            return Err(err(StatusCode::BAD_REQUEST, "material_builder requires a safe relative base_color_texture image path"));
+        }
+        for key in ["normal_texture", "roughness_texture", "metallic_texture", "ao_texture"] {
+            if let Some(path) = params.get(key).and_then(Value::as_str) {
+                if !path.trim().is_empty() && !safe_texture_path(path) {
+                    return Err(err(StatusCode::BAD_REQUEST, format!("{key} must be a safe relative image path")));
+                }
+            }
         }
     }
     if let Some(backend) = params.get("physics_backend").and_then(Value::as_str) {
@@ -3054,6 +3079,7 @@ pub async fn report_job_result(
                     | "rig_retargeting"
                     | "facial_animation"
                     | "texture_atlas"
+                    | "material_builder"
                     | "lod_generation"
                     | "asset_pipeline_e2e"
             ) {
