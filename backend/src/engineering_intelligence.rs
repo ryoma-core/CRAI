@@ -2178,8 +2178,16 @@ pub async fn record_completion_judgement_in_transaction(
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
     sqlx::query("INSERT INTO independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES(?,?,?,'crai-deterministic-evidence-judge/1',?,?,?,?,?) ON CONFLICT(project_id,run_id,judge_identity,input_sha256) DO NOTHING")
-        .bind(&id).bind(project_id.clone()).bind(run_id.clone()).bind(verdict).bind(rationale).bind(evidence.to_string()).bind(&input_sha256).bind(now)
-        .execute(&mut *tx).await?;
+        .bind(&id)
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .bind(verdict)
+        .bind(rationale)
+        .bind(evidence.to_string())
+        .bind(&input_sha256)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
     record_internal_engineering_event_in_transaction(
         tx,project_id.clone(),Some(run_id.clone()),None,"completion_judge".to_owned(),"judgement_recorded".to_owned(),
         if verdict=="reject"{"warning".to_owned()}else{"info".to_owned()},None,
