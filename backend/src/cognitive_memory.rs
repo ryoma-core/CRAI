@@ -2837,7 +2837,7 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                 let source_node_id: Option<String> = sqlx::query_scalar(
                     "SELECT id FROM cognitive_memory_nodes WHERE source_experience_id=?",
                 )
-                .bind(selected_id)
+                .bind(selected_id.clone())
                 .fetch_optional(&mut *connection)
                 .await
                 .ok()
@@ -2861,7 +2861,7 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                        ),'quarantined')='active'
                      ORDER BY r.similarity DESC,e.created_at DESC LIMIT 3",
                 )
-                .bind(&source_node_id)
+                .bind(source_node_id.clone())
                 .bind(selected_id)
                 .fetch_all(&mut *connection)
                 .await;

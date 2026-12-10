@@ -1115,7 +1115,7 @@ pub async fn search_project_symbols(
         sqlx::query(
             "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
         )
-        .bind(&scan_id)
+        .bind(scan_id.clone())
         .fetch_all(&mut *connection)
         .await
         .map_err(|error| error.to_string())?

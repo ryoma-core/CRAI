@@ -2017,21 +2017,21 @@ pub async fn create_query_execution(
              (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
              datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
     )
-    .bind(&id)
-    .bind(&query_text)
-    .bind(&normalized_query)
-    .bind(&planner_version)
+    .bind(id.clone())
+    .bind(query_text.clone())
+    .bind(normalized_query.clone())
+    .bind(planner_version.clone())
     .bind(decomposed)
     .bind(serde_json::to_string(&planned_queries).unwrap_or_else(|_| "[]".to_string()))
-    .bind(project_id.as_deref())
-    .bind(&backend_instance_id)
-    .bind(&owner_instance_id)
+    .bind(project_id.clone())
+    .bind(backend_instance_id.clone())
+    .bind(owner_instance_id.clone())
     .execute(&mut *connection)
     .await?;
     let _ = result;
     let token: i64 =
         sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
-            .bind(&id)
+            .bind(id.clone())
             .fetch_one(&mut *connection)
             .await?;
     Ok(token)

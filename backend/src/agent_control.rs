@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -894,12 +894,16 @@ pub async fn require_permission_with_pool(
     capability: String,
     resource: String,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let mut tx = pool
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut tx = (&mut *connection)
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) AND (resource_scope='project' OR resource_scope=? OR (length(?)>length(resource_scope) AND substr(?,1,length(resource_scope)+1)=resource_scope || '/')) ORDER BY created_at_unix DESC LIMIT 1")
-        .bind(&project_id).bind(&capability).bind(now()).bind(&resource).bind(&resource).bind(&resource)
+        .bind(project_id.clone()).bind(capability.clone()).bind(now()).bind(resource.clone()).bind(resource.clone()).bind(resource.clone())
         .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let Some(row) = row else {
         return Err(err(
@@ -1256,24 +1260,24 @@ fn system_permission_audit_hash(
 
 async fn append_system_permission_audit(
     conn: &mut SqliteConnection,
-    grant_id: &str,
-    event_type: &str,
-    actor: &str,
+    grant_id: String,
+    event_type: String,
+    actor: String,
     details: Value,
     created_at_unix: i64,
 ) -> Result<(), sqlx::Error> {
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM system_permission_audit ORDER BY rowid DESC LIMIT 1",
     )
-    .fetch_optional(&mut *conn)
+    .fetch_optional(conn)
     .await?;
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
     let event_hash = system_permission_audit_hash(
         &id,
-        grant_id,
-        event_type,
-        actor,
+        &grant_id,
+        &event_type,
+        &actor,
         previous_hash.as_deref(),
         created_at_unix,
         &details_json,
@@ -1284,14 +1288,14 @@ async fn append_system_permission_audit(
          VALUES(?,?,?,?,?,?,?,?)",
     )
     .bind(id)
-    .bind(grant_id)
-    .bind(event_type)
-    .bind(actor)
+    .bind(grant_id.clone())
+    .bind(event_type.clone())
+    .bind(actor.clone())
     .bind(details_json)
     .bind(previous_hash)
     .bind(event_hash)
     .bind(created_at_unix)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -1305,9 +1309,18 @@ pub struct CreateSystemGrant {
     pub expires_in_seconds: Option<i64>,
 }
 
-pub async fn require_system_permission(
+pub fn require_system_permission(
     state: &AppState,
     capability: &str,
+) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
+    let pool = state.agent_db.clone();
+    let capability = capability.to_owned();
+    async move { require_system_permission_with_pool(pool, capability).await }
+}
+
+async fn require_system_permission_with_pool(
+    pool: SqlitePool,
+    capability: String,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     if capability != "knowledge.acquire" {
         return Err(err(
@@ -1315,21 +1328,24 @@ pub async fn require_system_permission(
             "Unsupported system capability",
         ));
     }
-    let mut tx = state
-        .agent_db
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut tx = (&mut *connection)
         .begin_with("BEGIN IMMEDIATE")
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let grant_id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM system_permission_grants
          WHERE capability=? AND revoked_at_unix IS NULL AND expires_at_unix>?
          ORDER BY created_at_unix DESC LIMIT 1",
     )
-    .bind(capability)
+    .bind(capability.clone())
     .bind(now())
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let Some(grant_id) = grant_id else {
         return Err(err(
             StatusCode::FORBIDDEN,
@@ -1338,17 +1354,17 @@ pub async fn require_system_permission(
     };
     append_system_permission_audit(
         &mut *tx,
-        &grant_id,
-        "used",
-        "local_runtime",
+        grant_id,
+        "used".to_owned(),
+        "local_runtime".to_owned(),
         json!({"capability":capability}),
         now(),
     )
     .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     tx.commit()
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(())
 }
 

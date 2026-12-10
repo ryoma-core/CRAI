@@ -1589,7 +1589,7 @@ async fn search_knowledge_sources(
              WHERE id = ?",
         )
         .bind(unix_timestamp()?)
-        .bind(id)
+        .bind(id.to_owned())
         .execute(&mut *connection)
         .await
         .map_err(|error| (
@@ -1607,9 +1607,10 @@ async fn search_knowledge_sources(
     }
     let provider = knowledge_search::SearxngProvider::new(endpoint);
     match knowledge_search::KnowledgeSearchProvider::search(&provider, query, request.limit).await {
-        Ok(mut candidates) => {
+        Ok(candidates) => {
             let now = unix_timestamp()?;
-            for candidate in &mut candidates {
+            let mut persisted_candidates = Vec::with_capacity(candidates.len());
+            for mut candidate in candidates {
                 let mut connection = state.agent_db.acquire().await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "Candidate persistence connection failed", "details": error.to_string() })),
@@ -1627,14 +1628,14 @@ async fn search_knowledge_sources(
                         published_at = excluded.published_at,
                         relevance_score = excluded.relevance_score",
                 )
-                .bind(&candidate.candidate_id)
-                .bind(request_id.as_deref())
-                .bind(&candidate.title)
-                .bind(&candidate.url)
-                .bind(&candidate.domain)
-                .bind(&candidate.snippet)
-                .bind(candidate.engine.as_deref())
-                .bind(candidate.published_at.as_deref())
+                .bind(candidate.candidate_id.clone())
+                .bind(request_id.clone())
+                .bind(candidate.title.clone())
+                .bind(candidate.url.clone())
+                .bind(candidate.domain.clone())
+                .bind(candidate.snippet.clone())
+                .bind(candidate.engine.clone())
+                .bind(candidate.published_at.clone())
                 .bind(candidate.relevance_score)
                 .bind(now)
                 .execute(&mut *connection)
@@ -1648,7 +1649,7 @@ async fn search_knowledge_sources(
                         "SELECT id FROM knowledge_research_candidates
                          WHERE research_request_id = ? AND canonical_url = ?",
                     )
-                    .bind(request_id)
+                    .bind(request_id.to_owned())
                     .bind(&candidate.url)
                     .fetch_one(&mut *connection)
                     .await
@@ -1658,7 +1659,9 @@ async fn search_knowledge_sources(
                     ))?;
                     candidate.candidate_id = persisted_id;
                 }
+                persisted_candidates.push(candidate);
             }
+            let candidates = persisted_candidates;
             if let Some(id) = request_id.as_deref() {
                 let mut connection = state.agent_db.acquire().await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1692,7 +1695,7 @@ async fn search_knowledge_sources(
                          SET status = 'failed', error = ?, updated_at_unix = ?
                          WHERE id = ?",
                     )
-                    .bind(&error)
+                    .bind(error.clone())
                     .bind(unix_timestamp()?)
                     .bind(id)
                     .execute(&mut *connection)

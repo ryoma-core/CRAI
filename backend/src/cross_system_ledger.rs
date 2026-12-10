@@ -202,8 +202,8 @@ async fn validate_causation_parent(
     };
     let parent: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?")
-            .bind(project_id)
-            .bind(&causation_id)
+            .bind(project_id.to_owned())
+            .bind(causation_id.clone())
             .fetch_optional(&mut *connection)
             .await
             .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
@@ -256,9 +256,9 @@ pub async fn append_trusted_event_in_transaction(
          FROM cross_system_events
          WHERE project_id=? AND source=? AND external_event_id=?",
     )
-    .bind(project_id)
-    .bind(&event.source)
-    .bind(&event.external_event_id)
+    .bind(project_id.to_owned())
+    .bind(event.source.clone())
+    .bind(event.external_event_id.clone())
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| format!("Existing event lookup failed: {error}"))?;
@@ -316,18 +316,18 @@ pub async fn append_trusted_event_in_transaction(
             occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
-    .bind(&id)
+    .bind(id.clone())
     .bind(project_id)
     .bind(&event.source)
-    .bind(&event.event_type)
+    .bind(event.event_type.clone())
     .bind(&event.external_event_id)
-    .bind(&event.correlation_id)
-    .bind(&event.actor)
+    .bind(event.correlation_id.clone())
+    .bind(event.actor.clone())
     .bind(event.occurred_at_unix)
-    .bind(&event.payload_json)
-    .bind(&event.evidence_refs_json)
-    .bind(&previous_hash)
-    .bind(&hash)
+    .bind(event.payload_json.clone())
+    .bind(event.evidence_refs_json.clone())
+    .bind(previous_hash.clone())
+    .bind(hash.clone())
     .bind(received_at_unix)
     .execute(&mut *connection)
     .await
