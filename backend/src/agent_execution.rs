@@ -11358,9 +11358,10 @@ pub async fn attach_verification(
             "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
         ));
     }
-    let has_pending_patch = agent_run_has_pending_patch(&mut *tx, project_id.clone(), run_id.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let has_pending_patch =
+        agent_run_has_pending_patch(&mut *tx, project_id.clone(), run_id.clone())
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if has_pending_patch {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -16595,27 +16596,33 @@ mod tests {
         .await
         .unwrap();
         let mut conn = databases.agent.acquire().await.unwrap();
-        assert!(
-            agent_run_has_pending_patch(&mut conn, "patch-state-a".to_owned(), "patch-state-run".to_owned())
-                .await
-                .unwrap()
-        );
-        assert!(
-            !agent_run_has_pending_patch(&mut conn, "patch-state-b".to_owned(), "patch-state-run".to_owned())
-                .await
-                .unwrap()
-        );
+        assert!(agent_run_has_pending_patch(
+            &mut conn,
+            "patch-state-a".to_owned(),
+            "patch-state-run".to_owned()
+        )
+        .await
+        .unwrap());
+        assert!(!agent_run_has_pending_patch(
+            &mut conn,
+            "patch-state-b".to_owned(),
+            "patch-state-run".to_owned()
+        )
+        .await
+        .unwrap());
         sqlx::query(
             "UPDATE project_patch_batches SET status='rejected' WHERE id='patch-state-batch'",
         )
         .execute(&mut *conn)
         .await
         .unwrap();
-        assert!(
-            !agent_run_has_pending_patch(&mut conn, "patch-state-a".to_owned(), "patch-state-run".to_owned())
-                .await
-                .unwrap()
-        );
+        assert!(!agent_run_has_pending_patch(
+            &mut conn,
+            "patch-state-a".to_owned(),
+            "patch-state-run".to_owned()
+        )
+        .await
+        .unwrap());
         drop(conn);
 
         databases.user.close().await;
