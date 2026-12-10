@@ -9985,15 +9985,15 @@ pub async fn process_chat_response(
         }
         if !checkpoint_failed {
             if let Err(error) = execute_resumable_round(
-                state,
-                project_id,
-                &run_id,
+                Arc::clone(state),
+                project_id.to_owned(),
+                run_id.clone(),
                 1,
                 0,
                 actions.clone(),
                 actions.clone(),
                 &mut results,
-                &request_payload,
+                request_payload.clone(),
             )
             .await
             {
@@ -10102,15 +10102,15 @@ pub async fn process_chat_response(
                             actions = combined_actions;
                             action_rounds = 2;
                             match execute_resumable_round(
-                                state,
-                                project_id,
-                                &run_id,
+                                Arc::clone(state),
+                                project_id.to_owned(),
+                                run_id.clone(),
                                 2,
                                 offset,
                                 round_two_actions.clone(),
                                 actions.clone(),
                                 &mut results,
-                                &request_payload,
+                                request_payload.clone(),
                             )
                             .await
                             {
@@ -11673,15 +11673,15 @@ pub(crate) async fn resume_run_impl(
     if let Some(actions) = round1.as_ref() {
         action_rounds = 1;
         if let Err(error) = execute_resumable_round(
-            &state,
-            &project_id,
-            &run_id,
+            state.clone(),
+            project_id.clone(),
+            run_id.clone(),
             1,
             0,
             actions.to_vec(),
             all_actions.clone(),
             &mut results,
-            &request_payload,
+            request_payload.clone(),
         )
         .await
         {
@@ -11752,15 +11752,15 @@ pub(crate) async fn resume_run_impl(
                             round2 = Some(next_actions);
                             action_rounds = 2;
                             if let Err(error) = execute_resumable_round(
-                                &state,
-                                &project_id,
-                                &run_id,
+                                state.clone(),
+                                project_id.clone(),
+                                run_id.clone(),
                                 2,
                                 offset,
                                 round2.as_ref().unwrap().clone(),
                                 all_actions.clone(),
                                 &mut results,
-                                &request_payload,
+                                request_payload.clone(),
                             )
                             .await
                             {
@@ -11787,15 +11787,15 @@ pub(crate) async fn resume_run_impl(
             action_rounds = 2;
             let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
             if let Err(error) = execute_resumable_round(
-                &state,
-                &project_id,
-                &run_id,
+                state.clone(),
+                project_id.clone(),
+                run_id.clone(),
                 2,
                 offset,
                 actions.to_vec(),
                 all_actions.clone(),
                 &mut results,
-                &request_payload,
+                request_payload.clone(),
             )
             .await
             {
@@ -11931,15 +11931,15 @@ pub(crate) async fn resume_run_impl(
                                 action_rounds = 2;
                                 if let Some(actions) = round2.as_ref() {
                                     if let Err(error) = execute_resumable_round(
-                                        &state,
-                                        &project_id,
-                                        &run_id,
+                                        state.clone(),
+                                        project_id.clone(),
+                                        run_id.clone(),
                                         2,
                                         offset,
                                         actions.to_vec(),
                                         all_actions.clone(),
                                         &mut results,
-                                        &request_payload,
+                                        request_payload.clone(),
                                     )
                                     .await
                                     {
