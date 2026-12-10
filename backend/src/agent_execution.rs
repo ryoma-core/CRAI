@@ -9382,14 +9382,20 @@ async fn claim_repair_attempt(
     ).bind(attempt_id.clone()).bind(project_id.clone()).bind(run_id.to_owned()).bind(failure_class)
      .bind(strategy_id.clone()).bind(strategy_text.clone()).bind(now)
      .execute(&mut *tx).await.map_err(|error|error.to_string())?;
-    if let Err(error) = agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent_run.repair_claimed".to_owned(), Some(run_id.clone()), json!({
+    if let Err(error) = agent_control::record_event_in_transaction_owned(
+        &mut *tx,
+        project_id.clone(),
+        "agent_run.repair_claimed".to_owned(),
+        Some(run_id.clone()),
+        json!({
             "repair_attempt":attempt_number,
             "max_repair_attempts":3,
             "error_fingerprint":error_fingerprint,
             "error_summary":truncate_text(&error_summary,1200),
             "duplicate_fingerprint_blocked":true,
             "claimed_at_unix":now
-        }))
+        }),
+    )
     .await
     {
         let _ = tx.rollback().await;
@@ -9555,10 +9561,16 @@ async fn finalize_agent_run(
                         }));
                     }
                 }
-                agent_control::record_event_in_transaction_owned(&mut tx, project_id.clone(), "agent_run.completion_judged".to_owned(), Some(run_id.clone()), json!({"verdict":verdict,"enforced":completion_judge_required,
+                agent_control::record_event_in_transaction_owned(
+                    &mut tx,
+                    project_id.clone(),
+                    "agent_run.completion_judged".to_owned(),
+                    Some(run_id.clone()),
+                    json!({"verdict":verdict,"enforced":completion_judge_required,
                         "dispatched_task_count":dispatched_task_count,
                         "acceptance_link_count":mapped_acceptance_count,
-                        "judge_identity":"crai-deterministic-evidence-judge/1"}))
+                        "judge_identity":"crai-deterministic-evidence-judge/1"}),
+                )
                 .await
                 .map_err(|error| {
                     format!("Completion judge audit event could not be recorded: {error}")
@@ -9657,7 +9669,12 @@ async fn finalize_agent_run(
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
-    if let Err(error) = agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent_run.finalized".to_owned(), Some(run_id.clone()), json!({
+    if let Err(error) = agent_control::record_event_in_transaction_owned(
+        &mut *tx,
+        project_id.clone(),
+        "agent_run.finalized".to_owned(),
+        Some(run_id.clone()),
+        json!({
             "run_id":run_id,
             "status":status.as_str(),
             "cancelled":cancelled,
@@ -9666,7 +9683,8 @@ async fn finalize_agent_run(
                 .and_then(|value| value.as_array().map(Vec::len))
                 .unwrap_or(0),
             "result_count":results.len()
-        }))
+        }),
+    )
     .await
     {
         let _ = tx.rollback().await;
@@ -9968,13 +9986,19 @@ pub(crate) async fn recover_stale_agent_runs(
                  WHERE project_id=? AND status='in_progress'
                    AND id IN (SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND status='failed')"
             ).bind(project_id.clone()).bind(project_id.clone()).bind(run_id.clone()).execute(&mut *tx).await?;
-            agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent_run.stale_recovered".to_owned(), Some(run_id.clone()), json!({
+            agent_control::record_event_in_transaction_owned(
+                &mut *tx,
+                project_id.clone(),
+                "agent_run.stale_recovered".to_owned(),
+                Some(run_id.clone()),
+                json!({
                     "last_updated_at_unix":last_updated_at,
                     "recovered_at_unix":now,
                     "stale_after_seconds":STALE_AFTER_SECONDS,
                     "completed_checkpoints_preserved":true,
                     "automatic_action_replay":false
-                }))
+                }),
+            )
             .await?;
             recovered += 1;
         }
@@ -10297,11 +10321,17 @@ pub async fn process_chat_response(
             ));
         }
     }
-    if let Err(error) = agent_control::record_event_in_transaction_owned(&mut *run_tx, project_id.clone(), "agent_run.started".to_owned(), Some(run_id.clone()), json!({
+    if let Err(error) = agent_control::record_event_in_transaction_owned(
+        &mut *run_tx,
+        project_id.clone(),
+        "agent_run.started".to_owned(),
+        Some(run_id.clone()),
+        json!({
             "run_id":run_id,"conversation_id":conversation_id.clone(),
             "request_bytes":user_request.len(),"resume_available":resume_available,
             "planned_action_count":actions.len()
-        }))
+        }),
+    )
     .await
     {
         let _ = run_tx.rollback().await;
@@ -10417,7 +10447,10 @@ pub async fn process_chat_response(
     };
     let architect_runtime_url =
         AgentRole::Architect.runtime_url_for_request(&request_payload, &state.runtime_url);
-    let requested_model = request_payload.get("model").and_then(Value::as_str).map(str::to_owned);
+    let requested_model = request_payload
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let mut runtime_identity = probe_runtime_model_identity_owned(
         state.client.clone(),
         architect_runtime_url.clone(),
@@ -11354,11 +11387,17 @@ pub async fn attach_verification(
         })?;
     }
 
-    agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent_run.verification_attached".to_owned(), Some(run_id.clone()), json!({
+    agent_control::record_event_in_transaction_owned(
+        &mut *tx,
+        project_id.clone(),
+        "agent_run.verification_attached".to_owned(),
+        Some(run_id.clone()),
+        json!({
             "check_id":payload.check_id,"status":check_status,"exit_code":exit_code,
             "timed_out":timed_out != 0,"output_limited":output_limited != 0,
             "agent_run_status":run_status
-        }))
+        }),
+    )
     .await
     .map_err(|_| {
         api_error(
@@ -11634,7 +11673,13 @@ async fn claim_agent_run_resume(
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
-    if let Err(error) = agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent_run.resumed".to_owned(), Some(run_id.clone()), json!({"run_id":run_id,"repair_budget_exhausted":repair_budget_exhausted}))
+    if let Err(error) = agent_control::record_event_in_transaction_owned(
+        &mut *tx,
+        project_id.clone(),
+        "agent_run.resumed".to_owned(),
+        Some(run_id.clone()),
+        json!({"run_id":run_id,"repair_budget_exhausted":repair_budget_exhausted}),
+    )
     .await
     {
         let _ = tx.rollback().await;
@@ -11667,7 +11712,13 @@ async fn request_agent_run_cancel(
     .await
     .map_err(|error| error.to_string())?;
     if updated.rows_affected() == 1 {
-        if let Err(error) = agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent_run.cancel_requested".to_owned(), Some(run_id.clone()), json!({"run_id":run_id,"requested_at_unix":requested_at_unix}))
+        if let Err(error) = agent_control::record_event_in_transaction_owned(
+            &mut *tx,
+            project_id.clone(),
+            "agent_run.cancel_requested".to_owned(),
+            Some(run_id.clone()),
+            json!({"run_id":run_id,"requested_at_unix":requested_at_unix}),
+        )
         .await
         {
             let _ = tx.rollback().await;
