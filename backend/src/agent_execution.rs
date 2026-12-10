@@ -9846,6 +9846,8 @@ pub async fn process_chat_response(
         request_payload.get("crai_task_lease_owner").and_then(Value::as_str),
         request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64),
     ) {
+        let mut span_connection = state.agent_db.acquire().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let linked = sqlx::query(
             "UPDATE agent_execution_spans SET agent_run_id=?
              WHERE span_id=(
@@ -9855,8 +9857,8 @@ pub async fn process_chat_response(
                  ORDER BY started_at_unix_ms DESC LIMIT 1
              ) AND agent_run_id IS NULL",
         )
-        .bind(&run_id).bind(project_id).bind(dispatch_id.to_owned()).bind(owner).bind(epoch)
-        .execute(&state.agent_db).await
+        .bind(run_id.clone()).bind(project_id.to_owned()).bind(dispatch_id.to_owned()).bind(owner.to_owned()).bind(epoch)
+        .execute(&mut *span_connection).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if linked.rows_affected() != 1 {
             eprintln!("No unlinked LLM invocation span matched Agent Run {run_id} and its dispatch lease");
