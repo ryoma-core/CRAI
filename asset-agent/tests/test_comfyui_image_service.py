@@ -50,11 +50,6 @@ class ImageProviderContractTests(unittest.TestCase):
         script_path = SERVICE_PATH.parents[1] / "scripts" / "create_material_builder.py"
         ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_workflow_sha256_changes_when_workflow_content_changes(self):
         import tempfile
 
@@ -67,3 +62,7 @@ if __name__ == "__main__":
 
         self.assertEqual(len(first), 64)
         self.assertNotEqual(first, second)
+
+
+if __name__ == "__main__":
+    unittest.main()
