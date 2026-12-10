@@ -2505,7 +2505,7 @@ async fn persist_agent_role_state_fenced(
                 updated_at_unix=excluded.updated_at_unix
              WHERE agent_task_role_states.project_id=excluded.project_id"
         )
-        .bind(run_id.clone()).bind(project_id.clone()).bind(task_id.clone()).bind(role_name).bind(stage.clone())
+        .bind(run_id.clone()).bind(project_id.clone()).bind(task_id.clone()).bind(role_name.clone()).bind(stage.clone())
         .bind(cycle as i64).bind(status.clone()).bind(encoded.clone()).bind(now).bind(now)
         .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} task state: {error}"))?;
         if task_result.rows_affected() != 1 {
@@ -9149,7 +9149,7 @@ async fn record_repair_strategy_outcomes(
              verification_evidence_json=?,verification_evidence_sha256=?
          WHERE project_id=? AND run_id=?",
     )
-    .bind(repair_run_status)
+    .bind(repair_run_status.to_owned())
     .bind(now_unix())
     .bind(if outcome == "unresolved" {
         summary.clone()
