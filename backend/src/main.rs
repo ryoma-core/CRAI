@@ -7137,10 +7137,13 @@ async fn enforce_answer_gate(
                 .to_string();
                 match unix_timestamp() {
                     Ok(now) => {
-                        let saved = sqlx::query(
+                        let saved_query = sqlx::query(
                             "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
-                        ).bind(&request_id).bind(&search_query).bind(&scope).bind(now).bind(now)
-                         .execute(&state.agent_db).await;
+                        ).bind(&request_id).bind(&search_query).bind(&scope).bind(now).bind(now);
+                        let saved = match state.agent_db.acquire().await {
+                            Ok(mut connection) => saved_query.execute(&mut *connection).await,
+                            Err(error) => Err(error),
+                        };
                         if saved.is_ok() {
                             gap["request_id"] = json!(request_id);
                             gap["research_query"] = json!(search_query);
