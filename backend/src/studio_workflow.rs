@@ -1843,8 +1843,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 let claim_future =
                     claim_ready_tasks_impl(state.clone(), project_id.clone(), payload, false);
                 assert_send_future(&claim_future);
-                if let Err((status, Json(error))) = claim_future.await
-                {
+                if let Err((status, Json(error))) = claim_future.await {
                     eprintln!(
                         "Persistent DAG worker could not dispatch project {}: HTTP {}: {}",
                         project_id,
