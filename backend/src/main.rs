@@ -9151,16 +9151,18 @@ async fn chat(
     }
 
     if let (Some(execution_id), Some(guard)) = (
-        query_execution_id.as_deref(),
+        query_execution_id.clone(),
         query_execution_guard.as_ref(),
     ) {
+        // Snapshot the guard identity before awaiting database I/O. The guard
+        // owns a heartbeat task and must not be borrowed across this await.
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
         let completion_update = match user_db.acquire().await {
             Ok(mut connection) => sqlx::query(
                 "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
             )
-            .bind(execution_id.to_owned())
+            .bind(execution_id.clone())
             .bind(state.backend_instance_id.clone())
             .bind(guard_owner)
             .bind(guard_token)
@@ -9197,7 +9199,7 @@ async fn chat(
     )
     .await;
     if let (Some(execution_id), Some(guard)) = (
-        query_execution_id.as_deref(),
+        query_execution_id.clone(),
         query_execution_guard.as_ref(),
     ) {
         let guard_owner = guard.owner_instance_id().to_owned();
@@ -9206,10 +9208,10 @@ async fn chat(
             Ok(mut connection) => sqlx::query(
                 "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
             )
-            .bind(execution_id.to_owned())
+            .bind(execution_id.clone())
             .bind(state.backend_instance_id.clone())
-            .bind(guard.owner_instance_id().to_owned())
-            .bind(guard.fencing_token())
+            .bind(guard_owner)
+            .bind(guard_token)
             .execute(&mut *connection)
             .await,
             Err(error) => Err(error),
