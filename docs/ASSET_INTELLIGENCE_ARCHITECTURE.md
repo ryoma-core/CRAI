@@ -19,8 +19,8 @@ Asset Intelligence is the top-level, user-supervised system for producing, valid
 | UV atlas and baked Base Color, Roughness, Metallic, Normal | Existing Blender texture_atlas worker |
 | Asset QA and GLB validation | Existing |
 | Bevy reload validation | Existing |
-| Text-to-Image, Concept Art, generated PBR map images | Initial Image Intelligence implementation in progress |
-| Material Builder and generated texture binding | Not yet implemented |
+| Text-to-Image, Concept Art, generated PBR map images | Initial approval-gated Image Intelligence jobs implemented; provider runtime validation pending |
+| Material Builder, UV generation, PBR texture binding and QA | Initial Blender worker implemented; Windows runtime validation pending |
 | Asset Archive view over project-scoped immutable job artifacts | Initial UI catalog; backed by existing asset_artifacts metadata, no duplicate blob store |
 | Cross-job asset records, semantic tags, independent revision lifecycle, and image-only promotion | Not yet implemented |
 
@@ -59,3 +59,15 @@ See asset-agent/providers/README.md and asset-agent/providers/comfyui_image_serv
 ## Asset Archive initial view
 
 The Asset Studio now presents an Asset Archive view by aggregating the latest project-scoped job artifact metadata returned by the existing jobs API. It reuses the immutable content-addressed artifact storage and SHA-256 metadata rather than copying files into a second store. This first view is intentionally a derived catalog; durable asset identity, semantic tags, cross-job lineage, and image-only promotion remain future work.
+
+
+## Material Intelligence initial worker
+
+The standalone material_builder job and Asset Pipeline E2E worker use a reviewed Blender script to:
+- Resolve source .blend and texture inputs beneath the registered Asset Project root.
+- Preserve existing UVs or generate a dedicated CRAI_MaterialUV using Smart UV Project.
+- Load Base Color as sRGB and Normal/Roughness/Metallic/AO as Non-Color.
+- Require matching map dimensions and pack image assets into the .blend.
+- Build a Principled BSDF material, bind available maps, run existing asset QA, render a preview, save .blend, and export GLB.
+
+This first pass performs structural and UV-presence checks. It does not prove texture seam quality, tangent-space convention correctness, or perceptual material quality; those remain separate QA work.

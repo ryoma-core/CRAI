@@ -3266,7 +3266,7 @@ fn validated_pipeline_blender_job_type(parameters: &Value) -> Result<&str, Strin
     ) {
         Ok(kind)
     } else {
-        Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, animation_authoring, rig_retargeting, facial_animation, texture_atlas, or lod_generation".into())
+        Err("asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, animation_authoring, rig_retargeting, facial_animation, texture_atlas, material_builder, or lod_generation".into())
     }
 }
 
