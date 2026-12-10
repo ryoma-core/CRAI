@@ -2039,7 +2039,6 @@ pub fn create_query_execution(
     }
 }
 
-
 pub fn persist_retrieval_run(
     pool: SqlitePool,
     id: String,
@@ -2196,7 +2195,6 @@ pub fn complete_query_execution(
         Ok(())
     }
 }
-
 
 /// Owns a QueryExecution lease. Heartbeats extend the lease while this request
 /// is alive; every state mutation is fenced by owner ID and token.
