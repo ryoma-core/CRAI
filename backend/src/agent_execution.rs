@@ -327,7 +327,7 @@ async fn build_agent_role_state_context(
     .bind(persisted_exclude_stage.clone())
     .bind(exclude_cycle as i64)
     .bind(exclude_peer_specialists as i64)
-    .bind(exclude_role.as_str())
+    .bind(exclude_role.as_str().to_owned())
     .fetch_all(&mut *connection)
     .await
     else {
@@ -367,15 +367,15 @@ async fn build_agent_role_state_context(
                AND (?=0 OR role NOT IN ('Reviewer','Tester') OR role=?)
              ORDER BY updated_at_unix DESC,role,stage LIMIT 12",
         )
-        .bind(project_id)
-        .bind(run_id.to_owned())
+        .bind(project_id.clone())
+        .bind(run_id.clone())
         .bind(task_id.to_owned())
         .bind(exclude_role.as_str())
         .bind(exclude_stage.clone())
         .bind(exclude_cycle as i64)
         .bind(exclude_peer_specialists as i64)
         .bind(exclude_role.as_str())
-        .fetch_all(pool)
+        .fetch_all(&mut *connection)
         .await
         {
             for row in task_rows {
@@ -407,7 +407,7 @@ async fn build_agent_role_state_context(
             "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
         )
         .bind(task_id.to_owned())
-        .bind(project_id)
+        .bind(project_id.clone())
         .fetch_optional(&mut *connection)
         .await
         {
@@ -2205,7 +2205,7 @@ async fn build_agent_message_bus_context(
         return String::new();
     }
     let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
-        .bind(project_id)
+        .bind(project_id.clone())
         .fetch_optional(&mut *connection)
         .await
         .ok()
@@ -2233,14 +2233,14 @@ async fn build_agent_message_bus_context(
          WHERE project_id=? AND run_id=? AND task_id=? AND message_id IN ({message_placeholders})"
     );
     let mut attestation_query = sqlx::query(&attestation_sql)
-        .bind(project_id)
-        .bind(run_id.to_owned())
+        .bind(project_id.clone())
+        .bind(run_id.clone())
         .bind(task_id.to_owned());
     for message_id in &message_ids {
-        attestation_query = attestation_query.bind(message_id);
+        attestation_query = attestation_query.bind(message_id.clone());
     }
     let attestation_rows = attestation_query
-        .fetch_all(pool)
+        .fetch_all(&mut *connection)
         .await
         .unwrap_or_default();
     drop(connection);
@@ -3153,6 +3153,7 @@ async fn latest_semantic_scan_id(
     .ok_or_else(|| {
         "Project has no semantic workspace scan; run a project scan first".to_string()
     })?;
+    drop(connection);
     let scan_root: String = row.get("root_path");
     let project_root: Option<String> = row.get("project_root");
     let project_root =
@@ -3176,10 +3177,11 @@ async fn search_project_symbols(
     limit: usize,
 ) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
+    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
-    ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    ).bind(&scan_id).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
     let scanned_files = rows.len();
     let terms = query_terms(query);
     let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
@@ -3253,15 +3255,16 @@ async fn search_project_symbols(
 
 async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
+    let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let scan = sqlx::query(
         "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
          FROM workspace_scan_runs WHERE id=? AND project_id=?"
-    ).bind(&scan_id).bind(project_id).fetch_one(&state.agent_db).await
+    ).bind(&scan_id).bind(project_id).fetch_one(&mut *connection).await
         .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND (analysis_json IS NULL OR length(CAST(analysis_json AS BLOB)) <= 32768) ORDER BY path LIMIT 2048"
-    ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|error| error.to_string())?;
+    ).bind(&scan_id).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
     let mut languages = std::collections::BTreeMap::<String, usize>::new();
     let mut top_directories = std::collections::BTreeMap::<String, usize>::new();
     let mut symbol_kinds = std::collections::BTreeMap::<String, usize>::new();
@@ -3340,7 +3343,7 @@ async fn analyze_symbol_impact(
     symbol: &str,
     limit: usize,
 ) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
+    let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
