@@ -2122,8 +2122,13 @@ pub async fn record_completion_judgement_in_transaction(
         .iter()
         .rev()
         .find(|v| v.get("type").and_then(Value::as_str) == Some("controlled_verification"));
-    let verification_ok =
-        controlled_verification_is_acceptable(tx, project_id.clone(), run_id.clone(), verification.cloned()).await?;
+    let verification_ok = controlled_verification_is_acceptable(
+        tx,
+        project_id.clone(),
+        run_id.clone(),
+        verification.cloned(),
+    )
+    .await?;
     let verification_failed = controlled_verification_reports_failure(verification);
     let any_failed = links
         .iter()
