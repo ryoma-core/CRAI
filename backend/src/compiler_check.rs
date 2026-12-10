@@ -1282,16 +1282,16 @@ async fn auto_attach_acceptance_evidence(
         if updated.rows_affected() == 1 {
             attached += 1;
             crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
-                tx,
-                project_id,
+                &mut **tx,
+                project_id.to_owned(),
                 None,
-                Some(&task_id),
-                "acceptance",
-                "evidence_auto_attached",
+                Some(task_id.clone()),
+                "acceptance".to_owned(),
+                "evidence_auto_attached".to_owned(),
                 if evidence_status == "passed" {
-                    "info"
+                    "info".to_owned()
                 } else {
-                    "warning"
+                    "warning".to_owned()
                 },
                 None,
                 json!({"link_id":link_id.clone(),"check_id":check_id,"test_kind":test_kind.clone(),
