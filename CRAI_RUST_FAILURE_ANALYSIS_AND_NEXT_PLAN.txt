@@ -1860,3 +1860,90 @@ failure output. Keep this file append-only and retain all prior records.
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - BM25 PLACEHOLDER ORDER REFINED
+====================================================================
+
+BG. SECOND-PASS SQL PLACEHOLDER AUDIT
+-------------------------------------
+A second pass through the complete Disk BM25 SQL text found that the initial
+parameter-order correction needed finer positioning.
+
+The actual SQL placeholder order is:
+1. CTE query-term VALUES placeholders.
+2. Scoring placeholders inside the scored CTE SELECT list.
+3. Category/subcategory placeholders inside the scored CTE WHERE clause.
+4. Outer SELECT ranking/coverage/identifier/phrase placeholders.
+5. LIMIT placeholder.
+
+The latest master implementation now appends category_filter_values between
+the scored-CTE parameters and the outer SELECT parameters. This preserves the
+SQL textual placeholder contract exactly.
+
+Commit:
+aa7549334de6d212093d872cf4633863ea8099ae
+Message:
+fix(search): align all BM25 binds with SQL placeholder order
+
+Do not consider Disk BM25 resolved until the category metadata regression test
+passes in CI.
+
+BH. VERIFICATION RUNS AND CURRENT HEAD
+--------------------------------------
+Run #101 for b9c202f1baccef6c5cbd4c337927ba96648ba616 was cancelled before
+cargo check completed. It is not a test result.
+Run #102 was triggered by synchronizing this analysis document to master and
+was cancelled by the later master push.
+Run #103 is the relevant verification run for all application fixes through
+aa7549334de6d212093d872cf4633863ea8099ae:
+https://github.com/ryoma-core/CRAI/actions/runs/48553124130
+
+At the last inspection:
+- Frontend production build: PASS
+- Backend Rust formatting: pending
+- Backend cargo check: pending
+- Backend tests: pending
+- Backend release build: pending
+
+Record the final outcome after the run completes. Never interpret a cancelled
+or superseded run as a passing validation.
+
+BI. WORKSPACE PATCH 409 REMAINS OPEN
+------------------------------------
+The failing HTTP contract test still needs response-body diagnostics.
+rollback_patch_batch returns HTTP 409 for any of these conditions:
+- batch is not applied or rollback record already exists;
+- project root is disconnected;
+- no patch rows or invalid count;
+- a proposal row is not still applied;
+- a patch lock cannot be acquired;
+- applied_sha256 is absent;
+- stored original/proposed/applied hashes disagree;
+- current file content is neither the original nor applied content.
+
+The apply handler visibly updates proposal status to applied and sets
+applied_sha256 to proposed_hash, then releases its patch locks after commit.
+The rollback handler's hash-guarded restoration must remain strict.
+
+Next action: improve the failing test's assertion message to include the
+returned JSON body, then use the next CI log to identify the exact 409 reason.
+Do not relax preflight or change 409 to 200 without proving the state contract.
+
+BJ. CURRENT MASTER FIX SET
+--------------------------
+Application commits now include:
+- a0d3023: recovery schema initialization in three isolated fixtures and
+  execution-plan index correction;
+- 1275c70: agent_run_id added to the execution-span dispatch fixture;
+- 2174f7a: first BM25 bind-order adjustment;
+- ff534df: release single SQLite connection after rollback in fault fixture;
+- b9c202f: add IDs to Message Bus test fixture;
+- aa75493: final BM25 placeholder order matching complete SQL text.
+
+The first BM25 adjustment commit was refined by aa75493 before verification.
+Use the final source at aa75493 and descendants as the correct implementation.
+
+END OF SESSION UPDATE
+====================================================================
