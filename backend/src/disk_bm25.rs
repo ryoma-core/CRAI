@@ -896,8 +896,6 @@ impl DiskBm25Index {
             category_filter_values
                 .push(rusqlite::types::Value::Text(subcategory.trim().to_string()));
         }
-        values.extend(category_filter_values);
-
         let query_sql = format!(
             "WITH query_terms(term,query_frequency,idf,is_identifier,document_frequency) AS (VALUES {}),
              scored AS (
@@ -950,6 +948,9 @@ impl DiskBm25Index {
             rusqlite::types::Value::Real(EXACT_PHRASE_WEIGHT),
             rusqlite::types::Value::Integer(top_k.min(i64::MAX as usize) as i64),
         ]);
+        // SQL placeholders are bound in textual statement order. The scoring
+        // placeholders appear in SELECT before the category filters in WHERE.
+        values.extend(category_filter_values);
 
         let mut statement = match connection.prepare(&query_sql) {
             Ok(statement) => statement,
