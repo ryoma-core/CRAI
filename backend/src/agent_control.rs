@@ -343,6 +343,7 @@ fn append_audit<'a>(
     )
 }
 
+#[cfg(test)]
 fn append_audit_as<'a>(
     conn: &'a mut SqliteConnection,
     project_id: &str,
@@ -741,6 +742,7 @@ pub fn record_event(
     )
 }
 
+#[cfg(test)]
 fn cross_system_source_for_audit_event(event_type: &str) -> Option<&'static str> {
     if event_type.starts_with("runtime.") {
         Some("runtime")
@@ -753,6 +755,7 @@ fn cross_system_source_for_audit_event(event_type: &str) -> Option<&'static str>
     }
 }
 
+#[cfg(test)]
 fn audit_event_correlation_id(
     event_type: &str,
     project_id: &str,

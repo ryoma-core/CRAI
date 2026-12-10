@@ -706,16 +706,6 @@ fn sanitized_environment() -> Vec<(OsString, OsString)> {
         .collect()
 }
 
-fn sandbox_prepare_error(command: &Command) -> Option<String> {
-    command.get_envs().find_map(|(key, value)| {
-        if key == std::ffi::OsStr::new("CRAI_TOOLCHAIN_SANDBOX_PREPARE_ERROR") {
-            value.map(|raw| raw.to_string_lossy().into_owned())
-        } else {
-            None
-        }
-    })
-}
-
 fn build_cargo_command(project_root: &Path, command_args: &[String]) -> Command {
     let mut command = Command::new("cargo");
     command

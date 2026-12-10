@@ -1275,6 +1275,7 @@ pub async fn rebuild_projection(
     Ok(Json(report))
 }
 
+#[cfg(test)]
 mod projection_checkpoint_tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
