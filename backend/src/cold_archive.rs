@@ -988,7 +988,7 @@ pub(crate) async fn search_archives(
          WHERE t.term IN (",
     );
     let mut separated = query_builder.separated(", ");
-    for term in &terms {
+    for term in terms.iter().cloned() {
         separated.push_bind(term);
     }
     separated.push_unseparated(
