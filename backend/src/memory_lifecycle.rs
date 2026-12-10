@@ -146,6 +146,7 @@ pub async fn load_retrieval_items(
 ) -> Result<Vec<RetrievalMemoryItem>, String> {
     use sqlx::Row;
 
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         r#"SELECT source_kind, source_id, content, metadata_json
            FROM working_memory_retrieval_items
@@ -153,7 +154,7 @@ pub async fn load_retrieval_items(
            ORDER BY created_at, source_kind, source_id"#,
     )
     .bind(run_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
 
@@ -178,9 +179,10 @@ pub async fn load_retrieval_items(
 }
 
 pub async fn release_run(pool: SqlitePool, run_id: String) -> Result<u64, sqlx::Error> {
+    let mut connection = pool.acquire().await?;
     let result = sqlx::query("DELETE FROM working_memory_entries WHERE run_id = ?")
         .bind(run_id)
-        .execute(&pool)
+        .execute(&mut *connection)
         .await?;
     Ok(result.rows_affected())
 }
@@ -189,6 +191,7 @@ pub async fn release_run(pool: SqlitePool, run_id: String) -> Result<u64, sqlx::
 /// Live executions and rows without a matching QueryExecution are preserved:
 /// this is state-based crash recovery, not a time-based TTL policy.
 pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+    let mut connection = pool.acquire().await?;
     let result = sqlx::query(
         r#"DELETE FROM working_memory_entries
            WHERE EXISTS (
@@ -197,7 +200,7 @@ pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Err
                  AND execution.status IN ('answered', 'interrupted', 'failed')
            )"#,
     )
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
     Ok(result.rows_affected())
 }
@@ -217,10 +220,13 @@ pub fn spawn_cleanup_worker(pool: SqlitePool) {
                     eprintln!("Working Memory recovery deferred: {error}");
                 }
             }
-            if let Err(error) = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-                .fetch_one(&pool)
-                .await
-            {
+            let checkpoint = match pool.acquire().await {
+                Ok(mut connection) => sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+                    .fetch_one(&mut *connection)
+                    .await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = checkpoint {
                 eprintln!("Working Memory WAL checkpoint deferred: {error}");
             }
         }

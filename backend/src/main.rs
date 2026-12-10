@@ -1579,6 +1579,10 @@ async fn search_knowledge_sources(
     })?;
     let request_id = request.request_id;
     if let Some(id) = request_id.as_deref() {
+        let mut connection = state.agent_db.acquire().await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Research request connection failed", "details": error.to_string() })),
+        ))?;
         let updated = sqlx::query(
             "UPDATE knowledge_research_requests
              SET status = 'searching', error = NULL, updated_at_unix = ?
@@ -1586,7 +1590,7 @@ async fn search_knowledge_sources(
         )
         .bind(unix_timestamp()?)
         .bind(id)
-        .execute(&state.agent_db)
+        .execute(&mut *connection)
         .await
         .map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1606,6 +1610,10 @@ async fn search_knowledge_sources(
         Ok(mut candidates) => {
             let now = unix_timestamp()?;
             for candidate in &mut candidates {
+                let mut connection = state.agent_db.acquire().await.map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Candidate persistence connection failed", "details": error.to_string() })),
+                ))?;
                 sqlx::query(
                     "INSERT INTO knowledge_research_candidates
                      (id, research_request_id, title, canonical_url, domain, snippet,
@@ -1629,7 +1637,7 @@ async fn search_knowledge_sources(
                 .bind(candidate.published_at.as_deref())
                 .bind(candidate.relevance_score)
                 .bind(now)
-                .execute(&state.agent_db)
+                .execute(&mut *connection)
                 .await
                 .map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1642,7 +1650,7 @@ async fn search_knowledge_sources(
                     )
                     .bind(request_id)
                     .bind(&candidate.url)
-                    .fetch_one(&state.agent_db)
+                    .fetch_one(&mut *connection)
                     .await
                     .map_err(|error| (
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -1652,6 +1660,10 @@ async fn search_knowledge_sources(
                 }
             }
             if let Some(id) = request_id.as_deref() {
+                let mut connection = state.agent_db.acquire().await.map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Research completion connection failed", "details": error.to_string() })),
+                ))?;
                 sqlx::query(
                     "UPDATE knowledge_research_requests
                      SET status = 'completed', error = NULL, updated_at_unix = ?
@@ -1659,7 +1671,7 @@ async fn search_knowledge_sources(
                 )
                 .bind(unix_timestamp()?)
                 .bind(id)
-                .execute(&state.agent_db)
+                .execute(&mut *connection)
                 .await
                 .map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1674,7 +1686,8 @@ async fn search_knowledge_sources(
         }
         Err(error) => {
             if let Some(id) = request_id.as_deref() {
-                let _ = sqlx::query(
+                if let Ok(mut connection) = state.agent_db.acquire().await {
+                    let _ = sqlx::query(
                     "UPDATE knowledge_research_requests
                      SET status = 'failed', error = ?, updated_at_unix = ?
                      WHERE id = ?",
@@ -1682,8 +1695,9 @@ async fn search_knowledge_sources(
                 .bind(&error)
                 .bind(unix_timestamp()?)
                 .bind(id)
-                .execute(&state.agent_db)
+                .execute(&mut *connection)
                 .await;
+                }
             }
             Err((
                 StatusCode::BAD_GATEWAY,

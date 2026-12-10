@@ -2170,6 +2170,7 @@ pub async fn complete_query_execution(
     owner_instance_id: String,
     fencing_token: i64,
 ) -> Result<(), sqlx::Error> {
+    let mut connection = pool.acquire().await?;
     let result = sqlx::query(
         "UPDATE query_executions SET status='answered', outcome_json=?, generation_completed_at=COALESCE(generation_completed_at,CURRENT_TIMESTAMP), completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
     )
@@ -2178,7 +2179,7 @@ pub async fn complete_query_execution(
     .bind(backend_instance_id)
     .bind(owner_instance_id)
     .bind(fencing_token)
-    .execute(&pool)
+    .execute(&mut *connection)
     .await?;
     if result.rows_affected() != 1 {
         return Err(sqlx::Error::RowNotFound);
