@@ -2458,7 +2458,8 @@ async fn persist_agent_role_state_fenced(
             "Dispatch lease expired or was reassigned; stale role checkpoint rejected".into(),
         );
     }
-    let role_name = role.as_str().to_owned();
+    // Keep the role label static across SQLx awaits; binding sites allocate owned values.
+    let role_name = role.as_str();
     let persisted_stage = format!("task:{task_id}:{stage}");
     if !matches!(
         role_name.as_str(),
