@@ -11335,6 +11335,7 @@ pub(crate) async fn resume_run_impl(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
+    drop(initial_connection);
     let current_status: String = row.get("status");
     let repair_attempts = repair_attempt_count(state.agent_db.clone(), project_id.clone(), run_id.clone())
         .await
