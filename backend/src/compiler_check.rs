@@ -253,17 +253,17 @@ fn evaluate_grants(grants: &[GrantCandidate], now: i64) -> Result<&GrantCandidat
 }
 
 async fn append_audit_in_transaction(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &str,
-    event_type: &str,
-    resource_id: Option<&str>,
+    tx: &mut SqliteConnection,
+    project_id: String,
+    event_type: String,
+    resource_id: Option<String>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
     agent_control::record_event_in_transaction_as(
-        &mut **tx,
-        project_id,
-        event_type,
-        resource_id,
+        tx,
+        &project_id,
+        &event_type,
+        resource_id.as_deref(),
         "system:compiler-check",
         details,
     )
@@ -271,14 +271,15 @@ async fn append_audit_in_transaction(
 }
 
 async fn append_audit(
-    pool: &SqlitePool,
-    project_id: &str,
-    event_type: &str,
-    resource_id: Option<&str>,
+    pool: SqlitePool,
+    project_id: String,
+    event_type: String,
+    resource_id: Option<String>,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    append_audit_in_transaction(&mut tx, project_id, event_type, resource_id, details).await?;
+    let mut tx_connection = pool.acquire().await?;
+    let mut tx = (&mut *tx_connection).begin().await?;
+    append_audit_in_transaction(&mut *tx, project_id, event_type, resource_id, details).await?;
     tx.commit().await
 }
 
@@ -297,9 +298,9 @@ async fn reject_with_audit(
         "command": COMMAND_DISPLAY
     });
     match append_audit(
-        &state.agent_db,
-        project_id,
-        "compiler_check.rejected",
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        "compiler_check.rejected".to_owned(),
         None,
         audit_details,
     )
@@ -314,12 +315,18 @@ async fn reject_with_audit(
 }
 
 async fn authorize_and_record_start(
-    state: &AppState,
-    project_id: &str,
-    check_id: &str,
-    command_display: &str,
+    state: Arc<AppState>,
+    project_id: String,
+    check_id: String,
+    command_display: String,
 ) -> Result<PathBuf, ApiError> {
-    let mut tx = state.agent_db.begin().await.map_err(|_| {
+    let mut tx_connection = state.agent_db.acquire().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not acquire permission connection",
+        )
+    })?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not begin permission transaction",
@@ -327,17 +334,17 @@ async fn authorize_and_record_start(
     })?;
 
     let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(project_id)
+        .bind(project_id.clone())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read project"))?;
 
     let Some(project) = project else {
         append_audit_in_transaction(
-            &mut tx,
-            project_id,
-            "compiler_check.denied",
-            Some(check_id),
+            &mut *tx,
+            project_id.clone(),
+            "compiler_check.denied".to_owned(),
+            Some(check_id.clone()),
             json!({ "reason": "project_not_found", "command": command_display }),
         )
         .await
@@ -359,10 +366,10 @@ async fn authorize_and_record_start(
     let root_path: Option<String> = project.get("root_path");
     let Some(root_path) = root_path else {
         append_audit_in_transaction(
-            &mut tx,
-            project_id,
-            "compiler_check.denied",
-            Some(check_id),
+            &mut *tx,
+            project_id.clone(),
+            "compiler_check.denied".to_owned(),
+            Some(check_id.clone()),
             json!({ "reason": "project_root_missing", "command": command_display }),
         )
         .await
@@ -388,10 +395,10 @@ async fn authorize_and_record_start(
         Ok(path) => path,
         Err(_) => {
             append_audit_in_transaction(
-                &mut tx,
-                project_id,
-                "compiler_check.denied",
-                Some(check_id),
+                &mut *tx,
+                project_id.clone(),
+                "compiler_check.denied".to_owned(),
+                Some(check_id.clone()),
                 json!({ "reason": "project_root_unavailable", "command": command_display }),
             )
             .await
@@ -416,10 +423,10 @@ async fn authorize_and_record_start(
     let root_metadata = tokio::fs::metadata(&canonical_root).await;
     if !root_metadata.is_ok_and(|metadata| metadata.is_dir()) {
         append_audit_in_transaction(
-            &mut tx,
-            project_id,
-            "compiler_check.denied",
-            Some(check_id),
+            &mut *tx,
+            project_id.clone(),
+            "compiler_check.denied".to_owned(),
+            Some(check_id.clone()),
             json!({ "reason": "project_root_not_directory", "command": command_display }),
         )
         .await
@@ -447,7 +454,7 @@ async fn authorize_and_record_start(
          WHERE project_id = ? AND capability = 'process.execute'
          ORDER BY created_at_unix DESC, rowid DESC",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .fetch_all(&mut *tx)
     .await
     .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read execution grants"))?;
@@ -469,10 +476,10 @@ async fn authorize_and_record_start(
         Ok(grant) => grant.clone(),
         Err(reason) => {
             append_audit_in_transaction(
-                &mut tx,
-                project_id,
-                "compiler_check.denied",
-                Some(check_id),
+                &mut *tx,
+                project_id.clone(),
+                "compiler_check.denied".to_owned(),
+                Some(check_id.clone()),
                 json!({
                     "reason": reason.as_str(),
                     "required_capability": "process.execute",
@@ -510,7 +517,7 @@ async fn authorize_and_record_start(
         )
         .bind(now_unix())
         .bind(&grant.id)
-        .bind(project_id)
+        .bind(project_id.clone())
         .bind(now_unix())
         .execute(&mut *tx)
         .await
@@ -523,10 +530,10 @@ async fn authorize_and_record_start(
 
         if updated.rows_affected() != 1 {
             append_audit_in_transaction(
-                &mut tx,
-                project_id,
-                "compiler_check.denied",
-                Some(check_id),
+                &mut *tx,
+                project_id.clone(),
+                "compiler_check.denied".to_owned(),
+                Some(check_id.clone()),
                 json!({ "reason": "permission_changed_during_authorization", "command": command_display }),
             )
             .await
@@ -545,14 +552,14 @@ async fn authorize_and_record_start(
     }
 
     append_audit_in_transaction(
-        &mut tx,
-        project_id,
+        &mut *tx,
+        project_id.clone(),
         if command_display == CARGO_TEST_DISPLAY {
-            "cargo_test.started"
+            "cargo_test.started".to_owned()
         } else {
-            "compiler_check.started"
+            "compiler_check.started".to_owned()
         },
-        Some(check_id),
+        Some(check_id.clone()),
         json!({
             "command": command_display,
             "working_directory": canonical_root.to_string_lossy(),
