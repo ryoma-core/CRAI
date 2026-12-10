@@ -1626,7 +1626,8 @@ async fn claim_ready_tasks_impl(
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("DAG task Agent Run failed before a terminal response");
-                let mut failure_connection = match acquire_scheduler_connection(state_for_task.agent_db.clone()).await {
+                let mut failure_connection =
+                    match acquire_scheduler_connection(state_for_task.agent_db.clone()).await {
                     Ok(connection) => connection,
                     Err(_) => return,
                 };
@@ -1860,7 +1861,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64;
-                let active_count: i64 = match acquire_scheduler_connection(worker_db.clone()).await {
+                let active_count: i64 =
+                    match acquire_scheduler_connection(worker_db.clone()).await {
                     Ok(mut connection) => match sqlx::query_scalar(
                         "SELECT COUNT(*) FROM agent_task_dispatches
                          WHERE status IN ('claimed','running')
@@ -1922,7 +1924,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         continue;
                     }
                 }
-                let recovery_epoch: i64 = match acquire_scheduler_connection(worker_db.clone()).await {
+                let recovery_epoch: i64 =
+                    match acquire_scheduler_connection(worker_db.clone()).await {
                     Ok(mut connection) => match sqlx::query_scalar(
                         "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
                     ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
@@ -2032,7 +2035,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         Err(error) => Err(error),
                     };
                     if matches!(failed,Ok(result) if result.rows_affected()==1) {
-                        if let Ok(mut connection) = acquire_scheduler_connection(worker_db.clone()).await {
+                        if let Ok(mut connection) =
+                            acquire_scheduler_connection(worker_db.clone()).await
+                        {
                             let _ = sqlx::query(
                                 "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                                  WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
