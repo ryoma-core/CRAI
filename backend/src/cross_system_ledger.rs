@@ -951,7 +951,7 @@ pub async fn ingest_event(
         })));
     }
 
-    let causation_id = validate_causation_parent(&mut *tx, &project_id, &event.payload_json)
+    let causation_id = validate_causation_parent(&mut *tx, project_id.clone(), event.payload_json.clone())
         .await
         .map_err(|message| {
             (
