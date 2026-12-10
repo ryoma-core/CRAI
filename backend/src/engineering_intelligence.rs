@@ -3557,7 +3557,12 @@ mod controlled_verification_provenance_tests {
             "passed":true,"exit_code":0,"timed_out":false,"output_limited":false});
         let mut tx = pool.begin().await.unwrap();
         assert!(
-            !controlled_verification_is_acceptable(&mut *tx, "p".to_owned(), "run-1".to_owned(), Some(claim.clone()))
+            !controlled_verification_is_acceptable(
+                &mut *tx,
+                "p".to_owned(),
+                "run-1".to_owned(),
+                Some(claim.clone()),
+            )
                 .await
                 .unwrap()
         );
