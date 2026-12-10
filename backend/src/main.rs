@@ -7754,7 +7754,9 @@ async fn chat(
                 if !metadata.is_file() {
                     continue;
                 }
-                let Ok(file) = tokio::fs::File::open(path.clone()).await else {
+                let file_open_future = tokio::fs::File::open(path.clone());
+                crate::agent_execution::assert_send_future(&file_open_future);
+                let Ok(file) = file_open_future.await else {
                     continue;
                 };
                 let mut reader = file.take(PROJECT_MANIFEST_FILE_LIMIT as u64 + 1);
