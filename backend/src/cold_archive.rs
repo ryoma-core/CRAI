@@ -997,7 +997,11 @@ pub(crate) async fn search_archives(
          ORDER BY matched_terms DESC,c.updated_at DESC LIMIT ",
     );
     query_builder.push_bind((limit.clamp(1, MAX_SEARCH_HITS) * 4) as i64);
-    let rows = query_builder.build().fetch_all(&pool).await.map_err(|e| e.to_string())?;
+    let rows = query_builder
+        .build()
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut by_archive: HashMap<String, Vec<(String, String, usize)>> = HashMap::new();
     let mut titles = HashMap::new();
     for row in rows {
