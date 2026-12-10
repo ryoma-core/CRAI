@@ -42,7 +42,7 @@ The provider adds kind-specific prompt constraints. Generated Normal/Roughness/M
 3. Outputs stay beneath the registered Asset Project .crai/jobs/<job-id> directory.
 4. Retry removes stale outputs before generation.
 5. Provider tokens are environment-only and never enter job parameters, reports, or repository files.
-6. Preserve provider/model, seed, dimensions, prompt, output hash, and image kind.
+6. Preserve provider/model, workflow SHA-256, seed, dimensions, prompt, output hash, and image kind.
 7. Image job success means generation and artifact integrity checks passed, not that visual/material correctness is established.
 8. Material binding, UV QA, GLB export, and Bevy validation remain downstream gates.
 

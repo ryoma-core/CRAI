@@ -69,3 +69,6 @@ The provider returns a GLB. The Blender worker performs structural QA and previe
 - Never commit provider tokens.
 - Provider model weights and licenses are managed separately from CRAI.
 - Provider outputs are untrusted inputs and must pass file, structure, and downstream quality validation.
+
+
+The provider health response and each generated-image report include the SHA-256 fingerprint of the exact API workflow JSON used for that generation. If the workflow file changes between the Agent health check and generation, the job fails instead of silently recording mismatched provenance.
