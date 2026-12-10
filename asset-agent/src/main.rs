@@ -3563,12 +3563,39 @@ async fn run_image_generation_job(
             "UV alignment, color-space interpretation, seamless tiling, and material binding require downstream Material Intelligence QA."
         ]
     });
-    fs::write(&report_path, serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)
-        .map_err(|error| format!("Write image-generation report: {error}"))?;
-    upload_artifact(client, config, &job.id, &image_path, "generated-image.png", "image/png").await?;
-    upload_artifact(client, config, &job.id, &report_path, "image-generation-report.json", "application/json").await?;
-    let image_relative = image_path.strip_prefix(&root).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/");
-    let report_relative = report_path.strip_prefix(&root).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/");
+    fs::write(
+        &report_path,
+        serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("Write image-generation report: {error}"))?;
+    upload_artifact(
+        client,
+        config,
+        &job.id,
+        &image_path,
+        "generated-image.png",
+        "image/png",
+    )
+    .await?;
+    upload_artifact(
+        client,
+        config,
+        &job.id,
+        &report_path,
+        "image-generation-report.json",
+        "application/json",
+    )
+    .await?;
+    let image_relative = image_path
+        .strip_prefix(&root)
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let report_relative = report_path
+        .strip_prefix(&root)
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/");
     post_json(client, config, &format!("/api/asset-agent/jobs/{}/result", job.id), json!({
         "success": true, "output_files": [image_relative, report_relative],
         "blender_version": Value::Null, "quality_report": Value::Null,

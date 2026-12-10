@@ -156,15 +156,14 @@ pub(crate) async fn persist_shared_agent_workspace(
     workspace["updated_at_unix"] = json!(now);
 
     let encoded = document.to_string();
-    let updated = sqlx::query(
-        "UPDATE project_tasks SET details_json=? WHERE id=? AND project_id=?"
-    )
-    .bind(encoded)
-    .bind(task_id)
-    .bind(project_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
+    let updated =
+        sqlx::query("UPDATE project_tasks SET details_json=? WHERE id=? AND project_id=?")
+            .bind(encoded)
+            .bind(task_id)
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Task disappeared while updating its shared Agent Workspace".into());
     }
