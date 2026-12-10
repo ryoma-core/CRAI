@@ -299,18 +299,19 @@ impl AgentRole {
 }
 
 async fn build_agent_role_state_context(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
     exclude_role: AgentRole,
-    exclude_stage: &str,
+    exclude_stage: String,
     exclude_cycle: usize,
-    task_id: Option<&str>,
+    task_id: Option<String>,
 ) -> String {
     // The run-level query below excludes task-scoped rows, whose stage keys are
     // prefixed with "task:". Compare global rows against the unprefixed stage;
     // task-scoped exclusions are handled by the task table.
-    let persisted_exclude_stage = exclude_stage.to_string();
+    let persisted_exclude_stage = exclude_stage.clone();
+    let Ok(mut connection) = pool.acquire().await else { return String::new(); };
     let exclude_peer_specialists = matches!(exclude_role, AgentRole::Reviewer | AgentRole::Tester);
     let Ok(rows) = sqlx::query(
         "SELECT role,stage,cycle,status,output_json
@@ -320,14 +321,14 @@ async fn build_agent_role_state_context(
            AND (?=0 OR role NOT IN ('Reviewer','Tester') OR role=?)
          ORDER BY updated_at_unix DESC,role,stage LIMIT 8",
     )
-    .bind(project_id)
-    .bind(run_id.to_owned())
-    .bind(exclude_role.as_str())
-    .bind(&persisted_exclude_stage)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .bind(exclude_role.as_str().to_owned())
+    .bind(persisted_exclude_stage.clone())
     .bind(exclude_cycle as i64)
     .bind(exclude_peer_specialists as i64)
     .bind(exclude_role.as_str())
-    .fetch_all(pool)
+    .fetch_all(&mut *connection)
     .await
     else {
         return String::new();
@@ -357,7 +358,7 @@ async fn build_agent_role_state_context(
                 .unwrap_or_else(|_| "null".into())
         ));
     }
-    if let Some(task_id) = task_id {
+    if let Some(task_id) = task_id.as_deref() {
         if let Ok(task_rows) = sqlx::query(
             "SELECT role,stage,cycle,status,output_json
              FROM agent_task_role_states
@@ -370,7 +371,7 @@ async fn build_agent_role_state_context(
         .bind(run_id.to_owned())
         .bind(task_id.to_owned())
         .bind(exclude_role.as_str())
-        .bind(exclude_stage)
+        .bind(exclude_stage.clone())
         .bind(exclude_cycle as i64)
         .bind(exclude_peer_specialists as i64)
         .bind(exclude_role.as_str())
@@ -407,7 +408,7 @@ async fn build_agent_role_state_context(
         )
         .bind(task_id.to_owned())
         .bind(project_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *connection)
         .await
         {
             if let Some(encoded) = encoded {
@@ -2076,16 +2077,17 @@ async fn verify_inter_agent_evidence_refs(
 }
 
 async fn verify_specialist_findings_evidence(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
     findings: Value,
 ) -> Value {
     if findings.get("status").and_then(Value::as_str) != Some("validated") {
         return findings;
     }
+    let Ok(mut connection) = pool.acquire().await else { return findings; };
     let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
-        .bind(project_id)
-        .fetch_optional(pool)
+        .bind(project_id.clone())
+        .fetch_optional(&mut *connection)
         .await
         .ok()
         .flatten();
@@ -2174,25 +2176,26 @@ async fn verify_specialist_findings_evidence(
 }
 
 async fn build_agent_message_bus_context(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
-    task_id: Option<&str>,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    task_id: Option<String>,
     role: AgentRole,
 ) -> String {
     let Some(task_id) = task_id else {
         return String::new();
     };
+    let Ok(mut connection) = pool.acquire().await else { return String::new(); };
     let rows = match sqlx::query(
         "SELECT id,sequence,sender_role,message_type,body,evidence_refs_json,created_at_unix
         FROM agent_inter_messages WHERE project_id=? AND run_id=? AND task_id=? AND recipient_role=?
         ORDER BY sequence DESC LIMIT 20",
     )
-    .bind(project_id)
-    .bind(run_id.to_owned())
-    .bind(task_id.to_owned())
-    .bind(role.as_str())
-    .fetch_all(pool)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .bind(task_id.clone())
+    .bind(role.as_str().to_owned())
+    .fetch_all(&mut *connection)
     .await
     {
         Ok(v) => v,
@@ -2203,7 +2206,7 @@ async fn build_agent_message_bus_context(
     }
     let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
         .bind(project_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *connection)
         .await
         .ok()
         .flatten();
@@ -2240,6 +2243,7 @@ async fn build_agent_message_bus_context(
         .fetch_all(pool)
         .await
         .unwrap_or_default();
+    drop(connection);
     let mut persisted_attestations_by_message =
         BTreeMap::<String, BTreeMap<String, PersistedProducerAttestation>>::new();
     for attestation_row in attestation_rows {
@@ -2629,6 +2633,7 @@ async fn set_execution_stage(
     stage: String,
 ) -> Result<(), String> {
     let now = now_unix();
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let budget = execution_stage_budget_seconds(stage.as_str());
     // Older runs predate the execution-state table. Backfill lazily so their
     // persisted checkpoints remain resumable without rewriting historical rows.
@@ -2646,7 +2651,7 @@ async fn set_execution_stage(
     .bind(now)
     .bind(run_id.clone())
     .bind(project_id.clone())
-    .execute(&pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     let updated = sqlx::query(
@@ -2676,7 +2681,7 @@ async fn set_execution_stage_fenced(
     project_id: String,
     run_id: String,
     stage: String,
-    request_payload: &Value,
+    request_payload: Value,
 ) -> Result<(), String> {
     let Some(dispatch_id) = request_payload
         .get("crai_task_dispatch_id")
@@ -2786,6 +2791,7 @@ async fn execution_stage_budget_remaining(
     project_id: String,
     run_id: String,
 ) -> Result<Option<i64>, String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let deadline: Option<i64> = sqlx::query_scalar(
         "SELECT MIN(s.deadline_at_unix,r.started_at_unix+?)
          FROM agent_run_execution_state s
@@ -2795,7 +2801,7 @@ async fn execution_stage_budget_remaining(
     .bind(MAX_AGENT_RUN_DURATION_SECONDS)
     .bind(run_id.to_owned())
     .bind(project_id)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     Ok(deadline.map(|value| value.saturating_sub(now_unix())))
@@ -3131,16 +3137,17 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
 }
 
 async fn latest_semantic_scan_id(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
 ) -> Result<String, String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let row = sqlx::query(
         "SELECT s.id,s.root_path,p.root_path AS project_root
          FROM workspace_scan_runs s JOIN projects p ON p.id=s.project_id
          WHERE s.project_id=? ORDER BY s.scanned_at_unix DESC,s.rowid DESC LIMIT 1",
     )
-    .bind(project_id)
-    .fetch_optional(pool)
+    .bind(project_id.clone())
+    .fetch_optional(&mut *connection)
     .await
     .map_err(|error| error.to_string())?
     .ok_or_else(|| {
@@ -3168,7 +3175,7 @@ async fn search_project_symbols(
     query: &str,
     limit: usize,
 ) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(&state.agent_db, project_id).await?;
+    let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
@@ -4462,10 +4469,13 @@ pub async fn build_project_code_context(
         return String::new();
     }
 
-    let scan = match sqlx::query(
+    let scan = match {
+        let mut connection = match pool.acquire().await { Ok(connection) => connection, Err(_) => return String::new() };
+        sqlx::query(
         "SELECT id,root_path,truncated,scan_errors,total_files FROM workspace_scan_runs WHERE project_id=?
          ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
-    ).bind(project_id.clone()).fetch_optional(&pool).await {
+    ).bind(project_id.clone()).fetch_optional(&mut *connection).await
+    } {
         Ok(value) => value,
         Err(_) => return String::new(),
     };
@@ -4484,13 +4494,16 @@ pub async fn build_project_code_context(
         return String::new();
     }
 
-    let rows = match sqlx::query(
+    let rows = match {
+        let mut connection = match pool.acquire().await { Ok(connection) => connection, Err(_) => return String::new() };
+        sqlx::query(
         "SELECT s.path,s.language,s.analysis_json,w.sha256,w.size_bytes
          FROM workspace_semantic_files s
          LEFT JOIN workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
          WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(CAST(s.analysis_json AS BLOB)) <= 32768
          ORDER BY s.path LIMIT 2048"
-    ).bind(scan_id.clone()).fetch_all(&pool).await {
+    ).bind(scan_id.clone()).fetch_all(&mut *connection).await
+    } {
         Ok(rows) => rows,
         Err(_) => return String::new(),
     };
@@ -6017,7 +6030,7 @@ async fn run_tool_followup_inner(
         request_payload.clone(),
     )
     .await?;
-    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload).await?;
+    set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload.clone()).await?;
     let remaining = execution_stage_budget_remaining(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned())
         .await?
         .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
@@ -7942,8 +7955,8 @@ async fn run_additional_action_cycles(
             }
         };
         let reviewer_findings = verify_specialist_findings_evidence(
-            &state.agent_db,
-            project_id,
+            state.agent_db.clone(),
+            project_id.to_owned(),
             parse_specialist_findings(&reviewer_feedback, "Reviewer"),
         )
         .await;
