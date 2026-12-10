@@ -5525,7 +5525,7 @@ async fn record_runtime_probe_health(
             probe_lease_until_unix=NULL,
             updated_at_unix=excluded.updated_at_unix",
     )
-    .bind(runtime_url.trim_end_matches('/'))
+    .bind(runtime_url.trim_end_matches('/').to_owned())
     .bind(succeeded)
     .bind(now)
     .bind(succeeded)
@@ -5544,7 +5544,7 @@ async fn record_runtime_probe_health(
              ORDER BY updated_at_unix DESC,runtime_url LIMIT 127
            )",
     )
-    .bind(runtime_url.trim_end_matches('/'))
+    .bind(runtime_url.trim_end_matches('/').to_owned())
     .execute(&mut *connection)
     .await
     .map_err(|error| format!("Prune Agent runtime probe health: {error}"))?;
@@ -5624,7 +5624,7 @@ async fn runtime_probe_candidates(
                AND (probe_lease_until_unix IS NULL OR probe_lease_until_unix<=?)",
         )
         .bind(lease_until)
-        .bind(candidate.trim_end_matches('/'))
+        .bind(candidate.trim_end_matches('/').to_owned())
         .bind(now_unix)
         .bind(now_unix)
         .execute(&mut *connection)
@@ -5678,7 +5678,7 @@ impl AgentRuntimePoolPermit {
                     "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
                 )
                 .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
-                .bind(&renewal_id)
+                .bind(renewal_id.clone())
                 .bind(now)
                 .execute(&mut *renewal_connection)
                 .await;
@@ -5896,7 +5896,7 @@ async fn select_agent_runtime_candidate(
             "SELECT COUNT(*) FROM agent_runtime_pool_leases
              WHERE runtime_url=? AND lease_expires_at_unix>?",
         )
-        .bind(candidate.trim_end_matches('/'))
+        .bind(candidate.trim_end_matches('/').to_owned())
         .bind(unix_now_seconds())
         .fetch_one(&mut *load_connection)
         .await
@@ -8700,7 +8700,7 @@ async fn record_repair_strategy_outcomes(
             "UPDATE agent_repair_strategy_attempts
              SET outcome=?,outcome_summary=?,verification_evidence_json=?,verification_evidence_sha256=?,updated_at_unix=?
              WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
-        ).bind(outcome).bind(&summary).bind(&verification_evidence_json).bind(&verification_evidence_sha256)
+        ).bind(outcome).bind(summary.clone()).bind(&verification_evidence_json).bind(&verification_evidence_sha256)
          .bind(now_unix()).bind(&attempt_id).bind(project_id.clone()).bind(run_id.to_owned())
          .execute(&mut *tx).await
          .map_err(|error|error.to_string())?;
@@ -8722,12 +8722,12 @@ async fn record_repair_strategy_outcomes(
                 last_verified_run_id=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verified_run_id ELSE agent_repair_strategy_memory.last_verified_run_id END,
                 last_verification_evidence_sha256=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verification_evidence_sha256 ELSE agent_repair_strategy_memory.last_verification_evidence_sha256 END,
                 updated_at_unix=excluded.updated_at_unix"
-        ).bind(project_id.clone()).bind(&failure_class).bind(&strategy_id).bind(&strategy_text)
+        ).bind(project_id.clone()).bind(failure_class.clone()).bind(strategy_id.clone()).bind(strategy_text.clone())
          .bind(if outcome=="verified_success" {1i64} else {0i64})
          .bind(if outcome=="unresolved" {1i64} else {0i64})
-         .bind(outcome).bind(&summary)
+         .bind(outcome).bind(summary.clone())
          .bind(if outcome=="verified_success" {Some(run_id.clone())} else {None})
-         .bind(if outcome=="verified_success" {verification_evidence_sha256.as_str()} else {""})
+         .bind(if outcome=="verified_success" {verification_evidence_sha256.clone()} else {""})
          .bind(now_unix())
          .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     }

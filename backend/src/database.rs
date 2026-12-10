@@ -2217,9 +2217,9 @@ impl QueryExecutionGuard {
                 match sqlx::query(
                     "UPDATE query_executions SET lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved') AND lease_expires_at > CURRENT_TIMESTAMP"
                 )
-                .bind(&heartbeat_id)
-                .bind(&heartbeat_backend)
-                .bind(&heartbeat_owner)
+                .bind(heartbeat_id.clone())
+                .bind(heartbeat_backend.clone())
+                .bind(heartbeat_owner.clone())
                 .bind(fencing_token)
                 .execute(&mut *heartbeat_connection)
                 .await {
