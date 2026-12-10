@@ -3341,7 +3341,7 @@ async fn search_project_symbols(
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
     let scanned_files = rows.len();
-    let terms = query_terms(query);
+    let terms = query_terms(&query);
     let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
     let mut total_matches = 0usize;
     let mut candidate_sequence = 0usize;
@@ -3933,7 +3933,7 @@ async fn inspect_project_file(
     max_bytes: Option<usize>,
 ) -> Result<Value, String> {
     let root = project_root(state, project_id).await?;
-    if !valid_relative_path(relative) || sensitive_project_path(relative) {
+    if !valid_relative_path(&relative) || sensitive_project_path(&relative) {
         return Err("Invalid or sensitive project-relative path".into());
     }
     let candidate = root.join(relative);
