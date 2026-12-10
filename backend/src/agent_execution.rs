@@ -1657,7 +1657,7 @@ async fn publish_terminal_role_message(
     stage: String,
     cycle: usize,
     status: String,
-    output: Value
+    output: Value,
 ) -> Result<(), String> {
     if !matches!(status.as_str(), "completed" | "warning" | "failed") {
         return Ok(());
