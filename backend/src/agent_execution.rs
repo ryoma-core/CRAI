@@ -5499,14 +5499,15 @@ fn unix_now_seconds() -> i64 {
 }
 
 async fn record_runtime_probe_health(
-    pool: &sqlx::SqlitePool,
-    runtime_url: &str,
+    pool: sqlx::SqlitePool,
+    runtime_url: String,
     succeeded: bool,
 ) -> Result<(), String> {
     if canonical_runtime_identity(runtime_url).is_none() {
         return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
     }
     let now = unix_now_seconds();
+    let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Agent runtime probe health connection: {error}"))?;
     sqlx::query(
         "INSERT INTO agent_runtime_probe_health(
             runtime_url,consecutive_failures,open_until_unix,updated_at_unix,probe_lease_until_unix
@@ -5529,7 +5530,7 @@ async fn record_runtime_probe_health(
     .bind(now)
     .bind(succeeded)
     .bind(succeeded)
-    .execute(pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Persist Agent runtime probe health: {error}"))?;
 
@@ -5626,7 +5627,7 @@ async fn runtime_probe_candidates(
         .bind(candidate.trim_end_matches('/'))
         .bind(now_unix)
         .bind(now_unix)
-        .execute(pool)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Claim Agent runtime recovery probe: {error}"))?;
         if claimed.rows_affected() == 1 {
@@ -5659,7 +5660,7 @@ struct AgentRuntimePoolPermit {
 
 impl AgentRuntimePoolPermit {
     fn new(
-        pool: &sqlx::SqlitePool,
+        pool: sqlx::SqlitePool,
         lease_id: String,
         local_permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Self {
@@ -5669,13 +5670,17 @@ impl AgentRuntimePoolPermit {
             loop {
                 tokio::time::sleep(Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS)).await;
                 let now = unix_now_seconds();
+                let mut renewal_connection = match renewal_pool.acquire().await {
+                    Ok(connection) => connection,
+                    Err(_) => break,
+                };
                 let renewed = sqlx::query(
                     "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
                 )
                 .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
                 .bind(&renewal_id)
                 .bind(now)
-                .execute(&renewal_pool)
+                .execute(&mut *renewal_connection)
                 .await;
                 if !matches!(renewed, Ok(result) if result.rows_affected() == 1) {
                     break;
@@ -5684,7 +5689,7 @@ impl AgentRuntimePoolPermit {
         });
         Self {
             _local_permit: local_permit,
-            pool: pool.clone(),
+            pool,
             lease_id,
             renewal_task: Some(renewal_task),
         }
@@ -5700,9 +5705,10 @@ impl Drop for AgentRuntimePoolPermit {
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
+                let Ok(mut connection) = pool.acquire().await else { return; };
                 let _ = sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id=?")
                     .bind(lease_id)
-                    .execute(&pool)
+                    .execute(&mut *connection)
                     .await;
             });
         }
@@ -5867,7 +5873,7 @@ async fn select_agent_runtime_candidate(
                 .get("selected_model")
                 .and_then(Value::as_str)
                 .is_some();
-        record_runtime_probe_health(pool, &candidate, responsive).await?;
+        record_runtime_probe_health(pool.clone(), candidate.clone(), responsive).await?;
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
         let requested_model_matches = requested_model
@@ -5903,7 +5909,7 @@ async fn select_agent_runtime_candidate(
             if let Some(lease_id) = claim_agent_runtime_pool_lease(pool, &candidate).await? {
                 return Ok((
                     candidate,
-                    Some(AgentRuntimePoolPermit::new(pool, lease_id, local_permit)),
+                    Some(AgentRuntimePoolPermit::new(pool.clone(), lease_id, local_permit)),
                 ));
             }
         }
@@ -5911,7 +5917,7 @@ async fn select_agent_runtime_candidate(
 
     if !isolation_required {
         let fallback = fallback_runtime_url.trim_end_matches('/').to_string();
-        if role.runtime_pool_is_configured(request_payload) {
+        if role.runtime_pool_is_configured(&request_payload) {
             let local_pool = agent_runtime_pool_semaphore(&fallback)?;
             let local_permit = local_pool
                 .try_acquire_owned()
@@ -12449,7 +12455,7 @@ mod tests {
         .unwrap();
 
         for _ in 0..3 {
-            super::record_runtime_probe_health(&pool, "http://runtime-a", false)
+            super::record_runtime_probe_health(pool.clone(), "http://runtime-a".to_owned(), false)
                 .await
                 .unwrap();
         }
@@ -12483,7 +12489,7 @@ mod tests {
                 .unwrap();
         assert!(competing_recovery.is_empty());
 
-        super::record_runtime_probe_health(&restarted_pool, "http://runtime-a", true)
+        super::record_runtime_probe_health(restarted_pool.clone(), "http://runtime-a".to_owned(), true)
             .await
             .unwrap();
         let recovered =
