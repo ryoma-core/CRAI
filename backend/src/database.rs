@@ -2037,7 +2037,7 @@ pub async fn create_query_execution(
     Ok(token)
 }
 
-pub async fn persist_retrieval_run(
+pub fn persist_retrieval_run(
     pool: SqlitePool,
     id: String,
     query_execution_id: String,
@@ -2048,8 +2048,10 @@ pub async fn persist_retrieval_run(
     backend_instance_id: String,
     owner_instance_id: String,
     fencing_token: i64,
-) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'static {
+    async move {
+    let mut connection = pool.acquire().await?;
+    let mut tx = (&mut *connection).begin().await?;
     sqlx::query(
         r#"INSERT INTO retrieval_runs
            (id, query_execution_id, schema_version, generation_id, strategy,
@@ -2116,6 +2118,7 @@ pub async fn persist_retrieval_run(
     }
     tx.commit().await?;
     Ok(())
+    }
 }
 
 pub async fn link_execution_records_to_message(
