@@ -9001,7 +9001,7 @@ async fn finalize_agent_run(
         .bind(dispatch_id.to_owned())
         .bind(project_id.clone())
         .bind(run_id.clone())
-        .bind(lease_owner)
+        .bind(lease_owner.clone())
         .bind(lease_epoch)
         .bind(now_unix())
         .execute(&mut *tx)
@@ -9156,8 +9156,8 @@ async fn finalize_agent_run(
     .bind(status.clone())
     .bind(actions_json.clone())
     .bind(persisted_results.to_string())
-    .bind(error_text.as_deref())
-    .bind(final_answer.as_str())
+    .bind(error_text.clone())
+    .bind(final_answer.clone())
     .bind(now)
     .bind(now)
     .bind(run_id.clone())
@@ -9183,7 +9183,7 @@ async fn finalize_agent_run(
                AND lease_owner=? AND lease_epoch=?",
         )
         .bind(dispatch_status).bind(dispatch_status).bind(now)
-        .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner).bind(lease_epoch)
+        .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone()).bind(lease_epoch)
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
         if dispatch_update.rows_affected() != 1 {
             return Err("Task dispatch fencing token changed during finalization".into());
