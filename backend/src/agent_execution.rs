@@ -1178,7 +1178,7 @@ async fn persist_agent_role_state_owned(
         .map(|id| format!("task:{id}:{stage}"))
         .unwrap_or_else(|| stage.clone());
     if !matches!(
-        role_name.as_str(),
+        role_name,
         "Architect" | "Developer" | "Reviewer" | "Tester"
     ) {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
@@ -2462,7 +2462,7 @@ async fn persist_agent_role_state_fenced(
     let role_name = role.as_str();
     let persisted_stage = format!("task:{task_id}:{stage}");
     if !matches!(
-        role_name.as_str(),
+        role_name,
         "Architect" | "Developer" | "Reviewer" | "Tester"
     ) {
         return Err(format!("Unsupported persistent Agent role: {role_name}"));
