@@ -29,6 +29,8 @@ fn acquire_scheduler_connection(
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
+fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
+
 /// The Project Engineering DAG admits one live Agent Task across all projects.
 const GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1;
 
@@ -1611,19 +1613,17 @@ async fn claim_ready_tasks_impl(
                         .unwrap_or_default()
                         .as_secs() as i64;
                     let renewed_until = now.saturating_add(2 * 60 * 60);
-                    if !matches!(
-                        renew_dispatch_lease(
-                            heartbeat_state.agent_db.clone(),
-                            heartbeat_dispatch.clone(),
-                            heartbeat_project.clone(),
-                            heartbeat_owner.clone(),
-                            heartbeat_epoch,
-                            now,
-                            renewed_until
-                        )
-                        .await,
-                        Ok(true)
-                    ) {
+                    let renewal = renew_dispatch_lease(
+                        heartbeat_state.agent_db.clone(),
+                        heartbeat_dispatch.clone(),
+                        heartbeat_project.clone(),
+                        heartbeat_owner.clone(),
+                        heartbeat_epoch,
+                        now,
+                        renewed_until,
+                    );
+                    assert_send_future(&renewal);
+                    if !matches!(renewal.await, Ok(true)) {
                         // A worker that lost its lease must stop generating before
                         // another scheduler is allowed to use the global slot.
                         if let Some(sender) = lease_lost_tx.take() {
@@ -1633,8 +1633,10 @@ async fn claim_ready_tasks_impl(
                     }
                 }
             });
+            let chat_future = crate::chat(State(state_for_task.clone()), Json(request));
+            assert_send_future(&chat_future);
             let chat_result = tokio::select! {
-                result = crate::chat(State(state_for_task.clone()), Json(request)) => Some(result),
+                result = chat_future => Some(result),
                 _ = lease_lost_rx => None,
             };
             heartbeat.abort();
@@ -1838,8 +1840,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     "max_parallelism": max_parallelism,
                     "worker_id": worker_id
                 });
-                if let Err((status, Json(error))) =
-                    claim_ready_tasks_impl(state.clone(), project_id.clone(), payload, false).await
+                let claim_future =
+                    claim_ready_tasks_impl(state.clone(), project_id.clone(), payload, false);
+                assert_send_future(&claim_future);
+                if let Err((status, Json(error))) = claim_future.await
                 {
                     eprintln!(
                         "Persistent DAG worker could not dispatch project {}: HTTP {}: {}",
@@ -2045,14 +2049,15 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         }
                     }
                 });
-                let resume_result = crate::agent_execution::resume_run_impl(
+                let resume_future = crate::agent_execution::resume_run_impl(
                     state.clone(),
                     project_id.clone(),
                     run_id,
                     false,
                     Some(recovery_lease_owner.clone()),
-                )
-                .await;
+                );
+                assert_send_future(&resume_future);
+                let resume_result = resume_future.await;
                 heartbeat.abort();
                 if let Err((status, Json(error))) = resume_result {
                     let now = SystemTime::now()
