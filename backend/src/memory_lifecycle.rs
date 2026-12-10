@@ -1,5 +1,5 @@
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::{Connection, SqlitePool};
 use std::time::Duration;
 use tokio::time::{interval, MissedTickBehavior};
 
@@ -95,7 +95,8 @@ pub async fn store_retrieval_items(
         return Ok(0);
     }
 
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
     let mut stored = 0usize;
 
     for item in items {
