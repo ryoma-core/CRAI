@@ -5499,10 +5499,10 @@ fn deterministic_claim_evidence_status(
 async fn verify_project_claim_semantics(
     client: reqwest::Client,
     runtime_url: String,
-    response: &mut Value,
-    evidence: &Value,
-    request_payload: &Value,
-) {
+    mut response: Value,
+    evidence: Value,
+    request_payload: Value,
+) -> Value {
     let claims = response
         .pointer("/crai_project_grounding/claims")
         .and_then(Value::as_array)
@@ -5642,7 +5642,7 @@ async fn verify_project_claim_semantics(
         if status == "warnings_found" {
             response["crai_project_grounding"]["status"] = json!("semantic_verification_warnings");
         }
-        return;
+        return response;
     }
 
     // Keep a deterministic record of which claims were actually accompanied by
@@ -6067,6 +6067,7 @@ async fn verify_project_claim_semantics(
     ) {
         response["crai_project_grounding"]["status"] = json!("semantic_verification_warnings");
     }
+    response
 }
 
 fn validate_atomic_claims(parsed: &Value, parent_claims: &[Value]) -> (Vec<Value>, bool) {
@@ -7042,12 +7043,12 @@ async fn enforce_answer_gate(
                                 )
                                 .await;
                                 if let Some(evidence) = project_evidence {
-                                    verify_project_claim_semantics(
+                                    revised = verify_project_claim_semantics(
                                         state.client.clone(),
                                         state.runtime_url.clone(),
-                                        &mut revised,
+                                        revised,
                                         evidence,
-                                        &verification_payload,
+                                        verification_payload.clone(),
                                     )
                                     .await;
                                 }
@@ -8911,7 +8912,7 @@ async fn chat(
         }
         completeness_validator::validate_response(&mut body, &question);
         if let Some(evidence) = project_evidence_metadata.as_ref() {
-            verify_project_claim_semantics(state.client.clone(), state.runtime_url.clone(), &mut body, evidence, &payload).await;
+            body = verify_project_claim_semantics(state.client.clone(), state.runtime_url.clone(), body, evidence.clone(), payload.clone()).await;
         }
     }
 
