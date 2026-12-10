@@ -2058,3 +2058,131 @@ BO. CURRENT ACTIONS TAKEN IN THIS REVIEW
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - CI #103 REGRESSION ANALYSIS AND FOLLOW-UP
+====================================================================
+
+BP. RUN #103 FINAL RESULT
+-------------------------
+Run #103:
+https://github.com/ryoma-core/CRAI/actions/runs/48553124130
+Tested application head:
+aa7549334de6d212093d872cf4633863ea8099ae
+
+Final result:
+- Frontend production build: PASS
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend tests: FAIL, 999 passed, 2 failed, 2 ignored
+- Backend release build: SKIPPED because tests failed
+
+The following seven tests from the original nine-failure set no longer appear
+in the failed-test list in run #103:
+- message_context_is_task_and_recipient_scoped_and_bounded;
+- execution_plan_has_bounded_stage_budgets_and_terminal_conditions;
+- stale_agent_runs_are_failed_without_replaying_or_deleting_checkpoints;
+- stale_run_recovery_and_audit_event_commit_atomically;
+- stale_run_recovery_survives_database_close_and_process_restart;
+- category_metadata_is_indexed_and_filtered_search_is_scoped;
+- every_fault_scenario_preserves_its_expected_invariant.
+
+Their prior regression assertions passed in this full run, but the overall
+application commit is not considered green.
+
+BQ. NEW EXECUTION-SPAN FIXTURE FAILURE
+--------------------------------------
+Remaining test:
+engineering_intelligence::tests::agent_execution_span_finalization_is_fenced_by_dispatch_lease_epoch
+
+Exact CI error:
+table agent_task_dispatches has 8 columns but 7 values were supplied
+
+Confirmed source mismatch:
+- fixture table declares eight columns:
+  id, project_id, task_id, status, lease_owner, lease_epoch,
+  lease_expires_at_unix, agent_run_id.
+- fixture INSERT used INSERT ... VALUES without a column list and supplied only
+  seven values, because agent_run_id had been added after the old INSERT.
+- This was a test-fixture arity mismatch, not a production query failure.
+
+Fix committed to master:
+888901acd7a5f29ba0e3ba0a4571e44227e3f128
+test(engineering): complete dispatch fixture row
+
+Change:
+- use an explicit INSERT column list;
+- supply agent_run_id='run-1', matching the span request later passed to
+  start_agent_execution_span.
+
+A new GitHub Actions run was triggered by this commit. Verify the test in the
+new run before declaring it resolved.
+
+BR. WORKSPACE PATCH ROLLBACK HTTP 409 STILL OPEN
+-----------------------------------------------
+Run #103 still returned HTTP 409 for the first rollback endpoint call at
+main.rs line 10581. The JSON response body was not printed, so the exact
+precondition has not yet been established.
+
+Diagnostic test change committed to master:
+dee409d37b70dc1fcebabff949e6dbf20a44085b
+test(workspace): expose patch rollback conflict response
+
+Change:
+- enrich the first rollback assertion with the returned JSON payload:
+  "rollback_patch_batch response: {rolled_back}"
+
+The apply path has been traced to verify that it:
+1. preflights the proposed patch hashes;
+2. atomically writes proposed content;
+3. independently verifies post-write content hash;
+4. persists proposal status='applied' and applied_sha256=proposed_hash;
+5. persists batch status='applied';
+6. releases apply locks after commit.
+
+The exact 409 source remains unconfirmed. Candidate branches:
+- permission/state rejection;
+- stale project_patch_locks row;
+- missing applied_sha256;
+- stored original/proposed/applied hash inconsistency;
+- actual file hash mismatch;
+- an unexpected batch/rollback marker state.
+
+Do not weaken hash-guarded rollback semantics or change the HTTP contract
+without evidence. The next CI log must be used to read the error JSON. If it
+still does not expose enough detail, add state assertions immediately before
+rollback for the proposal status, applied_sha256, expected/proposed hashes,
+actual file SHA-256, patch lock row, batch status, and rollback marker.
+
+BS. NEW HYPOTHESES AND THEIR STATUS
+-----------------------------------
+Confirmed:
+- Execution-span failure was an eight-column / seven-value test INSERT
+  mismatch.
+- The Workspace Patch assertion lacked response-body diagnostics, preventing
+  exact attribution of its HTTP 409.
+
+Not confirmed:
+- leftover apply lock;
+- missing or mismatched applied_sha256;
+- permission rejection;
+- rollback batch/proposal state mismatch;
+- actual file digest mismatch.
+
+Do not promote a hypothesis until the diagnostic output or direct fixture
+state proves it.
+
+BT. NEXT PLAN
+-------------
+1. Inspect the latest workflow run created after commits 888901a and dee409d.
+2. Confirm format and cargo check, then collect full backend test output.
+3. Read the rollback response JSON from the assertion message.
+4. Fix the exact proven rejection condition while preserving fail-closed
+   behavior for externally modified files.
+5. Run full CI again and record exact totals, commit SHA, and run URL.
+6. Append further hypotheses, failed attempts, confirmed causes, fixes, and
+   verification outcomes to this file. Synchronize to master with [skip ci].
+
+END OF SESSION UPDATE
+====================================================================
