@@ -7926,12 +7926,8 @@ async fn persist_round_plan(
     }
     let round_json = serde_json::to_string(&round_actions).map_err(|error| error.to_string())?;
     let all_json = serde_json::to_string(&all_actions).map_err(|error| error.to_string())?;
-    let mut tx_connection = state
+    let mut tx = state
         .agent_db
-        .acquire()
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -11961,11 +11957,6 @@ async fn execute_resumable_round(
         request_payload.clone(),
     )
     .await?;
-    let mut checkpoint_connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
@@ -11973,22 +11964,17 @@ async fn execute_resumable_round(
     .bind(run_id.clone())
     .bind(project_id.clone())
     .bind(action_round as i64)
-    .fetch_all(&mut *checkpoint_connection)
+    .fetch_all(&state.agent_db)
     .await
     .map_err(|error| error.to_string())?;
-    drop(checkpoint_connection);
     let completed: BTreeSet<usize> = rows
         .into_iter()
         .map(|row| row.get::<i64, _>("action_index") as usize)
         .collect();
     let next_action_index = next_uncompleted_action_index(round_actions.len(), &completed);
     {
-        let mut tx_connection = state
+        let mut tx = state
             .agent_db
-            .acquire()
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut tx = (&mut *tx_connection)
             .begin()
             .await
             .map_err(|error| error.to_string())?;
@@ -12063,12 +12049,8 @@ async fn execute_resumable_round(
     }
     require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
         .await?;
-    let mut tx_connection = state
+    let mut tx = state
         .agent_db
-        .acquire()
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
