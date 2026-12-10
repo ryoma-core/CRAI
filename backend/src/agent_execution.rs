@@ -3265,7 +3265,7 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
     let rows = sqlx::query(
         "SELECT path,language,analysis_json FROM workspace_semantic_files
          WHERE scan_id=? AND (analysis_json IS NULL OR length(CAST(analysis_json AS BLOB)) <= 32768) ORDER BY path LIMIT 2048"
-    ).bind(&scan_id).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+    ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
     let mut languages = std::collections::BTreeMap::<String, usize>::new();
     let mut top_directories = std::collections::BTreeMap::<String, usize>::new();
     let mut symbol_kinds = std::collections::BTreeMap::<String, usize>::new();
@@ -8877,7 +8877,7 @@ async fn claim_repair_attempt(
             WHERE project_id=? AND run_id=? AND error_fingerprint=?
          )",
     )
-    .bind(&attempt_id)
+    .bind(attempt_id.clone())
     .bind(project_id.clone())
     .bind(run_id.clone())
     .bind(project_id.clone())
@@ -8919,7 +8919,7 @@ async fn claim_repair_attempt(
     .bind(Uuid::new_v4().to_string())
     .bind(project_id.clone())
     .bind(run_id.to_owned())
-    .bind(&attempt_id)
+    .bind(attempt_id.clone())
     .bind(now)
     .bind(now)
     .execute(&mut *tx)
@@ -8944,7 +8944,7 @@ async fn claim_repair_attempt(
         "INSERT INTO agent_repair_strategy_attempts
          (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix)
          VALUES(?,?,?,?,?,?,'pending','',?)"
-    ).bind(&attempt_id).bind(project_id.clone()).bind(run_id.to_owned()).bind(failure_class)
+    ).bind(attempt_id.clone()).bind(project_id.clone()).bind(run_id.to_owned()).bind(failure_class)
      .bind(strategy_id.clone()).bind(strategy_text.clone()).bind(now)
      .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
@@ -8999,8 +8999,8 @@ async fn finalize_agent_run(
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
         )
         .bind(dispatch_id.to_owned())
-        .bind(&project_id)
-        .bind(&run_id)
+        .bind(project_id.clone())
+        .bind(run_id.clone())
         .bind(lease_owner)
         .bind(lease_epoch)
         .bind(now_unix())
@@ -9014,7 +9014,7 @@ async fn finalize_agent_run(
     }
     let cancel_requested: Option<Option<i64>> = sqlx::query_scalar::<_,Option<i64>>(
         "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=? AND status='running'"
-    ).bind(&run_id).bind(&project_id).fetch_optional(&mut *tx).await
+    ).bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&mut *tx).await
         .map_err(|error|error.to_string())?;
     let cancel_requested =
         cancel_requested.ok_or_else(|| "Agent Run stopped before finalization".to_string())?;
@@ -9061,8 +9061,8 @@ async fn finalize_agent_run(
             "SELECT COUNT(DISTINCT task_id) FROM agent_task_dispatches
              WHERE project_id=? AND agent_run_id=?",
         )
-        .bind(&project_id)
-        .bind(&run_id)
+        .bind(project_id.clone())
+        .bind(run_id.clone())
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| format!("Could not inspect dispatched completion tasks: {error}"))?;
@@ -9071,8 +9071,8 @@ async fn finalize_agent_run(
              JOIN agent_task_dispatches d ON d.project_id=l.project_id AND d.task_id=l.task_id
              WHERE d.project_id=? AND d.agent_run_id=?",
         )
-        .bind(&project_id)
-        .bind(&run_id)
+        .bind(project_id.clone())
+        .bind(run_id.clone())
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| format!("Could not inspect completion acceptance mappings: {error}"))?;
@@ -9153,15 +9153,15 @@ async fn finalize_agent_run(
         "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,
          updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=? AND status='running'",
     )
-    .bind(&status)
-    .bind(&actions_json)
+    .bind(status.clone())
+    .bind(actions_json.clone())
     .bind(persisted_results.to_string())
     .bind(error_text.as_deref())
     .bind(final_answer.as_str())
     .bind(now)
     .bind(now)
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -9183,7 +9183,7 @@ async fn finalize_agent_run(
                AND lease_owner=? AND lease_epoch=?",
         )
         .bind(dispatch_status).bind(dispatch_status).bind(now)
-        .bind(dispatch_id.to_owned()).bind(&project_id).bind(&run_id).bind(lease_owner).bind(lease_epoch)
+        .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner).bind(lease_epoch)
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
         if dispatch_update.rows_affected() != 1 {
             return Err("Task dispatch fencing token changed during finalization".into());
@@ -9203,8 +9203,8 @@ async fn finalize_agent_run(
             )
             .bind(task_status)
             .bind(dispatch_id.to_owned())
-            .bind(&project_id)
-            .bind(&project_id)
+            .bind(project_id.clone())
+            .bind(project_id.clone())
             .execute(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
@@ -9225,8 +9225,8 @@ async fn finalize_agent_run(
     .bind(now)
     .bind(now)
     .bind(now)
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -9729,8 +9729,8 @@ pub async fn process_chat_response(
             tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
          ) VALUES(?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
     )
-        .bind(&run_id).bind(project_id).bind(conversation_id).bind(truncate_text(user_request,8192))
-        .bind(&request_payload_json).bind(&clean_content).bind(&initial_actions_json)
+        .bind(run_id.clone()).bind(project_id).bind(conversation_id).bind(truncate_text(user_request,8192))
+        .bind(request_payload_json.clone()).bind(clean_content.clone()).bind(initial_actions_json.clone())
         .bind(now).bind(now).execute(&mut *run_tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
     let initial_stage = if actions.is_empty() {
@@ -9745,7 +9745,7 @@ pub async fn process_chat_response(
           stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
          VALUES(?,?,?,?,0,0,?,?,?,?,1)",
     )
-    .bind(&run_id)
+    .bind(run_id.clone())
     .bind(project_id)
     .bind(execution_plan_document().to_string())
     .bind(initial_stage)
@@ -9806,7 +9806,7 @@ pub async fn process_chat_response(
              WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
         )
-        .bind(&run_id)
+        .bind(run_id.clone())
         .bind(now.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
         .bind(now)
         .bind(dispatch_id.to_owned())
@@ -10615,7 +10615,7 @@ pub async fn attach_verification(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let run = sqlx::query("SELECT status,result_json,error_text,updated_at_unix FROM agent_runs WHERE id=? AND project_id=?")
-        .bind(&run_id).bind(&project_id).fetch_optional(&mut *tx).await
+        .bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     let existing_status: String = run.get("status");
@@ -10657,7 +10657,7 @@ pub async fn attach_verification(
     let check = sqlx::query(
         "SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms,started_at_unix
          FROM compiler_checks WHERE id=? AND project_id=?"
-    ).bind(&payload.check_id).fetch_optional(&mut *tx).await
+    ).bind(payload.check_id.clone()).fetch_optional(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Compiler check result is unavailable: {error}")))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found for this project"))?;
 
@@ -10731,14 +10731,14 @@ pub async fn attach_verification(
     let now = now_unix();
     sqlx::query("UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?) WHERE id=? AND project_id=?")
         .bind(run_status).bind(results.to_string()).bind(next_error)
-        .bind(now).bind(now).bind(&run_id).bind(&project_id)
+        .bind(now).bind(now).bind(run_id.clone()).bind(project_id.clone())
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let experience_id = Uuid::new_v4().to_string();
     let confidence = if succeeded { 0.75_f64 } else { 0.85_f64 };
     sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,'controlled_verification',?,?,?,?)")
-        .bind(experience_id).bind(&project_id).bind(&run_id).bind(if succeeded { "passed" } else { "failed" })
+        .bind(experience_id).bind(project_id.clone()).bind(run_id.clone()).bind(if succeeded { "passed" } else { "failed" })
         .bind(&summary).bind(confidence).bind(now)
         .execute(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -10750,8 +10750,8 @@ pub async fn attach_verification(
          JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
          WHERE l.project_id=? AND l.run_id=? ORDER BY b.created_at ASC,b.id ASC",
     )
-    .bind(&project_id)
-    .bind(&run_id)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| {
@@ -10824,8 +10824,8 @@ pub async fn attach_verification(
                AND NOT EXISTS(SELECT 1 FROM project_patch_batch_rollbacks r WHERE r.batch_id=b.id)
              ORDER BY b.rowid DESC LIMIT 1",
         )
-        .bind(&project_id)
-        .bind(&run_id)
+        .bind(project_id.clone())
+        .bind(run_id.clone())
         .fetch_optional(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -10865,8 +10865,8 @@ pub async fn attach_verification(
         )
         .bind(results.to_string())
         .bind(now_unix())
-        .bind(&run_id)
-        .bind(&project_id)
+        .bind(run_id.clone())
+        .bind(project_id.clone())
         .execute(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -11282,8 +11282,8 @@ pub async fn cancel_run(
     let row = sqlx::query(
         "SELECT status,cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
     )
-    .bind(&run_id)
-    .bind(&project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
