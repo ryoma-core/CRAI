@@ -11114,14 +11114,15 @@ async fn execute_resumable_round(
         "action_round_2"
     };
     set_execution_stage_fenced(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), stage.to_owned(), request_payload).await?;
+    let mut checkpoint_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let rows = sqlx::query(
         "SELECT action_index FROM agent_run_checkpoints
          WHERE run_id=? AND project_id=? AND action_round=?",
     )
     .bind(run_id.to_owned())
-    .bind(project_id)
+    .bind(project_id.to_owned())
     .bind(action_round as i64)
-    .fetch_all(&state.agent_db)
+    .fetch_all(&mut *checkpoint_connection)
     .await
     .map_err(|error| error.to_string())?;
     let completed: BTreeSet<usize> = rows
