@@ -2189,8 +2189,18 @@ pub async fn record_completion_judgement_in_transaction(
         .execute(&mut *tx)
         .await?;
     record_internal_engineering_event_in_transaction(
-        tx,project_id.clone(),Some(run_id.clone()),None,"completion_judge".to_owned(),"judgement_recorded".to_owned(),
-        if verdict=="reject"{"warning".to_owned()}else{"info".to_owned()},None,
+        tx,
+        project_id.clone(),
+        Some(run_id.clone()),
+        None,
+        "completion_judge".to_owned(),
+        "judgement_recorded".to_owned(),
+        if verdict == "reject" {
+            "warning".to_owned()
+        } else {
+            "info".to_owned()
+        },
+        None,
         json!({"verdict":verdict,"acceptance_link_count":links.len(),
             "dispatched_task_count":task_ids.len(),"review_acceptable":review_ok,
             "review_after_latest_patch":review_after_latest_patch,"controlled_verification_passed":verification_ok})
