@@ -177,8 +177,7 @@ impl Bm25Index {
                     + (total_documents - document_frequency as f64 + 0.5)
                         / (document_frequency as f64 + 0.5))
                     .ln();
-                let query_weight =
-                    1.0 + ((*frequency as f64 - 1.0).min(2.0) * 0.15);
+                let query_weight = 1.0 + ((*frequency as f64 - 1.0).min(2.0) * 0.15);
                 Some((
                     term.as_str(),
                     query_weight,

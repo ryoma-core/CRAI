@@ -212,7 +212,10 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     let relation_columns = sqlx::query("PRAGMA table_info(asset_research_claim_relations)")
         .fetch_all(pool)
         .await?;
-    if !relation_columns.iter().any(|row| row.get::<String, _>("name") == "relation_direction") {
+    if !relation_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "relation_direction")
+    {
         sqlx::query(
             "ALTER TABLE asset_research_claim_relations
              ADD COLUMN relation_direction TEXT NOT NULL DEFAULT 'undirected'",
@@ -480,17 +483,22 @@ pub async fn get_job(
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let relation_values: Vec<Value> = relations.into_iter().map(|row| json!({
-        "id":row.get::<String,_>("id"),
-        "left_claim_id":row.get::<String,_>("left_claim_id"),
-        "right_claim_id":row.get::<String,_>("right_claim_id"),
-        "relation_type":row.get::<String,_>("relation_type"),
-        "relation_direction":row.get::<String,_>("relation_direction"),
-        "confidence":row.get::<f64,_>("confidence"),
-        "analysis_method":row.get::<String,_>("analysis_method"),
-        "rationale":row.get::<String,_>("rationale"),
-        "created_at_unix":row.get::<i64,_>("created_at_unix")
-    })).collect();
+    let relation_values: Vec<Value> = relations
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id":row.get::<String,_>("id"),
+                "left_claim_id":row.get::<String,_>("left_claim_id"),
+                "right_claim_id":row.get::<String,_>("right_claim_id"),
+                "relation_type":row.get::<String,_>("relation_type"),
+                "relation_direction":row.get::<String,_>("relation_direction"),
+                "confidence":row.get::<f64,_>("confidence"),
+                "analysis_method":row.get::<String,_>("analysis_method"),
+                "rationale":row.get::<String,_>("rationale"),
+                "created_at_unix":row.get::<i64,_>("created_at_unix")
+            })
+        })
+        .collect();
 
     let claims = sqlx::query(
         "SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,
@@ -672,13 +680,12 @@ pub async fn resolve_claim(
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let evidence_sha256: String = sqlx::query_scalar(
-        "SELECT source_sha256 FROM asset_research_claims WHERE id=?",
-    )
-    .bind(&claim_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let evidence_sha256: String =
+        sqlx::query_scalar("SELECT source_sha256 FROM asset_research_claims WHERE id=?")
+            .bind(&claim_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     tx.commit()
         .await
@@ -772,7 +779,9 @@ pub async fn retry_job(
     let job_id = id.clone();
     let query_for_worker = query.clone();
     tokio::spawn(async move {
-        if let Err(error) = run_research_job(&pool, &job_id, &query_for_worker, &client, &runtime_url).await {
+        if let Err(error) =
+            run_research_job(&pool, &job_id, &query_for_worker, &client, &runtime_url).await
+        {
             let timestamp = now();
             let _ = sqlx::query(
                 "UPDATE asset_research_jobs
@@ -820,19 +829,14 @@ pub async fn cancel_job(
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Research Job is not cancellable",
-        ));
+        return Err(err(StatusCode::CONFLICT, "Research Job is not cancellable"));
     }
 
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM asset_research_jobs WHERE id=?",
-    )
-    .bind(&research_job_id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let status: String = sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id=?")
+        .bind(&research_job_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({"id":research_job_id,"status":status})))
 }
@@ -957,9 +961,7 @@ pub async fn production_handoff(
     let brief_sha256: String = row.get("content_sha256");
     let query: String = row.get("query");
 
-    let job_type = input
-        .job_type
-        .unwrap_or_else(|| "static_prop".to_string());
+    let job_type = input.job_type.unwrap_or_else(|| "static_prop".to_string());
     if !matches!(
         job_type.as_str(),
         "static_prop"
@@ -1071,12 +1073,11 @@ async fn run_research_job(
     };
 
     let sources = result?;
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id=?")
-            .bind(job_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|error| error.to_string())?;
+    let status: String = sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id=?")
+        .bind(job_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| error.to_string())?;
 
     if status == "cancel_requested" {
         let timestamp = now();
@@ -1309,15 +1310,11 @@ async fn pinned_provider_client(host: &str) -> Result<reqwest::Client, String> {
         .map_err(|error| format!("{host} DNS lookup failed: {error}"))?;
     let address = addresses
         .filter_map(|address| match address.ip() {
-            IpAddr::V4(ip) if is_public_ipv4(ip) => {
-                Some(SocketAddr::new(IpAddr::V4(ip), 443))
-            }
+            IpAddr::V4(ip) if is_public_ipv4(ip) => Some(SocketAddr::new(IpAddr::V4(ip), 443)),
             _ => None,
         })
         .next()
-        .ok_or_else(|| {
-            format!("{host} did not resolve to an allowed public IPv4 address")
-        })?;
+        .ok_or_else(|| format!("{host} did not resolve to an allowed public IPv4 address"))?;
 
     reqwest::Client::builder()
         .redirect(Policy::none())
@@ -1400,12 +1397,27 @@ struct CandidateClaim {
 
 // This deliberately recognizes only a small set of explicit English relation patterns.
 // It is a structural hint, not an NLP parse or a truth/entailment judgment.
-fn extract_subject_predicate_object(text: &str) -> (Option<String>, Option<String>, Option<String>, &'static str) {
+fn extract_subject_predicate_object(
+    text: &str,
+) -> (Option<String>, Option<String>, Option<String>, &'static str) {
     let lower = text.to_ascii_lowercase();
     let relations = [
-        " is made from ", " are made from ", " consists of ", " is composed of ",
-        " contains ", " contain ", " includes ", " include ", " has ", " have ",
-        " uses ", " use ", " is ", " are ", " was ", " were ",
+        " is made from ",
+        " are made from ",
+        " consists of ",
+        " is composed of ",
+        " contains ",
+        " contain ",
+        " includes ",
+        " include ",
+        " has ",
+        " have ",
+        " uses ",
+        " use ",
+        " is ",
+        " are ",
+        " was ",
+        " were ",
     ];
 
     for relation in relations {
@@ -1458,12 +1470,16 @@ async fn evaluate_semantic_claim_relations(
     let mut pairs = Vec::new();
     'pair_scan: for left_index in 0..rows.len() {
         for right_index in (left_index + 1)..rows.len() {
-            if pairs.len() >= MAX_PAIRS { break 'pair_scan; }
+            if pairs.len() >= MAX_PAIRS {
+                break 'pair_scan;
+            }
             let left = &rows[left_index];
             let right = &rows[right_index];
             let left_source: String = left.get("source_id");
             let right_source: String = right.get("source_id");
-            if left_source == right_source { continue; }
+            if left_source == right_source {
+                continue;
+            }
             pairs.push(json!({
                 "left_claim_id":left.get::<String,_>("id"),
                 "left_claim":left.get::<String,_>("claim_text"),
@@ -1474,13 +1490,26 @@ async fn evaluate_semantic_claim_relations(
             }));
         }
     }
-    if pairs.is_empty() { return Ok(()); }
+    if pairs.is_empty() {
+        return Ok(());
+    }
 
     for batch in pairs.chunks(PAIRS_PER_REQUEST) {
-        let expected = batch.iter().map(|pair| (
-            pair["left_claim_id"].as_str().unwrap_or_default().to_string(),
-            pair["right_claim_id"].as_str().unwrap_or_default().to_string()
-        )).collect::<std::collections::BTreeSet<_>>();
+        let expected = batch
+            .iter()
+            .map(|pair| {
+                (
+                    pair["left_claim_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    pair["right_claim_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>();
         let payload = json!({
             "model": std::env::var("CRAI_ASSET_RESEARCH_MODEL").unwrap_or_else(|_| "default".into()),
             "messages": [
@@ -1492,36 +1521,63 @@ async fn evaluate_semantic_claim_relations(
             "response_format":{"type":"json_object"}
         });
         let response = client
-            .post(format!("{}/v1/chat/completions", runtime_url.trim_end_matches('/')))
+            .post(format!(
+                "{}/v1/chat/completions",
+                runtime_url.trim_end_matches('/')
+            ))
             .timeout(Duration::from_secs(45))
             .json(&payload)
             .send()
             .await
             .map_err(|error| format!("Semantic entailment completion request failed: {error}"))?;
         let status = response.status();
-        let body = response.json::<Value>().await
+        let body = response
+            .json::<Value>()
+            .await
             .map_err(|error| format!("Semantic entailment response JSON failed: {error}"))?;
         if !status.is_success() {
-            return Err(format!("Semantic entailment runtime returned HTTP {}: {}", status.as_u16(), body.to_string().chars().take(800).collect::<String>()));
+            return Err(format!(
+                "Semantic entailment runtime returned HTTP {}: {}",
+                status.as_u16(),
+                body.to_string().chars().take(800).collect::<String>()
+            ));
         }
-        let content = body.pointer("/choices/0/message/content").and_then(Value::as_str)
+        let content = body
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
             .ok_or("Semantic entailment response has no message content")?;
         let parsed = serde_json::from_str::<Value>(content)
             .map_err(|error| format!("Semantic entailment output is not valid JSON: {error}"))?;
-        let relations = parsed.get("relations").and_then(Value::as_array)
+        let relations = parsed
+            .get("relations")
+            .and_then(Value::as_array)
             .ok_or("Semantic entailment output has no relations array")?;
         for relation in relations {
-            let left_id = relation.get("left_claim_id").and_then(Value::as_str).unwrap_or_default();
-            let right_id = relation.get("right_claim_id").and_then(Value::as_str).unwrap_or_default();
-            if !expected.contains(&(left_id.to_string(), right_id.to_string())) { continue; }
-            let confidence = relation.get("confidence").and_then(Value::as_f64).unwrap_or(0.0);
+            let left_id = relation
+                .get("left_claim_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let right_id = relation
+                .get("right_claim_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !expected.contains(&(left_id.to_string(), right_id.to_string())) {
+                continue;
+            }
+            let confidence = relation
+                .get("confidence")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             if !confidence.is_finite()
                 || !(0.0..=1.0).contains(&confidence)
                 || confidence < CONFIDENCE_THRESHOLD
             {
                 continue;
             }
-            let label = relation.get("relation").and_then(Value::as_str).unwrap_or("neutral");
+            let label = relation
+                .get("relation")
+                .and_then(Value::as_str)
+                .unwrap_or("neutral");
             let (relation_type, direction) = match label {
                 "left_entails_right" => ("potential_entailment", "left_entails_right"),
                 "right_entails_left" => ("potential_entailment", "right_entails_left"),
@@ -1529,9 +1585,13 @@ async fn evaluate_semantic_claim_relations(
                 "contradiction" => ("potential_contradiction", "undirected"),
                 _ => continue,
             };
-            let rationale = relation.get("rationale").and_then(Value::as_str)
+            let rationale = relation
+                .get("rationale")
+                .and_then(Value::as_str)
                 .unwrap_or("Model-proposed NLI relation; requires evidence review.")
-                .chars().take(600).collect::<String>();
+                .chars()
+                .take(600)
+                .collect::<String>();
             sqlx::query(
                 "INSERT OR IGNORE INTO asset_research_claim_relations(
                     id,research_job_id,left_claim_id,right_claim_id,relation_type,
@@ -1585,9 +1645,21 @@ fn classify_claim_relation<'a>(
     right_object: Option<&str>,
     right_polarity: i64,
 ) -> Option<(&'static str, f64, &'static str)> {
-    let (Some(left_subject), Some(left_predicate), Some(left_object),
-         Some(right_subject), Some(right_predicate), Some(right_object)) =
-        (left_subject, left_predicate, left_object, right_subject, right_predicate, right_object)
+    let (
+        Some(left_subject),
+        Some(left_predicate),
+        Some(left_object),
+        Some(right_subject),
+        Some(right_predicate),
+        Some(right_object),
+    ) = (
+        left_subject,
+        left_predicate,
+        left_object,
+        right_subject,
+        right_predicate,
+        right_object,
+    )
     else {
         return None;
     };
@@ -1643,8 +1715,17 @@ fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
         let negative = normalized_tokens.iter().any(|token| {
             matches!(
                 token.as_str(),
-                "not" | "no" | "never" | "without" | "cannot" | "isn" | "aren"
-                    | "doesn" | "won" | "cant" | "can't"
+                "not"
+                    | "no"
+                    | "never"
+                    | "without"
+                    | "cannot"
+                    | "isn"
+                    | "aren"
+                    | "doesn"
+                    | "won"
+                    | "cant"
+                    | "can't"
             )
         });
         let normalized_text = normalized_tokens
@@ -1652,8 +1733,17 @@ fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
             .filter(|token| {
                 !matches!(
                     token.as_str(),
-                    "not" | "no" | "never" | "without" | "cannot" | "isn" | "aren"
-                        | "doesn" | "won" | "cant" | "can't"
+                    "not"
+                        | "no"
+                        | "never"
+                        | "without"
+                        | "cannot"
+                        | "isn"
+                        | "aren"
+                        | "doesn"
+                        | "won"
+                        | "cant"
+                        | "can't"
                 )
             })
             .collect::<Vec<_>>()
@@ -1662,8 +1752,7 @@ fn extract_candidate_claims(excerpt: &str) -> Vec<CandidateClaim> {
             continue;
         }
 
-        let (subject, predicate, object, structure_status) =
-            extract_subject_predicate_object(text);
+        let (subject, predicate, object, structure_status) = extract_subject_predicate_object(text);
         candidates.push(CandidateClaim {
             text: text.to_string(),
             evidence_quote: text.to_string(),
@@ -1694,8 +1783,7 @@ fn selected_official_documents(query: &str) -> Vec<OfficialDocument> {
     let query = query.to_ascii_lowercase();
     let mut documents = Vec::new();
 
-    let blender_license =
-        "CC BY-SA 4.0; preserve attribution and verify page-specific notices";
+    let blender_license = "CC BY-SA 4.0; preserve attribution and verify page-specific notices";
     let bevy_license =
         "MIT OR Apache-2.0 project license; verify page-specific and third-party notices";
 
@@ -1770,9 +1858,7 @@ fn selected_official_documents(query: &str) -> Vec<OfficialDocument> {
     documents
 }
 
-async fn fetch_official_document(
-    document: OfficialDocument,
-) -> Result<ResearchSource, String> {
+async fn fetch_official_document(document: OfficialDocument) -> Result<ResearchSource, String> {
     let client = pinned_provider_client(document.host).await?;
     let response = client
         .get(document.url)
@@ -1815,10 +1901,7 @@ async fn fetch_official_document(
         .map_err(|error| format!("{} response read failed: {error}", document.provider))?
     {
         if body.len().saturating_add(chunk.len()) > 1_048_576 {
-            return Err(format!(
-                "{} response exceeded 1 MiB",
-                document.provider
-            ));
+            return Err(format!("{} response exceeded 1 MiB", document.provider));
         }
         body.extend_from_slice(&chunk);
     }
@@ -1907,10 +1990,7 @@ async fn search_wikipedia(query: &str) -> Result<Vec<ResearchSource>, String> {
             .chars()
             .take(1200)
             .collect::<String>();
-        let url = format!(
-            "https://en.wikipedia.org/wiki/{}",
-            title.replace(' ', "_")
-        );
+        let url = format!("https://en.wikipedia.org/wiki/{}", title.replace(' ', "_"));
         let material = format!("{title}\n{url}\n{excerpt}");
 
         sources.push(ResearchSource {
@@ -2062,7 +2142,9 @@ fn build_design_brief(query: &str, sources: &[ResearchSource]) -> String {
     );
 
     if sources.is_empty() {
-        brief.push_str("- No approved research sources were returned. Do not infer missing facts.\n");
+        brief.push_str(
+            "- No approved research sources were returned. Do not infer missing facts.\n",
+        );
     }
 
     for source in sources {
@@ -2181,22 +2263,43 @@ mod tests {
     #[test]
     fn claim_relation_candidates_require_matching_subject_and_predicate() {
         let support = classify_claim_relation(
-            Some("The wheel"), Some("is made from"), Some("steel metal alloy"), 1,
-            Some("The wheel"), Some("is made from"), Some("metal steel"), 1,
-        ).unwrap();
+            Some("The wheel"),
+            Some("is made from"),
+            Some("steel metal alloy"),
+            1,
+            Some("The wheel"),
+            Some("is made from"),
+            Some("metal steel"),
+            1,
+        )
+        .unwrap();
         assert_eq!(support.0, "potential_entailment");
         assert!(support.1 >= 0.65);
 
         let conflict = classify_claim_relation(
-            Some("The wheel"), Some("is made from"), Some("steel metal"), 1,
-            Some("The wheel"), Some("is made from"), Some("steel metal"), -1,
-        ).unwrap();
+            Some("The wheel"),
+            Some("is made from"),
+            Some("steel metal"),
+            1,
+            Some("The wheel"),
+            Some("is made from"),
+            Some("steel metal"),
+            -1,
+        )
+        .unwrap();
         assert_eq!(conflict.0, "potential_contradiction");
 
         assert!(classify_claim_relation(
-            Some("The wheel"), Some("is made from"), Some("steel metal"), 1,
-            Some("The axle"), Some("is made from"), Some("steel metal"), 1,
-        ).is_none());
+            Some("The wheel"),
+            Some("is made from"),
+            Some("steel metal"),
+            1,
+            Some("The axle"),
+            Some("is made from"),
+            Some("steel metal"),
+            1,
+        )
+        .is_none());
     }
 
     #[test]
@@ -2224,12 +2327,10 @@ mod tests {
     fn official_document_selection_uses_only_version_pinned_allowlisted_pages() {
         let mesh = selected_official_documents("low-poly mesh prop");
         assert!(mesh.iter().any(|document| {
-            document.host == "docs.blender.org"
-                && document.url.contains("/en/5.0/modeling/meshes/")
+            document.host == "docs.blender.org" && document.url.contains("/en/5.0/modeling/meshes/")
         }));
         assert!(mesh.iter().any(|document| {
-            document.host == "docs.rs"
-                && document.url.contains("/bevy/0.20.1/")
+            document.host == "docs.rs" && document.url.contains("/bevy/0.20.1/")
         }));
 
         let character = selected_official_documents("character rig animation");
@@ -2238,12 +2339,13 @@ mod tests {
                 && document.url.contains("/animation/armatures/")
         }));
         assert!(character.iter().any(|document| {
-            document.provider == "bevy_api_0_20_1"
-                && document.url.contains("/bevy/animation/")
+            document.provider == "bevy_api_0_20_1" && document.url.contains("/bevy/animation/")
         }));
 
         let export = selected_official_documents("GLB export");
-        assert!(export.iter().any(|document| document.url.contains("scene_gltf2.html")));
+        assert!(export
+            .iter()
+            .any(|document| document.url.contains("scene_gltf2.html")));
         assert!(selected_official_documents("wooden cart").is_empty());
     }
 
@@ -2270,16 +2372,15 @@ mod tests {
 
     #[test]
     fn html_snippets_are_reduced_to_text() {
-        assert_eq!(
-            strip_html("<span>wood &amp; iron</span>"),
-            "wood & iron"
-        );
+        assert_eq!(strip_html("<span>wood &amp; iron</span>"), "wood & iron");
     }
 
     #[test]
     fn html_extraction_ignores_script_and_style_blocks() {
         assert_eq!(
-            strip_html("<main>Visible<script>alert('ignored')</script><style>.x{}</style>Text</main>"),
+            strip_html(
+                "<main>Visible<script>alert('ignored')</script><style>.x{}</style>Text</main>"
+            ),
             "VisibleText"
         );
     }
@@ -2372,11 +2473,10 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let source_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM asset_research_sources")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let source_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_research_sources")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         let job_columns = sqlx::query("PRAGMA table_info(asset_research_jobs)")
             .fetch_all(&pool)
             .await

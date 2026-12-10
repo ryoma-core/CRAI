@@ -1148,19 +1148,52 @@ pub async fn create_job(
         json!({})
     };
     if job_type == "image_generation" {
-        let image_kind = params.get("image_kind").and_then(Value::as_str).unwrap_or("concept_art");
-        if !matches!(image_kind, "concept_art" | "texture_base_color" | "texture_normal" | "texture_roughness" | "texture_metallic" | "texture_ao") {
-            return Err(err(StatusCode::BAD_REQUEST, "image_kind must be concept_art or a supported PBR texture map"));
+        let image_kind = params
+            .get("image_kind")
+            .and_then(Value::as_str)
+            .unwrap_or("concept_art");
+        if !matches!(
+            image_kind,
+            "concept_art"
+                | "texture_base_color"
+                | "texture_normal"
+                | "texture_roughness"
+                | "texture_metallic"
+                | "texture_ao"
+        ) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "image_kind must be concept_art or a supported PBR texture map",
+            ));
         }
-        let resolution = params.get("resolution").and_then(Value::as_u64).unwrap_or(1024);
+        let resolution = params
+            .get("resolution")
+            .and_then(Value::as_u64)
+            .unwrap_or(1024);
         if !matches!(resolution, 512 | 768 | 1024) {
-            return Err(err(StatusCode::BAD_REQUEST, "image_generation resolution must be 512, 768, or 1024"));
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "image_generation resolution must be 512, 768, or 1024",
+            ));
         }
-        if params.get("negative_prompt").and_then(Value::as_str).is_some_and(|value| value.len() > 4000) {
-            return Err(err(StatusCode::BAD_REQUEST, "negative_prompt must not exceed 4 KiB"));
+        if params
+            .get("negative_prompt")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.len() > 4000)
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "negative_prompt must not exceed 4 KiB",
+            ));
         }
-        if params.get("seed").is_some_and(|value| value.as_u64().is_none_or(|seed| seed > i64::MAX as u64)) {
-            return Err(err(StatusCode::BAD_REQUEST, "seed must be an unsigned 63-bit integer"));
+        if params
+            .get("seed")
+            .is_some_and(|value| value.as_u64().is_none_or(|seed| seed > i64::MAX as u64))
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "seed must be an unsigned 63-bit integer",
+            ));
         }
     }
     let policy_job_class = if matches!(
@@ -1461,24 +1494,55 @@ pub async fn create_job(
         || (job_type == "asset_pipeline_e2e"
             && params.get("blender_job_type").and_then(Value::as_str) == Some("material_builder"));
     if material_builder_job {
-        let uv_mode = params.get("uv_mode").and_then(Value::as_str).unwrap_or("smart_project");
+        let uv_mode = params
+            .get("uv_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("smart_project");
         if !matches!(uv_mode, "preserve" | "smart_project") {
-            return Err(err(StatusCode::BAD_REQUEST, "uv_mode must be preserve or smart_project"));
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "uv_mode must be preserve or smart_project",
+            ));
         }
         let safe_texture_path = |path: &str| {
-            let extension = std::path::Path::new(path).extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
-            !path.trim().is_empty() && path.len() <= 260 && !path.contains("..")
-                && !path.contains(char::from(92)) && !path.starts_with("/") && !path.contains(":")
-                && matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff")
+            let extension = std::path::Path::new(path)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            !path.trim().is_empty()
+                && path.len() <= 260
+                && !path.contains("..")
+                && !path.contains(char::from(92))
+                && !path.starts_with("/")
+                && !path.contains(":")
+                && matches!(
+                    extension.as_str(),
+                    "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff"
+                )
         };
-        let base_color = params.get("base_color_texture").and_then(Value::as_str).unwrap_or("");
+        let base_color = params
+            .get("base_color_texture")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if !safe_texture_path(base_color) {
-            return Err(err(StatusCode::BAD_REQUEST, "material_builder requires a safe relative base_color_texture image path"));
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "material_builder requires a safe relative base_color_texture image path",
+            ));
         }
-        for key in ["normal_texture", "roughness_texture", "metallic_texture", "ao_texture"] {
+        for key in [
+            "normal_texture",
+            "roughness_texture",
+            "metallic_texture",
+            "ao_texture",
+        ] {
             if let Some(path) = params.get(key).and_then(Value::as_str) {
                 if !path.trim().is_empty() && !safe_texture_path(path) {
-                    return Err(err(StatusCode::BAD_REQUEST, format!("{key} must be a safe relative image path")));
+                    return Err(err(
+                        StatusCode::BAD_REQUEST,
+                        format!("{key} must be a safe relative image path"),
+                    ));
                 }
             }
         }
@@ -2538,14 +2602,22 @@ fn host_resource_pressure_blocks_asset_dispatch(diagnosis: &Value) -> bool {
     ) {
         return false;
     }
-    diagnosis.get("bottlenecks")
+    diagnosis
+        .get("bottlenecks")
         .and_then(Value::as_array)
-        .is_some_and(|items| items.iter().any(|item| {
-            matches!(
-                item.get("component").and_then(Value::as_str),
-                Some("cpu_saturation" | "host_memory_pressure" | "gpu_vram_pressure" | "gpu_compute_saturation")
-            )
-        }))
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                matches!(
+                    item.get("component").and_then(Value::as_str),
+                    Some(
+                        "cpu_saturation"
+                            | "host_memory_pressure"
+                            | "gpu_vram_pressure"
+                            | "gpu_compute_saturation"
+                    )
+                )
+            })
+        })
 }
 
 fn global_asset_slot_available(active_jobs: i64) -> bool {
@@ -2711,14 +2783,26 @@ pub async fn upload_artifact(
     let content_type = match filename.as_str() {
         "asset.glb" => "model/gltf-binary",
         "asset.blend" => "application/octet-stream",
-        "preview.png" | "generated-image.png" | "basecolor.png" | "roughness.png"
-        | "metallic.png" | "normal.png" => "image/png",
-        "quality-report.json" | "image-generation-report.json" | "lod-manifest.json"
-        | "vision-report.json" | "bevy-reload-report.json" | "glb-validation.json"
-        | "physics-runtime-report.json" | "toolchain-report.json"
-        | "cargo-test-report.json" | "cargo-run-report.json" => "application/json",
-        "bevy_asset_runtime.rs" | "bevy_animation_controller.rs"
-        | "bevy_asset_runtime_physics.rs" | "bevy_facial_runtime.rs" => "text/x-rust",
+        "preview.png"
+        | "generated-image.png"
+        | "basecolor.png"
+        | "roughness.png"
+        | "metallic.png"
+        | "normal.png" => "image/png",
+        "quality-report.json"
+        | "image-generation-report.json"
+        | "lod-manifest.json"
+        | "vision-report.json"
+        | "bevy-reload-report.json"
+        | "glb-validation.json"
+        | "physics-runtime-report.json"
+        | "toolchain-report.json"
+        | "cargo-test-report.json"
+        | "cargo-run-report.json" => "application/json",
+        "bevy_asset_runtime.rs"
+        | "bevy_animation_controller.rs"
+        | "bevy_asset_runtime_physics.rs"
+        | "bevy_facial_runtime.rs" => "text/x-rust",
         _ => {
             return Err(err(
                 StatusCode::BAD_REQUEST,

@@ -6,12 +6,12 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
@@ -71,11 +71,8 @@ async fn attest_producer_evidence_refs(
         .await
         .ok()
         .flatten();
-    let root = root_row.and_then(|row| {
-        row.try_get::<Option<String>, _>("root_path")
-            .ok()
-            .flatten()
-    });
+    let root =
+        root_row.and_then(|row| row.try_get::<Option<String>, _>("root_path").ok().flatten());
     let canonical_root = match root {
         Some(path) => tokio::fs::canonicalize(path).await.ok(),
         None => None,
@@ -161,14 +158,15 @@ async fn attest_producer_evidence_refs(
                                                         Ok((actual, bytes.len() as u64, preview))
                                                     }
                                                 }
-                                                _ => Err(
-                                                    "file_changed_during_verification".to_string()
-                                                ),
+                                                _ => {
+                                                    Err("file_changed_during_verification"
+                                                        .to_string())
+                                                }
                                             }
                                         }
-                                        Ok(_) => Err(
-                                            "file_grew_beyond_evidence_budget".to_string()
-                                        ),
+                                        Ok(_) => {
+                                            Err("file_grew_beyond_evidence_budget".to_string())
+                                        }
                                         Err(error) => Err(format!("read_failed:{error}")),
                                     }
                                 }
@@ -316,7 +314,10 @@ pub async fn send_message(
             let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
             if matches!(kind, "file" | "artifact") {
                 let key = (kind.to_string(), locator.to_string());
-                let digest = item.get("sha256").and_then(Value::as_str).map(str::to_ascii_lowercase);
+                let digest = item
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase);
                 if let Some(previous) = seen.get(&key) {
                     if previous != &digest {
                         return Err(err(
@@ -336,10 +337,24 @@ pub async fn send_message(
     // Hash files before acquiring SQLite's writer reservation. The authoritative
     // lease is still revalidated inside BEGIN IMMEDIATE before publication.
     let producer_evidence_refs = attest_producer_evidence_refs(
-        &state.agent_db, &project_id, &run_id, &input.task_id, &input.sender_role, normalized_refs,
-    ).await;
-    let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| items.iter()
-        .filter(|item| item.pointer("/producer_attestation/status").and_then(Value::as_str) == Some("verified")).count());
+        &state.agent_db,
+        &project_id,
+        &run_id,
+        &input.task_id,
+        &input.sender_role,
+        normalized_refs,
+    )
+    .await;
+    let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| {
+        items
+            .iter()
+            .filter(|item| {
+                item.pointer("/producer_attestation/status")
+                    .and_then(Value::as_str)
+                    == Some("verified")
+            })
+            .count()
+    });
 
     // Acquire SQLite's writer reservation before validating the lease. This
     // prevents a concurrent lease reassignment from racing the read-to-write
@@ -423,8 +438,12 @@ pub async fn send_message(
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if let Some(items) = producer_evidence_refs.as_array() {
         for item in items {
-            let Some(attestation) = item.get("producer_attestation") else { continue; };
-            if attestation.get("status").and_then(Value::as_str) != Some("verified") { continue; }
+            let Some(attestation) = item.get("producer_attestation") else {
+                continue;
+            };
+            if attestation.get("status").and_then(Value::as_str) != Some("verified") {
+                continue;
+            }
             sqlx::query("INSERT INTO agent_evidence_attestations
                 (attestation_id,message_id,project_id,run_id,task_id,producer_role,artifact_locator,sha256,byte_length,verified_at_unix)
                 VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -567,28 +586,55 @@ mod tests {
         let root = std::env::temp_dir().join(format!("crai-producer-evidence-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(root.join("src")).await.unwrap();
         let content = b"producer-owned evidence";
-        tokio::fs::write(root.join("src/lib.rs"), content).await.unwrap();
-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        tokio::fs::write(root.join("src/lib.rs"), content)
+            .await
+            .unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY,root_path TEXT)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO projects(id,root_path) VALUES('project-1',?)")
-            .bind(root.to_string_lossy().to_string()).execute(&pool).await.unwrap();
+            .bind(root.to_string_lossy().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let result = attest_producer_evidence_refs(
-            &pool, "project-1", "run-1", "task-1", "Developer",
+            &pool,
+            "project-1",
+            "run-1",
+            "task-1",
+            "Developer",
             json!([{"kind":"file","locator":"src/lib.rs"}]),
-        ).await;
+        )
+        .await;
         let digest = hex::encode(Sha256::digest(content));
         assert_eq!(result[0]["producer_attestation"]["status"], "verified");
         assert_eq!(result[0]["producer_attestation"]["sha256"], digest);
         assert_eq!(result[0]["sha256"], digest);
-        assert_eq!(result[0]["producer_attestation"]["byte_length"], content.len());
+        assert_eq!(
+            result[0]["producer_attestation"]["byte_length"],
+            content.len()
+        );
 
         let mismatch = attest_producer_evidence_refs(
-            &pool, "project-1", "run-1", "task-1", "Developer",
+            &pool,
+            "project-1",
+            "run-1",
+            "task-1",
+            "Developer",
             json!([{"kind":"file","locator":"src/lib.rs","sha256":"0".repeat(64)}]),
-        ).await;
-        assert_eq!(mismatch[0]["producer_attestation"]["status"], "hash_mismatch");
+        )
+        .await;
+        assert_eq!(
+            mismatch[0]["producer_attestation"]["status"],
+            "hash_mismatch"
+        );
         pool.close().await;
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
