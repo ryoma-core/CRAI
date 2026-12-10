@@ -10136,7 +10136,7 @@ pub async fn process_chat_response(
                                 Ok(()) => {
                                     cancellation_requested |= agent_run_cancel_requested(
                                         &state.agent_db,
-                                        project_id,
+                                        &project_id,
                                         &run_id,
                                     )
                                     .await
@@ -10188,7 +10188,7 @@ pub async fn process_chat_response(
                                                 cancellation_requested |=
                                                     agent_run_cancel_requested(
                                                         &state.agent_db,
-                                                        project_id,
+                                                        &project_id,
                                                         &run_id,
                                                     )
                                                     .await
