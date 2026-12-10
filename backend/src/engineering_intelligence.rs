@@ -327,7 +327,7 @@ pub async fn start_agent_execution_span(
     )
     .bind(span_id.clone())
     .bind(project_id.clone())
-    .bind(task_id.clone())
+    .bind(task_id)
     .bind(dispatch_id.clone())
     .bind(agent_run_id.clone())
     .bind(span_kind.clone())
@@ -2350,7 +2350,7 @@ async fn controlled_verification_is_acceptable(
     )
     .bind(check_id)
     .bind(project_id.clone())
-    .bind(run_id.clone())
+    .bind(run_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(check) = check else { return Ok(false) };
