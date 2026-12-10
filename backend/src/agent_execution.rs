@@ -4631,13 +4631,14 @@ fn describe_action(action: &AgentAction) -> String {
     }
 }
 
-async fn persist_action_experiences(
+fn persist_action_experiences(
     pool: sqlx::SqlitePool,
     project_id: String,
     run_id: String,
     actions: Vec<AgentAction>,
     results: Vec<Value>,
-) {
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    async move {
     for index in 0..actions.len() {
         let action = actions[index].clone();
         let Ok(mut connection) = pool.acquire().await else {
@@ -4709,6 +4710,7 @@ async fn persist_action_experiences(
         .bind(now_unix())
         .execute(&mut *connection)
         .await;
+    }
     }
 }
 
@@ -4969,7 +4971,7 @@ pub async fn build_project_code_context(
         if !metadata.is_file() || metadata.len() > 256 * 1024 {
             continue;
         }
-        let Ok(bytes) = tokio::fs::read(&canonical).await else {
+        let Ok(bytes) = tokio::fs::read(canonical.clone()).await else {
             continue;
         };
         let current_sha256 = hex::encode(Sha256::digest(&bytes));

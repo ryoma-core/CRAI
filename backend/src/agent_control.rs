@@ -854,12 +854,13 @@ pub fn require_permission(
     async move { require_permission_with_pool(pool, project_id, capability, resource).await }
 }
 
-pub async fn require_permission_with_pool(
+pub fn require_permission_with_pool(
     pool: sqlx::SqlitePool,
     project_id: String,
     capability: String,
     resource: String,
-) -> Result<(), (StatusCode, Json<Value>)> {
+) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
+    async move {
     let mut connection = pool
         .acquire()
         .await
@@ -935,7 +936,10 @@ pub async fn require_permission_with_pool(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(())
+    }
 }
+
+
 
 #[cfg(test)]
 mod control_auth_tests {

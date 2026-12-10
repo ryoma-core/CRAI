@@ -3900,7 +3900,7 @@ async fn extract_knowledge_source_version(
             })),
         ));
     }
-    let bytes = tokio::fs::read(&candidate).await.map_err(|error| (
+    let bytes = tokio::fs::read(candidate.clone()).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Archived source could not be read", "details": error.to_string() })),
     ))?;
@@ -6301,14 +6301,15 @@ fn strip_answer_citation_markers(sentence: &str) -> String {
     output.trim().to_string()
 }
 
-async fn verify_knowledge_answer_semantics(
+fn verify_knowledge_answer_semantics<'a>(
     state: Arc<AppState>,
-    response: &mut Value,
-    citations: &[context_builder::CitationSource],
-    request_payload: &Value,
-    primary_runtime_url: &str,
+    response: &'a mut Value,
+    citations: &'a [context_builder::CitationSource],
+    request_payload: &'a Value,
+    primary_runtime_url: &'a str,
     knowledge_retrieval_attempted: bool,
-) {
+) -> impl std::future::Future<Output = ()> + Send + 'a {
+    async move {
     if !knowledge_retrieval_attempted {
         return;
     }
@@ -6941,19 +6942,22 @@ fn extract_missing_knowledge_claims(response: &Value) -> Vec<Value> {
         })
         .take(16)
         .collect()
+    }
 }
 
-async fn enforce_answer_gate(
+
+fn enforce_answer_gate<'a>(
     state: Arc<AppState>,
-    response: &mut Value,
-    request_payload: &Value,
-    chat_runtime_url: &str,
-    citations: &[context_builder::CitationSource],
-    acquisition_citations: &[Value],
-    project_evidence: Option<&Value>,
-    question: &str,
+    response: &'a mut Value,
+    request_payload: &'a Value,
+    chat_runtime_url: &'a str,
+    citations: &'a [context_builder::CitationSource],
+    acquisition_citations: &'a [Value],
+    project_evidence: Option<&'a Value>,
+    question: &'a str,
     effective_tokens: u64,
-) {
+) -> impl std::future::Future<Output = ()> + Send + 'a {
+    async move {
     let knowledge_gap_detected = response
         .pointer("/crai_knowledge_gap/detected")
         .and_then(Value::as_bool)
@@ -7465,7 +7469,9 @@ mod sse_instrumentation_tests {
             b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n"
         ));
     }
+    }
 }
+
 
 async fn chat(
     State(state): State<Arc<AppState>>,
