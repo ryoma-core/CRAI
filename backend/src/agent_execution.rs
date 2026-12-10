@@ -407,7 +407,7 @@ async fn build_agent_role_state_context(
             "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
         )
         .bind(task_id.to_owned())
-        .bind(project_id.clone())
+        .bind(project_id.to_owned())
         .fetch_optional(&mut *connection)
         .await
         {
@@ -3737,7 +3737,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
     Ok(())
 }
 
-async fn project_root(state: Arc<AppState>, project_id: String) -> Result<PathBuf, String> {
+async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, String> {
     let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(project_id.clone())
@@ -3927,7 +3927,7 @@ async fn dispatch_action(
             max_bytes,
         } => inspect_project_file(state, project_id, path, *offset, *max_bytes).await,
         AgentAction::SearchProject { query, limit } => {
-            let root = project_root(state.clone(), project_id.to_owned()).await?;
+            let root = project_root(state, project_id).await?;
             let query = query.clone();
             let limit = limit.unwrap_or(10);
             tokio::task::spawn_blocking(move || search_project_blocking(root, query, limit))
