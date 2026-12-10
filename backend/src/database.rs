@@ -2007,6 +2007,7 @@ pub async fn create_query_execution(
     owner_instance_id: String,
 ) -> Result<i64, sqlx::Error> {
     let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut connection = pool.acquire().await?;
     let result = sqlx::query(
         r#"INSERT INTO query_executions
            (id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
@@ -2025,13 +2026,13 @@ pub async fn create_query_execution(
     .bind(project_id.as_deref())
     .bind(&backend_instance_id)
     .bind(&owner_instance_id)
-    .execute(&pool)
+    .execute(&mut *connection)
     .await?;
     let _ = result;
     let token: i64 =
         sqlx::query_scalar("SELECT owner_fencing_token FROM query_executions WHERE id = ?")
             .bind(&id)
-            .fetch_one(&pool)
+            .fetch_one(&mut *connection)
             .await?;
     Ok(token)
 }
