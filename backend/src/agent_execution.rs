@@ -4043,7 +4043,7 @@ async fn dispatch_action(
         } => {
             let path = path.clone();
             inspect_project_file(&state, &project_id, &path, *offset, *max_bytes).await
-        },
+        }
         AgentAction::SearchProject { query, limit } => {
             let root = project_root(&state, &project_id).await?;
             let query = query.clone();
@@ -4053,16 +4053,12 @@ async fn dispatch_action(
                 .map_err(|error| error.to_string())?
         }
         AgentAction::SearchProjectSymbols { query, limit } => {
-            {
-                let query = query.clone();
-                search_project_symbols(&state, &project_id, &query, limit.unwrap_or(20)).await
-            }
+            let query = query.clone();
+            search_project_symbols(&state, &project_id, &query, limit.unwrap_or(20)).await
         }
         AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
-            {
-                let symbol = symbol.clone();
-                analyze_symbol_impact(&state, &project_id, &symbol, limit.unwrap_or(100)).await
-            }
+            let symbol = symbol.clone();
+            analyze_symbol_impact(&state, &project_id, &symbol, limit.unwrap_or(100)).await
         }
         AgentAction::InspectProjectArchitecture {} => {
             inspect_project_architecture(&state, &project_id).await
@@ -10589,10 +10585,7 @@ pub async fn process_chat_response(
                     None,
                     &analysis,
                 );
-                record_followup_context_budget(
-                                                                &mut response,
-                                                                &budget_metadata,
-                                                            );
+                record_followup_context_budget(&mut response, &budget_metadata);
                 deferred_actions |= deferred;
                 followup_status = "completed";
                 if next_actions.is_empty() {
@@ -10801,7 +10794,10 @@ pub async fn process_chat_response(
                                                                 None,
                                                                 &final_answer,
                                                             );
-                                                            record_followup_context_budget(&mut response, &budget_metadata);
+                                                            record_followup_context_budget(
+                                                                &mut response,
+                                                                &budget_metadata,
+                                                            );
                                                             deferred_actions |= deferred;
                                                             if let Some(message) = response
                                                                 .pointer_mut("/choices/0/message")
