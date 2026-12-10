@@ -436,141 +436,44 @@ backend_cargo_check_with_lock_recovery() {
     return 0
 }
 
-publish_rust_formatting_and_lockfiles() {
+check_rust_formatting() {
     if [ "$CRAI_TEST_GROUP" != "all" ] || [ "$CRAI_TEST_MODE" != "full" ]; then
-        log "[INFO] Rust format normalization is limited to full all-domain runs."
+        log "[INFO] Full Rust formatting checks are limited to full all-domain runs."
         return 0
     fi
-    if ! command -v cargo >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-        log "[ERROR] cargo and python3 are required for Rust format normalization."
-        return 1
-    fi
-    if [ -z "${CRAI_GITLAB_TOKEN:-}" ]; then
-        log "[ERROR] CRAI_GITLAB_TOKEN is required to publish formatter and lockfile changes."
-        return 1
-    fi
-    if ! git diff --quiet || ! git diff --cached --quiet; then
-        log "[ERROR] Tracked working-tree changes exist before formatting; refusing to mix user edits with formatter output."
+    if ! command -v cargo >/dev/null 2>&1; then
+        log "[ERROR] cargo is required for Rust formatting checks."
         return 1
     fi
 
-    log "[INFO] Generate package lockfiles for standalone Rust packages."
-    cargo generate-lockfile --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" 2>&1 | tee -a "$PIPELINE_LOG" || return "${PIPESTATUS[0]}"
-    cargo generate-lockfile --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" 2>&1 | tee -a "$PIPELINE_LOG" || return "${PIPESTATUS[0]}"
-
-    log "[INFO] Apply rustfmt to Backend, Asset Agent, and Game E2E SDK."
-    cargo fmt --manifest-path "$ROOT_DIR/backend/Cargo.toml" --all 2>&1 | tee -a "$PIPELINE_LOG" || return "${PIPESTATUS[0]}"
-    cargo fmt --manifest-path "$ROOT_DIR/asset-agent/Cargo.toml" --all 2>&1 | tee -a "$PIPELINE_LOG" || return "${PIPESTATUS[0]}"
-    cargo fmt --manifest-path "$ROOT_DIR/game-e2e-sdk/Cargo.toml" --all 2>&1 | tee -a "$PIPELINE_LOG" || return "${PIPESTATUS[0]}"
-
-    local changed_files
-    changed_files="$(git diff --name-only)"
-    local lock_files=()
-    for lockfile in asset-agent/Cargo.lock game-e2e-sdk/Cargo.lock; do
-        if [ -f "$ROOT_DIR/$lockfile" ] && ! git ls-files --error-unmatch "$lockfile" >/dev/null 2>&1; then
-            lock_files+=("$lockfile")
+    # Validation must be read-only. Test runs must never rewrite tracked source
+    # files or attempt to publish commits with an OCI token.
+    local manifest
+    for manifest in \
+        "$ROOT_DIR/backend/Cargo.toml" \
+        "$ROOT_DIR/asset-agent/Cargo.toml" \
+        "$ROOT_DIR/game-e2e-sdk/Cargo.toml"; do
+        log "[INFO] Checking rustfmt: $manifest"
+        cargo fmt --manifest-path "$manifest" --all -- --check 2>&1 | tee -a "$PIPELINE_LOG"
+        local format_status=${PIPESTATUS[0]}
+        if [ "$format_status" -ne 0 ]; then
+            log "[ERROR] rustfmt check failed for $manifest (exit=$format_status)."
+            return "$format_status"
         fi
     done
 
-    if [ -z "$changed_files" ] && [ "${#lock_files[@]}" -eq 0 ]; then
-        log "[OK] Rust sources are already formatted and standalone package lockfiles are committed."
-        return 0
-    fi
-
-    local format_manifest="$LOG_DIR/rust-format-files.txt"
-    : > "$format_manifest"
-    if [ -n "$changed_files" ]; then
-        printf '%s\n' "$changed_files" >> "$format_manifest"
-    fi
-    if [ "${#lock_files[@]}" -gt 0 ]; then
-        printf '%s\n' "${lock_files[@]}" >> "$format_manifest"
-    fi
-
-    log "[INFO] Publish formatter-only source changes and package lockfiles to GitLab master."
-    CRAI_GITLAB_TOKEN="$CRAI_GITLAB_TOKEN" \
-    CRAI_GITLAB_PROJECT="${CRAI_GITLAB_PROJECT:-jim186918/CRAI}" \
-    CRAI_GITLAB_BRANCH="${CRAI_GITLAB_BRANCH:-master}" \
-    CRAI_GITLAB_API_URL="${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}" \
-    python3 - "$ROOT_DIR" "$format_manifest" <<'PY' | tee -a "$PIPELINE_LOG"
-import json
-import os
-import pathlib
-import sys
-import urllib.error
-import urllib.parse
-import urllib.request
-
-root = pathlib.Path(sys.argv[1])
-manifest = pathlib.Path(sys.argv[2])
-token = os.environ["CRAI_GITLAB_TOKEN"].strip()
-project = urllib.parse.quote(os.environ["CRAI_GITLAB_PROJECT"], safe="")
-branch = os.environ["CRAI_GITLAB_BRANCH"]
-api_base = os.environ["CRAI_GITLAB_API_URL"].rstrip("/")
-actions = []
-for raw in manifest.read_text(encoding="utf-8").splitlines():
-    path = raw.strip()
-    if not path:
-        continue
-    if not path.endswith(".rs") and path not in ("asset-agent/Cargo.lock", "game-e2e-sdk/Cargo.lock"):
-        raise SystemExit(f"Refusing unexpected formatter action: {path}")
-    file_path = root / path
-    if not file_path.is_file():
-        raise SystemExit(f"Formatter output is missing: {path}")
-    tracked = path not in ("asset-agent/Cargo.lock", "game-e2e-sdk/Cargo.lock")
-    actions.append({
-        "action": "update" if tracked else "create",
-        "file_path": path,
-        "content": file_path.read_text(encoding="utf-8"),
-    })
-if not actions:
-    raise SystemExit("No formatter or lockfile actions to publish")
-payload = {
-    "branch": branch,
-    "commit_message": "style: normalize Rust formatting and lock package dependencies [skip ci]",
-    "actions": actions,
-}
-body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-request = urllib.request.Request(
-    f"{api_base}/projects/{project}/repository/commits",
-    data=body,
-    headers={
-        "PRIVATE-TOKEN": token,
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": "CRAI-Rust-Format-Publisher/1.0",
-    },
-    method="POST",
-)
-try:
-    with urllib.request.urlopen(request, timeout=180) as response:
-        result = json.loads(response.read().decode("utf-8"))
-except urllib.error.HTTPError as error:
-    details = error.read().decode("utf-8", errors="replace")
-    print(f"[FORMAT-PUBLISH-FAIL] HTTP {error.code}: {details}")
-    raise SystemExit(1)
-print(f"[FORMAT-PUBLISH-SUCCESS] commit={result.get('id')} actions={len(actions)}")
-PY
-    local publish_status=${PIPESTATUS[0]}
-    if [ "$publish_status" -ne 0 ]; then
-        log "[ERROR] Could not publish formatter changes. Local formatting changes are preserved for inspection."
-        return "$publish_status"
-    fi
-
-    if [ -n "$changed_files" ]; then
-        # The API commit now owns these exact formatting changes.
-        while IFS= read -r file; do
-            [ -n "$file" ] && git restore --worktree -- "$file"
-        done <<< "$changed_files"
-    fi
-    for lockfile in "${lock_files[@]}"; do
-        rm -f "$ROOT_DIR/$lockfile"
+    for manifest in \
+        "$ROOT_DIR/asset-agent/Cargo.toml" \
+        "$ROOT_DIR/game-e2e-sdk/Cargo.toml"; do
+        if [ ! -f "$(dirname "$manifest")/Cargo.lock" ]; then
+            log "[WARN] $(dirname "$manifest")/Cargo.lock is not committed; its test will resolve dependencies without --locked."
+        fi
     done
-    git pull --ff-only origin master 2>&1 | tee -a "$PIPELINE_LOG" || return "${PIPESTATUS[0]}"
-    log "[INFO] Source checkout refreshed to GitLab master: $(git rev-parse --short HEAD)"
+    log "[OK] Rust formatting checks completed without modifying source files."
 }
 
 if [ "$CRAI_TEST_GROUP" = "all" ] && [ "$CRAI_TEST_MODE" = "full" ]; then
-    run_step "Rust Formatting Normalization and Lockfile Publication" publish_rust_formatting_and_lockfiles
+    run_step "Rust Formatting Checks (read-only)" check_rust_formatting
 fi
 
 if [ "$CRAI_TEST_GROUP" = "backend-release" ]; then
