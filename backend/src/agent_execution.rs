@@ -6722,7 +6722,7 @@ async fn run_tool_followup_inner(
                 "Tester"
             };
             let parsed = parse_specialist_findings(&content, role_name);
-            let result_evidence = serde_json::to_string(action_results).unwrap_or_default();
+            let result_evidence = serde_json::to_string(&action_results).unwrap_or_default();
             validate_specialist_finding_evidence(parsed, &result_evidence)
         }
         _ => Value::Null,
