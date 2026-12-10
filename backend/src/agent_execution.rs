@@ -10370,7 +10370,7 @@ pub async fn process_chat_response(
             .err();
     response["choices"][0]["message"]["content"] = json!(final_answer);
 
-    persist_action_experiences(&state.agent_db, project_id, &run_id, &actions, &results).await;
+    persist_action_experiences(state.agent_db.clone(), project_id.to_owned(), run_id.clone(), actions.clone(), results.clone()).await;
 
     if let Some(span) = orchestration_span.as_mut() {
         let span_status = if cancelled { "cancelled" } else if status == "failed" { "failed" } else { "completed" };
@@ -10771,11 +10771,8 @@ pub async fn attach_verification(
     }
 
     let repair_memory_result = record_repair_strategy_outcomes(
-        &state.agent_db,
-        &project_id,
-        &run_id,
-        results.as_array().map(Vec::as_slice).unwrap_or(&[]),
-        &run_status,
+        state.agent_db.clone(), project_id.clone(), run_id.clone(),
+        results.as_array().cloned().unwrap_or_default(), run_status.clone(),
     )
     .await;
 
@@ -12041,7 +12038,7 @@ pub(crate) async fn resume_run_impl(
         None
     };
     let (status, cancelled) = finalize_agent_run(
-        &state.agent_db,
+        state.agent_db.clone(),
         project_id.clone(),
         run_id.clone(),
         status.to_owned(),
@@ -12061,7 +12058,7 @@ pub(crate) async fn resume_run_impl(
         api_error(status, error)
     })?;
     let repair_strategy_memory_warning =
-        record_repair_strategy_outcomes(&state.agent_db, &project_id, &run_id, &results, &status)
+        record_repair_strategy_outcomes(state.agent_db.clone(), project_id.clone(), run_id.clone(), results.clone(), status.clone())
             .await
             .err();
     persist_action_experiences(
@@ -12895,20 +12892,20 @@ mod tests {
         let actions = vec![AgentAction::InspectProjectArchitecture {}];
         let failed = vec![json!({"index":0,"status":"failed","error":"temporary database lock"})];
         persist_action_experiences(
-            &databases.agent,
-            "experience-project",
-            "experience-run",
-            &actions,
-            &failed,
+            databases.agent.clone(),
+            "experience-project".to_owned(),
+            "experience-run".to_owned(),
+            actions.clone(),
+            failed.clone(),
         )
         .await;
         let recovered = vec![json!({"index":0,"status":"recovered","recovered_on_resume":true})];
         persist_action_experiences(
-            &databases.agent,
-            "experience-project",
-            "experience-run",
-            &actions,
-            &recovered,
+            databases.agent.clone(),
+            "experience-project".to_owned(),
+            "experience-run".to_owned(),
+            actions.clone(),
+            recovered.clone(),
         )
         .await;
 
@@ -13336,7 +13333,7 @@ mod tests {
         .await
         .unwrap();
         assert!(finalize_agent_run(
-            &databases.agent,
+            databases.agent.clone(),
             "finalize-project".to_string(),
             "finalize-run".to_string(),
             "completed".to_string(),
@@ -13359,7 +13356,7 @@ mod tests {
             .await
             .unwrap();
         let (status, cancelled) = finalize_agent_run(
-            &databases.agent,
+            databases.agent.clone(),
             "finalize-project".to_string(),
             "finalize-run".to_string(),
             "completed".to_string(),
@@ -15052,11 +15049,11 @@ mod tests {
             json!({"type":"request_toolchain_job","status":"completed","summary":"Job completed without verification details"}),
         ];
         record_repair_strategy_outcomes(
-            &databases.agent,
-            "memory-project",
-            "memory-run",
-            &no_verification,
-            "completed",
+            databases.agent.clone(),
+            "memory-project".to_owned(),
+            "memory-run".to_owned(),
+            no_verification.clone(),
+            "completed".to_owned(),
         )
         .await
         .unwrap();
@@ -15081,11 +15078,11 @@ mod tests {
             json!({"type":"controlled_verification","status":"succeeded","passed":true}),
         ];
         record_repair_strategy_outcomes(
-            &databases.agent,
-            "memory-project",
-            "memory-run",
-            &verified,
-            "completed",
+            databases.agent.clone(),
+            "memory-project".to_owned(),
+            "memory-run".to_owned(),
+            verified.clone(),
+            "completed".to_owned(),
         )
         .await
         .unwrap();
