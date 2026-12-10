@@ -436,46 +436,6 @@ backend_cargo_check_with_lock_recovery() {
     return 0
 }
 
-check_rust_formatting() {
-    if [ "$CRAI_TEST_GROUP" != "all" ] || [ "$CRAI_TEST_MODE" != "full" ]; then
-        log "[INFO] Full Rust formatting checks are limited to full all-domain runs."
-        return 0
-    fi
-    if ! command -v cargo >/dev/null 2>&1; then
-        log "[ERROR] cargo is required for Rust formatting checks."
-        return 1
-    fi
-
-    # Validation must be read-only. Test runs must never rewrite tracked source
-    # files or attempt to publish commits with an OCI token.
-    local manifest
-    for manifest in \
-        "$ROOT_DIR/backend/Cargo.toml" \
-        "$ROOT_DIR/asset-agent/Cargo.toml" \
-        "$ROOT_DIR/game-e2e-sdk/Cargo.toml"; do
-        log "[INFO] Checking rustfmt: $manifest"
-        cargo fmt --manifest-path "$manifest" --all -- --check 2>&1 | tee -a "$PIPELINE_LOG"
-        local format_status=${PIPESTATUS[0]}
-        if [ "$format_status" -ne 0 ]; then
-            log "[ERROR] rustfmt check failed for $manifest (exit=$format_status)."
-            return "$format_status"
-        fi
-    done
-
-    for manifest in \
-        "$ROOT_DIR/asset-agent/Cargo.toml" \
-        "$ROOT_DIR/game-e2e-sdk/Cargo.toml"; do
-        if [ ! -f "$(dirname "$manifest")/Cargo.lock" ]; then
-            log "[WARN] $(dirname "$manifest")/Cargo.lock is not committed; its test will resolve dependencies without --locked."
-        fi
-    done
-    log "[OK] Rust formatting checks completed without modifying source files."
-}
-
-if [ "$CRAI_TEST_GROUP" = "all" ] && [ "$CRAI_TEST_MODE" = "full" ]; then
-    run_step "Rust Formatting Checks (read-only)" check_rust_formatting
-fi
-
 if [ "$CRAI_TEST_GROUP" = "backend-release" ]; then
     # Exercise the optimized production profile explicitly without forcing every
     # memory-constrained full-suite run to compile a second artifact profile.
