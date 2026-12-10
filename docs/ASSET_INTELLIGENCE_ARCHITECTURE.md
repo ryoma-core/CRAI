@@ -58,7 +58,7 @@ See asset-agent/providers/README.md and asset-agent/providers/comfyui_image_serv
 
 ## Asset Archive initial view
 
-The Asset Studio now presents an Asset Archive view by aggregating the latest project-scoped job artifact metadata returned by the existing jobs API. It reuses the immutable content-addressed artifact storage and SHA-256 metadata rather than copying files into a second store. This first view is intentionally a derived catalog; durable asset identity, semantic tags, cross-job lineage, and image-only promotion remain future work.
+The Asset Studio now presents an Asset Archive view by aggregating the latest project-scoped job artifact metadata returned by the existing jobs API. It reuses the immutable per-upload artifact blobs and SHA-256 integrity metadata rather than copying files into a second store. This first view is intentionally a derived catalog; durable asset identity, semantic tags, cross-job lineage, and image-only promotion remain future work.
 
 
 ## Material Intelligence initial worker

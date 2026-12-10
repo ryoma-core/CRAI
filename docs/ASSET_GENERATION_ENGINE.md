@@ -4,7 +4,7 @@
 
 Add a production-oriented, user-supervised asset creation capability to CRAI. The goal is not merely to generate pictures or primitive meshes. The target is polished, game-usable 3D assets, especially stylized humanoid characters with usable topology, UVs, materials, skeletons, skin weights, and animation clips.
 
-This document is the architecture baseline and tracks the partial implementation status below. Specialist model providers and the full production character workflow remain future work.
+This document is the architecture baseline and tracks the partial implementation status below. Initial specialist provider adapters now exist for Text-to-Image and experimental Image-to-3D; the full production character workflow and end-to-end material QA remain partial.
 
 ## Implementation status (2026-11-23)
 
@@ -44,9 +44,9 @@ The current agent runs as the signed-in Windows user and loads that account's Bl
 
 Use CRAI's configured local Generation model as the reasoning and orchestration model (currently Qwen4-35B-A3B on the primary workstation). Do not force it to generate geometry or animation directly. Add specialist providers behind independent adapters:
 
-- Image generation: concept art, reference views, turnarounds, texture references.
+- Image generation: concept art, reference views, turnarounds, and PBR texture-map images through the optional authenticated ComfyUI provider. Image outputs still require visual and material QA.
 - Image-to-3D: initial shape and material generation.
-- Mesh processing: retopology, decimation, UV, normals, material cleanup.
+- Mesh processing: retopology, decimation, UV, normals, and material cleanup. A first Blender Material Builder job now creates UVs, binds supplied PBR maps, packs images, and exports GLB; seam/tangent-space and perceptual QA remain future work.
 - Rigging: skeleton generation, skin weights, IK/FK controls, optional facial rig.
 - Motion: text-conditioned motion generation, motion retargeting, clip cleanup.
 - DCC automation: Blender Python API for deterministic scene operations and export.
@@ -208,3 +208,14 @@ These routes are design proposals, not existing endpoints. API authentication, a
 7. **Humanoid character pipeline:** mesh/UV/material, skeleton/weights, Idle/Walk/Run, collision/ragdoll setup, GLB export, and Bevy playback validation.
 
 The first milestone is not autonomous high-end character generation. It is a reliable UI-to-local-agent-to-Blender round trip with safe directory registration, reviewable outputs, and repeatable revisions.
+
+
+## Implementation update (2026-12-10)
+
+The Asset Intelligence expansion adds:
+- An approval-gated Image Intelligence job for Text-to-Image, Concept Art, and individual PBR map images, backed by a separately configured ComfyUI API workflow.
+- Provider model/seed/prompt/output-hash provenance and generated PNG/report artifacts.
+- A Blender Material Builder job that resolves project-relative source textures, preserves or generates UVs, binds Base Color and optional Normal/Roughness/Metallic/AO maps with explicit color-space handling, runs structural QA, and exports .blend/.glb.
+- An Asset Archive view derived from project job artifacts; it does not yet provide independent cross-job asset identity, semantic tagging, or promotion lifecycle.
+
+These additions are code-integrated but still require Windows Agent, ComfyUI, Blender, GLB, and Bevy runtime verification. A configured provider and model workflow are prerequisites for image generation.
