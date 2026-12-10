@@ -4111,11 +4111,23 @@ async fn dispatch_action(
         }
         AgentAction::SearchProjectSymbols { query, limit } => {
             let query = query.clone();
-            search_project_symbols(state.clone(), project_id.clone(), query, limit.unwrap_or(20)).await
+            search_project_symbols(
+                state.clone(),
+                project_id.clone(),
+                query,
+                limit.unwrap_or(20),
+            )
+            .await
         }
         AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
             let symbol = symbol.clone();
-            analyze_symbol_impact(state.clone(), project_id.clone(), symbol, limit.unwrap_or(100)).await
+            analyze_symbol_impact(
+                state.clone(),
+                project_id.clone(),
+                symbol,
+                limit.unwrap_or(100),
+            )
+            .await
         }
         AgentAction::InspectProjectArchitecture {} => {
             inspect_project_architecture(state.clone(), project_id.clone()).await
