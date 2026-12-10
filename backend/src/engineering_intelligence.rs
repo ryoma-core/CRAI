@@ -3111,6 +3111,8 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .await
                 .map_err(|e| e.to_string())?;
             tx.rollback().await.map_err(|e| e.to_string())?;
+            // Return the single pooled connection before acquiring through the pool again.
+            drop(tx_connection);
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM durable_state")
                 .fetch_one(&pool)
                 .await
