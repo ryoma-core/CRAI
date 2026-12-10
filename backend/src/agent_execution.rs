@@ -13406,7 +13406,7 @@ mod tests {
             .await
             .unwrap();
         let selected = super::runtime_probe_candidates(
-            &restarted_pool,
+            restarted_pool.clone(),
             vec!["http://runtime-a".into(), "http://runtime-b".into()],
         )
         .await
@@ -13416,12 +13416,12 @@ mod tests {
         // With only the open endpoint in scope, one process claims its
         // recovery lease and a competing process receives no probe candidate.
         let recovery =
-            super::runtime_probe_candidates(&restarted_pool, vec!["http://runtime-a".into()])
+            super::runtime_probe_candidates(restarted_pool.clone(), vec!["http://runtime-a".into()])
                 .await
                 .unwrap();
         assert_eq!(recovery, vec!["http://runtime-a".to_string()]);
         let competing_recovery =
-            super::runtime_probe_candidates(&restarted_pool, vec!["http://runtime-a".into()])
+            super::runtime_probe_candidates(restarted_pool.clone(), vec!["http://runtime-a".into()])
                 .await
                 .unwrap();
         assert!(competing_recovery.is_empty());
@@ -13434,7 +13434,7 @@ mod tests {
         .await
         .unwrap();
         let recovered =
-            super::runtime_probe_candidates(&restarted_pool, vec!["http://runtime-a".into()])
+            super::runtime_probe_candidates(restarted_pool.clone(), vec!["http://runtime-a".into()])
                 .await
                 .unwrap();
         assert_eq!(recovered, vec!["http://runtime-a".to_string()]);
@@ -14659,7 +14659,7 @@ mod tests {
             "same compile error A".to_owned(),
             "compile_or_type_error".to_owned(),
             "compiler_diagnostic_localization".to_owned(),
-            "Inspect compiler diagnostics and fix the smallest affected symbol."
+            "Inspect compiler diagnostics and fix the smallest affected symbol.".to_owned()
         )
         .await
         .unwrap());
