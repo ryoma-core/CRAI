@@ -2714,11 +2714,11 @@ pub async fn upload_artifact(
         "preview.png" | "generated-image.png" | "basecolor.png" | "roughness.png"
         | "metallic.png" | "normal.png" => "image/png",
         "quality-report.json" | "image-generation-report.json" | "lod-manifest.json"
-        | "vision-report.json"
-        | "bevy-reload-report.json"
-        | "cargo-test-report.json"
-        | "cargo-run-report.json" => "application/json",
-        "bevy_asset_runtime.rs" | "bevy_animation_controller.rs" => "text/x-rust",
+        | "vision-report.json" | "bevy-reload-report.json" | "glb-validation.json"
+        | "physics-runtime-report.json" | "toolchain-report.json"
+        | "cargo-test-report.json" | "cargo-run-report.json" => "application/json",
+        "bevy_asset_runtime.rs" | "bevy_animation_controller.rs"
+        | "bevy_asset_runtime_physics.rs" | "bevy_facial_runtime.rs" => "text/x-rust",
         _ => {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -2869,8 +2869,13 @@ pub async fn get_artifact(
             | "metallic.png"
             | "normal.png"
             | "lod-manifest.json"
+            | "glb-validation.json"
+            | "physics-runtime-report.json"
+            | "toolchain-report.json"
             | "bevy_asset_runtime.rs"
             | "bevy_animation_controller.rs"
+            | "bevy_asset_runtime_physics.rs"
+            | "bevy_facial_runtime.rs"
             | "quality-report.json"
             | "vision-report.json"
             | "bevy-reload-report.json"
