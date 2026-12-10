@@ -1632,7 +1632,10 @@ async fn claim_ready_tasks_impl(
                 let message = error
                     .get("error")
                     .and_then(Value::as_str)
-                    .unwrap_or("DAG task Agent Run failed before a terminal response");
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        "DAG task Agent Run failed before a terminal response".to_owned()
+                    });
                 let mut failure_connection =
                     match acquire_scheduler_connection(state_for_task.agent_db.clone()).await {
                         Ok(connection) => connection,
