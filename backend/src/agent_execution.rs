@@ -2366,10 +2366,7 @@ async fn build_agent_message_bus_context(
         attestation_query =
             attestation_query.bind(message_ids.get(index).cloned().unwrap_or_default());
     }
-    let attestation_rows = attestation_query
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default();
+    let attestation_rows = attestation_query.fetch_all(&pool).await.unwrap_or_default();
     let mut persisted_attestations_by_message =
         BTreeMap::<String, BTreeMap<String, PersistedProducerAttestation>>::new();
     for attestation_row in attestation_rows {
@@ -7223,9 +7220,7 @@ fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
 async fn ensure_agent_experience_revision_tracking(
     pool: sqlx::SqlitePool,
 ) -> Result<(), sqlx::Error> {
-    let schema_ready: bool = {
-        let mut connection = pool.acquire().await?;
-        sqlx::query_scalar(
+    let schema_ready: bool = sqlx::query_scalar(
         "SELECT
             EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_experience_revisions')
             AND (SELECT COUNT(*) FROM sqlite_master
@@ -7237,15 +7232,13 @@ async fn ensure_agent_experience_revision_tracking(
             AND EXISTS(SELECT 1 FROM pragma_table_info('agent_experience_consolidations')
                        WHERE name='source_revision')"
     )
-    .fetch_one(&mut *connection)
-    .await?
-    };
+    .fetch_one(&pool)
+    .await?;
     if schema_ready {
         return Ok(());
     }
 
-    let mut tx_connection = pool.acquire().await?;
-    let mut tx = (&mut *tx_connection).begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
             project_id TEXT PRIMARY KEY,
@@ -7320,25 +7313,24 @@ async fn refresh_project_experience_consolidation(
     pool: sqlx::SqlitePool,
     project_id: String,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    ensure_agent_experience_revision_tracking(pool.clone()).await?;
+    let schema_future = ensure_agent_experience_revision_tracking(pool.clone());
+    assert_send_future(&schema_future);
+    schema_future.await?;
 
     // Fast path: compare a tiny per-project revision before reserving SQLite's
     // writer slot or reading/hashing the bounded 5,000-row source window.
-    let cached = {
-        let mut connection = pool.acquire().await?;
-        sqlx::query(
-            "SELECT COALESCE(revision_state.revision,0) AS current_revision,
-                consolidation.source_revision,consolidation.consolidated_json
+    let cached = sqlx::query(
+        "SELECT COALESCE(revision_state.revision,0) AS current_revision,
+            consolidation.source_revision,consolidation.consolidated_json
          FROM (SELECT ? AS project_id) requested
          LEFT JOIN agent_experience_revisions revision_state
            ON revision_state.project_id=requested.project_id
          LEFT JOIN agent_experience_consolidations consolidation
            ON consolidation.project_id=requested.project_id",
-        )
-        .bind(project_id.clone())
-        .fetch_one(&mut *connection)
-        .await?
-    };
+    )
+    .bind(project_id.clone())
+    .fetch_one(&pool)
+    .await?;
     let current_revision: i64 = cached.get("current_revision");
     let cached_revision: Option<i64> = cached.try_get("source_revision").ok().flatten();
     let cached_snapshot: Option<String> = cached.try_get("consolidated_json").ok().flatten();
@@ -7352,8 +7344,7 @@ async fn refresh_project_experience_consolidation(
 
     // Recheck after acquiring the writer reservation. Concurrent refreshers that
     // observed the same dirty revision converge on the first committed snapshot.
-    let mut tx_connection = pool.acquire().await?;
-    let mut tx = (&mut *tx_connection).begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let source_revision: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)",
     )
@@ -7526,36 +7517,25 @@ async fn enrich_experience_groups_with_embeddings(
         .filter(|value| value.is_finite() && (0.50..=0.99).contains(value))
         .unwrap_or(0.82);
 
-    let source_digest = {
-        let mut connection = pool
-            .acquire()
-            .await
-            .map_err(|error| format!("Acquire Experience digest connection: {error}"))?;
-        sqlx::query_scalar::<_, String>(
-            "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
-        )
-        .bind(project_id.clone())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?
-    };
+    let source_digest = sqlx::query_scalar::<_, String>(
+        "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
+    )
+    .bind(project_id.clone())
+    .fetch_optional(&pool)
+    .await
+    .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?;
 
     if let Some(source_digest) = source_digest.as_deref() {
-        let cached = {
-            let mut connection = pool.acquire().await.map_err(|error| {
-                format!("Acquire Experience embedding cache connection: {error}")
-            })?;
-            sqlx::query_scalar::<_, String>(
-                "SELECT clusters_json FROM agent_experience_embedding_consolidations
+        let cached = sqlx::query_scalar::<_, String>(
+            "SELECT clusters_json FROM agent_experience_embedding_consolidations
              WHERE project_id=? AND source_digest=? AND model_id=?",
-            )
-            .bind(project_id.clone())
-            .bind(source_digest.to_owned())
-            .bind(provider.model_id().to_owned())
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(|error| format!("Experience embedding cache query failed: {error}"))?
-        };
+        )
+        .bind(project_id.clone())
+        .bind(source_digest.to_owned())
+        .bind(provider.model_id().to_owned())
+        .fetch_optional(&pool)
+        .await
+        .map_err(|error| format!("Experience embedding cache query failed: {error}"))?;
         if let Some(cached) = cached {
             let entries = serde_json::from_str::<Vec<Value>>(&cached)
                 .map_err(|error| format!("Experience embedding cache is invalid JSON: {error}"))?;
@@ -7605,21 +7585,15 @@ async fn enrich_experience_groups_with_embeddings(
         }
     }
 
-    let rows = {
-        let mut connection = pool
-            .acquire()
-            .await
-            .map_err(|error| format!("Acquire Experience source connection: {error}"))?;
-        sqlx::query(
-            "SELECT action_type,outcome,summary FROM agent_experiences
+    let rows = sqlx::query(
+        "SELECT action_type,outcome,summary FROM agent_experiences
          WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?",
-        )
-        .bind(project_id.clone())
-        .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|error| format!("Experience embedding source query failed: {error}"))?
-    };
+    )
+    .bind(project_id.clone())
+    .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
+    .fetch_all(&pool)
+    .await
+    .map_err(|error| format!("Experience embedding source query failed: {error}"))?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -7643,7 +7617,9 @@ async fn enrich_experience_groups_with_embeddings(
         if inputs.iter().any(|input| input.trim().is_empty()) {
             return Err("Experience embedding input contains an empty summary".into());
         }
-        let vectors = provider.embed(&inputs).await?;
+        let embedding_future = provider.embed(&inputs);
+        assert_send_future(&embedding_future);
+        let vectors = embedding_future.await?;
         if vectors.len() != inputs.len() {
             return Err("Experience embedding provider returned an unexpected vector count".into());
         }
@@ -7780,10 +7756,6 @@ async fn enrich_experience_groups_with_embeddings(
     if let Some(source_digest) = source_digest {
         let encoded = serde_json::to_string(&cache_entries)
             .map_err(|error| format!("Experience embedding cache serialization failed: {error}"))?;
-        let mut connection = pool
-            .acquire()
-            .await
-            .map_err(|error| format!("Acquire Experience cache persistence connection: {error}"))?;
         sqlx::query(
             "INSERT INTO agent_experience_embedding_consolidations
              (project_id,source_digest,model_id,clusters_json,created_at_unix)
@@ -7797,9 +7769,9 @@ async fn enrich_experience_groups_with_embeddings(
         .bind(project_id.clone())
         .bind(source_digest)
         .bind(provider.model_id().to_owned())
-        .bind(&encoded)
+        .bind(encoded)
         .bind(now_unix())
-        .execute(&mut *connection)
+        .execute(&pool)
         .await
         .map_err(|error| format!("Experience embedding cache persistence failed: {error}"))?;
     }
@@ -7817,30 +7789,24 @@ pub async fn build_project_experience_context(
     if terms.is_empty() {
         return String::new();
     }
-    let mut groups = match refresh_project_experience_consolidation(
-        pool.clone(),
-        project_id.clone(),
-    )
-    .await
-    {
+    let consolidation_future =
+        refresh_project_experience_consolidation(pool.clone(), project_id.clone());
+    assert_send_future(&consolidation_future);
+    let mut groups = match consolidation_future.await {
         Ok(groups) => groups,
         Err(error) => {
             eprintln!("Project Experience Memory consolidation refresh failed: {error}");
-            let Ok(mut connection) = pool.acquire().await else {
-                return String::new();
-            };
             let Ok(rows) = sqlx::query(
                 "SELECT action_type,outcome,summary,confidence,created_at_unix
                  FROM agent_experiences
                  WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 100",
             )
             .bind(project_id.clone())
-            .fetch_all(&mut *connection)
+            .fetch_all(&pool)
             .await
             else {
                 return String::new();
             };
-            drop(connection);
             let observations = rows
                 .into_iter()
                 .map(|row| {
@@ -7858,14 +7824,14 @@ pub async fn build_project_experience_context(
                 return String::new();
             }
             if let Some(provider) = embedding_provider {
-                if let Err(error) = enrich_experience_groups_with_embeddings(
+                let embedding_future = enrich_experience_groups_with_embeddings(
                     pool.clone(),
                     project_id.clone(),
                     &mut examples,
                     provider.clone(),
-                )
-                .await
-                {
+                );
+                assert_send_future(&embedding_future);
+                if let Err(error) = embedding_future.await {
                     eprintln!("Project Experience Memory embedding clustering unavailable; lexical fallback retained: {error}");
                 }
             }
@@ -7876,14 +7842,14 @@ pub async fn build_project_experience_context(
         }
     };
     if let Some(provider) = embedding_provider {
-        if let Err(error) = enrich_experience_groups_with_embeddings(
+        let embedding_future = enrich_experience_groups_with_embeddings(
             pool.clone(),
             project_id.clone(),
             &mut groups,
             provider.clone(),
-        )
-        .await
-        {
+        );
+        assert_send_future(&embedding_future);
+        if let Err(error) = embedding_future.await {
             eprintln!("Project Experience Memory embedding clustering unavailable; lexical fallback retained: {error}");
         }
     }
