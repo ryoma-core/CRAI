@@ -11265,8 +11265,8 @@ fn verification_run_status(existing_status: &str, check_succeeded: bool) -> &'st
 
 async fn agent_run_has_pending_patch(
     conn: &mut sqlx::SqliteConnection,
-    project_id: &str,
-    run_id: &str,
+    project_id: String,
+    run_id: String,
 ) -> Result<bool, String> {
     sqlx::query_scalar(
         "SELECT EXISTS(
@@ -11276,7 +11276,7 @@ async fn agent_run_has_pending_patch(
         )",
     )
     .bind(project_id)
-    .bind(run_id.to_owned())
+    .bind(run_id)
     .fetch_one(conn)
     .await
     .map_err(|error| error.to_string())
@@ -11293,9 +11293,9 @@ fn verification_check_is_fresh(check_started_at_unix: i64, run_updated_at_unix: 
 
 async fn claim_verification_check(
     conn: &mut sqlx::SqliteConnection,
-    project_id: &str,
-    run_id: &str,
-    check_id: &str,
+    project_id: String,
+    run_id: String,
+    check_id: String,
     attached_at_unix: i64,
 ) -> Result<bool, sqlx::Error> {
     let inserted = sqlx::query(
@@ -11304,7 +11304,7 @@ async fn claim_verification_check(
     )
     .bind(check_id)
     .bind(project_id)
-    .bind(run_id.to_owned())
+    .bind(run_id)
     .bind(attached_at_unix)
     .execute(conn)
     .await?;
@@ -11358,7 +11358,7 @@ pub async fn attach_verification(
             "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
         ));
     }
-    let has_pending_patch = agent_run_has_pending_patch(&mut *tx, &project_id, &run_id)
+    let has_pending_patch = agent_run_has_pending_patch(&mut *tx, project_id.clone(), run_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if has_pending_patch {
@@ -11405,9 +11405,9 @@ pub async fn attach_verification(
 
     if !claim_verification_check(
         &mut *tx,
-        &project_id,
-        &run_id,
-        &payload.check_id,
+        project_id.clone(),
+        run_id.clone(),
+        payload.check_id.clone(),
         now_unix(),
     )
     .await
@@ -11824,12 +11824,16 @@ async fn claim_agent_run_resume(
     Ok(true)
 }
 
-async fn request_agent_run_cancel(
+fn request_agent_run_cancel(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     run_id: &str,
     requested_at_unix: i64,
-) -> Result<bool, String> {
+) -> impl std::future::Future<Output = Result<bool, String>> + Send + 'static {
+    let pool = pool.clone();
+    let project_id = project_id.to_owned();
+    let run_id = run_id.to_owned();
+    async move {
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let mut tx = (&mut *tx_connection)
         .begin()
@@ -11841,8 +11845,8 @@ async fn request_agent_run_cancel(
     )
     .bind(requested_at_unix)
     .bind(requested_at_unix)
-    .bind(run_id.to_owned())
-    .bind(project_id)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -11864,6 +11868,7 @@ async fn request_agent_run_cancel(
     }
     tx.rollback().await.map_err(|error| error.to_string())?;
     Ok(false)
+    }
 }
 
 fn agent_run_cancel_requested(
@@ -16591,12 +16596,12 @@ mod tests {
         .unwrap();
         let mut conn = databases.agent.acquire().await.unwrap();
         assert!(
-            agent_run_has_pending_patch(&mut conn, "patch-state-a", "patch-state-run")
+            agent_run_has_pending_patch(&mut conn, "patch-state-a".to_owned(), "patch-state-run".to_owned())
                 .await
                 .unwrap()
         );
         assert!(
-            !agent_run_has_pending_patch(&mut conn, "patch-state-b", "patch-state-run")
+            !agent_run_has_pending_patch(&mut conn, "patch-state-b".to_owned(), "patch-state-run".to_owned())
                 .await
                 .unwrap()
         );
@@ -16607,7 +16612,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            !agent_run_has_pending_patch(&mut conn, "patch-state-a", "patch-state-run")
+            !agent_run_has_pending_patch(&mut conn, "patch-state-a".to_owned(), "patch-state-run".to_owned())
                 .await
                 .unwrap()
         );
@@ -16655,18 +16660,18 @@ mod tests {
         let mut tx = databases.agent.begin().await.unwrap();
         assert!(claim_verification_check(
             &mut *tx,
-            "check-link-project",
-            "check-link-run-a",
-            "compiler-check-unique",
+            "check-link-project".to_owned(),
+            "check-link-run-a".to_owned(),
+            "compiler-check-unique".to_owned(),
             now + 1
         )
         .await
         .unwrap());
         assert!(!claim_verification_check(
             &mut *tx,
-            "check-link-project",
-            "check-link-run-b",
-            "compiler-check-unique",
+            "check-link-project".to_owned(),
+            "check-link-run-b".to_owned(),
+            "compiler-check-unique".to_owned(),
             now + 2
         )
         .await
