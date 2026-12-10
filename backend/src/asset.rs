@@ -1274,7 +1274,7 @@ pub async fn create_job(
                 | "material_builder"
                 | "lod_generation"
         ) {
-            return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, animation_authoring, rig_retargeting, facial_animation, texture_atlas, or lod_generation"));
+            return Err(err(StatusCode::BAD_REQUEST,"asset_pipeline_e2e blender_job_type must be static_prop, humanoid_character, image_to_3d, modular_environment, animation_authoring, rig_retargeting, facial_animation, texture_atlas, material_builder, or lod_generation"));
         }
         if kind == "image_to_3d" {
             let reference = params
