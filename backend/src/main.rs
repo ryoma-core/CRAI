@@ -1688,15 +1688,15 @@ async fn search_knowledge_sources(
             if let Some(id) = request_id.as_deref() {
                 if let Ok(mut connection) = state.agent_db.acquire().await {
                     let _ = sqlx::query(
-                    "UPDATE knowledge_research_requests
-                     SET status = 'failed', error = ?, updated_at_unix = ?
-                     WHERE id = ?",
-                )
-                .bind(&error)
-                .bind(unix_timestamp()?)
-                .bind(id)
-                .execute(&mut *connection)
-                .await;
+                        "UPDATE knowledge_research_requests
+                         SET status = 'failed', error = ?, updated_at_unix = ?
+                         WHERE id = ?",
+                    )
+                    .bind(&error)
+                    .bind(unix_timestamp()?)
+                    .bind(id)
+                    .execute(&mut *connection)
+                    .await;
                 }
             }
             Err((

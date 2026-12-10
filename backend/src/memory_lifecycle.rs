@@ -221,9 +221,11 @@ pub fn spawn_cleanup_worker(pool: SqlitePool) {
                 }
             }
             let checkpoint = match pool.acquire().await {
-                Ok(mut connection) => sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-                    .fetch_one(&mut *connection)
-                    .await,
+                Ok(mut connection) => {
+                    sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+                        .fetch_one(&mut *connection)
+                        .await
+                }
                 Err(error) => Err(error),
             };
             if let Err(error) = checkpoint {
