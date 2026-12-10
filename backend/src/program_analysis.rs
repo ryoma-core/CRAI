@@ -1099,9 +1099,9 @@ pub async fn search_project_symbols(
     let scan_id: Option<String> = {
         let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
         sqlx::query_scalar(
-        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
-    )
-    .bind(project_id)
+            "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
+        )
+        .bind(project_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| error.to_string())?
@@ -1113,9 +1113,9 @@ pub async fn search_project_symbols(
     let rows = {
         let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
         sqlx::query(
-        "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
-    )
-    .bind(&scan_id)
+            "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
+        )
+        .bind(&scan_id)
         .fetch_all(&mut *connection)
         .await
         .map_err(|error| error.to_string())?
