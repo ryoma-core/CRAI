@@ -1568,6 +1568,7 @@ async fn search_knowledge_sources(
             })),
         ));
     }
+    let agent_db = state.agent_db.clone();
     let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1579,7 +1580,7 @@ async fn search_knowledge_sources(
     })?;
     let request_id = request.request_id;
     if let Some(id) = request_id.clone() {
-        let mut connection = state.agent_db.acquire().await.map_err(|error| (
+        let mut connection = agent_db.acquire().await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "Research request connection failed", "details": error.to_string() })),
         ))?;
@@ -1612,7 +1613,7 @@ async fn search_knowledge_sources(
             let now = unix_timestamp()?;
             let mut persisted_candidates = Vec::with_capacity(candidates.len());
             for mut candidate in candidates {
-                let mut connection = state.agent_db.acquire().await.map_err(|error| (
+                let mut connection = agent_db.acquire().await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "Candidate persistence connection failed", "details": error.to_string() })),
                 ))?;
@@ -1664,7 +1665,7 @@ async fn search_knowledge_sources(
             }
             let candidates = persisted_candidates;
             if let Some(id) = request_id.clone() {
-                let mut connection = state.agent_db.acquire().await.map_err(|error| (
+                let mut connection = agent_db.acquire().await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": "Research completion connection failed", "details": error.to_string() })),
                 ))?;
@@ -1690,7 +1691,7 @@ async fn search_knowledge_sources(
         }
         Err(error) => {
             if let Some(id) = request_id.clone() {
-                if let Ok(mut connection) = state.agent_db.acquire().await {
+                if let Ok(mut connection) = agent_db.acquire().await {
                     let _ = sqlx::query(
                         "UPDATE knowledge_research_requests
                          SET status = 'failed', error = ?, updated_at_unix = ?
