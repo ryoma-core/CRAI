@@ -2367,3 +2367,102 @@ CC. NEXT ACTIONS
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - RUN #107 E0505 AND TRANSACTION OWNERSHIP FIX
+====================================================================
+
+CD. RUN #107 FAILURE EVIDENCE
+-----------------------------
+Run #107:
+https://github.com/ryoma-core/CRAI/actions/runs/48556269998
+Tested application SHA:
+148ad24ec647e4ffc9092f21cdc9b8696b0ec266
+
+Results:
+- Rust formatting: PASS
+- Backend cargo check: FAIL
+- Backend tests: SKIPPED
+- Backend release build: SKIPPED
+- Frontend production build: PASS
+
+Single compiler error:
+error[E0505]: cannot move out of tx_connection because it is borrowed
+backend/src/workspace.rs:4617
+
+Borrow origin:
+let mut tx = match (&mut *tx_connection).begin().await { ... }
+
+Move rejected:
+drop(tx_connection) in the Err arm.
+
+The compiler notes that the temporary
+Result<sqlx::Transaction<'_, Sqlite>, sqlx::Error> may still be dropped
+after the Err arm, so its lifetime may still be borrowing tx_connection.
+This is a Rust ownership/lifetime error, not a SQLx runtime failure.
+
+CE. ROOT CAUSE AND DESIGN-LEVEL CORRECTION
+------------------------------------------
+The previous fix correctly identified that the manually acquired
+PoolConnection must not remain checked out while release_patch_lock performs
+another pool acquisition against the max_connections(1) Agent DB pool.
+
+However, the explicit drop approach was not valid in the transaction-begin
+match expression: the begin() Result temporary retains a borrow relationship
+to tx_connection, and moving the guard in the Err arm triggers E0505.
+
+The deeper design issue is unnecessary manual connection ownership in this
+function. SQLx Pool::begin() starts a transaction using a pool-managed
+connection. The transaction owns the connection lifecycle, so commit/rollback
+returns it through SQLx without a separate PoolConnection guard in this
+function.
+
+This removes:
+- the manually acquired tx_connection;
+- the borrow/move conflict in the begin error arm;
+- explicit connection drop ordering on DB error, commit error, and success;
+- the possibility that a separately held guard starves lock cleanup.
+
+The lock cleanup calls remain in all existing success and error paths.
+Hash-guarded file compensation and transaction atomicity are preserved.
+
+CF. FIX COMMITTED TO MASTER
+---------------------------
+Commit:
+03e896929f570419b3ed0d4663972cd00c9e377e
+fix(workspace): use pool-owned patch apply transaction
+
+Change in backend/src/workspace.rs:
+- Replace state.agent_db.acquire() followed by
+  (&mut *tx_connection).begin() with state.agent_db.begin().
+- Remove explicit drop(tx_connection) calls from transaction failure,
+  commit failure, and successful commit paths.
+- Retain existing filesystem compensation and release_patch_lock calls.
+- Keep the existing regression assertion that the applied batch has zero
+  active proposal locks before rollback is attempted.
+
+Important scope note:
+Other functions in workspace.rs still use manual PoolConnection guards.
+They were not changed because their transaction/cleanup lifecycles differ.
+Do not mass-rewrite them without tracing their connection usage and pool
+re-entry behavior.
+
+CG. VERIFICATION STATUS AND NEXT PLAN
+--------------------------------------
+The source change is committed, but it is NOT yet CI-verified.
+
+1. Inspect the workflow triggered by 03e8969.
+2. Confirm cargo check compiles state.agent_db.begin() with the current SQLx
+   version and transaction type.
+3. Confirm all backend tests pass, especially
+   patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle.
+4. Confirm the zero-lock assertion passes and rollback returns HTTP 200.
+5. Confirm release build and frontend production build.
+6. If CI fails, collect the complete failing log and trace the next exact cause.
+7. Append the final run ID, tested SHA, test totals, and result.
+8. Synchronize this document to master with [skip ci].
+
+END OF SESSION UPDATE
+====================================================================
