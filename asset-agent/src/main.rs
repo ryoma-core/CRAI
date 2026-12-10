@@ -3462,6 +3462,9 @@ async fn run_image_generation_job(
     }
     let width = u32::from_be_bytes(bytes[16..20].try_into().map_err(|_| "Invalid PNG width")?);
     let height = u32::from_be_bytes(bytes[20..24].try_into().map_err(|_| "Invalid PNG height")?);
+    if width != resolution as u32 || height != resolution as u32 {
+        return Err(format!("Generated PNG dimensions {width}x{height} do not match requested resolution {resolution}"));
+    }
     if width == 0 || height == 0 || width > 4096 || height > 4096 {
         return Err("Generated PNG dimensions are outside the supported range".into());
     }

@@ -1,12 +1,19 @@
-# CRAI Image Intelligence Provider (Windows)
+# CRAI Asset Providers (Windows)
 
-The adapter uses a separately installed ComfyUI instance and an API-format workflow JSON. CRAI does not install ComfyUI, download model weights, or choose a model license.
+CRAI Asset Intelligence uses independent optional providers. All core inference and Asset Agent execution remain Windows-native. Provider services are not required for CRAI startup, chat, retrieval, or deterministic Blender jobs.
 
-## Configure ComfyUI
+## Image Intelligence: ComfyUI
 
-Install ComfyUI and the selected checkpoint/workflow using its official Windows instructions. Export the workflow in API format. It must contain a positive conditioning node (text input), negative conditioning node (text input), Empty Latent Image node (width/height), sampler (seed or noise_seed), and Save Image output node. Node IDs are configured explicitly because ComfyUI graphs are model-specific.
+The image adapter uses a separately installed ComfyUI instance and an API-format workflow JSON. CRAI does not install ComfyUI, download model weights, or choose a model license.
 
-## Start the CRAI adapter
+The workflow must contain:
+- Positive conditioning node with a text input.
+- Negative conditioning node with a text input.
+- Empty Latent Image node with width and height inputs.
+- Sampler node with seed or noise_seed.
+- Save Image output node.
+
+Node IDs are configured explicitly because ComfyUI graphs are model-specific.
 
 PowerShell example:
 
@@ -26,12 +33,38 @@ PowerShell example:
 
 Set the same provider token, URL, and model in the Asset Agent process environment before starting crai-asset-agent run. Never put secrets in Asset Job parameters or repository files.
 
-## Jobs
-
-Create an image_generation Asset Job. The job brief is the prompt. Parameters:
+Create an image_generation Asset Job. Its brief is the prompt. Parameters:
 - image_kind: concept_art, texture_base_color, texture_normal, texture_roughness, texture_metallic, or texture_ao.
 - resolution: 512, 768, or 1024.
 - negative_prompt: optional, maximum 4 KiB.
 - seed: optional unsigned 63-bit integer; omitted seeds are derived from the Job ID.
 
 Outputs are generated-image.png and image-generation-report.json. Generated Normal/Roughness/Metallic/AO images are not automatically physically correct. Validate channel semantics and color space, then bind them through Material Intelligence before production use.
+
+## Image-to-3D: Stable Fast 3D (experimental)
+
+Upstream: https://github.com/Stability-AI/stable-fast-3d
+
+Stable Fast 3D is the currently documented image-to-3D adapter for Windows. Windows support is experimental; validate the exact Windows, Python, PyTorch, CUDA runtime, NVIDIA driver, and GPU combination before enabling it. Model access is gated and the Stability AI Community License must be reviewed for the intended use.
+
+Start the adapter from the supported Windows Python environment:
+
+    $env:CRAI_3D_HOST = "127.0.0.1"
+    $env:CRAI_3D_PORT = "8090"
+    $env:CRAI_3D_PROVIDER_TOKEN = "<random secret>"
+    python .\asset-agent\providers\stable_fast_3d_service.py
+
+Configure the Asset Agent process:
+
+    $env:CRAI_3D_PROVIDER_URL = "http://127.0.0.1:8090"
+    $env:CRAI_3D_PROVIDER_MODEL = "stabilityai/stable-fast-3d"
+    $env:CRAI_3D_PROVIDER_TOKEN = "<same random secret>"
+
+The provider returns a GLB. The Blender worker performs structural QA and preview rendering; a Bevy reload check and human review remain separate gates.
+
+## Platform and security boundary
+
+- Keep provider services loopback-bound unless remote access is explicitly required and protected by authentication and firewall restrictions.
+- Never commit provider tokens.
+- Provider model weights and licenses are managed separately from CRAI.
+- Provider outputs are untrusted inputs and must pass file, structure, and downstream quality validation.
