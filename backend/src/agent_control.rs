@@ -923,7 +923,7 @@ pub async fn require_permission_with_pool(
     let consumed_at = now();
     if one_time != 0 {
         let updated=sqlx::query("UPDATE project_permission_grants SET consumed_at_unix=? WHERE id=? AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
-            .bind(consumed_at).bind(&grant_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .bind(consumed_at).bind(grant_id.clone()).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         if updated.rows_affected() != 1 {
             return Err(err(
                 StatusCode::CONFLICT,

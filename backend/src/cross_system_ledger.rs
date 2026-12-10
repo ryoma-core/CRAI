@@ -298,7 +298,7 @@ pub async fn append_trusted_event_in_transaction(
     let previous_hash: Option<String> = sqlx::query_scalar(
         "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
     )
-    .bind(project_id)
+    .bind(project_id.to_owned())
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| format!("Previous event hash lookup failed: {error}"))?;
@@ -317,10 +317,10 @@ pub async fn append_trusted_event_in_transaction(
          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(id.clone())
-    .bind(project_id)
-    .bind(&event.source)
+    .bind(project_id.to_owned())
+    .bind(event.source.clone())
     .bind(event.event_type.clone())
-    .bind(&event.external_event_id)
+    .bind(event.external_event_id.clone())
     .bind(event.correlation_id.clone())
     .bind(event.actor.clone())
     .bind(event.occurred_at_unix)

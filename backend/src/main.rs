@@ -1650,7 +1650,7 @@ async fn search_knowledge_sources(
                          WHERE research_request_id = ? AND canonical_url = ?",
                     )
                     .bind(request_id.to_owned())
-                    .bind(&candidate.url)
+                    .bind(candidate.url.clone())
                     .fetch_one(&mut *connection)
                     .await
                     .map_err(|error| (
@@ -1673,7 +1673,7 @@ async fn search_knowledge_sources(
                      WHERE id = ?",
                 )
                 .bind(unix_timestamp()?)
-                .bind(id)
+                .bind(id.to_owned())
                 .execute(&mut *connection)
                 .await
                 .map_err(|error| (
@@ -1697,7 +1697,7 @@ async fn search_knowledge_sources(
                     )
                     .bind(error.clone())
                     .bind(unix_timestamp()?)
-                    .bind(id)
+                    .bind(id.to_owned())
                     .execute(&mut *connection)
                     .await;
                 }
