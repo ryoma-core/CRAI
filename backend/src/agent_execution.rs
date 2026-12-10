@@ -1165,8 +1165,6 @@ async fn persist_agent_role_state_owned(
     status: String,
     output: Value,
 ) -> Result<(), String> {
-    // AgentRole names are static literals. Keep this as &'static str so async
-    // SQLx error adapters never capture a borrow of an owned String across await.
     let role_name = role.as_str();
     let task_id = output
         .get("task_id")
@@ -1191,105 +1189,27 @@ async fn persist_agent_role_state_owned(
         return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
     }
     let now = now_unix();
-    // The run-level and task-scoped records are two views of one logical state
-    // transition. Persist them atomically so a failed task-scoped write cannot
-    // leave the global role projection ahead of the authoritative task record.
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
-    let result = async {
-        if let Some(task_id) = task_id.clone() {
-            let identity_valid: i64 = sqlx::query_scalar(
-                "SELECT
-                    EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)
-                    AND EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)",
-            )
-            .bind(task_id.to_owned())
-            .bind(project_id.clone())
-            .bind(run_id.clone())
-            .bind(project_id.clone())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| format!("Validate {role_name} task/run identity: {error}"))?;
-            if identity_valid != 1 {
-                return Err(format!(
-                    "Refused to persist {role_name} state because the task/run does not belong to the requested project"
-                ));
-            }
-        }
-        let result = sqlx::query(
-            "INSERT INTO agent_run_role_states
-             (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
-             VALUES(?,?,?,?,?,?,?,1,?,?)
-             ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
-                status=excluded.status,
-                output_json=excluded.output_json,
-                revision=agent_run_role_states.revision+1,
-                updated_at_unix=excluded.updated_at_unix
-             WHERE agent_run_role_states.project_id=excluded.project_id"
-        )
-        .bind(run_id.clone()).bind(project_id.clone()).bind(role_name.to_owned()).bind(persisted_stage.clone())
-        .bind(cycle as i64).bind(status.clone()).bind(encoded.clone()).bind(now).bind(now)
-        .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} state: {error}"))?;
-        if result.rows_affected() != 1 {
-            return Err(format!(
-                "Refused to overwrite {role_name} state because the run/project identity did not match"
-            ));
-        }
-        if let Some(task_id) = task_id.clone() {
-            if status == "running" {
-                let encoded_details: Option<String> = sqlx::query_scalar(
-                    "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?"
-                )
-                .bind(task_id.to_owned())
-                .bind(project_id.clone())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|error| format!("Read shared Agent Workspace for {role_name}: {error}"))?
-                .flatten();
-                let mut details = encoded_details
-                    .as_deref()
-                    .map(serde_json::from_str::<Value>)
-                    .transpose()
-                    .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
-                let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
-                persist_shared_agent_workspace(
-                    &mut *tx,
-                    project_id.clone(),
-                    task_id.to_owned(),
-                    role,
-                    stage.clone(),
-                    cycle,
-                    status.clone(),
-                    output.clone(),
-                    planned_recipients.clone(),
-                    &mut details,
-                )
-                .await?;
-            }
-            let task_result = sqlx::query(
-                "INSERT INTO agent_task_role_states
-                 (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
-                 VALUES(?,?,?,?,?,?,?, ?,1,?,?)
-                 ON CONFLICT(run_id,task_id,role,stage,cycle) DO UPDATE SET
-                    status=excluded.status,output_json=excluded.output_json,
-                    revision=agent_task_role_states.revision+1,
-                    updated_at_unix=excluded.updated_at_unix
-                 WHERE agent_task_role_states.project_id=excluded.project_id"
-            )
-            .bind(run_id.clone()).bind(project_id.clone()).bind(task_id.clone()).bind(role_name.to_owned()).bind(stage.clone())
-            .bind(cycle as i64).bind(status.clone()).bind(encoded.clone()).bind(now).bind(now)
-            .execute(&mut *tx).await.map_err(|error| format!("Persist {role_name} task state: {error}"))?;
-            if task_result.rows_affected() != 1 {
-                return Err(format!(
-                    "Refused to overwrite {role_name} state for a different task/project identity"
-                ));
-            }
-        }
-        Ok::<(), String>(())
-    }.await;
+
+    let result = persist_agent_role_state_in_transaction(
+        &mut *tx,
+        project_id,
+        run_id,
+        role,
+        stage,
+        persisted_stage,
+        cycle,
+        status,
+        encoded,
+        now,
+        task_id,
+        output,
+    )
+    .await;
 
     match result {
         Ok(()) => tx
@@ -1301,6 +1221,138 @@ async fn persist_agent_role_state_owned(
             Err(error)
         }
     }
+}
+
+async fn persist_agent_role_state_in_transaction(
+    tx: &mut sqlx::SqliteConnection,
+    project_id: String,
+    run_id: String,
+    role: AgentRole,
+    stage: String,
+    persisted_stage: String,
+    cycle: usize,
+    status: String,
+    encoded: String,
+    now: i64,
+    task_id: Option<String>,
+    output: Value,
+) -> Result<(), String> {
+    let role_name = role.as_str();
+
+    if let Some(task_id) = task_id.as_ref() {
+        let identity_valid: i64 = sqlx::query_scalar(
+            "SELECT
+                EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)
+                AND EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)",
+        )
+        .bind(task_id.clone())
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .bind(project_id.clone())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| format!("Validate {role_name} task/run identity: {error}"))?;
+        if identity_valid != 1 {
+            return Err(format!(
+                "Refused to persist {role_name} state because the task/run does not belong to the requested project"
+            ));
+        }
+    }
+
+    let result = sqlx::query(
+        "INSERT INTO agent_run_role_states
+         (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,?,1,?,?)
+         ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
+            status=excluded.status,
+            output_json=excluded.output_json,
+            revision=agent_run_role_states.revision+1,
+            updated_at_unix=excluded.updated_at_unix
+         WHERE agent_run_role_states.project_id=excluded.project_id",
+    )
+    .bind(run_id.clone())
+    .bind(project_id.clone())
+    .bind(role_name.to_owned())
+    .bind(persisted_stage)
+    .bind(cycle as i64)
+    .bind(status.clone())
+    .bind(encoded.clone())
+    .bind(now)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Persist {role_name} state: {error}"))?;
+    if result.rows_affected() != 1 {
+        return Err(format!(
+            "Refused to overwrite {role_name} state because the run/project identity did not match"
+        ));
+    }
+
+    if let Some(task_id) = task_id {
+        if status == "running" {
+            let encoded_details: Option<String> = sqlx::query_scalar(
+                "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?",
+            )
+            .bind(task_id.clone())
+            .bind(project_id.clone())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("Read shared Agent Workspace for {role_name}: {error}"))?
+            .flatten();
+            let mut details = encoded_details
+                .as_deref()
+                .map(serde_json::from_str::<Value>)
+                .transpose()
+                .map_err(|error| {
+                    format!("Decode shared Agent Workspace for {role_name}: {error}")
+                })?;
+            let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
+            persist_shared_agent_workspace(
+                &mut *tx,
+                project_id.clone(),
+                task_id.clone(),
+                role,
+                stage.clone(),
+                cycle,
+                status.clone(),
+                output.clone(),
+                planned_recipients,
+                &mut details,
+            )
+            .await?;
+        }
+
+        let task_result = sqlx::query(
+            "INSERT INTO agent_task_role_states
+             (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+             VALUES(?,?,?,?,?,?,?, ?,1,?,?)
+             ON CONFLICT(run_id,task_id,role,stage,cycle) DO UPDATE SET
+                status=excluded.status,output_json=excluded.output_json,
+                revision=agent_task_role_states.revision+1,
+                updated_at_unix=excluded.updated_at_unix
+             WHERE agent_task_role_states.project_id=excluded.project_id",
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .bind(task_id)
+        .bind(role_name.to_owned())
+        .bind(stage)
+        .bind(cycle as i64)
+        .bind(status)
+        .bind(encoded)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Persist {role_name} task state: {error}"))?;
+        if task_result.rows_affected() != 1 {
+            return Err(format!(
+                "Refused to overwrite {role_name} state for a different task/project identity"
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 fn specialist_task_text(task_details: Option<&Value>) -> String {
@@ -9134,19 +9186,52 @@ async fn record_repair_strategy_outcomes(
         "awaiting_user_verification" | "unverified" => "awaiting_verification",
         "pending" if run_status == "awaiting_approval" => "awaiting_approval",
         _ => "active",
-    };
+    }
+    .to_owned();
+
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
+    let result = record_repair_strategy_outcomes_in_transaction(
+        &mut *tx,
+        project_id,
+        run_id,
+        outcome,
+        summary,
+        verification_evidence_json,
+        verification_evidence_sha256,
+        repair_run_status,
+    )
+    .await;
+
+    match result {
+        Ok(()) => tx.commit().await.map_err(|error| error.to_string()),
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
+    }
+}
+
+async fn record_repair_strategy_outcomes_in_transaction(
+    tx: &mut sqlx::SqliteConnection,
+    project_id: String,
+    run_id: String,
+    outcome: String,
+    summary: String,
+    verification_evidence_json: String,
+    verification_evidence_sha256: String,
+    repair_run_status: String,
+) -> Result<(), String> {
     sqlx::query(
         "UPDATE agent_repair_runs
          SET status=?,updated_at_unix=?,last_error=?,
              verification_evidence_json=?,verification_evidence_sha256=?
          WHERE project_id=? AND run_id=?",
     )
-    .bind(repair_run_status.to_owned())
+    .bind(repair_run_status)
     .bind(now_unix())
     .bind(if outcome == "unresolved" {
         summary.clone()
@@ -9161,33 +9246,52 @@ async fn record_repair_strategy_outcomes(
     .await
     .map_err(|error| error.to_string())?;
 
-    // Intermediate states are durable, but they must not update strategy memory.
     if matches!(
         outcome.as_str(),
         "pending" | "unverified" | "awaiting_user_verification"
     ) {
-        return tx.commit().await.map_err(|error| error.to_string());
+        return Ok(());
     }
+
     let rows = sqlx::query(
-        "SELECT attempt_id,failure_class,strategy_id,strategy_text FROM agent_repair_strategy_attempts
-         WHERE project_id=? AND run_id=? AND outcome='pending'"
-    ).bind(project_id.clone()).bind(run_id.to_owned()).fetch_all(&mut *tx).await.map_err(|error|error.to_string())?;
+        "SELECT attempt_id,failure_class,strategy_id,strategy_text
+         FROM agent_repair_strategy_attempts
+         WHERE project_id=? AND run_id=? AND outcome='pending'",
+    )
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+
     for row in rows {
         let attempt_id: String = row.get("attempt_id");
         let failure_class: String = row.get("failure_class");
         let strategy_id: String = row.get("strategy_id");
         let strategy_text: String = row.get("strategy_text");
+
         let updated = sqlx::query(
             "UPDATE agent_repair_strategy_attempts
-             SET outcome=?,outcome_summary=?,verification_evidence_json=?,verification_evidence_sha256=?,updated_at_unix=?
-             WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'"
-        ).bind(outcome.clone()).bind(summary.clone()).bind(verification_evidence_json.clone()).bind(verification_evidence_sha256.clone())
-         .bind(now_unix()).bind(attempt_id.clone()).bind(project_id.clone()).bind(run_id.to_owned())
-         .execute(&mut *tx).await
-         .map_err(|error|error.to_string())?;
+             SET outcome=?,outcome_summary=?,verification_evidence_json=?,
+                 verification_evidence_sha256=?,updated_at_unix=?
+             WHERE attempt_id=? AND project_id=? AND run_id=? AND outcome='pending'",
+        )
+        .bind(outcome.clone())
+        .bind(summary.clone())
+        .bind(verification_evidence_json.clone())
+        .bind(verification_evidence_sha256.clone())
+        .bind(now_unix())
+        .bind(attempt_id)
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+
         if updated.rows_affected() != 1 {
             continue;
         }
+
         sqlx::query(
             "INSERT INTO agent_repair_strategy_memory
              (project_id,failure_class,strategy_id,strategy_text,attempts,verified_successes,
@@ -9202,17 +9306,33 @@ async fn record_repair_strategy_outcomes(
                 last_outcome=excluded.last_outcome,last_summary=excluded.last_summary,
                 last_verified_run_id=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verified_run_id ELSE agent_repair_strategy_memory.last_verified_run_id END,
                 last_verification_evidence_sha256=CASE WHEN excluded.verified_successes>0 THEN excluded.last_verification_evidence_sha256 ELSE agent_repair_strategy_memory.last_verification_evidence_sha256 END,
-                updated_at_unix=excluded.updated_at_unix"
-        ).bind(project_id.clone()).bind(failure_class.clone()).bind(strategy_id.clone()).bind(strategy_text.clone())
-         .bind(if outcome=="verified_success" {1i64} else {0i64})
-         .bind(if outcome=="unresolved" {1i64} else {0i64})
-         .bind(outcome.clone()).bind(summary.clone())
-         .bind(if outcome=="verified_success" {Some(run_id.clone())} else {None})
-         .bind(if outcome=="verified_success" {verification_evidence_sha256.clone()} else {String::new()})
-         .bind(now_unix())
-         .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+                updated_at_unix=excluded.updated_at_unix",
+        )
+        .bind(project_id.clone())
+        .bind(failure_class)
+        .bind(strategy_id)
+        .bind(strategy_text)
+        .bind(if outcome == "verified_success" { 1_i64 } else { 0_i64 })
+        .bind(if outcome == "unresolved" { 1_i64 } else { 0_i64 })
+        .bind(outcome.clone())
+        .bind(summary.clone())
+        .bind(if outcome == "verified_success" {
+            Some(run_id.clone())
+        } else {
+            None
+        })
+        .bind(if outcome == "verified_success" {
+            verification_evidence_sha256.clone()
+        } else {
+            String::new()
+        })
+        .bind(now_unix())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
     }
-    tx.commit().await.map_err(|error| error.to_string())
+
+    Ok(())
 }
 
 fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String, String) {
