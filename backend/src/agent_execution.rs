@@ -11635,6 +11635,7 @@ pub(crate) async fn resume_run_impl(
                     Err(error) => Err(error),
                 };
             }
+        }
         return Err(api_error(
             StatusCode::CONFLICT,
             "Agent Run was resumed by another request or cancelled",
