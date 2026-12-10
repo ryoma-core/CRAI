@@ -3936,7 +3936,7 @@ async fn inspect_project_file(
     if !valid_relative_path(&relative) || sensitive_project_path(&relative) {
         return Err("Invalid or sensitive project-relative path".into());
     }
-    let candidate = root.join(relative);
+    let candidate = root.join(&relative);
     let path = tokio::fs::canonicalize(&candidate)
         .await
         .map_err(|error| error.to_string())?;
