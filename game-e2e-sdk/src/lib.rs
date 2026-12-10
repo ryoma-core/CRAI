@@ -214,7 +214,6 @@ fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-
 /// Host-side process outcome. A cancelled or timed-out process is killed and
 /// reaped before this function returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
