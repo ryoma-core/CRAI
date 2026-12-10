@@ -2276,3 +2276,94 @@ Awaiting CI evidence:
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-10 - RUN #105 ROOT CAUSE AND LOCK LIFECYCLE FIX
+====================================================================
+
+BY. RUN #105 FINAL RESULT
+-------------------------
+Run #105:
+https://github.com/ryoma-core/CRAI/actions/runs/48554425517
+Tested SHA:
+dee409d37b70dc1fcebabff949f4f8058cfd7c6f23
+
+Results:
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Frontend production build: PASS
+- Backend tests: FAIL, 1000 passed, 1 failed, 2 ignored
+- Backend release build: SKIPPED
+
+Only failing test:
+workspace_patch_batch_http_tests::patch_batch_http_contract_preserves_frontend_field_names_through_lifecycle
+
+Exact response:
+{"error":"A file patch is already being processed"}
+HTTP 409, expected 200.
+
+BZ. CONFIRMED ROOT CAUSE: APPLY CONNECTION HELD DURING LOCK RELEASE
+-------------------------------------------------------------------
+The diagnostic response proves rollback failed while acquiring the proposal
+lock. Source tracing identified the successful apply path as the source of
+the stale lock.
+
+Confirmed code facts:
+1. apply_patch_batch manually acquires a PoolConnection:
+   let mut tx_connection = state.agent_db.acquire().await
+2. It begins and commits the transaction through that connection.
+3. tx.commit() consumes Transaction but does not drop the separately held
+   tx_connection guard.
+4. Success cleanup calls release_patch_lock(&state, held).
+5. release_patch_lock executes DELETE through state.agent_db, requiring a
+   fresh pool acquisition.
+6. Agent SQLite pool is configured with max_connections(1) in database.rs.
+7. release_patch_lock discards SQL errors. A pool timeout is therefore hidden
+   and the apply handler can return success while the lock row remains.
+8. The next rollback attempts INSERT OR IGNORE for the same proposal primary
+   key and returns "A file patch is already being processed".
+
+Observed state transition:
+apply returns success + lock row persists -> rollback lock acquisition
+conflicts.
+
+CA. FIX APPLIED TO MASTER
+-------------------------
+Commit:
+f0d6f7e2bac5b41d31f3a396c630f5cf3d170081
+fix(workspace): release apply connection before patch locks
+
+Changes:
+- Drop tx_connection in the transaction-begin error branch before pool-based
+  lock cleanup.
+- Drop the manual connection after transaction rollback and before lock
+  cleanup for DB/audit/lineage errors.
+- Drop the manual connection after tx.commit() error and before lock cleanup.
+- Drop tx_connection after successful commit and before release_patch_lock.
+
+The fix corrects connection lifecycle ordering. It does not bypass lock
+ownership or weaken hash validation.
+
+CB. REGRESSION ASSERTION
+-----------------------
+Commit:
+148ad24ec647e4ffc9092f21cdc9b8696b0ec266
+test(workspace): assert batch locks released after apply
+
+The HTTP lifecycle test now queries project_patch_locks for every proposal
+belonging to the just-applied batch and asserts the count is zero before
+calling rollback. This verifies lock cleanup at the apply boundary.
+
+CC. NEXT ACTIONS
+----------------
+1. Inspect the latest master CI run after f0d6f7e and 148ad24.
+2. Confirm formatting, cargo check, and the complete backend test suite.
+3. Confirm the new zero-lock assertion passes and rollback returns HTTP 200.
+4. If another test fails, use its exact log and trace the source.
+5. Confirm release build and frontend build after tests pass.
+6. Append exact run URL, SHA, test totals, and new findings here.
+7. Sync this document to master with [skip ci].
+
+END OF SESSION UPDATE
+====================================================================
