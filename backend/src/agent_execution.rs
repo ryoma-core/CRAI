@@ -7239,11 +7239,11 @@ async fn ensure_agent_experience_revision_tracking(
     }
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::raw_sql(
+    sqlx::query(
         "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
             project_id TEXT PRIMARY KEY,
             revision INTEGER NOT NULL CHECK(revision >= 0)
-         );",
+         )",
     )
     .execute(&mut *tx)
     .await?;
@@ -7279,14 +7279,18 @@ async fn ensure_agent_experience_revision_tracking(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::raw_sql(
+    sqlx::query(
         "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_insert
          AFTER INSERT ON agent_experiences BEGIN
            INSERT INTO agent_experience_revisions(project_id,revision)
            VALUES(NEW.project_id,1)
            ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
-         END;
-         CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_update
+         END",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_update
          AFTER UPDATE ON agent_experiences BEGIN
            INSERT INTO agent_experience_revisions(project_id,revision)
            VALUES(NEW.project_id,1)
@@ -7295,14 +7299,18 @@ async fn ensure_agent_experience_revision_tracking(
            VALUES(OLD.project_id,0);
            UPDATE agent_experience_revisions SET revision=revision+1
            WHERE project_id=OLD.project_id AND OLD.project_id<>NEW.project_id;
-         END;
-         CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_delete
+         END",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_delete
          AFTER DELETE ON agent_experiences BEGIN
            INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
            VALUES(OLD.project_id,0);
            UPDATE agent_experience_revisions SET revision=revision+1
            WHERE project_id=OLD.project_id;
-         END;",
+         END",
     )
     .execute(&mut *tx)
     .await?;
