@@ -473,11 +473,12 @@ async fn acquire_patch_lock(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
-async fn release_patch_lock(state: &AppState, patch_id: &str) {
-    let _ = sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ?")
+async fn release_patch_lock(state: &AppState, patch_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ?")
         .bind(patch_id)
         .execute(&state.agent_db)
-        .await;
+        .await
+        .map(|_| ())
 }
 
 pub async fn apply_patch_proposal(
@@ -4137,24 +4138,9 @@ pub async fn rollback_patch_batch(
         ));
     }
 
-    let mut tx_connection = match state.agent_db.acquire().await {
-        Ok(connection) => connection,
-        Err(error) => {
-            for restored_index in restored.iter().rev() {
-                let item = &files[*restored_index];
-                if let Ok(current) = tokio::fs::read(&item.file).await {
-                    if patch_engine::sha256_hex(&current) == item.original_hash {
-                        let _ = atomic_replace(&item.file, item.proposed.as_bytes()).await;
-                    }
-                }
-            }
-            for held in &locked {
-                release_patch_lock(&state, held).await;
-            }
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
-        }
-    };
-    let mut tx = match (&mut *tx_connection).begin().await {
+    // Use the pool-owned transaction so rollback cleanup can reacquire the
+    // single-connection Agent DB pool after the transaction is finished.
+    let mut tx = match state.agent_db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
             for restored_index in restored.iter().rev() {
