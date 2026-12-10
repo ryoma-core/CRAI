@@ -3573,7 +3573,12 @@ mod controlled_verification_provenance_tests {
         .await
         .unwrap();
         assert!(
-            !controlled_verification_is_acceptable(&mut *tx, "p".to_owned(), "run-1".to_owned(), Some(claim.clone()))
+            !controlled_verification_is_acceptable(
+                &mut *tx,
+                "p".to_owned(),
+                "run-1".to_owned(),
+                Some(claim.clone()),
+            )
                 .await
                 .unwrap()
         );
