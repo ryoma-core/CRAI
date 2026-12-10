@@ -1187,14 +1187,14 @@ pub async fn effective_parallelism(
 ) -> Result<(usize, &'static str), sqlx::Error> {
     let mut connection = pool.acquire().await?;
     let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb FROM engineering_resource_policies WHERE project_id=?")
-        .bind(&project_id).fetch_optional(&mut *connection).await?;
+        .bind(project_id.clone()).fetch_optional(&mut *connection).await?;
     let Some(policy) = policy else {
         let latest = sqlx::query(
             "SELECT observed_at_unix,diagnosis_json FROM engineering_resource_samples
              WHERE project_id=?
                AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
              ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-        ).bind(&project_id).fetch_optional(&mut *connection).await?;
+        ).bind(project_id.clone()).fetch_optional(&mut *connection).await?;
         if let Some(row) = latest {
             let observed: i64 = row.get("observed_at_unix");
             let fresh = now.saturating_sub(observed) <= 120 && observed <= now + 30;
@@ -1213,7 +1213,7 @@ pub async fn effective_parallelism(
         return Ok((requested.min(4), "resource_policy_not_configured"));
     };
     let latest=sqlx::query("SELECT cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,observed_at_unix FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
-        .bind(&project_id).fetch_optional(&mut *connection).await?;
+        .bind(project_id.clone()).fetch_optional(&mut *connection).await?;
     let sample = latest.as_ref().map(|r| (
         r.get("cpu_percent"), r.get("memory_percent"), r.get("free_memory_mb"),
         r.get("gpu_memory_percent"), r.get("active_jobs"),
@@ -1237,7 +1237,7 @@ pub async fn effective_parallelism(
          WHERE project_id=?
            AND json_extract(diagnosis_json,'$.status') IN ('normal','warning','critical')
          ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-    ).bind(&project_id).fetch_optional(&mut *connection).await?;
+    ).bind(project_id.clone()).fetch_optional(&mut *connection).await?;
     let diagnosis_time = diagnosis_latest.as_ref().map(|row| row.get::<i64,_>("observed_at_unix"));
     let diagnosis_fresh = diagnosis_time.is_some_and(|t| now.saturating_sub(t) <= 120 && t <= now + 30);
     let diagnosis = diagnosis_latest.as_ref()
@@ -1265,7 +1265,7 @@ pub async fn get_resource_samples(
             LIMIT 300
          ) ORDER BY observed_at_unix ASC,id ASC",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .fetch_all(&state.agent_db)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2523,8 +2523,8 @@ async fn validate_observability_context(
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)",
         )
-        .bind(run_id)
-        .bind(&project_id)
+        .bind(run_id.clone())
+        .bind(project_id.clone())
         .fetch_one(&mut *connection)
         .await
         .map_err(|e| e.to_string())?;
@@ -2536,8 +2536,8 @@ async fn validate_observability_context(
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM project_tasks WHERE id=? AND project_id=?)",
         )
-        .bind(task_id)
-        .bind(&project_id)
+        .bind(task_id.clone())
+        .bind(project_id.clone())
         .fetch_one(&mut *connection)
         .await
         .map_err(|e| e.to_string())?;
@@ -2548,7 +2548,7 @@ async fn validate_observability_context(
     if let (Some(run_id), Some(task_id)) = (run_id, task_id) {
         let linked:i64=sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND task_id=?)"
-        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(&mut *connection).await.map_err(|e|e.to_string())?;
+        ).bind(project_id.clone()).bind(run_id.clone()).bind(task_id.clone()).fetch_one(&mut *connection).await.map_err(|e|e.to_string())?;
         if linked != 1 {
             return Err("Observability task_id is not dispatched by the supplied run_id".into());
         }
