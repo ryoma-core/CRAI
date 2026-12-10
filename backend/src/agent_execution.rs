@@ -7719,10 +7719,10 @@ fn independent_specialist_consultation_enabled_with_fingerprints(
 }
 
 async fn run_additional_action_cycles(
-    state: &Arc<AppState>,
-    project_id: &str,
-    run_id: &str,
-    request_payload: &Value,
+    state: Arc<AppState>,
+    project_id: String,
+    run_id: String,
+    request_payload: Value,
     feedback: &mut String,
     round_one_action_count: usize,
     all_actions: &mut Vec<AgentAction>,
@@ -7737,19 +7737,19 @@ async fn run_additional_action_cycles(
             stopped_early = true;
             break;
         }
-        if agent_run_cancel_requested(&state.agent_db, project_id, run_id).await? {
+        if agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
             stopped_early = true;
             break;
         }
         let specialist_consultation = cycle == 0;
         let independent_consultation = specialist_consultation
-            && independent_specialist_consultation_enabled(request_payload, &state.runtime_url);
+            && independent_specialist_consultation_enabled(&request_payload, &state.runtime_url);
         let (analysis, next_actions, deferred, budget_metadata) = if specialist_consultation {
-            let reviewer_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Reviewer, false)
+            let reviewer_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Reviewer, false)
             .await;
             // QA perspectives are deliberately serialized. Tester starts only
             // after Reviewer has returned and its result is available.
-            let tester_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Tester, false)
+            let tester_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Tester, false)
             .await;
             let (reviewer_result, tester_result) = (reviewer_result, tester_result);
             let independent_consultation_is_complete = independent_consultation_succeeded(
@@ -7827,7 +7827,7 @@ async fn run_additional_action_cycles(
             run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (&specialist_feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Developer, true)
             .await?
         } else {
-            run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::additional_cycle(cycle), true)
+            run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::additional_cycle(cycle), true)
             .await?
         };
         if !budget_metadata.is_null() {
@@ -7853,13 +7853,13 @@ async fn run_additional_action_cycles(
         );
         *deferred_actions |= deferred;
         if next_actions.is_empty() {
-            persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), feedback.to_owned()).await?;
+            persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), feedback.clone()).await?;
             stopped_early = true;
             break;
         }
         if !action_budget_allows(all_actions.len(), next_actions.len()) {
             *deferred_actions = true;
-            persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), feedback.to_owned()).await?;
+            persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), feedback.clone()).await?;
             results.push(json!({
                 "type":"additional_actions","status":"deferred",
                 "reason":format!("Total action budget is limited to {MAX_TOTAL_ACTIONS} per Agent Run")
@@ -7880,15 +7880,15 @@ async fn run_additional_action_cycles(
         *round_two_actions = combined_round;
         *all_actions = combined_all;
         execute_resumable_round(
-            state,
-            project_id,
-            run_id,
+            state.clone(),
+            project_id.clone(),
+            run_id.clone(),
             2,
             round_one_action_count,
             round_two_actions.to_vec(),
             all_actions.to_vec(),
             results,
-            request_payload,
+            request_payload.clone(),
         )
         .await?;
         results.push(json!({
@@ -7909,13 +7909,13 @@ async fn run_additional_action_cycles(
     // Re-run QA perspectives sequentially after Developer follow-up actions.
     // The first consultation reviews the pre-change state; this gate reviews the
     // resulting state and never emits additional write actions.
-    if !agent_run_cancel_requested(&state.agent_db, project_id, run_id).await? {
+    if !agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
         let independent_final_review =
-            independent_specialist_consultation_enabled(request_payload, &state.runtime_url);
-        let reviewer_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Reviewer, false)
+            independent_specialist_consultation_enabled(&request_payload, &state.runtime_url);
+        let reviewer_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Reviewer, false)
         .await;
         // Post-change QA also follows the same single-flight sequence.
-        let tester_result = run_tool_followup(state, (project_id).to_owned(), (run_id).to_owned(), (request_payload).to_owned(), (feedback).to_owned(), (results).to_owned(), all_actions.len(), AgentRole::Tester, false)
+        let tester_result = run_tool_followup(&state, project_id.clone(), run_id.clone(), request_payload.clone(), feedback.clone(), results.clone(), all_actions.len(), AgentRole::Tester, false)
         .await;
         let (reviewer_result, tester_result) = (reviewer_result, tester_result);
         let independent_final_review_is_complete = independent_consultation_succeeded(
@@ -8019,7 +8019,7 @@ async fn run_additional_action_cycles(
             truncate_text(&tester_feedback,6000),
             consensus
         ));
-        persist_run_feedback(state.agent_db.clone(), project_id.to_owned(), run_id.to_owned(), feedback.to_owned()).await?;
+        persist_run_feedback(state.agent_db.clone(), project_id.clone(), run_id.clone(), feedback.clone()).await?;
     }
     Ok(())
 }
@@ -10149,10 +10149,10 @@ pub async fn process_chat_response(
                                         let mut cycle_feedback = analysis.clone();
                                         let mut cycle_budgets = Vec::new();
                                         match run_additional_action_cycles(
-                                            state,
-                                            project_id,
-                                            &run_id,
-                                            request_payload,
+                                            Arc::clone(state),
+                                            project_id.to_owned(),
+                                            run_id.clone(),
+                                            request_payload.clone(),
                                             &mut cycle_feedback,
                                             offset,
                                             &mut actions,
@@ -11970,10 +11970,10 @@ pub(crate) async fn resume_run_impl(
         let mut round_two_actions = round2.clone().unwrap_or_default();
         let round_one_action_count = round1.as_ref().map(Vec::len).unwrap_or(0);
         if let Err(error) = run_additional_action_cycles(
-            &state,
-            &project_id,
-            &run_id,
-            &request_payload,
+            state.clone(),
+            project_id.clone(),
+            run_id.clone(),
+            request_payload.clone(),
             &mut tool_feedback,
             round_one_action_count,
             &mut all_actions,
