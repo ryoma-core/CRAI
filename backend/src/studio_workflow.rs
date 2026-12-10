@@ -21,7 +21,9 @@ use crate::{
 
 fn acquire_scheduler_connection(
     pool: SqlitePool,
-) -> impl std::future::Future<Output = Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error>> + Send + 'static {
+) -> impl std::future::Future<Output = Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error>>
+       + Send
+       + 'static {
     async move { pool.acquire().await }
 }
 
