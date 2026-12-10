@@ -1134,6 +1134,7 @@ async fn renew_dispatch_lease(
     now: i64,
     renewed_until: i64,
 ) -> Result<bool, sqlx::Error> {
+    let mut connection = pool.acquire().await?;
     let renewed = sqlx::query(
         "UPDATE agent_task_dispatches
          SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
@@ -1151,7 +1152,7 @@ async fn renew_dispatch_lease(
     .bind(lease_owner)
     .bind(lease_epoch)
     .bind(now)
-    .execute(&pool)
+    .execute(&mut *connection)
     .await?;
     Ok(renewed.rows_affected() == 1)
 }

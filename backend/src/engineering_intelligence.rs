@@ -282,6 +282,7 @@ pub async fn start_agent_execution_span(
     lease_owner: String,
     lease_epoch: i64,
 ) -> Result<String, String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     if !bounded_text(&project_id, 128)
         || !bounded_text(&task_id, 128)
         || !bounded_text(&dispatch_id, 128)
@@ -326,7 +327,7 @@ pub async fn start_agent_execution_span(
     .bind(now)
     .bind(agent_run_id.clone())
     .bind(agent_run_id.clone())
-    .execute(&pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Persist Agent execution span: {error}"))?;
     if result.rows_affected() != 1 {
@@ -344,6 +345,7 @@ pub async fn finish_agent_execution_span(
     status: String,
     failure_stage: Option<String>,
 ) -> Result<bool, String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     if !matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
         return Err("Invalid Agent execution span terminal status".into());
     }
@@ -375,7 +377,7 @@ pub async fn finish_agent_execution_span(
     .bind(lease_owner)
     .bind(lease_epoch)
     .bind(now_unix())
-    .execute(&pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Finalize Agent execution span: {error}"))?;
     Ok(result.rows_affected() == 1)
@@ -1183,8 +1185,9 @@ pub async fn effective_parallelism(
     requested: usize,
     now: i64,
 ) -> Result<(usize, &'static str), sqlx::Error> {
+    let mut connection = pool.acquire().await?;
     let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb FROM engineering_resource_policies WHERE project_id=?")
-        .bind(&project_id).fetch_optional(&pool).await?;
+        .bind(&project_id).fetch_optional(&mut *connection).await?;
     let Some(policy) = policy else {
         let latest = sqlx::query(
             "SELECT observed_at_unix,diagnosis_json FROM engineering_resource_samples
@@ -2514,13 +2517,14 @@ async fn validate_observability_context(
     run_id: Option<String>,
     task_id: Option<String>,
 ) -> Result<(), String> {
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     if let Some(run_id) = run_id.as_deref() {
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND project_id=?)",
         )
         .bind(run_id)
         .bind(&project_id)
-        .fetch_one(&pool)
+        .fetch_one(&mut *connection)
         .await
         .map_err(|e| e.to_string())?;
         if exists != 1 {
@@ -2613,10 +2617,11 @@ pub async fn record_agent_runtime_event(
     {
         return Err("Invalid internal Agent runtime observability event".into());
     }
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id).bind(task_id)
         .bind(format!("agent_runtime.{role}")).bind(event_type).bind(severity).bind(duration_ms)
-        .bind(details.to_string()).bind(now_unix()).execute(&pool).await.map_err(|e|e.to_string())?;
+        .bind(details.to_string()).bind(now_unix()).execute(&mut *connection).await.map_err(|e|e.to_string())?;
     Ok(())
 }
 
@@ -2662,6 +2667,7 @@ pub async fn record_scheduler_observation(
     claimed: usize,
     now: i64,
 ) -> Result<(), sqlx::Error> {
+    let mut connection = pool.acquire().await?;
     let id = Uuid::new_v4().to_string();
     let severity = if decision == "critical_resource_pressure" {
         "warning"
@@ -2670,7 +2676,7 @@ pub async fn record_scheduler_observation(
     };
     let details = json!({"requested_parallelism":requested,"effective_parallelism":effective,"resource_decision":decision,"claimed_count":claimed});
     sqlx::query("INSERT INTO engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES(?,?,'resource_scheduler','dispatch_capacity_decided',?,?,?)")
-        .bind(id).bind(project_id).bind(severity).bind(details.to_string()).bind(now).execute(&pool).await?;
+        .bind(id).bind(project_id).bind(severity).bind(details.to_string()).bind(now).execute(&mut *connection).await?;
     Ok(())
 }
 

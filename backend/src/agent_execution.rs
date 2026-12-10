@@ -4353,13 +4353,14 @@ fn describe_action(action: &AgentAction) -> String {
 }
 
 async fn persist_action_experiences(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
-    actions: &[AgentAction],
-    results: &[Value],
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    actions: Vec<AgentAction>,
+    results: Vec<Value>,
 ) {
     for (index, action) in actions.iter().enumerate() {
+        let Ok(mut connection) = pool.acquire().await else { continue; };
         let result = results
             .iter()
             .rev()
@@ -4413,8 +4414,8 @@ async fn persist_action_experiences(
              ON CONFLICT(id) DO UPDATE SET
                 action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
                 confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
-        ).bind(id).bind(project_id).bind(run_id.to_owned()).bind(action_name(action)).bind(outcome)
-            .bind(summary).bind(confidence).bind(now_unix()).execute(pool).await;
+        ).bind(id).bind(project_id.clone()).bind(run_id.clone()).bind(action_name(action)).bind(outcome)
+            .bind(summary).bind(confidence).bind(now_unix()).execute(&mut *connection).await;
     }
 }
 
@@ -8401,16 +8402,19 @@ fn repair_strategy_for_failure(failure_class: &str) -> (&'static str, &'static s
 }
 
 async fn load_repair_strategy_context(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    failure_class: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    failure_class: String,
 ) -> String {
+    let Ok(mut connection) = pool.acquire().await else {
+        return "Repair strategy history is temporarily unavailable.".into();
+    };
     let Ok(rows) = sqlx::query(
         "SELECT strategy_id,strategy_text,attempts,verified_successes,unresolved_count,last_outcome,last_summary
          FROM agent_repair_strategy_memory
          WHERE project_id=? AND failure_class=?
          ORDER BY verified_successes DESC,attempts DESC,updated_at_unix DESC LIMIT 5"
-    ).bind(project_id).bind(failure_class).fetch_all(pool).await else {
+    ).bind(project_id).bind(failure_class).fetch_all(&mut *connection).await else {
         return "No persisted repair strategy history is available.".into();
     };
     if rows.is_empty() {
@@ -8585,13 +8589,13 @@ fn repair_verification_evidence(results: &[Value]) -> Vec<Value> {
 }
 
 async fn record_repair_strategy_outcomes(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
-    results: &[Value],
-    run_status: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    results: Vec<Value>,
+    run_status: String,
 ) -> Result<(), String> {
-    let outcome = repair_outcome(results, run_status);
+    let outcome = repair_outcome(&results, &run_status);
     let summary = truncate_text(
         &results
             .iter()
@@ -8603,7 +8607,7 @@ async fn record_repair_strategy_outcomes(
         1200,
     );
     let verification_evidence = if outcome == "verified_success" {
-        repair_verification_evidence(results)
+        repair_verification_evidence(&results)
     } else {
         Vec::new()
     };
@@ -8636,8 +8640,8 @@ async fn record_repair_strategy_outcomes(
     })
     .bind(&verification_evidence_json)
     .bind(&verification_evidence_sha256)
-    .bind(project_id)
-    .bind(run_id.to_owned())
+    .bind(project_id.clone())
+    .bind(run_id.clone())
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -8752,14 +8756,14 @@ fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,
 }
 
 async fn claim_repair_attempt(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-    run_id: &str,
-    error_fingerprint: &str,
-    error_summary: &str,
-    failure_class: &str,
-    strategy_id: &str,
-    strategy_text: &str,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    error_fingerprint: String,
+    error_summary: String,
+    failure_class: String,
+    strategy_id: String,
+    strategy_text: String,
 ) -> Result<bool, String> {
     if error_fingerprint.len() != 64
         || !error_fingerprint
@@ -8795,12 +8799,12 @@ async fn claim_repair_attempt(
          )",
     )
     .bind(&attempt_id)
+    .bind(project_id.clone())
+    .bind(run_id.clone())
     .bind(project_id)
     .bind(run_id.to_owned())
-    .bind(project_id)
-    .bind(run_id.to_owned())
-    .bind(error_fingerprint)
-    .bind(truncate_text(error_summary, 1200))
+    .bind(error_fingerprint.clone())
+    .bind(truncate_text(&error_summary, 1200))
     .bind(now)
     .bind(project_id)
     .bind(run_id.to_owned())
@@ -8862,13 +8866,13 @@ async fn claim_repair_attempt(
          (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix)
          VALUES(?,?,?,?,?,?,'pending','',?)"
     ).bind(&attempt_id).bind(project_id).bind(run_id.to_owned()).bind(failure_class)
-     .bind(strategy_id).bind(strategy_text).bind(now)
+     .bind(strategy_id.clone()).bind(strategy_text.clone()).bind(now)
      .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction(
         &mut *tx,
-        project_id,
+        &project_id,
         "agent_run.repair_claimed",
-        Some(run_id),
+        Some(&run_id),
         json!({
             "repair_attempt":attempt_number,
             "max_repair_attempts":3,
@@ -8895,7 +8899,7 @@ fn completion_judge_required_for_run(
 }
 
 async fn finalize_agent_run(
-    pool: &sqlx::SqlitePool,
+    pool: sqlx::SqlitePool,
     project_id: String,
     run_id: String,
     requested_status: String,
@@ -10338,7 +10342,7 @@ pub async fn process_chat_response(
         None
     };
     let (status, cancelled) = finalize_agent_run(
-        &state.agent_db,
+        state.agent_db.clone(),
         project_id.to_owned(),
         run_id.clone(),
         status.to_owned(),
@@ -10361,7 +10365,7 @@ pub async fn process_chat_response(
         followup_status = "cancelled";
     }
     let repair_strategy_memory_warning =
-        record_repair_strategy_outcomes(&state.agent_db, &project_id, &run_id, &results, &status)
+        record_repair_strategy_outcomes(state.agent_db.clone(), project_id.clone(), run_id.clone(), results.clone(), status.clone())
             .await
             .err();
     response["choices"][0]["message"]["content"] = json!(final_answer);
@@ -11027,12 +11031,13 @@ fn agent_run_cancel_requested(
     let project_id = project_id.to_owned();
     let run_id = run_id.to_owned();
     async move {
+        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
         let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
             "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
         )
         .bind(run_id.to_owned())
         .bind(project_id)
-        .fetch_optional(&pool)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
         let requested = requested
@@ -11709,16 +11714,11 @@ pub(crate) async fn resume_run_impl(
             let (fingerprint, summary) = repair_error_fingerprint(&results, rejected_patch);
             let (strategy_id, strategy_text) = repair_strategy_for_failure(failure_class);
             let prior_strategy_context =
-                load_repair_strategy_context(&state.agent_db, &project_id, failure_class).await;
+                load_repair_strategy_context(state.agent_db.clone(), project_id.clone(), failure_class.to_owned()).await;
             let claimed = claim_repair_attempt(
-                &state.agent_db,
-                &project_id,
-                &run_id,
-                &fingerprint,
-                &summary,
-                failure_class,
-                strategy_id,
-                strategy_text,
+                state.agent_db.clone(), project_id.clone(), run_id.clone(),
+                fingerprint.clone(), summary.clone(), failure_class.to_owned(),
+                strategy_id.to_owned(), strategy_text.to_owned(),
             )
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -12065,11 +12065,8 @@ pub(crate) async fn resume_run_impl(
             .await
             .err();
     persist_action_experiences(
-        &state.agent_db,
-        &project_id,
-        &run_id,
-        &all_actions,
-        &results,
+        state.agent_db.clone(), project_id.clone(), run_id.clone(),
+        all_actions.clone(), results.clone(),
     )
     .await;
 
