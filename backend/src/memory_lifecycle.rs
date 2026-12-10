@@ -49,6 +49,7 @@ pub async fn store_context(
     let encoded_bytes = i64::try_from(encoded.len())
         .map_err(|_| "Working Memory context size exceeds SQLite integer range".to_string())?;
     let now = unix_time();
+    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     sqlx::query(
         r#"
         INSERT INTO working_memory_entries
@@ -67,7 +68,7 @@ pub async fn store_context(
     .bind(encoded_bytes)
     .bind(now)
     .bind(i64::MAX)
-    .execute(&pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     Ok(())
