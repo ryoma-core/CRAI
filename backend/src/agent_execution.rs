@@ -5545,7 +5545,7 @@ async fn record_runtime_probe_health(
            )",
     )
     .bind(runtime_url.trim_end_matches('/'))
-    .execute(pool)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Prune Agent runtime probe health: {error}"))?;
     Ok(())
@@ -6860,7 +6860,9 @@ fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
 async fn ensure_agent_experience_revision_tracking(
     pool: sqlx::SqlitePool,
 ) -> Result<(), sqlx::Error> {
-    let schema_ready: bool = sqlx::query_scalar(
+    let schema_ready: bool = {
+        let mut connection = pool.acquire().await?;
+        sqlx::query_scalar(
         "SELECT
             EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_experience_revisions')
             AND (SELECT COUNT(*) FROM sqlite_master
@@ -6872,8 +6874,9 @@ async fn ensure_agent_experience_revision_tracking(
             AND EXISTS(SELECT 1 FROM pragma_table_info('agent_experience_consolidations')
                        WHERE name='source_revision')"
     )
-    .fetch_one(&pool)
-    .await?;
+    .fetch_one(&mut *connection)
+    .await?
+    };
     if schema_ready {
         return Ok(());
     }
@@ -6946,7 +6949,9 @@ async fn refresh_project_experience_consolidation(
 
     // Fast path: compare a tiny per-project revision before reserving SQLite's
     // writer slot or reading/hashing the bounded 5,000-row source window.
-    let cached = sqlx::query(
+    let cached = {
+        let mut connection = pool.acquire().await?;
+        sqlx::query(
         "SELECT COALESCE(revision_state.revision,0) AS current_revision,
                 consolidation.source_revision,consolidation.consolidated_json
          FROM (SELECT ? AS project_id) requested
@@ -6956,8 +6961,9 @@ async fn refresh_project_experience_consolidation(
            ON consolidation.project_id=requested.project_id"
     )
     .bind(project_id.clone())
-    .fetch_one(&pool)
-    .await?;
+    .fetch_one(&mut *connection)
+    .await?
+    };
     let current_revision: i64 = cached.get("current_revision");
     let cached_revision: Option<i64> = cached.try_get("source_revision").ok().flatten();
     let cached_snapshot: Option<String> = cached.try_get("consolidated_json").ok().flatten();
@@ -7150,25 +7156,31 @@ async fn enrich_experience_groups_with_embeddings(
         .filter(|value| value.is_finite() && (0.50..=0.99).contains(value))
         .unwrap_or(0.82);
 
-    let source_digest = sqlx::query_scalar::<_, String>(
+    let source_digest = {
+        let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience digest connection: {error}"))?;
+        sqlx::query_scalar::<_, String>(
         "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
     )
     .bind(project_id.clone())
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?;
+    .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?
+    };
 
     if let Some(source_digest) = source_digest.as_deref() {
-        let cached = sqlx::query_scalar::<_, String>(
+        let cached = {
+            let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience embedding cache connection: {error}"))?;
+            sqlx::query_scalar::<_, String>(
             "SELECT clusters_json FROM agent_experience_embedding_consolidations
              WHERE project_id=? AND source_digest=? AND model_id=?",
         )
         .bind(project_id.clone())
         .bind(source_digest.to_owned())
         .bind(provider.model_id().to_owned())
-        .fetch_optional(&pool)
+        .fetch_optional(&mut *connection)
         .await
-        .map_err(|error| format!("Experience embedding cache query failed: {error}"))?;
+        .map_err(|error| format!("Experience embedding cache query failed: {error}"))?
+        };
         if let Some(cached) = cached {
             let entries = serde_json::from_str::<Vec<Value>>(&cached)
                 .map_err(|error| format!("Experience embedding cache is invalid JSON: {error}"))?;
@@ -7197,15 +7209,18 @@ async fn enrich_experience_groups_with_embeddings(
         }
     }
 
-    let rows = sqlx::query(
+    let rows = {
+        let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience source connection: {error}"))?;
+        sqlx::query(
         "SELECT action_type,outcome,summary FROM agent_experiences
          WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?",
     )
     .bind(project_id.clone())
     .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
-    .fetch_all(&pool)
+    .fetch_all(&mut *connection)
     .await
-    .map_err(|error| format!("Experience embedding source query failed: {error}"))?;
+    .map_err(|error| format!("Experience embedding source query failed: {error}"))?
+    };
     if rows.is_empty() { return Ok(()); }
 
     let observations = rows.into_iter().map(|row| (
@@ -7309,6 +7324,7 @@ async fn enrich_experience_groups_with_embeddings(
     if let Some(source_digest) = source_digest {
         let encoded = serde_json::to_string(&cache_entries)
             .map_err(|error| format!("Experience embedding cache serialization failed: {error}"))?;
+        let mut connection = pool.acquire().await.map_err(|error| format!("Acquire Experience cache persistence connection: {error}"))?;
         sqlx::query(
             "INSERT INTO agent_experience_embedding_consolidations
              (project_id,source_digest,model_id,clusters_json,created_at_unix)
@@ -7324,7 +7340,7 @@ async fn enrich_experience_groups_with_embeddings(
         .bind(provider.model_id().to_owned())
         .bind(&encoded)
         .bind(now_unix())
-        .execute(&pool)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Experience embedding cache persistence failed: {error}"))?;
     }
