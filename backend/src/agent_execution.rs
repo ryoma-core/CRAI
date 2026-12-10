@@ -8201,7 +8201,7 @@ async fn repair_attempt_count(
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
     )
-    .bind(project_id)
+    .bind(project_id.clone())
     .bind(run_id.to_owned())
     .fetch_one(&mut *connection)
     .await
