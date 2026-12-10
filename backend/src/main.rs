@@ -10566,6 +10566,20 @@ mod workspace_patch_batch_http_tests {
         assert_eq!(applied["status"], "applied");
         assert_eq!(applied["file_count"], 1);
         assert_eq!(applied["audit_recorded"], true);
+        let active_batch_locks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_patch_locks
+             WHERE proposal_id IN (
+                 SELECT proposal_id FROM project_patch_batch_items WHERE batch_id = ?
+             )",
+        )
+        .bind(&batch_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .unwrap();
+        assert_eq!(
+            active_batch_locks, 0,
+            "successful apply must release every patch lock before returning"
+        );
         assert_eq!(
             std::fs::read_to_string(project_root.join("src/lib.rs")).unwrap(),
             "updated\n"
