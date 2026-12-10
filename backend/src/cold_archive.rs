@@ -6,7 +6,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqlitePool};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
@@ -980,30 +980,24 @@ pub(crate) async fn search_archives(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    let marks = std::iter::repeat("?")
-        .take(terms.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        r#"
-        SELECT t.archive_id,t.conversation_id,t.message_id,COUNT(DISTINCT t.term) AS matched_terms,c.title
-        FROM cold_archive_terms t
-        JOIN cold_archive_conversations c ON c.archive_id=t.archive_id AND c.conversation_id=t.conversation_id
-        JOIN cold_archives a ON a.id=t.archive_id AND a.status='ready'
-        WHERE t.term IN ({marks}) AND c.restored_at IS NULL
-        GROUP BY t.archive_id,t.conversation_id,t.message_id,c.title
-        ORDER BY matched_terms DESC,c.updated_at DESC LIMIT ?
-    "#
+    let mut query_builder = QueryBuilder::<Sqlite>::new(
+        "SELECT t.archive_id,t.conversation_id,t.message_id,COUNT(DISTINCT t.term) AS matched_terms,c.title
+         FROM cold_archive_terms t
+         JOIN cold_archive_conversations c ON c.archive_id=t.archive_id AND c.conversation_id=t.conversation_id
+         JOIN cold_archives a ON a.id=t.archive_id AND a.status='ready'
+         WHERE t.term IN (",
     );
-    let mut q = sqlx::query(&sql);
+    let mut separated = query_builder.separated(", ");
     for term in &terms {
-        q = q.bind(term.clone());
+        separated.push_bind(term);
     }
-    let rows = q
-        .bind((limit.clamp(1, MAX_SEARCH_HITS) * 4) as i64)
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    separated.push_unseparated(
+        ") AND c.restored_at IS NULL
+         GROUP BY t.archive_id,t.conversation_id,t.message_id,c.title
+         ORDER BY matched_terms DESC,c.updated_at DESC LIMIT ",
+    );
+    query_builder.push_bind((limit.clamp(1, MAX_SEARCH_HITS) * 4) as i64);
+    let rows = query_builder.build().fetch_all(&pool).await.map_err(|e| e.to_string())?;
     let mut by_archive: HashMap<String, Vec<(String, String, usize)>> = HashMap::new();
     let mut titles = HashMap::new();
     for row in rows {
