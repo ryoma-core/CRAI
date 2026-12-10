@@ -5449,6 +5449,15 @@ async fn probe_runtime_model_identity(
     }
 }
 
+async fn probe_runtime_model_identity_owned(
+    client: reqwest::Client,
+    runtime_url: String,
+    requested_model: Option<String>,
+) -> Value {
+    probe_runtime_model_identity(&client, &runtime_url, requested_model.as_deref()).await
+}
+
+
 #[derive(Clone, Copy)]
 struct RuntimeProbeHealth {
     consecutive_failures: u8,
@@ -5842,7 +5851,7 @@ async fn select_agent_runtime_candidate(
         probes.spawn(async move {
             let started = std::time::Instant::now();
             let identity =
-                probe_runtime_model_identity(&client, &candidate, requested_model.as_deref()).await;
+                probe_runtime_model_identity_owned(client.clone(), candidate.clone(), requested_model.clone()).await;
             (started.elapsed(), candidate, identity)
         });
     }
@@ -6311,16 +6320,16 @@ async fn run_tool_followup_inner(
             &state.system_prompt,
         ) {
             Ok(()) => {
-                let baseline = crate::context_budget::measure_prompt_tokens(
-                    &state.client,
-                    &runtime_url,
-                    &baseline_payload,
+                let baseline = crate::context_budget::measure_prompt_tokens_owned(
+                    state.client.clone(),
+                    runtime_url.clone(),
+                    baseline_payload.clone(),
                 )
                 .await;
-                let compact = crate::context_budget::measure_prompt_tokens(
-                    &state.client,
-                    &runtime_url,
-                    &payload,
+                let compact = crate::context_budget::measure_prompt_tokens_owned(
+                    state.client.clone(),
+                    runtime_url.clone(),
+                    payload.clone(),
                 )
                 .await;
                 json!({
@@ -6339,13 +6348,13 @@ async fn run_tool_followup_inner(
         json!({"enabled":false})
     };
     let mut budget =
-        crate::context_budget::apply(&state.client, &runtime_url, &mut payload, followup_tokens)
+        crate::context_budget::apply_owned(state.client.clone(), runtime_url.clone(), &mut payload, followup_tokens)
             .await;
     budget["prompt_policy"] = prompt_policy_metadata.clone();
     budget["prompt_policy_comparison"] = prompt_policy_comparison;
     let requested_model = payload.get("model").and_then(Value::as_str);
     let mut runtime_identity =
-        probe_runtime_model_identity(&state.client, &runtime_url, requested_model).await;
+        probe_runtime_model_identity_owned(state.client.clone(), runtime_url.clone(), requested_model.map(str::to_owned)).await;
     runtime_identity["runtime_url"] = canonical_runtime_identity(&runtime_url)
         .map(Value::String)
         .unwrap_or(Value::Null);
@@ -9828,7 +9837,7 @@ pub async fn process_chat_response(
         AgentRole::Architect.runtime_url_for_request(request_payload, &state.runtime_url);
     let requested_model = request_payload.get("model").and_then(Value::as_str);
     let mut runtime_identity =
-        probe_runtime_model_identity(&state.client, &architect_runtime_url, requested_model).await;
+        probe_runtime_model_identity_owned(state.client.clone(), architect_runtime_url.clone(), requested_model.map(str::to_owned)).await;
     if let Some(actual_model) = response.get("model").and_then(Value::as_str) {
         runtime_identity["response_model"] = json!(actual_model);
         let requested_matches = runtime_identity
