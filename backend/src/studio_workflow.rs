@@ -1007,12 +1007,13 @@ async fn load_task_records(
     db: SqlitePool,
     project_id: String,
 ) -> Result<Vec<TaskRecord>, sqlx::Error> {
+    let mut connection = db.acquire().await?;
     let rows = sqlx::query(
         "SELECT id, title, status, details_json FROM project_tasks
          WHERE project_id = ? ORDER BY updated_at DESC, id",
     )
     .bind(project_id.clone())
-    .fetch_all(&db)
+    .fetch_all(&mut *connection)
     .await?;
 
     Ok(rows
@@ -1041,6 +1042,7 @@ async fn load_latest_scan(
     db: SqlitePool,
     project_id: String,
 ) -> Result<Option<Value>, sqlx::Error> {
+    let mut connection = db.acquire().await?;
     let scan = sqlx::query(
         "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
          FROM workspace_scan_runs
@@ -1048,7 +1050,7 @@ async fn load_latest_scan(
          ORDER BY scanned_at_unix DESC, id DESC LIMIT 1",
     )
     .bind(project_id.clone())
-    .fetch_optional(&db)
+    .fetch_optional(&mut *connection)
     .await?;
 
     Ok(scan.map(|row| {
