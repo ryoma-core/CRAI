@@ -10578,7 +10578,11 @@ mod workspace_patch_batch_http_tests {
 
         let rollback_uri = format!("{detail_uri}/rollback");
         let (status, rolled_back) = send_json(&app, "POST", &rollback_uri, None).await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "rollback_patch_batch response: {rolled_back}"
+        );
         assert_eq!(rolled_back["batch_id"], batch_id);
         assert_eq!(rolled_back["status"], "rolled_back");
         assert_eq!(rolled_back["file_count"], 1);
