@@ -737,8 +737,12 @@ pub async fn record_resource_sample(
 
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
-    let mut tx = state
+    let mut tx_connection = state
         .agent_db
+        .acquire()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut tx = (&mut *tx_connection)
         .begin()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
