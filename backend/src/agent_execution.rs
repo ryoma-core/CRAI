@@ -3970,7 +3970,6 @@ async fn dispatch_action(
                 })?
                 .to_string();
             let mut existing_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
-            let mut existing_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
             let existing = sqlx::query(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?",
@@ -3981,11 +3980,10 @@ async fn dispatch_action(
             .fetch_optional(&mut *existing_connection)
             .await
             .map_err(|error| error.to_string())?;
-                drop(existing_connection);
+            drop(existing_connection);
             if let Some(existing) = existing {
                 let job_id: String = existing.get("job_id");
                 let asset_project_id: String = existing.get("asset_project_id");
-                let mut existing_job_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
                 let mut existing_job_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
                 let row = sqlx::query(
                     "SELECT status,job_type,result_json FROM asset_jobs
@@ -3997,6 +3995,7 @@ async fn dispatch_action(
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "Previously requested Toolchain Job no longer exists".to_string())?;
+                drop(existing_job_connection);
                 let status: String = row.get("status");
                 let job_type: String = row.get("job_type");
                 let raw_result: Option<String> = row.get("result_json");
@@ -4031,6 +4030,7 @@ async fn dispatch_action(
             let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
             ).bind(project_id.to_owned()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
+            drop(linked_projects_connection);
             let asset_project_id = match linked_projects.as_slice() {
                 [id] => id.clone(),
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
@@ -4045,8 +4045,6 @@ async fn dispatch_action(
             .await
             .map_err(|error| error.to_string())?;
             drop(directory_connection);
-            drop(linked_projects_connection);
-                drop(existing_job_connection);
             if directory_count == 0 {
                 return Err(
                     "Register a local Asset Project directory before requesting a Toolchain Job"
@@ -4092,7 +4090,7 @@ async fn dispatch_action(
             .bind(Uuid::new_v4().to_string())
             .bind(project_id.to_owned())
             .bind(run_id.to_owned())
-            .bind(action_key.to_owned())
+            .bind(action_key.clone())
             .bind(asset_project_id.clone())
             .bind(job_id.clone())
             .bind(now)
@@ -4122,6 +4120,7 @@ async fn dispatch_action(
                     "Asset Job requests require a stable Agent Action idempotency key".to_string()
                 })?
                 .to_string();
+            let mut existing_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
             let existing = sqlx::query(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?",
@@ -4132,10 +4131,11 @@ async fn dispatch_action(
             .fetch_optional(&mut *existing_connection)
             .await
             .map_err(|error| error.to_string())?;
-                drop(existing_connection);
+            drop(existing_connection);
             if let Some(existing) = existing {
                 let job_id: String = existing.get("job_id");
                 let asset_project_id: String = existing.get("asset_project_id");
+                let mut existing_job_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
                 let row = sqlx::query(
                     "SELECT status,job_type,result_json FROM asset_jobs
                      WHERE id=? AND asset_project_id=?",
@@ -4146,6 +4146,7 @@ async fn dispatch_action(
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "Previously requested Asset Job no longer exists".to_string())?;
+                drop(existing_job_connection);
                 let status: String = row.get("status");
                 let job_type: String = row.get("job_type");
                 let raw_result: Option<String> = row.get("result_json");
@@ -4180,6 +4181,7 @@ async fn dispatch_action(
             let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
             ).bind(project_id.to_owned()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
+            drop(linked_projects_connection);
             let asset_project_id = match linked_projects.as_slice() {
                 [id] => id.clone(),
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
@@ -4194,8 +4196,6 @@ async fn dispatch_action(
             .await
             .map_err(|error| error.to_string())?;
             drop(directory_connection);
-            drop(linked_projects_connection);
-                drop(existing_job_connection);
             if directory_count == 0 {
                 return Err(
                     "Register a local Asset Project directory before requesting a Asset Job".into(),
@@ -4238,7 +4238,7 @@ async fn dispatch_action(
             .bind(Uuid::new_v4().to_string())
             .bind(project_id.to_owned())
             .bind(run_id.to_owned())
-            .bind(action_key.to_owned())
+            .bind(action_key.clone())
             .bind(asset_project_id.clone())
             .bind(job_id.clone())
             .bind(now)
@@ -4310,6 +4310,7 @@ async fn dispatch_action(
             .map_err(|error| {
                 format!("Patch Batch exists but Agent Run linkage could not be persisted: {error}")
             })?;
+            drop(linked_connection);
             if linked.rows_affected() == 0 {
                 let mut existing_run_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
                 let existing_run: Option<String> = sqlx::query_scalar(
@@ -4320,6 +4321,7 @@ async fn dispatch_action(
                 .fetch_optional(&mut *existing_run_connection)
                 .await
                 .map_err(|error| error.to_string())?;
+                drop(existing_run_connection);
                 if existing_run.as_deref() != Some(run_id) {
                     return Err("Patch Batch is already linked to a different Agent Run".into());
                 }
