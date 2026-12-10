@@ -3898,13 +3898,13 @@ fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result
 }
 
 async fn dispatch_action(
-    state: Arc<AppState>,
-    project_id: String,
-    run_id: String,
+    state: &Arc<AppState>,
+    project_id: &str,
+    run_id: &str,
     action_round: usize,
     action_index: usize,
     action: AgentAction,
-    idempotency_key: Option<String>,
+    idempotency_key: Option<&str>,
 ) -> Result<Value, String> {
     if action_round == 1
         && matches!(
@@ -3922,9 +3922,9 @@ async fn dispatch_action(
             path,
             offset,
             max_bytes,
-        } => inspect_project_file(&state, &project_id, path, *offset, *max_bytes).await,
+        } => inspect_project_file(state, project_id, path, *offset, *max_bytes).await,
         AgentAction::SearchProject { query, limit } => {
-            let root = project_root(state.clone(), project_id.clone()).await?;
+            let root = project_root(state.clone(), project_id.to_owned()).await?;
             let query = query.clone();
             let limit = limit.unwrap_or(10);
             tokio::task::spawn_blocking(move || search_project_blocking(root, query, limit))
@@ -3932,18 +3932,18 @@ async fn dispatch_action(
                 .map_err(|error| error.to_string())?
         }
         AgentAction::SearchProjectSymbols { query, limit } => {
-            search_project_symbols(&state, &project_id, query, limit.unwrap_or(20)).await
+            search_project_symbols(state, project_id, query, limit.unwrap_or(20)).await
         }
         AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
-            analyze_symbol_impact(&state, &project_id, symbol, limit.unwrap_or(100)).await
+            analyze_symbol_impact(state, project_id, symbol, limit.unwrap_or(100)).await
         }
         AgentAction::InspectProjectArchitecture {} => {
-            inspect_project_architecture(&state, &project_id).await
+            inspect_project_architecture(state, project_id).await
         }
         AgentAction::RunCompilerCheck {} => {
             let Json(value) = crate::compiler_check::create_check_for_agent(
                 state.clone(),
-                project_id.clone(),
+                project_id.to_string(),
             )
             .await
             .map_err(|(_, Json(error))| {
@@ -3960,7 +3960,7 @@ async fn dispatch_action(
             title,
             brief,
         } => {
-            let action_key = idempotency_key.as_deref()
+            let action_key = idempotency_key
                 .ok_or_else(|| {
                     "Toolchain Job requests require a stable Agent Action idempotency key"
                         .to_string()
@@ -3972,8 +3972,8 @@ async fn dispatch_action(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?",
             )
-            .bind(project_id.clone())
-            .bind(run_id.clone())
+            .bind(project_id.to_owned())
+            .bind(run_id.to_owned())
             .bind(action_key.clone())
             .fetch_optional(&mut *existing_connection)
             .await
@@ -4024,21 +4024,19 @@ async fn dispatch_action(
                 return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
             }
             let mut linked_projects_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
-            let mut linked_projects_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
             let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
-            ).bind(project_id).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
+            ).bind(project_id.to_owned()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
             let asset_project_id = match linked_projects.as_slice() {
                 [id] => id.clone(),
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
                 _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Toolchain Job.".into()),
             };
             let mut directory_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
-            let mut directory_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
             let directory_count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
             )
-            .bind(&asset_project_id)
+            .bind(asset_project_id.clone())
             .fetch_one(&mut *directory_connection)
             .await
             .map_err(|error| error.to_string())?;
@@ -4048,7 +4046,7 @@ async fn dispatch_action(
                         .into(),
                 );
             }
-            agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.clone(), "workspace.write".to_owned(), "project".to_owned())
+            agent_control::require_permission_with_pool(state.agent_db.clone(), project_id.to_owned(), "workspace.write".to_owned(), "project".to_owned())
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -4076,7 +4074,7 @@ async fn dispatch_action(
                 "INSERT INTO asset_jobs
                  (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
                  VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
-            ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(title.clone()).bind(brief.clone())
+            ).bind(&job_id).bind(&asset_project_id).bind(&job_type).bind(&title).bind(&brief)
                 .bind(json!({}).to_string()).bind(now).bind(now)
                 .execute(&mut *tx).await.map_err(|error|error.to_string())?;
             sqlx::query(
@@ -4095,7 +4093,7 @@ async fn dispatch_action(
             .await
             .map_err(|error| error.to_string())?;
             agent_control::record_event_in_transaction(
-                &mut *tx,&project_id,"agent.toolchain_job.requested",Some(&run_id),
+                &mut *tx,project_id,"agent.toolchain_job.requested",Some(run_id),
                 json!({"job_id":job_id.clone(),"asset_project_id":asset_project_id.clone(),"job_type":job_type.clone(),"action_key":action_key.clone()})
             ).await.map_err(|error|error.to_string())?;
             tx.commit().await.map_err(|error| error.to_string())?;
@@ -4121,9 +4119,9 @@ async fn dispatch_action(
                 "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
                  WHERE project_id=? AND run_id=? AND action_key=?",
             )
-            .bind(project_id)
+            .bind(project_id.to_owned())
             .bind(run_id.to_owned())
-            .bind(&action_key)
+            .bind(action_key.clone())
             .fetch_optional(&mut *existing_connection)
             .await
             .map_err(|error| error.to_string())?;
@@ -4134,8 +4132,8 @@ async fn dispatch_action(
                     "SELECT status,job_type,result_json FROM asset_jobs
                      WHERE id=? AND asset_project_id=?",
                 )
-                .bind(&job_id)
-                .bind(&asset_project_id)
+                .bind(job_id.clone())
+                .bind(asset_project_id.clone())
                 .fetch_optional(&mut *existing_job_connection)
                 .await
                 .map_err(|error| error.to_string())?
@@ -4170,18 +4168,20 @@ async fn dispatch_action(
             if pending_patch {
                 return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
             }
+            let mut linked_projects_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
             let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
-            ).bind(project_id).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
+            ).bind(project_id.to_owned()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
             let asset_project_id = match linked_projects.as_slice() {
                 [id] => id.clone(),
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
                 _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Asset Job.".into()),
             };
+            let mut directory_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
             let directory_count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
             )
-            .bind(&asset_project_id)
+            .bind(asset_project_id.clone())
             .fetch_one(&mut *directory_connection)
             .await
             .map_err(|error| error.to_string())?;
@@ -4263,11 +4263,11 @@ async fn dispatch_action(
                         edits: file.edits.clone(),
                     })
                     .collect(),
-                agent_action_key: idempotency_key.clone(),
+                agent_action_key: idempotency_key.map(str::to_string),
             };
             let Json(value) = workspace::create_patch_batch(
                 State(state.clone()),
-                Path(project_id.clone()),
+                Path(project_id.to_string()),
                 Json(payload),
             )
             .await
@@ -4289,8 +4289,8 @@ async fn dispatch_action(
                  VALUES(?,?,?,?,?,?)",
             )
             .bind(run_id.to_owned())
-            .bind(project_id)
-            .bind(batch_id)
+            .bind(project_id.to_owned())
+            .bind(batch_id.to_owned())
             .bind(action_round as i64)
             .bind(action_index as i64)
             .bind(now_unix())
@@ -4304,8 +4304,8 @@ async fn dispatch_action(
                 let existing_run: Option<String> = sqlx::query_scalar(
                     "SELECT run_id FROM agent_run_patch_batches WHERE batch_id=? AND project_id=?",
                 )
-                .bind(batch_id)
-                .bind(project_id)
+                .bind(batch_id.to_owned())
+                .bind(project_id.to_owned())
                 .fetch_optional(&mut *existing_run_connection)
                 .await
                 .map_err(|error| error.to_string())?;
