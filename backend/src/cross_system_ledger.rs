@@ -281,14 +281,17 @@ pub fn append_trusted_event_in_transaction<'a>(
             let payload_disposition =
                 global_policy::classify_producer_event(&identity, Some(&persisted_digest))
                     .map_err(|error| format!("Producer adapter identity rejected: {error}"))?;
-            let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
+            let same_event = payload_disposition
+                == global_policy::ProducerEventDisposition::Duplicate
                 && row.get::<String, _>("event_type") == event.event_type
                 && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
                 && row.get::<String, _>("actor") == event.actor
                 && (!event.occurred_at_explicit
                     || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix);
             if !same_event {
-                return Err("external_event_id was already used for a different event payload".into());
+                return Err(
+                    "external_event_id was already used for a different event payload".into(),
+                );
             }
             return Ok(json!({
                 "id":row.get::<String,_>("id"),
@@ -298,7 +301,8 @@ pub fn append_trusted_event_in_transaction<'a>(
         }
 
         let causation_id =
-            validate_causation_parent(connection, project_id.clone(), event.payload_json.clone()).await?;
+            validate_causation_parent(connection, project_id.clone(), event.payload_json.clone())
+                .await?;
         let previous_hash: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
         )
