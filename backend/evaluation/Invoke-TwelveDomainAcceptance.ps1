@@ -364,8 +364,14 @@ try {
                 '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
                 '-ConfirmDisposableProject','-OutputPath',$ledgerOutput
             )
-            $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
-            $crossSystemLedgerE2EStatus = $ledgerRun.status
+            $previousControlToken = $env:CRAI_CONTROL_TOKEN
+            try {
+                $env:CRAI_CONTROL_TOKEN = $ControlToken
+                $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
+                $crossSystemLedgerE2EStatus = $ledgerRun.status
+            } finally {
+                $env:CRAI_CONTROL_TOKEN = $previousControlToken
+            }
         }
     }
 
