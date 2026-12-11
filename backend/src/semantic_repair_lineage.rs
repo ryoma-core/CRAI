@@ -88,7 +88,7 @@ pub async fn record_in_transaction(
         (id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,parent_execution_id,sequence,event_type,summary,metadata_json,created_at_unix)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(project_id).bind(&effective_task_id).bind(batch_id).bind(repair_id).bind(parent)
-        .bind(parent_execution_id).bind(sequence).bind(event_type).bind(summary).bind(metadata.to_string()).bind(now_unix())
+        .bind(parent_execution_id.clone()).bind(sequence).bind(event_type).bind(summary).bind(metadata.to_string()).bind(now_unix())
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     crate::agent_control::record_event_in_transaction(&mut *tx,project_id,
         "semantic_repair.lineage_recorded",Some(&id),
