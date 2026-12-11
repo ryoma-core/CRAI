@@ -748,15 +748,10 @@ pub async fn heartbeat_job(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
     let timestamp = now();
-    let renewed = renew_agent_job_lease(
-        &state.agent_db,
-        &device_id,
-        &project_id,
-        &job_id,
-        timestamp,
-    )
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let renewed =
+        renew_agent_job_lease(&state.agent_db, &device_id, &project_id, &job_id, timestamp)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !renewed {
         return Err(err(
             StatusCode::CONFLICT,
