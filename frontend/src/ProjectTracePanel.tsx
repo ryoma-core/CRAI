@@ -663,7 +663,7 @@ function ProjectTracePanelContent({
                     <span>{event.kind.replace('_', ' ')}</span>
                     <time>{new Date(event.timestamp_unix * 1000).toLocaleString()}</time>
                   </div>
-                  <strong>{event.event_type ?? event.status ?? event.strategy ?? event.id}</strong>
+                  <strong>{event.event_type ?? event.title ?? event.status ?? event.strategy ?? event.id}</strong>
                   <small>{event.source ? `Source · ${event.source}` : ''}{event.actor ? ` · Actor · ${event.actor}` : ''}{event.role ? ` · Role · ${event.role}` : ''}{event.stage ? ` · Stage · ${event.stage}` : ''}{event.correlation_id ? ` · Correlation · ${event.correlation_id}` : ''}{event.causation_id ? ` · Caused by · ${event.causation_id}` : ''}{!event.source && !event.actor && !event.role && !event.stage && !event.correlation_id && !event.causation_id ? (event.task_id ?? event.resource_id ?? event.query_execution_id ?? event.id) : ''}</small>
                   {event.causation_id && trace?.events.some(parent => parent.id === event.causation_id && parent.kind === 'cross_system_event') && <div className="project-trace-event-actions">
                     <button type="button" onClick={() => { setFilter('all'); setCorrelationFilter(''); setExpanded(event.causation_id ?? null) }}>
