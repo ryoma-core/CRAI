@@ -5752,3 +5752,36 @@ Validation state:
   Workspace Project. Preserve the JSON report and all generated event IDs.
 - Do not start CRAI Runtime or Knowledge Sync during repository work.
 ====================================================================
+
+
+====================================================================
+CI #241: PROCESS FIXTURE FORMATTING AND POWERSHELL PARSER FAILURE
+====================================================================
+
+Workflow:
+- https://github.com/ryoma-core/CRAI/actions/runs/48764221568
+- Head: ad0f12b411220dba210f1d947b9f54798a114130
+- Frontend lint/build and Game E2E SDK format/check/Clippy/tests/release
+  passed.
+- Both Linux and Windows Backend jobs stopped at rustfmt before check/tests.
+  All reported differences were formatting-only in the new OS child-process
+  Agent capacity recovery fixture in backend/src/agent_execution.rs:
+  PathBuf::from wrapping, assert formatting, panic formatting, the long
+  exact child test name argument, and the capacity-denied assertion.
+- Asset Agent Windows job stopped at PowerShell syntax validation before
+  Rust checks. The parser found two errors in
+  backend/evaluation/Invoke-KnowledgeRetrievalEvaluation.ps1 lines 125 and
+  128: interpolating $round immediately before a colon was parsed as an
+  invalid scoped-variable reference.
+- Corrections committed after #241:
+  1. Applied the exact rustfmt layouts reported by Linux and Windows.
+  2. Changed the two PowerShell messages to use $($round):.
+  3. Fully qualified StringComparer and StringComparison types in the
+     evaluation script for clarity.
+- No Backend compile/test or Asset Agent test result can be inferred from
+  #241 because those steps were skipped after format/parser failure.
+- The next consolidated CI must execute PowerShell syntax validation,
+  rustfmt, Linux and Windows Backend check/Clippy/tests/release, Asset Agent
+  Windows check/Clippy/tests/release, Game E2E SDK, and Frontend build.
+
+====================================================================
