@@ -3647,3 +3647,106 @@ Do not stop at formatting. Continue the scheduler reliability work:
 
 END CI #130 FAILURE RECORD
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - CI #132 RUSTFMT FAILURE
+====================================================================
+
+1. VALIDATED COMMIT AND RUN
+---------------------------
+Code commit:
+a48241112111cf9a93f0b6fc18db2fd3c7f6b5be
+
+Workflow run:
+https://github.com/ryoma-core/CRAI/actions/runs/48696985695
+Run number: 132
+Conclusion: FAILURE
+Run head SHA matches the code commit above.
+
+Run #131 was cancelled. It is not a validation result.
+
+2. JOB RESULTS
+--------------
+Frontend install and production build: SUCCESS
+- Frontend dependency installation: SUCCESS
+- Frontend lint: SUCCESS
+- Frontend production build: SUCCESS
+
+Backend format/check/tests/release: FAILURE
+- Rust formatting: FAILURE
+- Backend cargo check: SKIPPED
+- Backend Clippy diagnostics: SKIPPED
+- Backend tests: SKIPPED
+- Backend release build: SKIPPED
+
+No compiler, Clippy, unit-test, or release-build conclusion can be drawn
+from CI #132.
+
+3. EXACT RUSTFMT DIAGNOSTIC
+---------------------------
+Command:
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+
+File:
+backend/src/studio_workflow.rs
+
+Location:
+around line 1666, in the failure_connection match expression.
+
+The source currently indents the match arms and closing brace one level
+too deeply:
+
+                        Ok(connection) => connection,
+                        Err(error) => {
+                            eprintln!(...);
+                            return;
+                        }
+                    };
+
+rustfmt requires the arms and closing brace aligned with the match body:
+
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        eprintln!(...);
+                        return;
+                    }
+                };
+
+This exact diff is present in the backend job log. The failure is formatting,
+not evidence of a Rust type or logic error.
+
+4. ROOT CAUSE
+-------------
+The prior correction adjusted the match expression's opening layout but
+left the match arms and closing brace over-indented. The complete expression
+was not validated with the exact CI formatter command before the commit.
+
+This repeats the process failure recorded for CI #130: manual formatting
+of a partial expression is not a substitute for running rustfmt on the
+complete backend workspace.
+
+5. CORRECTION AND VALIDATION REQUIREMENTS
+-----------------------------------------
+- Align the complete match expression exactly as requested by rustfmt.
+- Run the exact cargo fmt check against the full backend workspace.
+- Review the resulting diff, not merely the reported lines.
+- Only after formatting passes, run cargo check, Clippy, backend tests,
+  and release build.
+- Push one coherent code commit and inspect the workflow for that exact SHA.
+- Do not report compilation or tests as passing when CI skipped them.
+
+6. NEXT IMPLEMENTATION WORK
+---------------------------
+After the formatting gate is clean, continue the previously identified
+resume_run_impl failure path in backend/src/agent_execution.rs:
+- make the fenced dispatch failure reset and project task failure update
+  one transaction;
+- stop silently discarding SQL errors;
+- add a SQLite trigger-based regression test proving rollback preserves
+  state consistency when the task update fails;
+- inspect rollback and audit error visibility;
+- continue execution identity and evidence lineage tracing.
+
+END CI #132 FAILURE RECORD
+====================================================================
