@@ -13316,7 +13316,7 @@ pub async fn get_run(
         }));
     }
     let dispatch = sqlx::query(
-        "SELECT id,task_id,agent_role,status,attempt,lease_owner,lease_expires_at_unix
+        "SELECT id,parent_execution_id,task_id,agent_role,status,attempt,lease_owner,lease_expires_at_unix
          FROM agent_task_dispatches WHERE agent_run_id=? AND project_id=?",
     )
     .bind(&run_id)
@@ -13327,6 +13327,7 @@ pub async fn get_run(
     .map(|dispatch| {
         json!({
             "dispatch_id":dispatch.get::<String,_>("id"),
+            "parent_execution_id":dispatch.get::<Option<String>,_>("parent_execution_id"),
             "task_id":dispatch.get::<String,_>("task_id"),
             "agent_role":dispatch.get::<String,_>("agent_role"),
             "status":dispatch.get::<String,_>("status"),
