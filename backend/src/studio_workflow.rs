@@ -1497,7 +1497,7 @@ async fn claim_ready_tasks_impl(
             "INSERT INTO agent_task_dispatches(
                 id,parent_execution_id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
                 lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
-             ) VALUES(?,?, ?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
+             ) VALUES(?,?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
         )
         .bind(dispatch_id.clone())
         .bind(parent_execution_id.clone())
