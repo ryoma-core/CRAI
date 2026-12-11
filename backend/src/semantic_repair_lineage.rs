@@ -61,6 +61,12 @@ pub async fn record_in_transaction(
         );
     }
     let effective_task_id = batch_task_id;
+    let parent_execution_id = metadata
+        .get("parent_execution_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned);
     // Task-scoped lineage connects successive Patch Batches for the same repair task.
     // Batches without a task remain independent repair lineages.
     let repair_id = effective_task_id.as_deref().unwrap_or(batch_id);
@@ -79,10 +85,10 @@ pub async fn record_in_transaction(
     ).bind(project_id).bind(repair_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO semantic_repair_lineage
-        (id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,event_type,summary,metadata_json,created_at_unix)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+        (id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,parent_execution_id,sequence,event_type,summary,metadata_json,created_at_unix)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(project_id).bind(&effective_task_id).bind(batch_id).bind(repair_id).bind(parent)
-        .bind(sequence).bind(event_type).bind(summary).bind(metadata.to_string()).bind(now_unix())
+        .bind(parent_execution_id).bind(sequence).bind(event_type).bind(summary).bind(metadata.to_string()).bind(now_unix())
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     crate::agent_control::record_event_in_transaction(&mut *tx,project_id,
         "semantic_repair.lineage_recorded",Some(&id),
