@@ -36,7 +36,7 @@ param(
     [ValidateRange(1,10)][int]$KnowledgeEvaluationRepeatCount = 3,
     [switch]$RunCognitiveMemorySnapshotEvaluation,
     [string]$CognitiveMemoryBaselineSnapshot,
-    [ValidateRange(0.0,1.0)][double]$CognitiveMemoryMinimumRetentionPercent = 0.95,
+    [ValidateRange(0.0,1.0)][double]$CognitiveMemoryMinimumRetentionRatio = 0.95,
     [ValidateRange(0,1048576)][int]$RuntimeExpectedContextTokens = 0,
     [ValidateRange(-1,1000)][int]$RuntimeExpectedGpuLayers = -1,
     [ValidateRange(16,2048)][int]$RuntimeMemoryPressureMiB = 256,
@@ -395,7 +395,7 @@ try {
                 '-NoProfile','-ExecutionPolicy','Bypass','-File',$memorySnapshotScript,
                 '-BackendBaseUrl',$BackendBaseUrl,
                 '-BaselineSnapshot',$CognitiveMemoryBaselineSnapshot,
-                '-MinimumRetentionPercent',[string]$CognitiveMemoryMinimumRetentionPercent,
+                '-MinimumRetentionRatio',[string]$CognitiveMemoryMinimumRetentionRatio,
                 '-OutputPath',$memorySnapshotOutput
             )
             $previousControlToken = $env:CRAI_CONTROL_TOKEN
