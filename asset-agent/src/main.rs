@@ -4544,8 +4544,12 @@ mod agent_authentication_tests {
             Some(StatusCode::SERVICE_UNAVAILABLE),
             1
         ));
-        assert!(!super::active_job_heartbeat_failure_requires_termination(None, 2));
-        assert!(super::active_job_heartbeat_failure_requires_termination(None, 3));
+        assert!(!super::active_job_heartbeat_failure_requires_termination(
+            None, 2
+        ));
+        assert!(super::active_job_heartbeat_failure_requires_termination(
+            None, 3
+        ));
         assert!(super::active_job_heartbeat_failure_requires_termination(
             Some(StatusCode::SERVICE_UNAVAILABLE),
             3
