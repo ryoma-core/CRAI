@@ -4847,3 +4847,50 @@ Next plan:
 5. Phase 2 remains incomplete until the exact final commit passes formatting,
    cargo check, Clippy, backend tests, release build, and the required E2E
    correlation/authorization checks.
+
+
+================================================================================
+CI #211 TEST FAILURE ANALYSIS AND CORRECTION
+Date: 2026-12-11
+Run: https://github.com/ryoma-core/CRAI/actions/runs/48736994941
+Head: d1bada8c4ef9e7116b696f1d727e384b40a425ff
+Result:
+- Frontend lint/build: PASS
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend Clippy: PASS
+- Backend tests: FAIL (1013 passed, 1 failed, 2 ignored)
+- Release build: skipped because tests failed
+
+Single failing test:
+execution_trace::tests::parent_execution_id_correlates_records_across_independent_databases
+
+Observed panic:
+backend/src/execution_trace.rs:528
+SQLite NOT NULL constraint failed: agent_runs.parent_execution_id
+
+Root cause:
+The test fixture created agent_runs.parent_execution_id as NOT NULL, matching the
+Agent DB schema/migration contract, but then attempted to insert a legacy Agent
+Run with NULL. This contradicted the actual migration behavior already documented
+in this file: legacy Agent DB dispatches receive a synthetic
+'legacy-dispatch:' + dispatch_id Parent ID, and their Agent Runs inherit it.
+This is a test-fixture defect, not evidence of a production persistence failure.
+
+Correction:
+- Replaced the invalid NULL Agent Run fixture with
+  'legacy-dispatch:dispatch-child-legacy'.
+- Changed the legacy Agent Run assertion to count the synthetic
+  'legacy-dispatch:%' identities instead of expecting NULL.
+- Kept the User DB legacy QueryExecution NULL assertion unchanged because that
+  schema intentionally permits NULL.
+- Kept the target Parent ID record-count assertion unchanged so synthetic
+  legacy Agent Runs cannot leak into the new trace.
+Correction commit: 2d49d31577a80073387ac0165cbc80ca66f7954c
+
+Next:
+1. Verify the new CI for this exact correction commit.
+2. If tests pass, ensure the release build executes and passes.
+3. Then continue Phase 2 HTTP-level trace authorization and real Chat correlation
+   validation. Do not mark Phase 2 complete before those checks.
+4. CRAI runtime remains stopped.
