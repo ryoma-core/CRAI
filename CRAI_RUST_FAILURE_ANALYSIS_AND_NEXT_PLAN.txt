@@ -4682,3 +4682,64 @@ the connected environment; the exact-SHA Actions run is still unavailable.
 
 END PHASE 2 EVIDENCE IDENTITY UPDATE
 ====================================================================
+
+
+================================================================
+PHASE 2 UPDATE: CI #206 RUSTFMT FAILURE AND CORRECTION
+================================================================
+
+CI RUN #206
+-----------
+Run ID: 48715720852
+Head SHA: 5b8e3aa2c5bc65b4babc1d05540bd1becbc3b7cf
+Conclusion: FAILURE
+
+Frontend:
+- Dependency installation: PASS
+- Lint: PASS
+- Production build: PASS
+
+Backend:
+- Cache Cargo: PASS
+- Rust formatting: FAIL
+- cargo check: SKIPPED
+- Clippy: SKIPPED
+- Backend tests: SKIPPED
+- Release build: SKIPPED
+
+EXACT FAILURE CAUSE
+-------------------
+The workflow stopped at:
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+
+All reported diffs were formatting-only in backend/src/execution_trace.rs:
+- message Evidence Envelope parsing assignment wrapping;
+- retrieval grouping function signature and if-let wrapping;
+- long SQL query call wrapping in regression-test setup;
+- query count SQL scalar formatting;
+- legacy Agent Run count SQL scalar formatting;
+- arithmetic assertion line wrapping;
+- Evidence Envelope fallback test assignment wrapping.
+
+No compiler, Clippy, or test diagnostics were produced because those steps were skipped.
+This run provides no evidence of a Rust type/lifetime/Send regression or success.
+
+CORRECTION APPLIED
+------------------
+Source file: backend/src/execution_trace.rs
+Applied the exact layout changes reported by rustfmt, without changing query
+semantics, Parent ID filtering, authorization behavior, or test assertions.
+
+Correction commit:
+8e0c27f0bec631d0ef2d15cea8e60a6dbe1470bb
+
+NEXT VALIDATION
+---------------
+Run the complete GitHub Actions workflow on the correction commit.
+If formatting passes, inspect cargo check, Clippy, backend tests and release
+build in order. Do not treat formatting-only correction as Phase 2 completion.
+The HTTP-level authorization contract test and controlled real Chat lineage
+verification remain outstanding. CRAI runtime remains intentionally stopped.
+
+END PHASE 2 CI #206 UPDATE
+================================================================
