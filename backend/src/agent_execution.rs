@@ -19654,12 +19654,10 @@ mod agent_runtime_pool_lease_tests {
     #[ignore = "spawned as a child process by the Agent runtime capacity recovery test"]
     async fn agent_runtime_pool_process_child() {
         let mode = std::env::var("CRAI_AGENT_POOL_PROCESS_MODE").unwrap();
-        let database_path = std::path::PathBuf::from(
-            std::env::var("CRAI_AGENT_POOL_PROCESS_DB").unwrap(),
-        );
-        let acquired_path = std::path::PathBuf::from(
-            std::env::var("CRAI_AGENT_POOL_PROCESS_ACQUIRED").unwrap(),
-        );
+        let database_path =
+            std::path::PathBuf::from(std::env::var("CRAI_AGENT_POOL_PROCESS_DB").unwrap());
+        let acquired_path =
+            std::path::PathBuf::from(std::env::var("CRAI_AGENT_POOL_PROCESS_ACQUIRED").unwrap());
         let pool = open_shared_pool(&database_path).await;
         let lease = claim_agent_runtime_pool_lease_with_capacity_and_ttl(
             pool.clone(),
@@ -19669,7 +19667,10 @@ mod agent_runtime_pool_lease_tests {
         )
         .await
         .unwrap();
-        assert!(lease.is_some(), "child process should acquire the endpoint lease");
+        assert!(
+            lease.is_some(),
+            "child process should acquire the endpoint lease"
+        );
         std::fs::write(acquired_path, "claimed").unwrap();
 
         match mode.as_str() {
@@ -19686,7 +19687,10 @@ mod agent_runtime_pool_lease_tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("timed out waiting for Agent pool child file: {}", path.display());
+        panic!(
+            "timed out waiting for Agent pool child file: {}",
+            path.display()
+        );
     }
 
     fn spawn_agent_pool_child(
@@ -19698,7 +19702,9 @@ mod agent_runtime_pool_lease_tests {
 
         Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
-            .arg("agent_execution::agent_runtime_pool_lease_tests::agent_runtime_pool_process_child")
+            .arg(
+                "agent_execution::agent_runtime_pool_lease_tests::agent_runtime_pool_process_child",
+            )
             .arg("--ignored")
             .arg("--nocapture")
             .env("CRAI_AGENT_POOL_PROCESS_MODE", mode)
@@ -19742,7 +19748,10 @@ mod agent_runtime_pool_lease_tests {
         )
         .await
         .unwrap();
-        assert!(blocked.is_none(), "second OS process must respect the active capacity lease");
+        assert!(
+            blocked.is_none(),
+            "second OS process must respect the active capacity lease"
+        );
         contender_pool.close().await;
 
         owner.kill().unwrap();
