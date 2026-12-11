@@ -7880,6 +7880,18 @@ async fn chat(
         }
     }
 
+    // The canonical Parent Execution ID is created only after any internal DAG
+    // dispatch has been authenticated above. External caller-supplied values
+    // were removed at handler entry, so only a validated dispatch can reuse one.
+    let parent_execution_id = payload
+        .get("crai_parent_execution_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    payload["crai_parent_execution_id"] = json!(parent_execution_id);
+
     // Build the first-stage Cognitive Core plan without changing the
     // established retrieval budget or response-planning behavior.
     let prompt_question = payload
@@ -7894,11 +7906,15 @@ async fn chat(
         .to_string();
     let cognitive_plan = user_query
         .as_deref()
-        .map(cognitive_core::CognitivePlan::from_question)
+        .map(|question| {
+            cognitive_core::CognitivePlan::from_question(question)
+                .with_parent_execution_id(parent_execution_id.clone())
+        })
         .or_else(|| {
-            Some(cognitive_core::CognitivePlan::from_question(
-                &prompt_question,
-            ))
+            Some(
+                cognitive_core::CognitivePlan::from_question(&prompt_question)
+                    .with_parent_execution_id(parent_execution_id.clone()),
+            )
         });
     let has_project_context = payload.get("project_id").and_then(Value::as_str).is_some();
     let hook_plan = cognitive_plan
@@ -7916,6 +7932,7 @@ async fn chat(
             hook_system::plan_request("general_conversation", 0, false, false, has_project_context)
         });
     let lifecycle_dispatch = hook_system::dispatch_request_lifecycle(
+        &parent_execution_id,
         cognitive_plan
             .as_ref()
             .map(|plan| plan.intent.as_str())
@@ -7923,28 +7940,12 @@ async fn chat(
         has_project_context,
         &hook_plan,
     );
-    let hook_request_id = lifecycle_dispatch["request_id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    // The hook lifecycle request identity is the canonical parent for this
-    // Chat execution. Child subsystem IDs remain independent and immutable.
-    let parent_execution_id = payload
-        .get("crai_parent_execution_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if hook_request_id.trim().is_empty() {
-                Uuid::new_v4().to_string()
-            } else {
-                hook_request_id.clone()
-            }
-        });
-    payload["crai_parent_execution_id"] = json!(parent_execution_id);
+    // Child subsystem IDs remain independent and immutable; the lifecycle,
+    // Cognitive Core, retrieval, Agent Run, repair and evidence stages share
+    // this one request-scoped correlation identity.
     let dynamic_reasoning_plan = json!({
         "parent_execution_id": parent_execution_id,
+        "cognitive_core_parent_execution_id": cognitive_plan.as_ref().and_then(|plan| plan.parent_execution_id.as_deref()),
         "reasoning": cognitive_plan.as_ref().map(|plan| plan.reasoning.as_json()).unwrap_or_else(|| json!({})),
         "hook_plan": hook_plan,
         "lifecycle_dispatch": lifecycle_dispatch
