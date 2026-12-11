@@ -12,6 +12,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $casesFullPath = [IO.Path]::GetFullPath($CasesFile)
+$evaluationOutputPath = if ([IO.Path]::IsPathRooted($OutputPath)) { [IO.Path]::GetFullPath($OutputPath) } else { [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutputPath)) }
+if ($evaluationOutputPath.Equals($casesFullPath,[System.StringComparison]::OrdinalIgnoreCase)) {
+    throw 'OutputPath must not overwrite the operator-authored JSONL cases file.'
+}
 if (-not (Test-Path -LiteralPath $casesFullPath -PathType Leaf)) {
     throw "Knowledge evaluation cases file not found: $casesFullPath"
 }
@@ -246,7 +250,7 @@ $report = [ordered]@{
         'Stable top-k is measured within this evaluation window. It does not replace a longitudinal memory-retention study across source changes, interrupted Sync, and resume cycles.'
     )
 }
-$destination = if ([IO.Path]::IsPathRooted($OutputPath)) { [IO.Path]::GetFullPath($OutputPath) } else { [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutputPath)) }
+$destination = $evaluationOutputPath
 $directory = Split-Path -Parent $destination
 if ($directory -and -not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
 $report | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $destination -Encoding UTF8
