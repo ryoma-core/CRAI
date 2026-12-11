@@ -11798,6 +11798,99 @@ fn hydrate_approved_job_results<'a>(
     }
 }
 
+async fn fail_dispatch_after_resume_claim_miss(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    dispatch_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    now: i64,
+) -> Result<bool, String> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("Could not acquire Agent DB connection: {error}"))?;
+    let mut tx = (&mut *connection)
+        .begin()
+        .await
+        .map_err(|error| format!("Could not begin resume-failure transaction: {error}"))?;
+
+    let reset = sqlx::query(
+        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+         retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+         WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
+           AND status='running' AND lease_expires_at_unix>=?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(now)
+    .execute(&mut *tx)
+    .await;
+
+    let reset = match reset {
+        Ok(result) => result,
+        Err(error) => {
+            if let Err(rollback_error) = tx.rollback().await {
+                eprintln!(
+                    "Resume-failure dispatch reset rollback failed for {dispatch_id}: {rollback_error}"
+                );
+            }
+            return Err(format!("Could not reset failed Agent Task Dispatch: {error}"));
+        }
+    };
+    if reset.rows_affected() != 1 {
+        if let Err(error) = tx.rollback().await {
+            return Err(format!(
+                "Stale resume-failure dispatch fence for {dispatch_id}; rollback failed: {error}"
+            ));
+        }
+        return Ok(false);
+    }
+
+    let task_update = sqlx::query(
+        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+           AND project_id=? AND status='in_progress'",
+    )
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await;
+
+    let task_update = match task_update {
+        Ok(result) => result,
+        Err(error) => {
+            if let Err(rollback_error) = tx.rollback().await {
+                eprintln!(
+                    "Resume-failure task-update rollback failed for {dispatch_id}: {rollback_error}"
+                );
+            }
+            return Err(format!("Could not mark resumed Project Task failed: {error}"));
+        }
+    };
+    if task_update.rows_affected() != 1 {
+        if let Err(error) = tx.rollback().await {
+            return Err(format!(
+                "Project Task state mismatch for dispatch {dispatch_id}; rollback failed: {error}"
+            ));
+        }
+        return Err(format!(
+            "Dispatch {dispatch_id} was reset but its Project Task was not in_progress; transaction rolled back"
+        ));
+    }
+
+    tx.commit()
+        .await
+        .map_err(|error| format!("Could not commit resume-failure transaction for {dispatch_id}: {error}"))?;
+    Ok(true)
+}
+
 async fn claim_agent_run_resume(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -12404,22 +12497,27 @@ pub(crate) async fn resume_run_impl(
             resume_lease_owner.clone(),
         ) {
             let now = now_unix();
-            let reset = sqlx::query(
-                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                 retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                 WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=? AND status='running' AND lease_expires_at_unix>=?"
+            let lease_epoch = request_payload
+                .get("crai_task_lease_epoch")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            match fail_dispatch_after_resume_claim_miss(
+                &agent_db,
+                &project_id,
+                &dispatch_id,
+                &lease_owner,
+                lease_epoch,
+                now,
             )
-            .bind(now).bind(now).bind(now).bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(lease_owner.clone())
-            .bind(request_payload.get("crai_task_lease_epoch").and_then(Value::as_i64).unwrap_or(0)).bind(now)
-            .execute(&agent_db).await;
-            if matches!(reset, Ok(result) if result.rows_affected() == 1) {
-                let _ = sqlx::query(
-                    "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                     WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
-                       AND project_id=? AND status='in_progress'"
-                )
-                .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(project_id.clone())
-                .execute(&agent_db).await;
+            .await
+            {
+                Ok(true) | Ok(false) => {}
+                Err(error) => {
+                    eprintln!(
+                        "Agent Run resume failure cleanup could not be persisted for dispatch {dispatch_id}: {error}"
+                    );
+                    return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+                }
             }
         }
         return Err(api_error(
@@ -19805,5 +19903,125 @@ mod resumed_dispatch_identity_tests {
         .await
         .unwrap();
         tx.rollback().await.unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod resume_failure_transaction_tests {
+    use super::fail_dispatch_after_resume_claim_miss;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn fixture() -> sqlx::SqlitePool {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                status TEXT NOT NULL,attempt INTEGER NOT NULL,lease_owner TEXT NOT NULL,
+                lease_epoch INTEGER NOT NULL,lease_expires_at_unix INTEGER NOT NULL,
+                updated_at_unix INTEGER NOT NULL,retry_after_unix INTEGER
+             );
+             CREATE TABLE project_tasks(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                updated_at TEXT
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('dispatch-1','project-1','task-1','running',1,'owner-1',7,500,10,NULL);
+             INSERT INTO project_tasks VALUES
+                ('task-1','project-1','in_progress',CURRENT_TIMESTAMP);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn task_update_failure_rolls_back_dispatch_reset() {
+        let db = fixture().await;
+        sqlx::query(
+            "CREATE TRIGGER reject_task_failure
+             BEFORE UPDATE ON project_tasks
+             BEGIN SELECT RAISE(ABORT, 'injected task update failure'); END;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let result = fail_dispatch_after_resume_claim_miss(
+            &db, "project-1", "dispatch-1", "owner-1", 7, 100,
+        )
+        .await;
+        assert!(result.is_err());
+
+        let dispatch_status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let task_status: String =
+            sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(dispatch_status, "running");
+        assert_eq!(task_status, "in_progress");
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn successful_resume_failure_cleanup_updates_both_rows_atomically() {
+        let db = fixture().await;
+        assert!(fail_dispatch_after_resume_claim_miss(
+            &db, "project-1", "dispatch-1", "owner-1", 7, 100,
+        )
+        .await
+        .unwrap());
+
+        let dispatch_status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let task_status: String =
+            sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(dispatch_status, "failed");
+        assert_eq!(task_status, "failed");
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn stale_owner_or_epoch_cannot_reset_dispatch_or_task() {
+        let db = fixture().await;
+        let stale = fail_dispatch_after_resume_claim_miss(
+            &db, "project-1", "dispatch-1", "old-owner", 6, 100,
+        )
+        .await
+        .unwrap();
+        assert!(!stale);
+
+        let dispatch_status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let task_status: String =
+            sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(dispatch_status, "running");
+        assert_eq!(task_status, "in_progress");
+        db.close().await;
     }
 }
