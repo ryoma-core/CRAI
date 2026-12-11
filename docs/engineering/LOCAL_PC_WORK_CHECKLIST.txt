@@ -619,15 +619,28 @@ Full disposable-workstation acceptance:
 5. Preserve the JSON report, Git SHA, console output, runtime logs, generated
    GLB SHA-256, and browser screenshots together.
 
-The full runner deliberately does not certify these four operator-owned gates
-without independent evidence:
-- Local Windows Agent process reconnect and desktop-session recovery.
-- Unified UI approval, replay, and artifact-navigation workflows.
-- Cross-System Ledger producer reconciliation and end-to-end causation.
-- Longitudinal retrieval and Cognitive Memory evaluation using operator cases.
+The full runner now executes the following disposable-project workflows:
+- Unified UI trace filtering, detail expansion, read-only playback, structured
+  Producer reconciliation, Project Engineering approval/apply/cancel/rollback,
+  and Asset Studio artifact download with size/SHA-256 verification.
+- Cross-System Ledger parent/child event ingestion, causation trace, identical
+  replay, conflicting replay rejection, strong event_type/payload_sha256
+  reconciliation, mismatch detection, and hash-chain verification.
 
-Therefore PARTIAL is an honest result while any of those gates remain open.
-Do not change SKIPPED/NOT_RUN to PASS manually.
+The Cross-System Ledger E2E appends exactly two immutable events to the
+explicitly confirmed disposable WorkspaceProjectId. Preserve the report and
+event IDs; do not run it against a live project.
+
+The remaining operator-owned gates include:
+- Local Windows Asset Agent process reconnect and desktop-session recovery.
+- Longitudinal retrieval and Cognitive Memory evaluation using operator cases.
+- Target-machine runtime telemetry/soak/failover/memory-pressure evidence.
+- Windows AppContainer/ACL fault injection and real Blender -> GLB -> Bevy
+  execution evidence.
+
+The full runner reports each workflow separately. PARTIAL remains correct
+while any required target-machine or operator evidence is missing. Do not
+change SKIPPED/NOT_RUN to PASS manually.
 
 STAGING-ONLY DESTRUCTIVE TESTS (DO NOT RUN AGAINST THE NORMAL LOCAL INSTANCE)
 -----------------------------------------------------------------------------
