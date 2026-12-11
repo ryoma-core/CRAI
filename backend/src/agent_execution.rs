@@ -9472,6 +9472,22 @@ async fn claim_repair_attempt(
         tx.rollback().await.map_err(|error| error.to_string())?;
         return Ok(false);
     }
+    sqlx::query(
+        "UPDATE agent_run_repair_attempts
+         SET parent_execution_id=(
+             SELECT parent_execution_id FROM agent_runs
+             WHERE id=? AND project_id=?
+         )
+         WHERE id=? AND project_id=? AND run_id=?",
+    )
+    .bind(run_id.clone())
+    .bind(project_id.clone())
+    .bind(attempt_id.clone())
+    .bind(project_id.clone())
+    .bind(run_id.clone())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     let attempt_number: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
     )
