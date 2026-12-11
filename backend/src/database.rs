@@ -2587,18 +2587,16 @@ mod tests {
         )
         .await;
         assert!(mismatch_result.is_err());
-        let mismatch_retrieval_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-parent-mismatch'",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .unwrap();
-        let mismatch_query_status: String = sqlx::query_scalar(
-            "SELECT status FROM query_executions WHERE id='qe-parent-mismatch'",
-        )
-        .fetch_one(&databases.user)
-        .await
-        .unwrap();
+        let mismatch_retrieval_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-parent-mismatch'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
+        let mismatch_query_status: String =
+            sqlx::query_scalar("SELECT status FROM query_executions WHERE id='qe-parent-mismatch'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
         assert_eq!(mismatch_retrieval_count, 0);
         assert_eq!(mismatch_query_status, "planned");
 
