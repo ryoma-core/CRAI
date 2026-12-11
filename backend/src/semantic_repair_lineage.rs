@@ -112,7 +112,7 @@ pub async fn list_lineage(
     crate::agent_control::require_permission(&state, &project_id, "workspace.read", "project")
         .await?;
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    let rows=sqlx::query("SELECT id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,event_type,summary,metadata_json,created_at_unix
+    let rows=sqlx::query("SELECT id,task_id,patch_batch_id,repair_id,parent_event_id,parent_execution_id,sequence,event_type,summary,metadata_json,created_at_unix
         FROM semantic_repair_lineage WHERE project_id=? AND (? IS NULL OR task_id=?)
         AND (? IS NULL OR repair_id=?) ORDER BY repair_id ASC,sequence ASC LIMIT ?")
         .bind(&project_id).bind(&query.task_id).bind(&query.task_id).bind(&query.repair_id)
@@ -122,6 +122,7 @@ pub async fn list_lineage(
         let metadata:String=row.get("metadata_json");
         json!({"id":row.get::<String,_>("id"),"task_id":row.get::<Option<String>,_>("task_id"),
             "patch_batch_id":row.get::<String,_>("patch_batch_id"),"repair_id":row.get::<String,_>("repair_id"),
+            "parent_execution_id":row.get::<Option<String>,_>("parent_execution_id"),
             "parent_event_id":row.get::<Option<String>,_>("parent_event_id"),"sequence":row.get::<i64,_>("sequence"),
             "event_type":row.get::<String,_>("event_type"),"summary":row.get::<String,_>("summary"),
             "metadata":serde_json::from_str::<Value>(&metadata).unwrap_or(json!({})),
