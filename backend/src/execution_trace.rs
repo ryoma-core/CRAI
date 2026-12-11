@@ -331,6 +331,7 @@ pub async fn get_execution_trace(
 mod tests {
     use super::*;
 
+    // The databases intentionally have no cross-database FK; the opaque parent ID is the join key.
     #[tokio::test]
     async fn parent_execution_id_correlates_records_across_independent_databases() {
         use sqlx::sqlite::SqlitePoolOptions;
