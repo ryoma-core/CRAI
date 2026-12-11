@@ -433,6 +433,12 @@ try {
                 $env:CRAI_CONTROL_TOKEN = $ControlToken
                 $arbitrationRun = Invoke-CraiCommand 'Human-adjudicated Agent arbitration evaluation' $powerShell.Source $arbitrationArgs $RepositoryRoot
                 $agentArbitrationEvaluationStatus = $arbitrationRun.status
+                if ($agentArbitrationEvaluationStatus -ne 'PASS' -and (Test-Path -LiteralPath $arbitrationOutput -PathType Leaf)) {
+                    $arbitrationReport = Get-Content -LiteralPath $arbitrationOutput -Raw | ConvertFrom-Json
+                    if ($arbitrationReport.status -eq 'INSUFFICIENT_LABELS') {
+                        $agentArbitrationEvaluationStatus = 'SKIPPED'
+                    }
+                }
             } finally {
                 $env:CRAI_CONTROL_TOKEN = $previousControlToken
             }
