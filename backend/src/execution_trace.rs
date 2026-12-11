@@ -6,7 +6,10 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{collections::{BTreeSet, HashMap}, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -117,13 +120,7 @@ pub async fn get_execution_trace(
     }
 
     for project_id in &project_ids {
-        agent_control::require_permission(
-            &state,
-            project_id,
-            "workspace.read",
-            "project",
-        )
-        .await?;
+        agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
     }
 
     let mut retrievals_by_execution: HashMap<String, Vec<Value>> = HashMap::new();
@@ -163,61 +160,69 @@ pub async fn get_execution_trace(
 
     let agent_runs: Vec<Value> = agent_run_rows
         .iter()
-        .map(|row| json!({
-            "agent_run_id": row.get::<String, _>("id"),
-            "project_id": row.get::<String, _>("project_id"),
-            "conversation_id": row.get::<Option<String>, _>("conversation_id"),
-            "status": row.get::<String, _>("status"),
-            "request": row.get::<String, _>("request_text"),
-            "started_at_unix": row.get::<i64, _>("started_at_unix"),
-            "updated_at_unix": row.get::<i64, _>("updated_at_unix"),
-            "finished_at_unix": row.get::<Option<i64>, _>("finished_at_unix")
-        }))
+        .map(|row| {
+            json!({
+                "agent_run_id": row.get::<String, _>("id"),
+                "project_id": row.get::<String, _>("project_id"),
+                "conversation_id": row.get::<Option<String>, _>("conversation_id"),
+                "status": row.get::<String, _>("status"),
+                "request": row.get::<String, _>("request_text"),
+                "started_at_unix": row.get::<i64, _>("started_at_unix"),
+                "updated_at_unix": row.get::<i64, _>("updated_at_unix"),
+                "finished_at_unix": row.get::<Option<i64>, _>("finished_at_unix")
+            })
+        })
         .collect();
 
     let dispatches: Vec<Value> = dispatch_rows
         .iter()
-        .map(|row| json!({
-            "dispatch_id": row.get::<String, _>("id"),
-            "project_id": row.get::<String, _>("project_id"),
-            "task_id": row.get::<String, _>("task_id"),
-            "agent_role": row.get::<String, _>("agent_role"),
-            "status": row.get::<String, _>("status"),
-            "attempt": row.get::<i64, _>("attempt"),
-            "agent_run_id": row.get::<Option<String>, _>("agent_run_id"),
-            "lease_epoch": row.get::<i64, _>("lease_epoch"),
-            "created_at_unix": row.get::<i64, _>("created_at_unix"),
-            "updated_at_unix": row.get::<i64, _>("updated_at_unix")
-        }))
+        .map(|row| {
+            json!({
+                "dispatch_id": row.get::<String, _>("id"),
+                "project_id": row.get::<String, _>("project_id"),
+                "task_id": row.get::<String, _>("task_id"),
+                "agent_role": row.get::<String, _>("agent_role"),
+                "status": row.get::<String, _>("status"),
+                "attempt": row.get::<i64, _>("attempt"),
+                "agent_run_id": row.get::<Option<String>, _>("agent_run_id"),
+                "lease_epoch": row.get::<i64, _>("lease_epoch"),
+                "created_at_unix": row.get::<i64, _>("created_at_unix"),
+                "updated_at_unix": row.get::<i64, _>("updated_at_unix")
+            })
+        })
         .collect();
 
     let repair_attempts: Vec<Value> = repair_attempt_rows
         .iter()
-        .map(|row| json!({
-            "repair_attempt_id": row.get::<String, _>("id"),
-            "project_id": row.get::<String, _>("project_id"),
-            "agent_run_id": row.get::<String, _>("run_id"),
-            "attempt_number": row.get::<i64, _>("attempt_number"),
-            "error_fingerprint": row.get::<String, _>("error_fingerprint"),
-            "error_summary": row.get::<String, _>("error_summary"),
-            "created_at_unix": row.get::<i64, _>("created_at_unix")
-        }))
+        .map(|row| {
+            json!({
+                "repair_attempt_id": row.get::<String, _>("id"),
+                "project_id": row.get::<String, _>("project_id"),
+                "agent_run_id": row.get::<String, _>("run_id"),
+                "attempt_number": row.get::<i64, _>("attempt_number"),
+                "error_fingerprint": row.get::<String, _>("error_fingerprint"),
+                "error_summary": row.get::<String, _>("error_summary"),
+                "created_at_unix": row.get::<i64, _>("created_at_unix")
+            })
+        })
         .collect();
 
     let repair_lineage: Vec<Value> = repair_lineage_rows
         .iter()
-        .map(|row| json!({
-            "lineage_event_id": row.get::<String, _>("id"),
-            "project_id": row.get::<String, _>("project_id"),
-            "task_id": row.get::<Option<String>, _>("task_id"),
-            "patch_batch_id": row.get::<String, _>("patch_batch_id"),
-            "repair_id": row.get::<String, _>("repair_id"),
-            "parent_event_id": row.get::<Option<String>, _>("parent_event_id"),
-            "sequence": row.get::<i64, _>("sequence"),
-            "event_type": row.get::<String, _>("event_type"),
-            "summary": row.get::<String, _>("summary"),
-            "created_at_unix": row.get::<i64, _>("created_at_unix")
-        }))
+        .map(|row| {
+            json!({
+                "lineage_event_id": row.get::<String, _>("id"),
+                "project_id": row.get::<String, _>("project_id"),
+                "task_id": row.get::<Option<String>, _>("task_id"),
+                "patch_batch_id": row.get::<String, _>("patch_batch_id"),
+                "repair_id": row.get::<String, _>("repair_id"),
+                "parent_event_id": row.get::<Option<String>, _>("parent_event_id"),
+                "sequence": row.get::<i64, _>("sequence"),
+                "event_type": row.get::<String, _>("event_type"),
+                "summary": row.get::<String, _>("summary"),
+                "created_at_unix": row.get::<i64, _>("created_at_unix")
+            })
+        })
         .collect();
 
     let total_records = query_executions.len()
