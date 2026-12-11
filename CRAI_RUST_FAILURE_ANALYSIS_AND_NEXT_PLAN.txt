@@ -4640,3 +4640,45 @@ GitHub file-update commits. No test execution or CI success is claimed.
 
 END PHASE 2 RETRIEVAL AUTHORIZATION UPDATE
 ====================================================================
+
+
+====================================================================
+PHASE 2 UPDATE: EVIDENCE ENVELOPE PARENT-IDENTITY VALIDATION
+====================================================================
+
+ADDITIONAL TRACE INTEGRITY FINDING
+----------------------------------
+Execution Trace selected QueryExecution rows by Parent ID, but the linked
+message Evidence Envelope or outcome_json copy could theoretically contain
+an envelope persisted under a different Parent ID. Returning that envelope
+without validating its own correlation field could mix evidence from two
+executions in a corrupted or partially migrated record set.
+
+CORRECTION
+----------
+File: backend/src/execution_trace.rs
+
+- Evidence Envelope decoding now receives the requested Parent Execution ID.
+- A message-level envelope with a different explicit Parent ID is rejected.
+- The decoder then attempts the QueryExecution outcome_json fallback.
+- The fallback is also rejected if its explicit Parent ID differs.
+- Envelopes without a Parent ID remain accepted for backward compatibility;
+  the QueryExecution row itself is still selected by the requested Parent ID.
+
+REGRESSION TESTS
+----------------
+- A mismatched message envelope falls back to a matching outcome envelope.
+- If both message and outcome envelopes belong to another Parent ID, the
+  trace returns no Evidence Envelope rather than cross-linking evidence.
+- Existing precedence test continues to ensure a valid message-level copy
+  wins over the outcome copy.
+
+LATEST SOURCE COMMIT
+--------------------
+5db457cfedec6c20c7b09229779dd249cf148254
+
+Validation remains pending. This commit has not been compiled or tested in
+the connected environment; the exact-SHA Actions run is still unavailable.
+
+END PHASE 2 EVIDENCE IDENTITY UPDATE
+====================================================================
