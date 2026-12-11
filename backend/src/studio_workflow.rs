@@ -1685,9 +1685,7 @@ async fn claim_ready_tasks_impl(
                     .execute(&mut *failure_tx)
                     .await
                     {
-                        eprintln!(
-                            "DAG dispatch cleanup failed for task {task_id}: {error}"
-                        );
+                        eprintln!("DAG dispatch cleanup failed for task {task_id}: {error}");
                     }
                     if let Err(error) = agent_control::record_event_in_transaction_owned(
                         &mut *failure_tx,
