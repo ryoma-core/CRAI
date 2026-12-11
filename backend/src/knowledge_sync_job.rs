@@ -132,15 +132,18 @@ impl SyncJobManager {
             .current
             .lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
-        let Some(record) = guard.as_mut() else {
+        let Some(existing) = guard.as_ref() else {
             return Ok(());
         };
-        if record.status != "running" {
+        if existing.status != "running" {
             return Ok(());
         }
-        record.stage = stage.to_string();
-        record.updated_at_unix = now_unix();
-        self.persist(record)
+        let mut updated = existing.clone();
+        updated.stage = stage.to_string();
+        updated.updated_at_unix = now_unix();
+        self.persist(&updated)?;
+        *guard = Some(updated);
+        Ok(())
     }
 
     pub fn pause_requested(&self) -> bool {
@@ -164,22 +167,24 @@ impl SyncJobManager {
             .current
             .lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
-        let record = guard.as_mut().ok_or("No Knowledge Sync job exists")?;
-        if record.status != "running" {
-            return Err(format!("Cannot pause a job in '{}' state", record.status));
+        let existing = guard.as_ref().ok_or("No Knowledge Sync job exists")?;
+        if existing.status != "running" {
+            return Err(format!("Cannot pause a job in '{}' state", existing.status));
         }
-        record.pause_requested = true;
-        record.pause_reason = Some(reason.to_string());
-        record.updated_at_unix = now_unix();
+        let mut updated = existing.clone();
+        updated.pause_requested = true;
+        updated.pause_reason = Some(reason.to_string());
+        updated.updated_at_unix = now_unix();
         self.persist_event(&json!({
             "event": "pause_requested",
             "reason": reason,
-            "job_id": record.job_id,
-            "stage": record.stage,
-            "at_unix": record.updated_at_unix
+            "job_id": updated.job_id,
+            "stage": updated.stage,
+            "at_unix": updated.updated_at_unix
         }))?;
-        self.persist(record)?;
-        Ok(record.clone())
+        self.persist(&updated)?;
+        *guard = Some(updated.clone());
+        Ok(updated)
     }
 
     pub fn mark_paused(&self) -> Result<(), String> {
@@ -224,9 +229,12 @@ impl SyncJobManager {
             .current
             .lock()
             .map_err(|_| "Sync job state lock poisoned".to_string())?;
-        let record = guard.as_mut().ok_or("No Knowledge Sync job exists")?;
-        mutate(record);
-        self.persist(record)
+        let existing = guard.as_ref().ok_or("No Knowledge Sync job exists")?;
+        let mut updated = existing.clone();
+        mutate(&mut updated);
+        self.persist(&updated)?;
+        *guard = Some(updated);
+        Ok(())
     }
 
     fn persist(&self, record: &SyncJobRecord) -> Result<(), String> {
