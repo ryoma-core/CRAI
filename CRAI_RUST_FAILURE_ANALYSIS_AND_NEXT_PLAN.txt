@@ -2768,3 +2768,386 @@ source.
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - SYSTEM INTEGRATION, REASONING DEPTH, AND
+RUNTIME RELIABILITY PROGRAM
+====================================================================
+
+0. SOURCE BASELINE AND CURRENT CI EVIDENCE
+------------------------------------------
+Repository: ryoma-core/CRAI
+Target branch: master
+Baseline commit: 4f523515ff14cef8466a35368c37f05bbf283e47
+Baseline CI run: https://github.com/ryoma-core/CRAI/actions/runs/48684522465
+Baseline CI conclusion: SUCCESS
+
+Jobs verified for the exact baseline commit:
+- Backend format, check, tests, and release build: SUCCESS
+  - Rust formatting: SUCCESS
+  - cargo check --locked: SUCCESS
+  - Clippy --all-targets: SUCCESS
+  - cargo test --all-targets: SUCCESS
+  - release build: SUCCESS
+- Frontend install, lint, and production build: SUCCESS
+
+This is the current baseline only. It does not establish runtime E2E
+correctness, semantic reasoning quality, or cross-subsystem workflow quality.
+
+Existing history is preserved above. The following program is additive and
+must not erase earlier compiler/CI incident records.
+
+1. OBJECTIVE AND PRIORITY
+-------------------------
+Primary objective:
+Turn existing Knowledge, Query/Reasoning, Agent, DAG Scheduler, and
+Self-Repair capabilities into one traceable, bounded, failure-aware execution
+system. Improve semantic depth by grounding reasoning in typed evidence,
+project symbols, temporal scope, and explicit uncertainty.
+
+Priority order:
+P0 - Cross-system execution contract and evidence/lineage continuity.
+P0 - Runtime correctness: cancellation, timeout, retries, leases, idempotency,
+     resource budgets, persistence, and recovery.
+P1 - Evidence-driven reasoning and adaptive retrieval quality.
+P1 - Agent collaboration and Self-Repair integration.
+P2 - Deeper compiler-grade semantic analysis where it measurably improves
+     engineering tasks.
+P3 - Local-PC security hardening is deferred unless a concrete correctness,
+     privilege-boundary, or accidental-execution risk is found.
+
+Do not add parallel frameworks when an existing module can be extended.
+Do not introduce broad refactors solely for abstraction purity.
+
+2. SYSTEM CONTRACT: REQUIRED END-TO-END FLOW
+--------------------------------------------
+The intended flow must be explicit and testable:
+
+Request
+  -> Cognitive Core / intent and constraints
+  -> Query Planner / bounded execution plan
+  -> Evidence acquisition and adaptive retrieval
+  -> Knowledge + Workspace evidence normalization
+  -> Agent role execution (only when justified)
+  -> Evidence reconciliation / conflict and uncertainty handling
+  -> Answer or engineering action proposal
+  -> Approval gate for mutating actions
+  -> DAG Scheduler / dependency-aware execution
+  -> Toolchain or domain worker
+  -> Verification and postcondition evaluation
+  -> Self-Repair policy (only for actionable verified failures)
+  -> bounded retry/replan or terminal result
+  -> persistent run state, provenance, observability, and user response
+
+Required cross-system invariants:
+I1. Every execution has one stable correlation/run identity across planner,
+    agent, DAG tasks, worker jobs, verification, repair, and final response.
+I2. Every task result identifies its producing task/attempt, input revision,
+    output digest or evidence reference, status, and timestamps where relevant.
+I3. A downstream task starts only after all dependencies have a terminal
+    state satisfying its declared dependency policy.
+I4. Retry is idempotent or guarded by an explicit idempotency key and attempt
+    identity. A retry must not duplicate committed side effects.
+I5. Cancellation and deadline expiry propagate to active child work and are
+    persisted as distinct terminal causes.
+I6. A failed cleanup, lease release, rollback, or checkpoint write must not
+    be silently represented as success.
+I7. Repair is allowed only for classified actionable failures and must be
+    followed by verification. A repair attempt is not a successful outcome.
+I8. Evidence keeps source/version/scope/provenance identity through retrieval,
+    agent messages, arbitration, action planning, and final claims.
+I9. Resource budgets are shared across a run: wall time, model tokens,
+    concurrent model calls, worker slots, memory/disk where measurable, and
+    retry/repair budget.
+I10. Every state transition is validated and persisted atomically with the
+     corresponding event/outbox record where external dispatch is involved.
+
+3. PHASED IMPLEMENTATION PLAN
+-----------------------------
+
+PHASE A - ARCHITECTURE AND CONTRACT INVENTORY
+Goal: identify the real source-level boundaries before editing.
+Tasks:
+A1. Map the request path from main/router into Cognitive Core, Query Planner,
+    retrieval, Agent execution, and final response.
+A2. Map DAG task creation, dependency evaluation, lease claim/renew/release,
+    worker dispatch, Agent Run linkage, approval wait, resume, cancellation,
+    and terminal states.
+A3. Map Self-Repair classification, fingerprinting, strategy selection,
+    attempt persistence, verification evidence, and outcome learning.
+A4. Map shared IDs, evidence/provenance structures, DB tables, transaction
+    boundaries, and observability fields across these modules.
+A5. Identify duplicated state machines, lossy JSON conversions, missing
+    identity fields, unhandled status values, and paths that return success
+    after failed cleanup.
+Acceptance:
+- A source-backed module/call graph and state-transition inventory exists.
+- Each integration gap is marked CONFIRMED, HYPOTHESIS, or NOT FOUND.
+- No implementation changes are made from roadmap assumptions alone.
+
+PHASE B - UNIFIED EXECUTION AND EVIDENCE CONTRACT
+Goal: make all subsystems exchange compatible, traceable records.
+Tasks:
+B1. Define/reuse a canonical execution context with run_id, task_id,
+    attempt_id, parent_task_id, correlation_id, deadline, cancellation
+    state, and resource budget.
+B2. Reuse existing evidence/provenance types; preserve source ID/version,
+    chunk/symbol locator, content digest, scope, retrieval method, and
+    confidence/verification state.
+B3. Define explicit task result states and failure categories. Avoid mapping
+    timeout, cancellation, approval wait, policy denial, transient DB failure,
+    and permanent validation failure into one generic error.
+B4. Ensure Agent messages and specialist findings carry stable evidence
+    references and task/run identity.
+B5. Ensure final answer/action records can be traced to the exact task and
+    evidence that produced them.
+Acceptance:
+- Integration contract tests prove identity and provenance survive each
+  boundary.
+- Unknown or malformed states fail closed with a recorded diagnostic.
+- Existing API compatibility is preserved or deliberately versioned.
+
+PHASE C - DAG / AGENT / SELF-REPAIR ORCHESTRATION
+Goal: make planning, execution, verification, and repair one coherent loop.
+Tasks:
+C1. Validate DAG acyclicity, missing dependencies, duplicate IDs, and
+    dependency terminal-state policy before dispatch.
+C2. Make lease acquisition/renewal/release ownership-fenced and observable.
+C3. Ensure expired leases cannot let an old worker overwrite a newer attempt.
+C4. Persist dispatch intent before external worker start; reconcile orphaned
+    dispatches after crash/restart.
+C5. Ensure approval-pending work is paused, not counted as failed or retried.
+C6. Propagate cancellation/deadline to child tasks and terminate/await workers.
+C7. Feed only verified task outputs into dependent tasks unless an explicit
+    policy allows partial results.
+C8. Route actionable failures into Self-Repair with complete evidence and
+    bounded strategy/attempt budgets.
+C9. Replan only the affected dependency subgraph; do not restart completed
+    idempotent work unnecessarily.
+C10. Verify postconditions after every repair and stop on non-actionable
+     policy, cancellation, timeout, or unknown failures.
+Acceptance:
+- Tests cover success, dependency failure, retry, stale lease, worker crash,
+  approval wait/resume, cancellation, timeout, duplicate dispatch, and repair.
+- No duplicate side effect occurs when a task is retried.
+- Terminal state and user-facing status agree with persisted task/run state.
+
+PHASE D - REASONING DEPTH AND KNOWLEDGE QUALITY
+Goal: move from retrieval + generation toward evidence-grounded reasoning.
+Tasks:
+D1. Improve query understanding for entities, constraints, versions, platform,
+    temporal scope, ambiguity, and expected answer type.
+D2. Select retrieval routes adaptively: lexical, vector, symbol/code, graph,
+    temporal, and source acquisition only when useful and bounded.
+D3. Build claim/evidence links; distinguish support, contradiction, and
+    context. Never treat model-generated claims as evidence.
+D4. Improve entity resolution using type, namespace, context, aliases, and
+    evidence; do not merge solely by name similarity.
+D5. Evaluate graph paths by relevance, evidence quality, temporal applicability,
+    and confidence bottleneck; preserve meaningful alternative paths.
+D6. Detect contradictions with scope/version/platform qualifiers and route
+    uncertain cases to review instead of automatic truth mutation.
+D7. Add counterexample search and evidence-gap detection for high-impact claims.
+D8. Calibrate user-facing uncertainty against labeled evaluation data; do not
+    expose raw model confidence as calibrated probability.
+D9. Add bounded answer refinement: identify unsupported claims, retrieve
+    missing evidence, revise, and stop at a fixed budget.
+D10. For code tasks, combine parser symbols with compiler/toolchain diagnostics
+     and language-aware semantic providers where available. Clearly mark
+     parser-only inference versus compiler-confirmed facts.
+Acceptance:
+- Golden datasets cover factual, temporal, multi-hop, conflicting-source,
+  code-symbol, and ambiguous queries.
+- Metrics include answer correctness, evidence precision/recall, unsupported
+  claim rate, calibration, latency, token cost, and retrieval cost.
+- New reasoning paths outperform or justify their cost against the existing
+  BM25/vector baseline; otherwise remain disabled.
+
+PHASE E - RUNTIME RELIABILITY AND EXCEPTION MATRIX
+Goal: every expected operational failure has defined behavior.
+Required scenarios and expected policy:
+E1. Model/runtime unavailable: bounded health probe, alternate configured
+    runtime if independent, otherwise queue/fail with retry-after metadata.
+E2. Model timeout: cancel request, release runtime slot, record timeout,
+    retry only within deadline and idempotency constraints.
+E3. Context/token budget exceeded: trim optional context deterministically,
+    preserve required evidence, then return explicit budget failure if still
+    impossible.
+E4. Worker process crash: detect exit, collect stdout/stderr/exit code,
+    mark attempt failed, clean process tree, reconcile lease, then bounded retry.
+E5. Worker hangs: enforce deadline, terminate process tree, wait for exit,
+    record termination result, and avoid dispatching replacement until resource
+    ownership is reconciled.
+E6. DAG worker restart: reclaim only expired/unowned leases, reconcile
+    dispatch intent and Agent Run ID, and prevent duplicate active execution.
+E7. Lease renewal failure: worker must stop or enter fenced terminal handling;
+    stale owner cannot commit outputs.
+E8. Database busy/locked/pool exhaustion: bounded backoff with jitter,
+    transaction timeout, clear transient/permanent classification, and no
+    swallowed cleanup error.
+E9. Database unavailable during checkpoint: do not claim durable progress;
+    preserve enough in-memory state for safe shutdown and report persistence
+    uncertainty explicitly.
+E10. Partial transaction failure: rollback; verify compensation; preserve
+     primary and cleanup errors separately.
+E11. Filesystem full/permission/path race: preflight where possible, atomic
+     temp-write/rename, verify hashes, and leave recoverable journal state.
+E12. External API rate limit/network/TLS/invalid payload: classify retryability,
+     honor Retry-After, cap response size, validate schema, and avoid infinite
+     retries.
+E13. Cancellation during await/process/DB transaction: stop children, rollback
+     incomplete transactions, release owned resources, persist cancelled state.
+E14. Deadline expiry during retry/repair: no new attempt after deadline;
+     finalize as timed_out with the last verified checkpoint.
+E15. Resource saturation (RAM/VRAM/disk/worker/model slots): admission control,
+     bounded queues, backpressure, fair scheduling, and explicit overload state.
+E16. Duplicate requests/webhook/task dispatch: idempotency key and unique
+     attempt/side-effect records prevent duplicate writes.
+E17. Corrupt/missing checkpoint or schema mismatch: validate version/checksum,
+     migrate safely, quarantine invalid record, and surface recovery status.
+E18. Panic/poisoned lock/unexpected error: isolate task failure, ensure lease
+     cleanup, record panic boundary, and keep scheduler process healthy where
+     possible.
+E19. Clock skew/time jump: use monotonic time for in-process deadlines and
+     persisted UTC timestamps for cross-restart leases; include bounded skew.
+E20. Shutdown/restart/update: stop new dispatch, drain or cancel active work,
+     persist state, release leases, and resume deterministically.
+E21. Partial asset/toolchain output: validate artifact existence, size, digest,
+     schema, and downstream loadability before marking success.
+E22. Repair loop oscillation: fingerprint state, cap distinct and total
+     attempts, detect repeated no-op patches, and stop with diagnostic.
+E23. Logging/telemetry failure: execution correctness must not depend on
+     optional telemetry; critical state transitions remain persisted.
+E24. Configuration invalid/missing: validate at startup and fail with exact
+     key/value constraints; do not silently invent unsafe defaults.
+E25. Disk/index growth: retention, compaction, bounded caches, and explicit
+     low-space behavior without deleting user data automatically.
+Acceptance:
+- Each scenario has an explicit state transition, cleanup owner, retry policy,
+  persistence policy, and test or a documented environment limitation.
+- No silent success after failed cleanup or uncertain persistence.
+- Resource limits are enforced at admission and execution boundaries.
+
+PHASE F - PERFORMANCE AND QUALITY OPTIMIZATION
+Goal: optimize measured bottlenecks without destabilizing semantics.
+Tasks:
+F1. Measure stage latency, queue wait, model inference, DB wait, retrieval,
+    worker duration, repair overhead, and memory/VRAM pressure.
+F2. Add bounded concurrency and backpressure before increasing parallelism.
+F3. Avoid duplicate retrieval/embedding/graph work through revision-aware
+    caches with explicit invalidation.
+F4. Use incremental dependency invalidation for Knowledge artifacts.
+F5. Reduce unnecessary Agent consultations using task complexity and expected
+    value; retain independent review for high-risk changes.
+F6. Tune graph traversal, retrieval reranking, and context packing using
+    benchmark data.
+F7. Keep warning cleanup separate from semantic changes; do not mass-apply
+    Clippy suggestions.
+Acceptance:
+- Every optimization has before/after measurements and correctness regression
+  coverage.
+- No performance optimization changes retry, ordering, transaction, or
+  cancellation semantics without explicit tests.
+
+PHASE G - INTEGRATION AND RELEASE GATES
+Goal: prove the integrated behavior, not merely individual module compilation.
+Required gates:
+G1. cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+G2. cargo check --manifest-path backend/Cargo.toml --locked
+G3. cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked
+    --message-format=short -- -W clippy::all
+G4. cargo test --manifest-path backend/Cargo.toml --all-targets --locked
+G5. cargo build --manifest-path backend/Cargo.toml --release --locked
+G6. frontend npm ci, npm run lint, npm run build when frontend/shared
+    contracts are changed.
+G7. Targeted integration tests for every touched cross-system boundary.
+G8. Local runtime tests for Windows process lifecycle, model server, SQLite,
+    filesystem, Blender/Bevy only when the corresponding environment is
+    available. Mark BLOCKED rather than claiming PASS when unavailable.
+G9. Confirm CI run's head_sha equals the tested commit SHA and all required
+    jobs/steps conclude success.
+
+5. IMPLEMENTATION ORDER AND CHANGE CONTROL
+------------------------------------------
+1. Complete Phase A source audit and write the module/contract map here.
+2. Implement the smallest high-value Phase B integration contract first.
+3. Add Phase C state-machine and recovery tests before widening orchestration.
+4. Implement Phase E correctness fixes discovered by the same execution paths.
+5. Add Phase D reasoning improvements behind bounded routes and evaluation.
+6. Run Phase G after each coherent code batch.
+7. Only then perform Phase F optimizations from measured bottlenecks.
+
+For each code batch append:
+- exact baseline and changed commit SHA;
+- affected modules/functions and all relevant call sites;
+- confirmed issue versus hypothesis;
+- state/ownership/transaction/cancellation implications;
+- tests added/changed and expected invariant;
+- CI run URL, exact head SHA, job/step outcomes;
+- unresolved scenarios and next action.
+
+Never:
+- replace the historical log;
+- mark a planned capability as implemented;
+- classify a roadmap limitation as a code defect without source evidence;
+- retry a non-idempotent side effect blindly;
+- swallow cleanup/rollback/checkpoint errors;
+- claim E2E success from compilation alone;
+- add broad security machinery unrelated to the local-PC deployment risk.
+
+6. INITIAL SOURCE AUDIT SNAPSHOT
+-------------------------------
+Confirmed current master contains dedicated modules for:
+- Agent execution/control/message bus;
+- DAG scheduler in studio_workflow.rs;
+- Knowledge Graph, search, acquisition, provenance, sync;
+- Cognitive Core and Query Planner;
+- Self-Repair logic embedded in agent_execution.rs;
+- runtime budgets and context budgets;
+- semantic/program/workspace analysis.
+
+Important existing foundations found by source symbol inventory:
+- agent_execution.rs contains specialist finding/evidence validation,
+  arbitration, conflict consensus, role-state persistence, execution stages,
+  runtime pool leases, bounded follow-up cycles, repair classification,
+  repair strategy selection, and repair outcome persistence.
+- studio_workflow.rs contains DAG cycle/dependency analysis, retry backoff,
+  capacity calculation, dispatch lease renewal/claim, persistent worker,
+  scheduler status/stop, and many scheduler tests.
+- knowledge_graph.rs contains entity ingest/resolve, confidence calibration,
+  temporal conflict evaluation, graph search/traversal, and graph tests.
+- query_planner.rs contains query/subgoal and retrieval-route planning.
+- cognitive_core.rs contains deterministic intent/plan structures.
+- runtime_budget.rs contains runtime/VRAM/KV-cache budget calculations.
+- database.rs owns separate user/agent DB pools and query execution tracking.
+
+These are symbol-level observations only. They do not prove all paths are
+connected correctly. The next audit must trace actual call sites, payload
+schemas, persisted IDs, status transitions, and failure propagation.
+
+7. FIRST AUDIT QUESTIONS (MUST ANSWER FROM SOURCE)
+--------------------------------------------------
+Q1. Does the actual chat/request route invoke Cognitive Core -> Query Planner
+    -> retrieval -> answer evaluation in a consistent order, or are some
+    components parallel/optional/dead code?
+Q2. Is there one correlation identity linking request, Agent Run, DAG task,
+    dispatch lease, Toolchain Job, repair attempt, and final response?
+Q3. Can the DAG worker dispatch duplicate work after crash between lease claim,
+    Agent Run creation, and dispatch binding?
+Q4. Are lease renew/release errors surfaced, and can a stale worker commit
+    after lease expiry?
+Q5. Does cancellation reach model HTTP requests and child worker processes,
+    or only stop at orchestration checkpoints?
+Q6. Are repair attempts gated by complete failure evidence and verified
+    postconditions on every route?
+Q7. Does evidence provenance survive specialist messages and final synthesis
+    without lossy serialization or unverified claim promotion?
+Q8. Are deadlines and resource budgets shared across retrieval, model calls,
+    DAG tasks, and repair cycles, or independently reset by each subsystem?
+Q9. Which exception paths can leave DB locks, leases, temp files, or child
+    processes behind?
+Q10. Which reasoning improvements have measurable baselines and golden tests?
+
+END OF SESSION UPDATE
+====================================================================
