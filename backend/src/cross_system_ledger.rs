@@ -957,6 +957,7 @@ pub async fn ingest_event(
             "success":true,
             "id":id,
             "event_hash":hash,
+            "payload_sha256":persisted_digest,
             "idempotent_replay":true,
             "append_only":true,
             "projection_consumer":projection
@@ -1063,6 +1064,7 @@ pub async fn ingest_event(
         "success":true,
         "id":id,
         "event_hash":hash,
+        "payload_sha256":event.payload_sha256,
         "previous_hash":previous_hash,
         "causation_id":causation_id,
         "idempotent_replay":false,
