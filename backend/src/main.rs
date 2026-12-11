@@ -9367,6 +9367,7 @@ async fn chat(
         }
     }
 
+    body["crai_parent_execution_id"] = json!(parent_execution_id);
     Ok(Json(body).into_response())
 }
 
