@@ -134,7 +134,8 @@ try {
  const required=checks.filter(item=>!item.skipped);
  const failed=required.filter(item=>!item.ok);
  const skipped=checks.filter(item=>item.skipped);
- const result=failed.length?'FAIL':skipped.length?'PARTIAL':'PASS';
+ const blockingSkipped=skipped.filter(item=>confirmApproval||item.name!=='ui_approval_and_cancel_workflow');
+ const result=failed.length?'FAIL':blockingSkipped.length?'PARTIAL':'PASS';
  return {result,project_id:projectId,project_agent:project.agent||null,checks,required_check_count:required.length,failed_check_count:failed.length,skipped_check_count:skipped.length,approval};
 })()
 "@
@@ -153,7 +154,7 @@ try {
         workflow=$workflow
         javascript_exceptions=$events.ToArray()
         limitations=@(
-            'Approval execution is opt-in and requires -ConfirmApproval plus an explicit ApprovalJobId.',
+            'Approval execution is opt-in and requires -ConfirmApproval plus an explicit ApprovalJobId. The unified acceptance runner covers approval/apply/rollback in the disposable Project Engineering E2E; an unrequested Asset Studio approval is skipped without invalidating read-only artifact verification.',
             'To avoid dispatching a test job to a live worker, the approval workflow refuses projects with an online or offline paired Agent; the Agent must be absent or revoked.',
             'Artifact download is verified against the stored size and SHA-256 when an artifact exists and is at most 64 MiB; larger artifacts are skipped to avoid unbounded browser memory use.',
             'This browser run does not prove Blender, Cargo, or Bevy worker execution.'
