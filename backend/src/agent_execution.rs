@@ -19602,12 +19602,14 @@ mod role_state_atomicity_tests {
 
 #[cfg(test)]
 mod agent_runtime_pool_lease_tests {
-    use super::claim_agent_runtime_pool_lease_with_capacity;
+    use super::{
+        claim_agent_runtime_pool_lease_with_capacity, AGENT_RUNTIME_POOL_LEASE_TTL_SECS,
+    };
     use sqlx::{
         sqlite::{SqliteConnectOptions, SqlitePoolOptions},
         SqlitePool,
     };
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
     use uuid::Uuid;
 
     async fn open_shared_pool(path: &std::path::Path) -> SqlitePool {
