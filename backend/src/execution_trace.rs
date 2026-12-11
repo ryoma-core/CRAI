@@ -521,8 +521,11 @@ mod tests {
             .execute(&user_db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO agent_runs (id,parent_execution_id) VALUES (?,NULL)")
+        // Agent DB migration gives legacy Agent Runs a synthetic, non-null
+        // identity derived from their legacy dispatch rather than retaining NULL.
+        sqlx::query("INSERT INTO agent_runs (id,parent_execution_id) VALUES (?,?)")
             .bind("agent-child-legacy")
+            .bind("legacy-dispatch:dispatch-child-legacy")
             .execute(&agent_db)
             .await
             .unwrap();
@@ -587,11 +590,12 @@ mod tests {
         .fetch_one(&user_db)
         .await
         .unwrap();
-        let legacy_agent_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id IS NULL")
-                .fetch_one(&agent_db)
-                .await
-                .unwrap();
+        let legacy_agent_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id LIKE 'legacy-dispatch:%'",
+        )
+        .fetch_one(&agent_db)
+        .await
+        .unwrap();
 
         assert_eq!(legacy_user_count, 1);
         assert_eq!(legacy_agent_count, 1);
