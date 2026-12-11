@@ -153,7 +153,7 @@ try {
     $qualityPath = '/api/evaluation/agent-arbitration/quality?project_id=' + [Uri]::EscapeDataString($ProjectId)
     $quality = Invoke-ArbitrationApi -Method 'GET' -Path $qualityPath -Body $null
     $labelCount = [int]$quality.label_count
-    $status = if ($quality.labels_truncated -eq $true) { 'INCONCLUSIVE' } elseif ($labelCount -lt $MinimumLabelCount) { 'INSUFFICIENT_LABELS' } else { 'PASS' }
+    $status = if ($quality.labels_truncated -eq $true -or $quality.disagreements_truncated -eq $true) { 'INCONCLUSIVE' } elseif ($labelCount -lt $MinimumLabelCount) { 'INSUFFICIENT_LABELS' } else { 'PASS' }
 } catch {
     $failure = $_.Exception.Message
     $status = 'FAIL'
@@ -178,6 +178,7 @@ $report = [ordered]@{
     failure = $failure
     interpretation = @(
         'Agreement is measured against persisted human labels and is not a calibrated model-quality score.',
+        'The benchmark and persisted Developer history are Backend-wide summaries; the human label quality and disagreement examples are scoped to the selected Project.',
         'Labeler identity is caller-asserted by the API; the system does not independently authenticate the human reviewer identity.',
         'Disagreement examples are bounded to the newest 100 and may be truncated when more disagreements exist.',
         'Submitting labels is append-only. Repeated labels from the same labeler/finding are retained; quality uses the latest label per run, finding, and labeler.'
