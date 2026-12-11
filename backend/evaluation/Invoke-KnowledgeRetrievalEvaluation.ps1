@@ -41,7 +41,7 @@ foreach ($line in Get-Content -LiteralPath $casesFullPath) {
     if ([string]::IsNullOrWhiteSpace($query) -or $query.Length -gt 2048) {
         throw "Case line $($lineNumber): query must contain 1-2048 characters."
     }
-    $expectedPaths = @($case.expected_source_paths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Replace('/','\').TrimStart('\') } | Select-Object -Unique)
+    $expectedPaths = @($case.expected_source_paths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Replace('/','\').TrimStart([char]92) } | Select-Object -Unique)
     $expectedTerms = @($case.expected_terms | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() } | Select-Object -Unique)
     if ($expectedPaths.Count -eq 0 -and $expectedTerms.Count -eq 0) {
         throw "Case line $($lineNumber): provide expected_source_paths and/or expected_terms."
@@ -96,7 +96,7 @@ function Invoke-KnowledgeSearch {
 function Test-ExpectedPath {
     param([string]$Actual,[string[]]$Expected)
     if ([string]::IsNullOrWhiteSpace($Actual)) { return $false }
-    $normalized = $Actual.Replace('/','\').TrimStart('\')
+    $normalized = $Actual.Replace('/','\').TrimStart([char]92)
     foreach ($candidate in $Expected) {
         if ($normalized.Equals($candidate,[StringComparison]::OrdinalIgnoreCase) -or
             $normalized.EndsWith('\' + $candidate,[StringComparison]::OrdinalIgnoreCase)) {
