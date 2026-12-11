@@ -422,7 +422,11 @@ try {
         }
     }
 
-    $sdkPass = (Get-CommandStatus 'Game E2E SDK conformance tests') -eq 'PASS' -and (Get-CommandStatus 'Game E2E SDK release build') -eq 'PASS'
+    $sdkPass = (Get-CommandStatus 'Game E2E SDK Rust format') -eq 'PASS' -and
+        (Get-CommandStatus 'Game E2E SDK cargo check') -eq 'PASS' -and
+        (Get-CommandStatus 'Game E2E SDK Clippy diagnostics') -eq 'PASS' -and
+        (Get-CommandStatus 'Game E2E SDK conformance tests') -eq 'PASS' -and
+        (Get-CommandStatus 'Game E2E SDK release build') -eq 'PASS'
     $game = [ordered]@{status=$(if ($sdkPass) {'SDK_CONFORMANCE_PASS_REUSABLE_PLATFORM'} else {'SDK_NOT_VERIFIED'});sdk_manifest=$gameSdkManifest;project_path=$GameProjectPath;test_files=@();missing_categories=@()}
     if ($GameProjectPath) {
         $files = @(Get-ChildItem -LiteralPath $GameProjectPath -Filter 'crai_e2e.rs' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](target|\.git|node_modules)[\\/]' })
@@ -443,14 +447,27 @@ try {
         Write-Host "[GAME E2E] $($game.status)"
     }
 
-    $requiredNames = @('PowerShell syntax validation','Backend Rust format','Backend workspace tests','Backend release build','Asset Agent Rust format','Asset Agent workspace tests','Asset Agent release build','Game E2E SDK Rust format','Game E2E SDK conformance tests','Game E2E SDK release build')
+    $requiredNames = @(
+        'PowerShell syntax validation',
+        'Backend Rust format','Backend cargo check','Backend Clippy diagnostics','Backend workspace tests','Backend release build',
+        'Asset Agent Rust format','Asset Agent cargo check','Asset Agent Clippy diagnostics','Asset Agent workspace tests','Asset Agent release build',
+        'Game E2E SDK Rust format','Game E2E SDK cargo check','Game E2E SDK Clippy diagnostics','Game E2E SDK conformance tests','Game E2E SDK release build'
+    )
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
     $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
-    $backendPass = (Get-CommandStatus 'Backend workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Backend release build') -eq 'PASS'
-    $assetPass = (Get-CommandStatus 'Asset Agent workspace tests') -eq 'PASS' -and (Get-CommandStatus 'Asset Agent release build') -eq 'PASS'
+    $backendPass = (Get-CommandStatus 'Backend Rust format') -eq 'PASS' -and
+        (Get-CommandStatus 'Backend cargo check') -eq 'PASS' -and
+        (Get-CommandStatus 'Backend Clippy diagnostics') -eq 'PASS' -and
+        (Get-CommandStatus 'Backend workspace tests') -eq 'PASS' -and
+        (Get-CommandStatus 'Backend release build') -eq 'PASS'
+    $assetPass = (Get-CommandStatus 'Asset Agent Rust format') -eq 'PASS' -and
+        (Get-CommandStatus 'Asset Agent cargo check') -eq 'PASS' -and
+        (Get-CommandStatus 'Asset Agent Clippy diagnostics') -eq 'PASS' -and
+        (Get-CommandStatus 'Asset Agent workspace tests') -eq 'PASS' -and
+        (Get-CommandStatus 'Asset Agent release build') -eq 'PASS'
     $frontendPass = (Get-CommandStatus 'Frontend lint') -eq 'PASS' -and (Get-CommandStatus 'Frontend production build') -eq 'PASS'
     $fullAcceptanceGaps = [Collections.Generic.List[string]]::new()
     if (-not $backendPass) { $fullAcceptanceGaps.Add('Backend domain test/build suite has not passed.') }

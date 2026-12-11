@@ -261,3 +261,17 @@ selector for the Cross-system projection checkpoint used unescaped double
 quotes inside a PowerShell double-quoted JavaScript expression. The fix
 escapes those inner quotes with PowerShell backticks. The parser gate remains
 enabled; it must pass before Windows Asset Agent checks proceed.
+
+
+## 2026-12-11 CI #218 final result and local runner verdict correction
+
+CI #218 passed on `1af715afaed37f06727843a1c6ccb998569dd344`:
+- Backend: 1,017 passed, 0 failed, 2 ignored; two additional target tests passed.
+- Windows Asset Agent: 33 passed, release build passed.
+- Game E2E SDK: 12 and 5 tests passed.
+- Frontend lint/build and repository-wide PowerShell syntax validation passed.
+
+The home acceptance runner received a final report-integrity correction: the
+new cargo check and Clippy stages are now included in the required command
+set and the Backend, Asset Agent, and Game E2E SDK package PASS predicates.
+The exact correction is validated by the next CI run.

@@ -586,3 +586,77 @@ browser approval/replay workflows, game adapter execution, Knowledge
 queryability, and Cross-System producer reconciliation evidence.
 
 Last updated: 2026-12-11
+
+
+13. Consolidated home validation and fault-injection safety
+-----------------------------------------------------------
+Sync the exact reviewed GitHub master only after preserving local changes:
+    git status --short
+    git fetch origin
+    git log -1 --oneline origin/master
+    git pull --ff-only origin master
+
+Package/static validation (does not start CRAI Runtime or run Knowledge Sync):
+    .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies -OutputPath .\artifacts\twelve-domain-acceptance.json
+
+The package runner treats ALL of these as required:
+- PowerShell syntax validation across repository scripts.
+- Backend rustfmt, cargo check, Clippy, all-target tests, release build.
+- Asset Agent rustfmt, cargo check, Clippy, all-target tests, release build.
+- Game E2E SDK rustfmt, cargo check, Clippy, all-target tests, release build.
+- Frontend lint and production build.
+
+Full disposable-workstation acceptance:
+1. Start only the intended local CRAI services after confirming the current
+   Git SHA and disposable test projects.
+2. Set the control token in the current PowerShell session:
+       $env:CRAI_CONTROL_TOKEN = '<local control token>'
+3. Supply the exact local model alias, a runtime query fixture, a disposable
+   Asset Project ID, a disposable Workspace Project ID, and a relative test
+   file path inside that disposable workspace.
+4. Run:
+       .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -Full -RunRuntimeMemoryPressure -RuntimeModelId '<exact model alias>' -RuntimeQueriesFile '.\backend\evaluation\runtime-acceptance-queries.example.txt' -AssetProjectId '<disposable asset project id>' -WorkspaceProjectId '<disposable workspace project id>' -WorkspaceTestFilePath '<disposable relative file path>' -OutputPath '.\artifacts\twelve-domain-acceptance.json'
+5. Preserve the JSON report, Git SHA, console output, runtime logs, generated
+   GLB SHA-256, and browser screenshots together.
+
+The full runner deliberately does not certify these four operator-owned gates
+without independent evidence:
+- Local Windows Agent process reconnect and desktop-session recovery.
+- Unified UI approval, replay, and artifact-navigation workflows.
+- Cross-System Ledger producer reconciliation and end-to-end causation.
+- Longitudinal retrieval and Cognitive Memory evaluation using operator cases.
+
+Therefore PARTIAL is an honest result while any of those gates remain open.
+Do not change SKIPPED/NOT_RUN to PASS manually.
+
+STAGING-ONLY DESTRUCTIVE TESTS (DO NOT RUN AGAINST THE NORMAL LOCAL INSTANCE)
+-----------------------------------------------------------------------------
+DAG dispatch crash recovery:
+- backend/evaluation/test-dag-dispatch-recovery.py requires the exact
+  CRAI_DAG_FAULT_TEST_ACK acknowledgement, a disposable in-progress dispatch,
+  a host-accessible Agent DB, and an isolated staging Docker Backend.
+- It sends SIGKILL to the selected Backend container and changes only the
+  selected dispatch's lease-expiry/retry timestamps to force deterministic
+  recovery. It must never target production or the normal development runtime.
+
+Knowledge Sync crash recovery:
+- backend/evaluation/test-knowledge-sync-crash.ps1 requires
+  -ConfirmIsolatedTestBackend, a loopback-only Backend, and a disposable
+  Knowledge root containing the .crai-isolated-test-root marker.
+- It forcibly terminates the selected Backend process during Sync. Use a
+  separate disposable process and Knowledge root, not the user's active index.
+
+Resource orchestration fault test:
+- scripts/Test-CRAIResourceOrchestration.ps1 requires an explicit fault-test
+  acknowledgement and a valid control token. It changes admission limits;
+  use a disposable project and restore the intended configuration afterward.
+
+Vision profile switching:
+- scripts/Test-CraiVisionRuntime.ps1 -RunSwitchTest changes the active runtime
+  profile. Do not use the switch test while another workload depends on the
+  current model profile.
+
+The normal -Full acceptance runner does not invoke these destructive tests.
+Run them only as separate, explicitly approved staging experiments.
+
+Last updated: 2026-12-11

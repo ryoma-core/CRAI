@@ -5102,3 +5102,64 @@ Corrections prepared in the next commit:
   the syntax check.
 
 ================================================================================
+
+
+================================================================================
+CI #218 FINAL SUCCESS AND HOME ACCEPTANCE VERDICT HARDENING
+================================================================================
+
+CI #218:
+https://github.com/ryoma-core/CRAI/actions/runs/48748784959
+Head: 1af715afaed37f06727843a1c6ccb998569dd344
+Conclusion: SUCCESS
+
+Backend:
+- Rust formatting: PASS
+- cargo check: PASS
+- Clippy: PASS
+- Backend tests: PASS (1,017 passed, 0 failed, 2 ignored; 2 additional target
+  tests passed)
+- Release build: PASS
+
+Windows Asset Agent:
+- Repository PowerShell syntax validation: PASS (62 scripts parsed).
+- Rust formatting: PASS
+- cargo check: PASS
+- Clippy: PASS
+- Tests: PASS (33 passed, 0 failed)
+- Release build: PASS
+
+Game E2E SDK:
+- Rust formatting, cargo check, Clippy, tests, release build: PASS.
+- Test targets: 12 passed and 5 passed, no failures.
+
+Frontend:
+- Lint and production build: PASS.
+
+The new trace regression coverage passed:
+- HTTP authorization checks every project reached by a cross-linked RetrievalRun.
+- Denied Trace responses do not expose QueryExecution/RetrievalRun rows.
+- Asset Job and Repair Lineage records expose their Parent Execution ID.
+- Cognitive Core, RetrievalRun, Hook Lifecycle stage IDs, and nested hook
+  receipt IDs are checked against the Evidence Envelope Parent ID.
+
+FINAL HOME RUNNER REVIEW
+------------------------
+A final review found that the expanded package runner executed cargo check and
+Clippy but did not include them in requiredNames/backendPass/assetPass/sdkPass.
+That could allow a failed check/Clippy command to be omitted from the overall
+FAIL verdict. The follow-up corrects the aggregation for all three Rust
+packages and adds a consolidated home validation sequence with explicit
+warnings for destructive staging-only fault-injection tools.
+
+Next:
+1. Verify CI for the verdict-aggregation correction commit.
+2. Run the package-only acceptance script on the user's Windows workstation.
+3. Run the full disposable-workstation acceptance only after confirming
+   project IDs, model alias, query fixtures, control token, and disposable
+   workspace paths.
+4. Keep DAG and Knowledge Sync crash-injection scripts separate and staging-only.
+5. Do not declare the twelve domains COMPLETE until the four operator-owned
+   gates and all domain-specific E2E criteria have fresh evidence.
+
+================================================================================
