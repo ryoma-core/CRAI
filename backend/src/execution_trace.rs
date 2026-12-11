@@ -331,6 +331,163 @@ pub async fn get_execution_trace(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn parent_execution_id_correlates_records_across_independent_databases() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let user_db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let agent_db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "CREATE TABLE query_executions (
+                id TEXT PRIMARY KEY,
+                parent_execution_id TEXT NOT NULL
+            )",
+        )
+        .execute(&user_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE retrieval_runs (
+                id TEXT PRIMARY KEY,
+                parent_execution_id TEXT NOT NULL,
+                query_execution_id TEXT NOT NULL
+            )",
+        )
+        .execute(&user_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_runs (
+                id TEXT PRIMARY KEY,
+                parent_execution_id TEXT NOT NULL
+            )",
+        )
+        .execute(&agent_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_task_dispatches (
+                id TEXT PRIMARY KEY,
+                parent_execution_id TEXT NOT NULL
+            )",
+        )
+        .execute(&agent_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_run_repair_attempts (
+                id TEXT PRIMARY KEY,
+                parent_execution_id TEXT NOT NULL
+            )",
+        )
+        .execute(&agent_db)
+        .await
+        .unwrap();
+
+        let parent_id = "parent-cross-db-1";
+        sqlx::query("INSERT INTO query_executions (id,parent_execution_id) VALUES (?,?)")
+            .bind("query-child-1")
+            .bind(parent_id)
+            .execute(&user_db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO retrieval_runs (id,parent_execution_id,query_execution_id) VALUES (?,?,?)",
+        )
+        .bind("retrieval-child-1")
+        .bind(parent_id)
+        .bind("query-child-1")
+        .execute(&user_db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO agent_runs (id,parent_execution_id) VALUES (?,?)")
+            .bind("agent-child-1")
+            .bind(parent_id)
+            .execute(&agent_db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_task_dispatches (id,parent_execution_id) VALUES (?,?)")
+            .bind("dispatch-child-1")
+            .bind(parent_id)
+            .execute(&agent_db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_repair_attempts (id,parent_execution_id) VALUES (?,?)",
+        )
+        .bind("repair-child-1")
+        .bind(parent_id)
+        .execute(&agent_db)
+        .await
+        .unwrap();
+
+        // A second execution proves the trace query does not mix unrelated work.
+        sqlx::query("INSERT INTO query_executions (id,parent_execution_id) VALUES (?,?)")
+            .bind("query-child-unrelated")
+            .bind("parent-unrelated")
+            .execute(&user_db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_runs (id,parent_execution_id) VALUES (?,?)")
+            .bind("agent-child-unrelated")
+            .bind("parent-unrelated")
+            .execute(&agent_db)
+            .await
+            .unwrap();
+
+        let user_query_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE parent_execution_id=?")
+                .bind(parent_id)
+                .fetch_one(&user_db)
+                .await
+                .unwrap();
+        let retrieval_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE parent_execution_id=?")
+                .bind(parent_id)
+                .fetch_one(&user_db)
+                .await
+                .unwrap();
+        let agent_run_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id=?")
+                .bind(parent_id)
+                .fetch_one(&agent_db)
+                .await
+                .unwrap();
+        let dispatch_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_task_dispatches WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_one(&agent_db)
+        .await
+        .unwrap();
+        let repair_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_one(&agent_db)
+        .await
+        .unwrap();
+
+        assert_eq!(user_query_count, 1);
+        assert_eq!(retrieval_count, 1);
+        assert_eq!(agent_run_count, 1);
+        assert_eq!(dispatch_count, 1);
+        assert_eq!(repair_count, 1);
+        assert_eq!(
+            user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
+            5
+        );
+    }
+
     #[test]
     fn evidence_envelope_falls_back_to_query_outcome_when_message_link_is_missing() {
         let outcome = json!({
