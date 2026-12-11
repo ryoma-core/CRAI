@@ -8141,6 +8141,7 @@ async fn chat(
                 query_execution_id.as_deref(),
                 "system:query-planner",
                 json!({
+                    "parent_execution_id": parent_execution_id,
                     "planner_version": "query-planner/1.0.0",
                     "decomposed": query_plan.decomposed,
                     "planned_query_count": query_count,
@@ -8417,6 +8418,7 @@ async fn chat(
                 retrieval_run_id.as_deref(),
                 "system:retrieval-engine",
                 json!({
+                    "parent_execution_id": parent_execution_id,
                     "query_execution_id": query_execution_id,
                     "candidate_count": chunks.len(),
                     "retrieval_top_k": retrieval_top_k,
