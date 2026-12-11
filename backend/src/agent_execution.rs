@@ -5967,6 +5967,7 @@ struct AgentRuntimePoolPermit {
     pool: sqlx::SqlitePool,
     lease_id: String,
     renewal_task: Option<tokio::task::JoinHandle<()>>,
+    lost: tokio::sync::watch::Receiver<bool>,
 }
 
 impl AgentRuntimePoolPermit {
@@ -5975,15 +5976,33 @@ impl AgentRuntimePoolPermit {
         lease_id: String,
         local_permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Self {
+        Self::new_with_renewal_interval(
+            pool,
+            lease_id,
+            local_permit,
+            Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS),
+        )
+    }
+
+    fn new_with_renewal_interval(
+        pool: sqlx::SqlitePool,
+        lease_id: String,
+        local_permit: tokio::sync::OwnedSemaphorePermit,
+        renewal_interval: Duration,
+    ) -> Self {
+        let (lost_tx, lost) = tokio::sync::watch::channel(false);
         let renewal_pool = pool.clone();
         let renewal_id = lease_id.clone();
         let renewal_task = tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS)).await;
+                tokio::time::sleep(renewal_interval).await;
                 let now = unix_now_seconds();
                 let mut renewal_connection = match renewal_pool.acquire().await {
                     Ok(connection) => connection,
-                    Err(_) => break,
+                    Err(_) => {
+                        let _ = lost_tx.send(true);
+                        break;
+                    }
                 };
                 let renewed = sqlx::query(
                     "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
@@ -5994,6 +6013,7 @@ impl AgentRuntimePoolPermit {
                 .execute(&mut *renewal_connection)
                 .await;
                 if !matches!(renewed, Ok(result) if result.rows_affected() == 1) {
+                    let _ = lost_tx.send(true);
                     break;
                 }
             }
@@ -6003,7 +6023,27 @@ impl AgentRuntimePoolPermit {
             pool,
             lease_id,
             renewal_task: Some(renewal_task),
+            lost,
         }
+    }
+
+    async fn wait_lost(&self) {
+        let mut lost = self.lost.clone();
+        loop {
+            if *lost.borrow() {
+                return;
+            }
+            if lost.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn ensure_valid(&self) -> Result<(), String> {
+        if *self.lost.borrow() {
+            return Err("Agent runtime endpoint capacity lease was lost".into());
+        }
+        Ok(())
     }
 }
 
@@ -6877,15 +6917,28 @@ async fn run_tool_followup_inner(
             .map_err(|error| format!("Tool feedback completion response failed: {error}"))?;
         Ok::<(reqwest::StatusCode, Value), String>((status, body))
     };
-    let (status, body) = match await_agent_run_request(
+    if let Some(permit) = _runtime_pool_permit.as_ref() {
+        permit.ensure_valid()?;
+    }
+    let request_future = await_agent_run_request(
         &state.agent_db,
         &project_id,
         &run_id,
         Duration::from_secs(timeout_seconds),
         request,
-    )
-    .await
-    {
+    );
+    let request_result = if let Some(permit) = _runtime_pool_permit.as_ref() {
+        tokio::select! {
+            result = request_future => result,
+            _ = permit.wait_lost() => Err(
+                "Agent runtime endpoint capacity lease was lost; follow-up request cancelled"
+                    .to_string(),
+            ),
+        }
+    } else {
+        request_future.await
+    };
+    let (status, body) = match request_result {
         Ok(result) => result,
         Err(error) => {
             let elapsed = runtime_request_started
