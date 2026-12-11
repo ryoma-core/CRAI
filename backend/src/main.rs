@@ -11108,3 +11108,195 @@ mod adaptive_rag_query_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod execution_trace_http_contract_tests {
+    use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        routing::get,
+    };
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn execution_trace_checks_every_linked_project_before_returning_records() {
+        let root = std::env::temp_dir().join(format!("crai-execution-trace-http-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let user_db_path = root.join("user.db");
+        let agent_db_path = root.join("agent.db");
+        let pools = database::initialize_split(
+            user_db_path.to_str().unwrap(),
+            agent_db_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        for (project_id, name) in [
+            ("allowed-project", "Allowed Project"),
+            ("private-project", "Private Project"),
+        ] {
+            sqlx::query("INSERT INTO projects (id,name) VALUES (?,?)")
+                .bind(project_id)
+                .bind(name)
+                .execute(&pools.agent)
+                .await
+                .unwrap();
+        }
+
+        sqlx::query(
+            "INSERT INTO query_executions
+             (id,parent_execution_id,schema_version,query_text,normalized_query,planner_version,planned_queries_json,project_id)
+             VALUES (?,?,?,?,?,?,?,?)",
+        )
+        .bind("qe-requested")
+        .bind("parent-http-trace")
+        .bind("cr-query-execution/1.0.0")
+        .bind("requested query")
+        .bind("requested query")
+        .bind("test-planner")
+        .bind("[]")
+        .bind("allowed-project")
+        .execute(&pools.user)
+        .await
+        .unwrap();
+
+        // This QueryExecution belongs to a different Parent ID. The RetrievalRun
+        // below is nevertheless selected by the requested Parent ID and therefore
+        // makes this owning project's permission part of the trace boundary.
+        sqlx::query(
+            "INSERT INTO query_executions
+             (id,parent_execution_id,schema_version,query_text,normalized_query,planner_version,planned_queries_json,project_id)
+             VALUES (?,?,?,?,?,?,?,?)",
+        )
+        .bind("qe-private-owner")
+        .bind("parent-another-execution")
+        .bind("cr-query-execution/1.0.0")
+        .bind("private owner query")
+        .bind("private owner query")
+        .bind("test-planner")
+        .bind("[]")
+        .bind("private-project")
+        .execute(&pools.user)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO retrieval_runs
+             (id,parent_execution_id,query_execution_id,schema_version,strategy,top_k,status,metadata_json)
+             VALUES (?,?,?,?,?,?,?,?)",
+        )
+        .bind("rr-cross-project")
+        .bind("parent-http-trace")
+        .bind("qe-private-owner")
+        .bind("cr-retrieval-run/1.0.0")
+        .bind("hybrid")
+        .bind(5_i64)
+        .bind("completed")
+        .bind("{}")
+        .execute(&pools.user)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO project_permission_grants
+             (id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix)
+             VALUES ('read-allowed','allowed-project','workspace.read','project',NULL,0,1)",
+        )
+        .execute(&pools.agent)
+        .await
+        .unwrap();
+
+        let state = Arc::new(AppState {
+            backend_instance_id: Uuid::new_v4().to_string(),
+            knowledge_root: root.join("Knowledge"),
+            archive_root: root.join("Archives").join("Cold"),
+            runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
+                Client::new(),
+                "http://127.0.0.1:1".to_string(),
+                String::new(),
+                String::new(),
+            )),
+            client: Client::new(),
+            runtime_url: "http://127.0.0.1:1".to_string(),
+            system_prompt: String::new(),
+            retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(
+                retriever::Retriever::new(),
+            ))),
+            knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
+            embedding_provider: None,
+            user_db: pools.user,
+            agent_db: pools.agent,
+            pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
+            snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
+            project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
+            asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
+            sync_jobs: knowledge_sync_job::SyncJobManager::open(&root.join("Knowledge"))
+                .expect("sync job state should initialize for the HTTP contract test"),
+        });
+        let app = Router::new()
+            .route(
+                "/api/executions/{parent_execution_id}",
+                get(execution_trace::get_execution_trace),
+            )
+            .with_state(state.clone());
+
+        let (status, denied) = get_json(&app, "/api/executions/parent-http-trace").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "unexpected response: {denied}");
+        assert!(denied.get("query_executions").is_none());
+        assert!(denied.get("retrieval_runs").is_none());
+
+        sqlx::query(
+            "INSERT INTO project_permission_grants
+             (id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix)
+             VALUES ('read-private','private-project','workspace.read','project',NULL,0,2)",
+        )
+        .execute(&state.agent_db)
+        .await
+        .unwrap();
+
+        let (status, trace) = get_json(&app, "/api/executions/parent-http-trace").await;
+        assert_eq!(status, StatusCode::OK, "unexpected response: {trace}");
+        assert_eq!(trace["parent_execution_id"], "parent-http-trace");
+        assert_eq!(trace["query_executions"].as_array().unwrap().len(), 1);
+        assert_eq!(trace["retrieval_runs"].as_array().unwrap().len(), 1);
+        assert_eq!(trace["retrieval_runs"][0]["project_id"], "private-project");
+        let project_ids = trace["project_ids"].as_array().unwrap();
+        assert!(project_ids.iter().any(|id| id == "allowed-project"));
+        assert!(project_ids.iter().any(|id| id == "private-project"));
+
+        let (status, missing) = get_json(&app, "/api/executions/parent-does-not-exist").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "unexpected response: {missing}");
+
+        drop(app);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
