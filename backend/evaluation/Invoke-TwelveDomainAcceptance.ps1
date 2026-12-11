@@ -34,6 +34,9 @@ param(
     [switch]$RunKnowledgeRetrievalEvaluation,
     [string]$KnowledgeEvaluationCasesFile,
     [ValidateRange(1,10)][int]$KnowledgeEvaluationRepeatCount = 3,
+    [switch]$RunCognitiveMemorySnapshotEvaluation,
+    [string]$CognitiveMemoryBaselineSnapshot,
+    [ValidateRange(0.0,1.0)][double]$CognitiveMemoryMinimumRetentionPercent = 0.95,
     [ValidateRange(0,1048576)][int]$RuntimeExpectedContextTokens = 0,
     [ValidateRange(-1,1000)][int]$RuntimeExpectedGpuLayers = -1,
     [ValidateRange(16,2048)][int]$RuntimeMemoryPressureMiB = 256,
@@ -104,6 +107,16 @@ if ($RunKnowledgeRetrievalEvaluation) {
     $KnowledgeEvaluationCasesFile = [IO.Path]::GetFullPath($KnowledgeEvaluationCasesFile)
     if (-not (Test-Path -LiteralPath $KnowledgeEvaluationCasesFile -PathType Leaf)) {
         throw "Knowledge evaluation cases file not found: $KnowledgeEvaluationCasesFile"
+    }
+}
+if ($RunCognitiveMemorySnapshotEvaluation) {
+    if (-not $ControlToken) { throw '-RunCognitiveMemorySnapshotEvaluation requires CRAI_CONTROL_TOKEN.' }
+    if (-not $CognitiveMemoryBaselineSnapshot) {
+        throw '-RunCognitiveMemorySnapshotEvaluation requires -CognitiveMemoryBaselineSnapshot from an earlier operator-created baseline.'
+    }
+    $CognitiveMemoryBaselineSnapshot = [IO.Path]::GetFullPath($CognitiveMemoryBaselineSnapshot)
+    if (-not (Test-Path -LiteralPath $CognitiveMemoryBaselineSnapshot -PathType Leaf)) {
+        throw "Cognitive Memory baseline snapshot not found: $CognitiveMemoryBaselineSnapshot"
     }
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
@@ -269,6 +282,7 @@ try {
     $assetStudioE2EStatus = 'NOT_REQUESTED'
     $crossSystemLedgerE2EStatus = 'NOT_REQUESTED'
     $knowledgeRetrievalEvaluationStatus = 'NOT_REQUESTED'
+    $cognitiveMemorySnapshotStatus = 'NOT_REQUESTED'
 
     $appContainerProbeStatus = 'NOT_REQUESTED'
     if ($RunAppContainerProbe) {
@@ -365,6 +379,26 @@ try {
             )
             $knowledgeEvaluationRun = Invoke-CraiCommand 'Knowledge retrieval repeatability evaluation' $powerShell.Source $knowledgeEvaluationArgs $RepositoryRoot
             $knowledgeRetrievalEvaluationStatus = $knowledgeEvaluationRun.status
+        }
+    }
+
+    if ($RunCognitiveMemorySnapshotEvaluation) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Cognitive Memory longitudinal snapshot evaluation' 'PowerShell executable was not found.'
+            $cognitiveMemorySnapshotStatus = 'SKIPPED'
+        } else {
+            $memorySnapshotScript = Join-Path $RepositoryRoot 'backend\evaluation\Invoke-CognitiveMemorySnapshotEvaluation.ps1'
+            if (-not (Test-Path -LiteralPath $memorySnapshotScript -PathType Leaf)) { throw "Cognitive Memory snapshot script missing: $memorySnapshotScript" }
+            $memorySnapshotOutput = Join-Path (Split-Path -Parent $OutputPath) 'cognitive-memory-snapshot.json'
+            $memorySnapshotArgs = @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$memorySnapshotScript,
+                '-BackendBaseUrl',$BackendBaseUrl,'-ControlToken',$ControlToken,
+                '-BaselineSnapshot',$CognitiveMemoryBaselineSnapshot,
+                '-MinimumRetentionPercent',[string]$CognitiveMemoryMinimumRetentionPercent,
+                '-OutputPath',$memorySnapshotOutput
+            )
+            $memorySnapshotRun = Invoke-CraiCommand 'Cognitive Memory longitudinal snapshot evaluation' $powerShell.Source $memorySnapshotArgs $RepositoryRoot
+            $cognitiveMemorySnapshotStatus = $memorySnapshotRun.status
         }
     }
 
@@ -517,7 +551,7 @@ try {
         'Game E2E SDK Rust format','Game E2E SDK cargo check','Game E2E SDK Clippy diagnostics','Game E2E SDK conformance tests','Game E2E SDK release build'
     )
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E','Knowledge retrieval repeatability evaluation')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E','Knowledge retrieval repeatability evaluation','Cognitive Memory longitudinal snapshot evaluation')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -554,7 +588,10 @@ try {
     if ($knowledgeRetrievalEvaluationStatus -ne 'PASS') {
         $fullAcceptanceGaps.Add('Evidence-grounded retrieval precision/recall/MRR and repeatability evaluation has not passed with operator-supplied cases.')
     }
-    $fullAcceptanceGaps.Add('Longitudinal Cognitive Memory retention across source changes, interrupted Sync, resume, and repeated user sessions still requires operator evaluation cases.')
+    if ($cognitiveMemorySnapshotStatus -ne 'PASS') {
+        $fullAcceptanceGaps.Add('Cognitive Memory snapshot retention/projection comparison has not passed against an earlier operator baseline.')
+    }
+    $fullAcceptanceGaps.Add('Cognitive Memory still requires controlled Sync interruption/resume, contradiction-safe merge, deletion/rebuild, and repeated-session longitudinal evaluation.')
     $fullAcceptanceComplete = ($fullAcceptanceGaps.Count -eq 0)
     $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped -or -not $fullAcceptanceComplete) {'PARTIAL'} else {'PASS'}
 
@@ -570,6 +607,8 @@ try {
         cross_system_ledger_e2e_status=$crossSystemLedgerE2EStatus
         knowledge_retrieval_evaluation_status=$knowledgeRetrievalEvaluationStatus
         knowledge_evaluation_cases_file=$KnowledgeEvaluationCasesFile
+        cognitive_memory_snapshot_status=$cognitiveMemorySnapshotStatus
+        cognitive_memory_baseline_snapshot=$CognitiveMemoryBaselineSnapshot
         runtime_soak_status=$runtimeSoakStatus;runtime_telemetry_status=$runtimeTelemetryStatus
         runtime_failover_continuity_status=$runtimeFailoverContinuityStatus;runtime_memory_pressure_status=$runtimeMemoryPressureStatus
         domain_status=[ordered]@{
@@ -578,7 +617,7 @@ try {
             project_engineering=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             dag_scheduler=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
-            cognitive_memory=if ($backendPass -and $knowledgeRetrievalEvaluationStatus -eq 'PASS') {'RETRIEVAL_QUALITY_REPEATABILITY_PASS_LONGITUDINAL_MEMORY_RETENTION_PENDING'} elseif ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            cognitive_memory=if ($backendPass -and $knowledgeRetrievalEvaluationStatus -eq 'PASS' -and $cognitiveMemorySnapshotStatus -eq 'PASS') {'RETRIEVAL_QUALITY_AND_SNAPSHOT_RETENTION_PASS_SYNC_RESUME_CONTRADICTION_EVALUATION_PENDING'} elseif ($backendPass -and $knowledgeRetrievalEvaluationStatus -eq 'PASS') {'RETRIEVAL_QUALITY_REPEATABILITY_PASS_LONGITUDINAL_MEMORY_RETENTION_PENDING'} elseif ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             asset_mcp=if ($assetAgentLifecycleStatus -eq 'PASS' -and $assetPass) {'PAIRING_HEARTBEAT_REPLAY_DENIAL_AND_REVOCATION_API_PASS_LOCAL_AGENT_RECONNECT_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_PAIRING_LIFECYCLE_PENDING'} else {'NOT_VERIFIED'}
             asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS' -and $assetPipelineE2EStatus -eq 'PASS') {'APPCONTAINER_TOKEN_NETWORK_CAPABILITIES_AND_PRIVATE_INTERFACE_LOOPBACK_PROBES_PLUS_LIVE_BLENDER_GLB_BEVY_E2E_PASS'} elseif ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_E2E_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS' -and $runtimeTelemetryStatus -eq 'PASS' -and $runtimeFailoverContinuityStatus -eq 'PASS' -and $runtimeMemoryPressureStatus -eq 'PASS') {'RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE_PASS_PRIORITY_CLASS_SCHEDULING_PENDING'} else {'NOT_FULLY_MEASURED_REQUIRES_RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE'}
