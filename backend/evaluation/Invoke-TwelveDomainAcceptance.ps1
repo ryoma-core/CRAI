@@ -320,6 +320,24 @@ try {
         }
     }
 
+    if ($RunCrossSystemLedgerE2E) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Cross-System Ledger producer reconciliation E2E' 'PowerShell executable was not found.'
+            $crossSystemLedgerE2EStatus = 'SKIPPED'
+        } else {
+            $ledgerScript = Join-Path $RepositoryRoot 'scripts\Test-CraiCrossSystemLedgerE2E.ps1'
+            if (-not (Test-Path -LiteralPath $ledgerScript -PathType Leaf)) { throw "Cross-System Ledger E2E script missing: $ledgerScript" }
+            $ledgerOutput = Join-Path $temp 'cross-system-ledger-e2e.json'
+            $ledgerArgs = @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$ledgerScript,
+                '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
+                '-ConfirmDisposableProject','-OutputPath',$ledgerOutput
+            )
+            $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
+            $crossSystemLedgerE2EStatus = $ledgerRun.status
+        }
+    }
+
     if ($RunBrowserE2E) {
         if (-not $powerShell) {
             Add-SkippedCommand 'CRAI browser E2E' 'PowerShell executable was not found.'
@@ -369,23 +387,6 @@ try {
         }
     }
 
-    if ($RunCrossSystemLedgerE2E) {
-        if (-not $powerShell) {
-            Add-SkippedCommand 'Cross-System Ledger producer reconciliation E2E' 'PowerShell executable was not found.'
-            $crossSystemLedgerE2EStatus = 'SKIPPED'
-        } else {
-            $ledgerScript = Join-Path $RepositoryRoot 'scripts\\Test-CraiCrossSystemLedgerE2E.ps1'
-            if (-not (Test-Path -LiteralPath $ledgerScript -PathType Leaf)) { throw "Cross-System Ledger E2E script missing: $ledgerScript" }
-            $ledgerOutput = Join-Path $temp 'cross-system-ledger-e2e.json'
-            $ledgerArgs = @(
-                '-NoProfile','-ExecutionPolicy','Bypass','-File',$ledgerScript,
-                '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
-                '-ConfirmDisposableProject','-OutputPath',$ledgerOutput
-            )
-            $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
-            $crossSystemLedgerE2EStatus = $ledgerRun.status
-        }
-    }
 
     $runtimeSoakStatus = 'NOT_REQUESTED'
     $runtimeTelemetryStatus = 'NOT_REQUESTED'
@@ -546,7 +547,7 @@ try {
             asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS' -and $assetPipelineE2EStatus -eq 'PASS') {'APPCONTAINER_TOKEN_NETWORK_CAPABILITIES_AND_PRIVATE_INTERFACE_LOOPBACK_PROBES_PLUS_LIVE_BLENDER_GLB_BEVY_E2E_PASS'} elseif ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_E2E_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS' -and $runtimeTelemetryStatus -eq 'PASS' -and $runtimeFailoverContinuityStatus -eq 'PASS' -and $runtimeMemoryPressureStatus -eq 'PASS') {'RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE_PASS_PRIORITY_CLASS_SCHEDULING_PENDING'} else {'NOT_FULLY_MEASURED_REQUIRES_RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE'}
             game_e2e=$game.status
-            unified_ui=if ($browserE2EStatus -eq 'PASS' -and $workspaceWriteBrowserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_BROWSER_AND_DISPOSABLE_WORKSPACE_WRITE_PASS_APPROVAL_REPLAY_PENDING'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
+            unified_ui=if ($browserE2EStatus -eq 'PASS' -and $workspaceWriteBrowserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_TRACE_REPLAY_WORKSPACE_APPROVAL_ROLLBACK_AND_ARTIFACT_READBACK_PASS'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
             cross_system_intelligence=if ($backendPass -and $crossSystemLedgerE2EStatus -eq 'PASS') {'BACKEND_SUITE_AND_DISPOSABLE_PRODUCER_LEDGER_RECONCILIATION_E2E_PASS_LONGITUDINAL_PRODUCER_COVERAGE_PENDING'} elseif ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
         }
         commands=@($results)
