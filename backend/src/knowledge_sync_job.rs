@@ -324,6 +324,34 @@ mod tests {
     }
 
     #[test]
+    fn failed_durable_transition_does_not_publish_unpersisted_memory_state() {
+        let temp = TestDirectory::new();
+        let manager = SyncJobManager::open(temp.path()).unwrap();
+        manager.begin().unwrap();
+
+        let state_path = temp.path().join("State").join("SyncJobs").join("current.json");
+        let backup_path = temp
+            .path()
+            .join("State")
+            .join("SyncJobs")
+            .join("current.json.backup");
+        fs::rename(&state_path, &backup_path).unwrap();
+        fs::create_dir(&state_path).unwrap();
+
+        assert!(manager.set_stage("embedding").is_err());
+        let after_stage_failure = manager.snapshot().unwrap().unwrap();
+        assert_eq!(after_stage_failure.stage, "starting");
+
+        assert!(manager.request_pause().is_err());
+        let after_pause_failure = manager.snapshot().unwrap().unwrap();
+        assert!(!after_pause_failure.pause_requested);
+        assert_eq!(after_pause_failure.status, "running");
+
+        fs::remove_dir(&state_path).unwrap();
+        fs::rename(&backup_path, &state_path).unwrap();
+    }
+
+    #[test]
     fn resource_pressure_pause_reason_is_persisted_until_resume() {
         let temp = TestDirectory::new();
         let manager = SyncJobManager::open(temp.path()).unwrap();
