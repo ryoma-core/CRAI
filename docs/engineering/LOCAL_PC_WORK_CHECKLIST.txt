@@ -599,6 +599,18 @@ Sync the exact reviewed GitHub master only after preserving local changes:
 Package/static validation (does not start CRAI Runtime or run Knowledge Sync):
     .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies -OutputPath .\artifacts\twelve-domain-acceptance.json
 
+Read-only Knowledge retrieval evaluation (requires a ready Backend and an
+existing indexed corpus; it does not start Runtime or Knowledge Sync):
+    .\backend\evaluation\Invoke-KnowledgeRetrievalEvaluation.ps1 -CasesFile .\artifacts\knowledge-cases.jsonl -RepeatCount 3 -OutputPath .\artifacts\knowledge-retrieval-evaluation.json
+
+Each JSONL case must use operator-verified ground truth:
+    {"case_id":"case-1","query":"...","expected_source_paths":["relative/path/to/source.rs"],"expected_terms":["distinctive expected content"],"top_k":5}
+
+Do not invent expected paths or terms merely to make the score pass. Record
+the dataset revision alongside the report. This probe measures retrieval
+quality and short-window top-k repeatability; it does not certify long-term
+Cognitive Memory retention across Sync, interruption, resume, or deletion.
+
 The package runner treats ALL of these as required:
 - PowerShell syntax validation across repository scripts.
 - Backend rustfmt, cargo check, Clippy, all-target tests, release build.
