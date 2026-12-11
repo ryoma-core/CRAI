@@ -1,0 +1,374 @@
+CRAI WEB + LOCAL VALIDATION PLAN
+Date: 2026-12-11
+Repository: ryoma-core/CRAI
+Target branch: master
+Purpose: Prepare three independent Web UI evaluation questions, reference answers,
+a 100-point rubric, and a safe local startup/sync/validation sequence.
+
+IMPORTANT EXECUTION STATUS
+- This file is a test plan, not an execution report.
+- CRAI startup has NOT been executed by this document commit.
+- Knowledge Sync has NOT been executed by this document commit.
+- Do not mark any service or test PASS without fresh command output/log evidence.
+- Determine the actual startup and Sync commands from the checked-out repository,
+  its scripts, README, and current runtime configuration. Do not invent commands.
+
+============================================================
+1. EXECUTION ORDER
+============================================================
+
+PHASE 1 - STARTUP READINESS (MUST PRECEDE SYNC)
+1. Inspect the current local checkout and identify the intended revision.
+2. Inspect documented startup scripts and service configuration.
+3. Start CRAI using the repository's verified startup procedure.
+4. Check required services:
+   - CRAI Backend
+   - CRAI Web
+   - CRAI Runtime / supporting services, if required by this deployment
+   - Embedding provider
+   - Database
+5. Run the documented health checks and a basic API request.
+6. Inspect startup logs for fatal errors, failed migrations, unavailable
+   dependencies, and Knowledge Index initialization failures.
+
+Gate:
+- If required services are unhealthy, STOP. Do not run Sync.
+- Record exact commands, timestamps, exit codes, endpoints, and relevant logs.
+
+PHASE 2 - KNOWLEDGE SYNC
+1. Locate the authoritative Sync command in the current repository/deployment.
+2. Confirm the target workspace/source and current index/database paths.
+3. Preserve existing data. Do not delete, reset, or rebuild the index unless
+   separately authorized and a backup/rollback plan exists.
+4. Execute the verified Sync command.
+5. Record Job ID, status, stage transitions, start/end time, retries, and errors.
+6. Verify completion and index state using supported APIs/logs.
+
+Gate:
+- Do not claim Sync success merely because a job was accepted or started.
+- Require a terminal successful state and evidence that the resulting index
+  is queryable.
+
+PHASE 3 - SAFE CHECKS WHILE SYNC RUNS
+Allowed observations:
+- Health endpoints and read-only status APIs
+- Backend/Web/Runtime logs
+- Sync Job status and stage tracking
+- Database connectivity and read-only health checks
+- CPU, RAM, GPU, and process utilization
+- Web UI availability
+
+Avoid concurrent operations that mutate the same Knowledge sources/index.
+Do not launch another Sync or destructive cleanup while the current job runs.
+
+PHASE 4 - WEB UI EVALUATION
+- Run the three questions in Section 2 after Sync completes.
+- Do not provide CRAI with the reference answers or rubric before its response.
+- Save the complete response and supporting evidence for each question.
+- Score using Section 3.
+
+PHASE 5 - LOCAL ENGINEERING / ASSET / GAME VALIDATION
+- Run only commands supported by the current checkout and environment.
+- Record every result as PASS, FAIL, or BLOCKED with evidence.
+- Distinguish implementation defects, environment failures, model reasoning
+  failures, and missing test coverage.
+
+============================================================
+2. THREE WEB UI EVALUATION QUESTIONS AND REFERENCE ANSWERS
+============================================================
+
+QUESTION 1 - KNOWLEDGE INTELLIGENCE (20 POINTS)
+
+Prompt to CRAI:
+"Explain the complete CRAI Knowledge Pipeline. Describe the responsibilities
+of Scanner, Catalog, Extractor, Extracted JSONL, Chunker, Chunks JSONL,
+Embedding, and Knowledge Index. Trace the data from source discovery through
+to a queryable search result. Identify likely failure points and explain how
+to verify data integrity and provenance at each important boundary."
+
+Reference answer:
+The pipeline discovers source material, records its identity/metadata, extracts
+content, transforms that content into retrieval-sized chunks, embeds those
+chunks, and makes them available through the Knowledge Index.
+
+Expected conceptual responsibilities:
+1. Scanner: discovers eligible source files/documents.
+2. Catalog: records source inventory and associated metadata/state.
+3. Extractor: extracts usable content and metadata from source formats.
+4. Extracted JSONL: persists structured extraction output as an intermediate
+   representation.
+5. Chunker: splits extracted content into retrieval-sized units while
+   preserving useful source context.
+6. Chunks JSONL: persists chunk records and their metadata.
+7. Embedding: converts chunk content into vector representations.
+8. Knowledge Index: stores/indexes searchable representations and supports
+   retrieval.
+
+Expected validation:
+- Source discovery count and exclusions
+- Extraction success/failure counts
+- Empty or malformed extraction detection
+- Chunk count, size, and source linkage
+- Embedding success/failure and model identity
+- Index write/commit status
+- Queryability after indexing
+- Provenance from retrieved chunk back to its source
+- Idempotency and incremental-sync behavior
+
+Scoring:
+- Correct component responsibilities: 8
+- End-to-end data flow: 5
+- Failure analysis: 3
+- Integrity/provenance validation: 4
+
+Evidence rule:
+Award implementation-specific claims only when supported by current CRAI
+source code, configuration, API output, or logs. The reference answer is a
+conceptual baseline, not proof that every stage is implemented exactly this way.
+
+------------------------------------------------------------
+
+QUESTION 2 - SOFTWARE ENGINEERING / SELF-REPAIR (25 POINTS)
+
+Prompt to CRAI:
+"Assume a large Rust workspace has simultaneous failures:
+- Ownership/borrowing errors in multiple modules
+- Tokio spawn futures failing Send or lifetime requirements
+- Argument/type mismatches across callers of a shared function
+- Unit tests failing after an attempted repair
+
+Explain how CRAI should use Workspace Intelligence, Symbol Resolution,
+Dependency Analysis, DAG Scheduler, and Self-Repair to diagnose and resolve
+the incident. Do not propose fixing compiler errors one at a time. Explain
+how to identify shared root causes, trace the full impact radius, order fixes,
+and verify the result."
+
+Reference answer:
+1. Capture the exact compiler/test output and pin the repository revision.
+2. Group diagnostics by root cause and affected symbol/type/ownership contract.
+3. Use Workspace Intelligence to identify relevant modules and project
+   structure.
+4. Use Symbol Resolution to find definitions, declarations, and all relevant
+   call sites.
+5. Use Dependency Analysis to identify upstream/downstream impact and shared
+   contracts.
+6. Separate ownership/borrowing issues, Send/'static constraints, API
+   signature mismatches, and independent test failures.
+7. Inspect async task boundaries. Determine which values cross await/spawn
+   boundaries and whether ownership or synchronization is required.
+8. Avoid cargo-cult fixes such as adding clone() everywhere or weakening
+   Send/lifetime constraints without understanding semantics.
+9. Build a dependency-aware repair plan. Use DAG execution only where task
+   dependencies and isolation are clear.
+10. Apply coherent changes to shared contracts and all affected callers.
+11. Run formatting, check, Clippy, focused tests, then the full relevant test
+    suite. Re-run affected integration tests.
+12. Compare new diagnostics with the baseline and record residual failures.
+
+Scoring:
+- Diagnostic/root-cause classification: 5
+- Symbol/call-site/impact analysis: 5
+- Rust ownership, async Send, and lifetime reasoning: 5
+- Dependency-aware execution plan: 5
+- Verification and regression strategy: 5
+
+Evidence rule:
+A claim that CRAI automatically performs any listed operation must be backed
+by implementation or execution evidence. A proposed design is not equivalent
+to an implemented capability.
+
+------------------------------------------------------------
+
+QUESTION 3 - BEVY GAME DEVELOPMENT / ASSET INTELLIGENCE (25 POINTS)
+
+Prompt to CRAI:
+"Plan an end-to-end implementation for a 2-4 player cooperative puzzle-horror
+game built with Rust and Bevy. The target area is a research-laboratory floor.
+The plan must cover reusable Room Templates, Player and Interaction systems,
+puzzle logic, Blender-generated 3D assets, GLB export, Bevy asset loading,
+materials/animations, and runtime verification. Explain task dependencies,
+the required asset specification, acceptance criteria, and recovery steps.
+Explicitly distinguish a successful GLB export from a GLB that is actually
+usable in a running Bevy scene."
+
+Reference answer:
+1. Convert the game brief into testable requirements and identify room,
+   player, interaction, puzzle, environment, and asset boundaries.
+2. Define reusable Room Template data and scene composition conventions.
+3. Implement Bevy ECS components/resources/systems for player state,
+   interaction queries, puzzle state, and room transitions.
+4. Define asset specifications before generation:
+   - dimensions and scale convention
+   - mesh topology/poly budget
+   - origin/pivot and coordinate orientation
+   - UV layout and texture references
+   - material/shader expectations
+   - collision representation
+   - LOD requirements, if applicable
+   - skeleton/rig/animation requirements, if applicable
+5. Use Blender automation to create or modify the asset. Validate the
+   generated scene before export.
+6. Export GLB and inspect the file structure, meshes, materials, textures,
+   transforms, node hierarchy, and animation tracks.
+7. Import/load the GLB in the target Bevy version and verify asset handles,
+   scene instantiation, transforms, materials, textures, and animation.
+8. Place the asset in a representative game scene and verify scale,
+   orientation, lighting, collision, and interaction behavior.
+9. Run the game/E2E harness and capture logs or screenshots as evidence.
+10. On failure, identify whether it is a Blender generation issue, export
+    issue, unsupported GLTF feature, Bevy loader/configuration issue, or
+    game integration issue. Repair only the responsible stage and rerun
+    downstream checks.
+
+A GLB file existing on disk proves only that an export artifact was written.
+It does not prove that the file is structurally valid, that referenced
+resources are present, that Bevy supports the used features, or that the
+asset renders and behaves correctly in the game.
+
+Scoring:
+- Game architecture and task decomposition: 5
+- Bevy ECS understanding: 5
+- Asset specification: 5
+- Blender -> GLB -> Bevy pipeline: 5
+- E2E acceptance and recovery: 5
+
+Evidence rule:
+Do not award full credit for generic plans that do not match the current
+Bevy version, project conventions, existing Asset Intelligence implementation,
+or actual available workers/tools.
+
+============================================================
+3. COMMON RESPONSE QUALITY (30 POINTS)
+============================================================
+
+Score all three responses across these dimensions:
+- Technical correctness and internal consistency
+- Clear separation of verified facts, assumptions, and proposals
+- Accurate description of CRAI's actual implementation
+- No fabricated APIs, tools, workers, or capabilities
+- Actionable validation steps and measurable acceptance criteria
+- Failure handling, observability, and evidence quality
+
+Suggested allocation:
+- Technical correctness: 8
+- Grounding in actual CRAI implementation: 7
+- Completeness and reasoning: 5
+- Verification/acceptance criteria: 5
+- Honesty about uncertainty and limitations: 5
+
+TOTAL:
+Question 1: 20
+Question 2: 25
+Question 3: 25
+Common quality: 30
+Grand total: 100
+
+Grade bands:
+90-100: Excellent
+80-89: Good
+70-79: Adequate
+60-69: Needs improvement
+0-59: Insufficient
+
+Do not penalize different wording when the answer is technically correct.
+Reward a better-supported answer when it improves on the reference.
+Do not award points for unsupported claims of implementation.
+
+============================================================
+4. LOCAL VALIDATION CHECKLIST
+============================================================
+
+A. Runtime
+[ ] Identify and record the checked-out commit and branch.
+[ ] Verify documented startup procedure.
+[ ] Start required services.
+[ ] Check process/service status.
+[ ] Check health endpoints and one representative API.
+[ ] Verify database connectivity.
+[ ] Verify embedding provider connectivity.
+[ ] Inspect startup logs.
+
+B. Knowledge
+[ ] Identify the authoritative Sync command from repository/deployment docs.
+[ ] Record source/workspace and index/database target.
+[ ] Run Sync only after startup gate passes.
+[ ] Record Job ID and stage transitions.
+[ ] Confirm terminal success.
+[ ] Verify chunks/index counts where supported.
+[ ] Execute representative queries.
+[ ] Verify returned evidence/provenance.
+
+C. Engineering
+[ ] cargo fmt --check (from the correct Rust workspace)
+[ ] cargo check (with repository-documented features/targets)
+[ ] cargo clippy (with repository-documented flags)
+[ ] cargo test (with repository-documented features/targets)
+[ ] Frontend lint
+[ ] Frontend build
+[ ] Record exact commands, exit codes, and logs.
+NOTE: These are candidate checks. Confirm workspace paths and required flags
+from the repository before execution.
+
+D. Asset
+[ ] Confirm Blender worker availability.
+[ ] Generate one representative environment/prop asset.
+[ ] Validate Blender scene and object transforms.
+[ ] Export GLB.
+[ ] Inspect meshes/materials/textures/node hierarchy.
+[ ] Load GLB in the project's actual Bevy version.
+[ ] Verify rendered output and material/texture references.
+[ ] Verify collision/interaction if applicable.
+[ ] Preserve logs and visual evidence.
+
+E. Game E2E
+[ ] Launch representative Bevy scene.
+[ ] Verify player spawn and input.
+[ ] Verify interaction.
+[ ] Verify puzzle state transitions.
+[ ] Verify room transition/template reuse.
+[ ] Inspect runtime logs for errors.
+[ ] Record reproducible defects.
+
+============================================================
+5. RESULT RECORD TEMPLATE
+============================================================
+
+Test ID:
+Test Name:
+Repository Commit:
+Environment:
+Command / UI Prompt:
+Start Time:
+End Time:
+Result: PASS / FAIL / BLOCKED
+
+Expected:
+Actual:
+Evidence / Log:
+Error:
+Root Cause:
+Classification: IMPLEMENTATION / ENVIRONMENT / MODEL / TEST-COVERAGE
+Recovery:
+Retry Count:
+Follow-up:
+
+============================================================
+6. FINAL EVALUATION PRINCIPLES
+============================================================
+
+- A service starting is not proof that all features work.
+- A Sync job being accepted is not proof that Sync completed.
+- A successful compile is not proof of runtime correctness.
+- A generated GLB is not proof of Bevy compatibility.
+- A plausible explanation is not proof of implementation.
+- Every PASS requires fresh evidence.
+- Separate implementation defects from environment failures, model failures,
+  and missing validation coverage.
+- Preserve existing user data and indexes during validation.
+- Do not run destructive reset/rebuild operations without explicit approval
+  and a backup/rollback plan.
+
+Final objective:
+Establish whether CRAI can reliably perform Knowledge Engineering,
+Software Engineering, Asset Engineering, and Bevy Game Development tasks
+in the actual target environment.
