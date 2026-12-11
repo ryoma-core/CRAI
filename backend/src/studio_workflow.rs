@@ -2528,12 +2528,11 @@ mod tests {
         );
         tx.rollback().await.unwrap();
 
-        let dispatch_status: String = sqlx::query_scalar(
-            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
+        let dispatch_status: String =
+            sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         let task_status: String =
             sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
                 .fetch_one(&db)
