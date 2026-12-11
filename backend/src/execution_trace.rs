@@ -32,8 +32,7 @@ fn evidence_envelope_matches_execution(
         .and_then(Value::as_str)
         .is_some_and(|retrieval_run_id| {
             retrieval_runs.iter().any(|retrieval| {
-                retrieval.get("retrieval_run_id").and_then(Value::as_str)
-                    == Some(retrieval_run_id)
+                retrieval.get("retrieval_run_id").and_then(Value::as_str) == Some(retrieval_run_id)
                     && retrieval.get("parent_execution_id").and_then(Value::as_str)
                         == Some(parent_execution_id)
                     && retrieval.get("query_execution_id").and_then(Value::as_str)
@@ -54,11 +53,11 @@ fn decode_evidence_envelope(
         message_envelope_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     if let Some(envelope) = message_envelope {
         if evidence_envelope_matches_execution(
-                &envelope,
-                parent_execution_id,
-                query_execution_id,
-                retrieval_runs,
-            ) {
+            &envelope,
+            parent_execution_id,
+            query_execution_id,
+            retrieval_runs,
+        ) {
             return Some(envelope);
         }
     }
@@ -672,19 +671,18 @@ mod tests {
             }
         });
         let outcome_raw = outcome.to_string();
-        let decoded =
-            decode_evidence_envelope(
-                None,
-                Some(&outcome_raw),
-                "parent-1",
-                "query-1",
-                &[json!({
-                    "retrieval_run_id": "retrieval-1",
-                    "parent_execution_id": "parent-1",
-                    "query_execution_id": "query-1"
-                })],
-            )
-            .unwrap();
+        let decoded = decode_evidence_envelope(
+            None,
+            Some(&outcome_raw),
+            "parent-1",
+            "query-1",
+            &[json!({
+                "retrieval_run_id": "retrieval-1",
+                "parent_execution_id": "parent-1",
+                "query_execution_id": "query-1"
+            })],
+        )
+        .unwrap();
         assert_eq!(decoded["parent_execution_id"], "parent-1");
         assert_eq!(decoded["evidence_ids"][0], "e1");
     }
