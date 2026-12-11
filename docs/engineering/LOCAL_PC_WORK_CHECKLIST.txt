@@ -637,6 +637,12 @@ independently authenticated. The report contains human rationale/evidence
 references, so protect it as project data. Do not fabricate labels or use
 synthetic benchmark outputs as human adjudication.
 
+The full acceptance runner can include the read-only report with
+-RunAgentArbitrationEvaluation and the disposable WorkspaceProjectId. It
+requires at least ten persisted labels; when labels are absent, the result is
+SKIPPED/inconclusive rather than a false PASS. The script does not submit
+labels unless the explicit write switches are supplied.
+
 The package runner treats ALL of these as required:
 - PowerShell syntax validation across repository scripts.
 - Backend rustfmt, cargo check, Clippy, all-target tests, release build.
