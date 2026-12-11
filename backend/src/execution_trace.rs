@@ -17,6 +17,7 @@ fn evidence_envelope_matches_execution(
     envelope: &Value,
     parent_execution_id: &str,
     query_execution_id: &str,
+    retrieval_runs: &[Value],
 ) -> bool {
     let parent_matches = envelope
         .get("parent_execution_id")
@@ -26,7 +27,20 @@ fn evidence_envelope_matches_execution(
         .get("query_execution_id")
         .and_then(Value::as_str)
         .is_none_or(|stored_id| stored_id == query_execution_id);
-    parent_matches && query_matches
+    let retrieval_matches = envelope
+        .get("retrieval_run_id")
+        .and_then(Value::as_str)
+        .is_some_and(|retrieval_run_id| {
+            retrieval_runs.iter().any(|retrieval| {
+                retrieval.get("retrieval_run_id").and_then(Value::as_str)
+                    == Some(retrieval_run_id)
+                    && retrieval.get("parent_execution_id").and_then(Value::as_str)
+                        == Some(parent_execution_id)
+                    && retrieval.get("query_execution_id").and_then(Value::as_str)
+                        == Some(query_execution_id)
+            })
+        });
+    parent_matches && query_matches && retrieval_matches
 }
 
 fn decode_evidence_envelope(
@@ -34,11 +48,17 @@ fn decode_evidence_envelope(
     outcome_json: Option<&str>,
     parent_execution_id: &str,
     query_execution_id: &str,
+    retrieval_runs: &[Value],
 ) -> Option<Value> {
     let message_envelope =
         message_envelope_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     if let Some(envelope) = message_envelope {
-        if evidence_envelope_matches_execution(&envelope, parent_execution_id, query_execution_id) {
+        if evidence_envelope_matches_execution(
+                &envelope,
+                parent_execution_id,
+                query_execution_id,
+                retrieval_runs,
+            ) {
             return Some(envelope);
         }
     }
@@ -47,7 +67,12 @@ fn decode_evidence_envelope(
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .and_then(|outcome| outcome.get("evidence_envelope").cloned())
         .filter(|envelope| {
-            evidence_envelope_matches_execution(envelope, parent_execution_id, query_execution_id)
+            evidence_envelope_matches_execution(
+                envelope,
+                parent_execution_id,
+                query_execution_id,
+                retrieval_runs,
+            )
         })
 }
 
@@ -237,6 +262,7 @@ pub async fn get_execution_trace(
                 outcome_raw.as_deref(),
                 &parent_execution_id,
                 &query_execution_id,
+                &retrieval_runs,
             );
             json!({
                 "query_execution_id": query_execution_id,
@@ -641,12 +667,24 @@ mod tests {
             "evidence_envelope": {
                 "parent_execution_id": "parent-1",
                 "query_execution_id": "query-1",
+                "retrieval_run_id": "retrieval-1",
                 "evidence_ids": ["e1"]
             }
         });
         let outcome_raw = outcome.to_string();
         let decoded =
-            decode_evidence_envelope(None, Some(&outcome_raw), "parent-1", "query-1").unwrap();
+            decode_evidence_envelope(
+                None,
+                Some(&outcome_raw),
+                "parent-1",
+                "query-1",
+                &[json!({
+                    "retrieval_run_id": "retrieval-1",
+                    "parent_execution_id": "parent-1",
+                    "query_execution_id": "query-1"
+                })],
+            )
+            .unwrap();
         assert_eq!(decoded["parent_execution_id"], "parent-1");
         assert_eq!(decoded["evidence_ids"][0], "e1");
     }
@@ -656,6 +694,7 @@ mod tests {
         let message = json!({
             "parent_execution_id": "different-parent",
             "query_execution_id": "query-expected",
+            "retrieval_run_id": "retrieval-1",
             "source": "wrong-execution"
         })
         .to_string();
@@ -663,6 +702,7 @@ mod tests {
             "evidence_envelope": {
                 "parent_execution_id": "parent-expected",
                 "query_execution_id": "query-expected",
+                "retrieval_run_id": "retrieval-1",
                 "source": "correct-execution"
             }
         })
@@ -673,6 +713,11 @@ mod tests {
             Some(&outcome),
             "parent-expected",
             "query-expected",
+            &[json!({
+                "retrieval_run_id": "retrieval-1",
+                "parent_execution_id": "parent-expected",
+                "query_execution_id": "query-expected"
+            })],
         )
         .unwrap();
         assert_eq!(decoded["source"], "correct-execution");
@@ -683,13 +728,15 @@ mod tests {
     fn mismatched_evidence_envelopes_are_not_returned_for_another_parent() {
         let message = json!({
             "parent_execution_id": "parent-a",
-            "query_execution_id": "query-1"
+            "query_execution_id": "query-1",
+            "retrieval_run_id": "retrieval-1"
         })
         .to_string();
         let outcome = json!({
             "evidence_envelope": {
                 "parent_execution_id": "parent-b",
-                "query_execution_id": "query-1"
+                "query_execution_id": "query-1",
+                "retrieval_run_id": "retrieval-1"
             }
         })
         .to_string();
@@ -699,6 +746,11 @@ mod tests {
             Some(&outcome),
             "parent-requested",
             "query-1",
+            &[json!({
+                "retrieval_run_id": "retrieval-1",
+                "parent_execution_id": "parent-requested",
+                "query_execution_id": "query-1"
+            })],
         )
         .is_none());
     }
@@ -708,6 +760,7 @@ mod tests {
         let message = json!({
             "parent_execution_id": "parent-1",
             "query_execution_id": "query-other",
+            "retrieval_run_id": "retrieval-1",
             "source": "wrong-query"
         })
         .to_string();
@@ -715,6 +768,7 @@ mod tests {
             "evidence_envelope": {
                 "parent_execution_id": "parent-1",
                 "query_execution_id": "query-other",
+                "retrieval_run_id": "retrieval-1",
                 "source": "wrong-query"
             }
         })
@@ -725,6 +779,42 @@ mod tests {
             Some(&outcome),
             "parent-1",
             "query-current",
+            &[json!({
+                "retrieval_run_id": "retrieval-1",
+                "parent_execution_id": "parent-1",
+                "query_execution_id": "query-current"
+            })],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn evidence_envelope_with_unlinked_retrieval_run_is_rejected() {
+        let message = json!({
+            "parent_execution_id": "parent-1",
+            "query_execution_id": "query-1",
+            "retrieval_run_id": "retrieval-from-another-query"
+        })
+        .to_string();
+        let outcome = json!({
+            "evidence_envelope": {
+                "parent_execution_id": "parent-1",
+                "query_execution_id": "query-1",
+                "retrieval_run_id": "retrieval-from-another-query"
+            }
+        })
+        .to_string();
+
+        assert!(decode_evidence_envelope(
+            Some(&message),
+            Some(&outcome),
+            "parent-1",
+            "query-1",
+            &[json!({
+                "retrieval_run_id": "retrieval-current",
+                "parent_execution_id": "parent-1",
+                "query_execution_id": "query-1"
+            })],
         )
         .is_none());
     }
@@ -733,13 +823,15 @@ mod tests {
     fn persisted_message_evidence_envelope_takes_precedence_over_outcome_copy() {
         let message = json!({
             "source": "message",
-            "query_execution_id": "query-message"
+            "query_execution_id": "query-message",
+            "retrieval_run_id": "retrieval-message"
         })
         .to_string();
         let outcome = json!({
             "evidence_envelope": {
                 "source": "outcome",
-                "query_execution_id": "query-message"
+                "query_execution_id": "query-message",
+                "retrieval_run_id": "retrieval-message"
             }
         })
         .to_string();
@@ -748,6 +840,11 @@ mod tests {
             Some(&outcome),
             "parent-message",
             "query-message",
+            &[json!({
+                "retrieval_run_id": "retrieval-message",
+                "parent_execution_id": "parent-message",
+                "query_execution_id": "query-message"
+            })],
         )
         .unwrap();
         assert_eq!(decoded["source"], "message");
