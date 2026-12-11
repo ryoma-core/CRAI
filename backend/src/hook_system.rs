@@ -466,12 +466,7 @@ mod lifecycle_tests {
     #[test]
     fn lifecycle_dispatch_emits_one_receipt_per_registered_event_handler() {
         let plan = plan_request("code_engineering", 4, true, true, true);
-        let dispatch = dispatch_request_lifecycle(
-            "parent-hook-1",
-            "code_engineering",
-            true,
-            &plan,
-        );
+        let dispatch = dispatch_request_lifecycle("parent-hook-1", "code_engineering", true, &plan);
         assert_eq!(dispatch["schema"], "crai-hook-lifecycle/1.0.0");
         assert_eq!(dispatch["dispatch_mode"], "synchronous_observer");
         assert_eq!(dispatch["side_effects"], false);
@@ -486,12 +481,8 @@ mod lifecycle_tests {
     #[test]
     fn lifecycle_receipts_share_request_correlation_id() {
         let plan = plan_request("knowledge_lookup", 1, false, false, false);
-        let dispatch = dispatch_request_lifecycle(
-            "parent-knowledge-1",
-            "knowledge_lookup",
-            false,
-            &plan,
-        );
+        let dispatch =
+            dispatch_request_lifecycle("parent-knowledge-1", "knowledge_lookup", false, &plan);
         let request_id = dispatch["request_id"].as_str().unwrap();
         assert_eq!(request_id, "parent-knowledge-1");
         for receipt in dispatch["receipts"].as_array().unwrap() {
