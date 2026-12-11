@@ -389,7 +389,8 @@ try {
         } else {
             $memorySnapshotScript = Join-Path $RepositoryRoot 'backend\evaluation\Invoke-CognitiveMemorySnapshotEvaluation.ps1'
             if (-not (Test-Path -LiteralPath $memorySnapshotScript -PathType Leaf)) { throw "Cognitive Memory snapshot script missing: $memorySnapshotScript" }
-            $memorySnapshotOutput = Join-Path (Split-Path -Parent $OutputPath) 'cognitive-memory-snapshot.json'
+            $acceptanceOutputDirectory = Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))
+            $memorySnapshotOutput = Join-Path $acceptanceOutputDirectory 'cognitive-memory-snapshot.json'
             $memorySnapshotArgs = @(
                 '-NoProfile','-ExecutionPolicy','Bypass','-File',$memorySnapshotScript,
                 '-BackendBaseUrl',$BackendBaseUrl,
