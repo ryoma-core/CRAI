@@ -11109,7 +11109,6 @@ mod adaptive_rag_query_tests {
     }
 }
 
-
 #[cfg(test)]
 mod execution_trace_http_contract_tests {
     use super::*;
@@ -11134,9 +11133,7 @@ mod execution_trace_http_contract_tests {
             .await
             .unwrap();
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let body = if bytes.is_empty() {
             Value::Null
         } else {
@@ -11147,7 +11144,8 @@ mod execution_trace_http_contract_tests {
 
     #[tokio::test]
     async fn execution_trace_checks_every_linked_project_before_returning_records() {
-        let root = std::env::temp_dir().join(format!("crai-execution-trace-http-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-execution-trace-http-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let user_db_path = root.join("user.db");
         let agent_db_path = root.join("agent.db");
@@ -11269,7 +11267,11 @@ mod execution_trace_http_contract_tests {
             .with_state(state.clone());
 
         let (status, denied) = get_json(&app, "/api/executions/parent-http-trace").await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "unexpected response: {denied}");
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "unexpected response: {denied}"
+        );
         assert!(denied.get("query_executions").is_none());
         assert!(denied.get("retrieval_runs").is_none());
 
@@ -11293,7 +11295,11 @@ mod execution_trace_http_contract_tests {
         assert!(project_ids.iter().any(|id| id == "private-project"));
 
         let (status, missing) = get_json(&app, "/api/executions/parent-does-not-exist").await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "unexpected response: {missing}");
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "unexpected response: {missing}"
+        );
 
         drop(app);
         drop(state);
