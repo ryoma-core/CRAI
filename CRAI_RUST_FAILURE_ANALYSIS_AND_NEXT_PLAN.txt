@@ -3750,3 +3750,118 @@ resume_run_impl failure path in backend/src/agent_execution.rs:
 
 END CI #132 FAILURE RECORD
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - CI #135 RUSTFMT FAILURE
+====================================================================
+
+1. VALIDATED COMMIT AND RUN
+---------------------------
+Code commit:
+fed270221fde364e0a1b0710389875731e45277e
+
+Workflow run:
+https://github.com/ryoma-core/CRAI/actions/runs/48698609208
+Run number: 135
+Conclusion: FAILURE
+The workflow head SHA exactly matches the code commit.
+
+2. JOB RESULTS
+--------------
+Frontend install and production build: SUCCESS
+- Frontend dependency installation: SUCCESS
+- Frontend lint: SUCCESS
+- Frontend production build: SUCCESS
+
+Backend format/check/tests/release: FAILURE
+- Cargo cache restore: SUCCESS
+- Rust formatting: FAILURE
+- Backend cargo check: SKIPPED
+- Backend Clippy diagnostics: SKIPPED
+- Backend tests: SKIPPED
+- Backend release build: SKIPPED
+
+This run provides no compilation, Clippy, regression-test, or release-build
+evidence for commit fed2702.
+
+3. EXACT RUSTFMT DIAGNOSTICS
+----------------------------
+Command:
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+
+File:
+backend/src/agent_execution.rs
+
+The formatter reported the following source locations and changes:
+
+A. Around line 11840:
+The single-line return for the Dispatch UPDATE error must be expanded:
+    return Err(format!(
+        "Could not reset failed Agent Task Dispatch: {error}"
+    ));
+
+B. Around line 11871:
+The single-line return for the Project Task UPDATE error must be expanded:
+    return Err(format!(
+        "Could not mark resumed Project Task failed: {error}"
+    ));
+
+C. Around line 11885:
+The chained commit expression must be formatted as:
+    tx.commit().await.map_err(|error| {
+        format!("Could not commit resume-failure transaction for {dispatch_id}: {error}")
+    })?;
+
+D. Around line 19906:
+Remove the extra blank line before the newly appended
+resume_failure_transaction_tests module.
+
+E. Around lines 19953, 19978 and 20003:
+Expand the multi-argument calls to fail_dispatch_after_resume_claim_miss
+onto one argument per line.
+
+F. Around lines 19960, 19985 and 20010:
+Collapse the query_scalar assignment to the formatter's single-line
+query_scalar call followed by fetch_one/await/unwrap chain.
+
+All diagnostics are formatting-only. They do not establish a logic or
+type-checking failure. Because formatting failed first, the remaining
+backend gates were not executed.
+
+4. ROOT CAUSE
+-------------
+The atomic resume-failure helper and its tests were added directly through
+the repository API without running the repository's exact rustfmt command
+against the final backend workspace. The new source was manually laid out,
+and rustfmt's complete-file diff was not applied before pushing.
+
+This repeats the previously recorded process defect: code must not be
+committed based only on manually formatted changed sections.
+
+5. CORRECTION
+-------------
+- Apply every rustfmt hunk listed above to agent_execution.rs.
+- Run the exact CI formatting command locally if a compatible checkout and
+  Rust toolchain are available.
+- Inspect the complete resulting diff.
+- Push one corrected code commit and inspect CI for that exact SHA.
+- Do not claim the transaction helper or its regression tests compile/pass
+  until cargo check, Clippy and backend tests actually execute successfully.
+
+6. NEXT WORK REMAINS OPEN
+-------------------------
+After formatting passes, continue the requested high-priority work:
+- validate Agent Resume transaction rollback with the injected Task trigger;
+- add Dispatch UPDATE failure injection and verify state remains unchanged;
+- validate stale Owner/Epoch/Lease fencing;
+- test DAG Recovery races between heartbeat/lease loss and recovery;
+- test worker termination/restart recovery through actual recovery helpers;
+- test DAG Failure Cleanup rollback when Dispatch, Project Task, or Event
+  Ledger writes fail;
+- devise a deterministic test seam for transaction commit failure, since
+  a SQLite trigger alone does not reliably inject a COMMIT failure;
+- preserve exact evidence and test outcomes in this canonical log.
+
+END CI #135 FAILURE RECORD
+====================================================================
