@@ -1618,13 +1618,24 @@ async fn claim_ready_tasks_impl(
                         renewed_until,
                     );
                     assert_send_future(&renewal);
-                    if !matches!(renewal.await, Ok(true)) {
-                        // A worker that lost its lease must stop generating before
-                        // another scheduler is allowed to use the global slot.
-                        if let Some(sender) = lease_lost_tx.take() {
-                            let _ = sender.send(());
+                    match renewal.await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            // The fencing predicate no longer belongs to this worker.
+                            if let Some(sender) = lease_lost_tx.take() {
+                                let _ = sender.send(());
+                            }
+                            break;
                         }
-                        break;
+                        Err(error) => {
+                            eprintln!(
+                                "DAG dispatch lease renewal failed for {heartbeat_dispatch}: {error}"
+                            );
+                            if let Some(sender) = lease_lost_tx.take() {
+                                let _ = sender.send(());
+                            }
+                            break;
+                        }
                     }
                 }
             });
@@ -1653,11 +1664,21 @@ async fn claim_ready_tasks_impl(
                 let mut failure_connection =
                     match acquire_scheduler_connection(state_for_task.agent_db.clone()).await {
                         Ok(connection) => connection,
-                        Err(_) => return,
+                        Err(error) => {
+                            eprintln!(
+                                "DAG dispatch failure could not acquire a database connection for {dispatch_id}: {error}"
+                            );
+                            return;
+                        }
                     };
                 let mut failure_tx = match (&mut *failure_connection).begin().await {
                     Ok(tx) => tx,
-                    Err(_) => return,
+                    Err(error) => {
+                        eprintln!(
+                            "DAG dispatch failure could not begin its transaction for {dispatch_id}: {error}"
+                        );
+                        return;
+                    }
                 };
                 let updated = sqlx::query(
                     "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
@@ -1672,41 +1693,68 @@ async fn claim_ready_tasks_impl(
                 .bind(now)
                 .execute(&mut *failure_tx)
                 .await;
-                if updated
-                    .as_ref()
-                    .is_ok_and(|result| result.rows_affected() == 1)
-                {
-                    if let Err(error) = sqlx::query(
-                        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                         WHERE id=? AND project_id=? AND status='in_progress'",
-                    )
-                    .bind(task_id.clone())
-                    .bind(project_for_task.clone())
-                    .execute(&mut *failure_tx)
-                    .await
-                    {
-                        eprintln!("DAG dispatch cleanup failed for task {task_id}: {error}");
+                match updated {
+                    Ok(result) if result.rows_affected() == 1 => {
+                        if let Err(error) = sqlx::query(
+                            "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                             WHERE id=? AND project_id=? AND status='in_progress'",
+                        )
+                        .bind(task_id.clone())
+                        .bind(project_for_task.clone())
+                        .execute(&mut *failure_tx)
+                        .await
+                        {
+                            eprintln!(
+                                "DAG dispatch failure task update failed for {task_id}; rolling back dispatch transition: {error}"
+                            );
+                            if let Err(rollback_error) = failure_tx.rollback().await {
+                                eprintln!(
+                                    "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
+                                );
+                            }
+                            return;
+                        }
+                        if let Err(error) = agent_control::record_event_in_transaction_owned(
+                            &mut *failure_tx,
+                            project_for_task.clone(),
+                            "agent_task.dispatch_failed".to_owned(),
+                            Some(task_id.clone()),
+                            json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message}),
+                        ).await {
+                            eprintln!(
+                                "DAG dispatch failure event write failed for {dispatch_id}; rolling back state transition: {error}"
+                            );
+                            if let Err(rollback_error) = failure_tx.rollback().await {
+                                eprintln!(
+                                    "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
+                                );
+                            }
+                            return;
+                        }
+                        if let Err(error) = failure_tx.commit().await {
+                            eprintln!(
+                                "DAG dispatch failure transaction could not be committed for {dispatch_id}: {error}"
+                            );
+                        }
                     }
-                    if let Err(error) = agent_control::record_event_in_transaction_owned(
-                        &mut *failure_tx,
-                        project_for_task.clone(),
-                        "agent_task.dispatch_failed".to_owned(),
-                        Some(task_id.clone()),
-                        json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message}),
-                    ).await {
+                    Ok(_) => {
+                        // A stale owner/epoch or expired lease is a normal fenced no-op.
+                        if let Err(error) = failure_tx.rollback().await {
+                            eprintln!(
+                                "DAG stale dispatch failure transaction rollback failed for {dispatch_id}: {error}"
+                            );
+                        }
+                    }
+                    Err(error) => {
                         eprintln!(
-                            "DAG dispatch failure event could not be recorded for {dispatch_id}: {error}"
+                            "DAG dispatch failure state could not be persisted for {dispatch_id}: {error}"
                         );
+                        if let Err(rollback_error) = failure_tx.rollback().await {
+                            eprintln!(
+                                "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
+                            );
+                        }
                     }
-                } else if let Err(error) = updated {
-                    eprintln!(
-                        "DAG dispatch failure state could not be persisted for {dispatch_id}: {error}"
-                    );
-                }
-                if let Err(error) = failure_tx.commit().await {
-                    eprintln!(
-                        "DAG dispatch failure transaction could not be committed for {dispatch_id}: {error}"
-                    );
                 }
             }
         });
@@ -1769,7 +1817,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
             };
-            let _ = sqlx::query(
+            if let Err(error) = sqlx::query(
                 "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
                  WHERE enabled=1 AND NOT EXISTS (
                     SELECT 1 FROM project_tasks
@@ -1791,7 +1839,12 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     .as_secs() as i64,
             )
             .execute(&mut *scan_connection)
-            .await;
+            .await
+            {
+                // Scheduler deactivation is housekeeping, but a failed write must
+                // be visible so operators can distinguish stale metadata from no work.
+                eprintln!("Persistent DAG worker could not deactivate idle schedulers: {error}");
+            }
             let projects = sqlx::query_as::<_, (String, i64)>(
                 "SELECT scheduler.project_id,scheduler.max_parallelism
                  FROM agent_project_dag_schedulers AS scheduler
@@ -2041,20 +2094,25 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                             .unwrap_or_default()
                             .as_secs() as i64;
                         let renewed_until = now.saturating_add(2 * 60 * 60);
-                        if !matches!(
-                            renew_dispatch_lease(
-                                heartbeat_state.agent_db.clone(),
-                                heartbeat_dispatch.clone(),
-                                heartbeat_project.clone(),
-                                heartbeat_owner.clone(),
-                                heartbeat_epoch,
-                                now,
-                                renewed_until
-                            )
-                            .await,
-                            Ok(true)
-                        ) {
-                            break;
+                        match renew_dispatch_lease(
+                            heartbeat_state.agent_db.clone(),
+                            heartbeat_dispatch.clone(),
+                            heartbeat_project.clone(),
+                            heartbeat_owner.clone(),
+                            heartbeat_epoch,
+                            now,
+                            renewed_until
+                        )
+                        .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                eprintln!(
+                                    "Persistent DAG recovery lease renewal failed for {heartbeat_dispatch}: {error}"
+                                );
+                                break;
+                            }
                         }
                     }
                 });
@@ -2074,26 +2132,80 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         .unwrap_or_default()
                         .as_secs() as i64;
                     let failed = match acquire_scheduler_connection(worker_db.clone()).await {
-                        Ok(mut connection) => sqlx::query(
-                            "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                             retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                             WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
-                        ).bind(now).bind(now).bind(now).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
-                         .bind(recovery_epoch).bind(now).execute(&mut *connection).await,
+                        Ok(mut connection) => {
+                            let mut transaction = match (&mut *connection).begin().await {
+                                Ok(transaction) => transaction,
+                                Err(error) => {
+                                    eprintln!(
+                                        "Persistent DAG worker could not begin resume-failure transaction for {dispatch_id}: {error}"
+                                    );
+                                    continue;
+                                }
+                            };
+                            let dispatch_update = sqlx::query(
+                                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                                 retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+                                 WHERE id=? AND lease_owner=? AND lease_epoch=? AND status IN ('claimed','running') AND lease_expires_at_unix>=?"
+                            ).bind(now).bind(now).bind(now).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
+                             .bind(recovery_epoch).bind(now).execute(&mut *transaction).await;
+                            match dispatch_update {
+                                Ok(result) if result.rows_affected() == 1 => {
+                                    match sqlx::query(
+                                        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+                                         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                                           AND project_id=? AND status='in_progress'",
+                                    )
+                                    .bind(dispatch_id.clone())
+                                    .bind(project_id.clone())
+                                    .bind(project_id.clone())
+                                    .execute(&mut *transaction)
+                                    .await
+                                    {
+                                        Ok(_) => match transaction.commit().await {
+                                            Ok(()) => Ok(true),
+                                            Err(error) => Err(error),
+                                        },
+                                        Err(error) => {
+                                            if let Err(rollback_error) = transaction.rollback().await {
+                                                eprintln!(
+                                                    "Persistent DAG resume-failure rollback failed for {dispatch_id}: {rollback_error}"
+                                                );
+                                            }
+                                            Err(error)
+                                        }
+                                    }
+                                }
+                                Ok(_) => {
+                                    if let Err(error) = transaction.rollback().await {
+                                        eprintln!(
+                                            "Persistent DAG stale resume-failure rollback failed for {dispatch_id}: {error}"
+                                        );
+                                    }
+                                    Ok(false)
+                                }
+                                Err(error) => {
+                                    if let Err(rollback_error) = transaction.rollback().await {
+                                        eprintln!(
+                                            "Persistent DAG resume-failure rollback failed for {dispatch_id}: {rollback_error}"
+                                        );
+                                    }
+                                    Err(error)
+                                }
+                            }
+                        }
                         Err(error) => Err(error),
                     };
-                    if matches!(failed,Ok(result) if result.rows_affected()==1) {
-                        if let Ok(mut connection) =
-                            acquire_scheduler_connection(worker_db.clone()).await
-                        {
-                            let _ = sqlx::query(
-                                "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                                 WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=?)
-                                   AND status='in_progress'",
-                            )
-                            .bind(dispatch_id.clone())
-                            .execute(&mut *connection)
-                            .await;
+                    match failed {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            eprintln!(
+                                "Persistent DAG resume failure was not applied because dispatch {dispatch_id} no longer has the recovery lease"
+                            );
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "Persistent DAG worker could not persist atomic resume failure for {dispatch_id}: {error}"
+                            );
                         }
                     }
                     eprintln!(
