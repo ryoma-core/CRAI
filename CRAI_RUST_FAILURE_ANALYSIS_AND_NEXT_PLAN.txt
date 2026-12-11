@@ -4743,3 +4743,11 @@ verification remain outstanding. CRAI runtime remains intentionally stopped.
 
 END PHASE 2 CI #206 UPDATE
 ================================================================
+
+CI RETRIGGER NOTE
+-----------------
+The source formatting correction is committed at 8e0c27f0bec631d0ef2d15cea8e60a6dbe1470bb.
+The documentation-only follow-up commit is f73fa50531462fe92f986a157510d7b132ba5829.
+The push-trigger lookup returned no workflow run for the documentation commit.
+A further documentation-only commit without a CI-skip marker is used to request
+a full workflow against the current tree; source files are unchanged.
