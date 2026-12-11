@@ -24,6 +24,38 @@ pub struct SyncJobRecord {
     pub pause_reason: Option<String>,
 }
 
+fn validate_record(record: &SyncJobRecord) -> Result<(), String> {
+    if record.schema_version != 1 {
+        return Err(format!(
+            "Unsupported Sync job state schema version: {}",
+            record.schema_version
+        ));
+    }
+    if Uuid::parse_str(&record.job_id).is_err() {
+        return Err("Sync job state contains an invalid job_id".into());
+    }
+    if !matches!(
+        record.status.as_str(),
+        "running" | "interrupted" | "paused" | "failed" | "completed"
+    ) {
+        return Err("Sync job state contains an unsupported status".into());
+    }
+    if record.stage.trim().is_empty()
+        || record.stage.len() > 128
+        || record.stage.chars().any(char::is_control)
+    {
+        return Err("Sync job state contains an invalid stage".into());
+    }
+    if record
+        .pause_reason
+        .as_deref()
+        .is_some_and(|reason| !matches!(reason, "operator" | "resource_pressure"))
+    {
+        return Err("Sync job state contains an unsupported pause reason".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SyncJobManager {
     root: PathBuf,
@@ -39,10 +71,10 @@ impl SyncJobManager {
         let mut current = if current_path.is_file() {
             let bytes = fs::read(&current_path)
                 .map_err(|error| format!("Sync job state read failed: {error}"))?;
-            Some(
-                serde_json::from_slice::<SyncJobRecord>(&bytes)
-                    .map_err(|error| format!("Sync job state is invalid: {error}"))?,
-            )
+            let record = serde_json::from_slice::<SyncJobRecord>(&bytes)
+                .map_err(|error| format!("Sync job state is invalid: {error}"))?;
+            validate_record(&record)?;
+            Some(record)
         } else {
             None
         };
@@ -128,6 +160,12 @@ impl SyncJobManager {
     }
 
     pub fn set_stage(&self, stage: &str) -> Result<(), String> {
+        if stage.trim().is_empty()
+            || stage.len() > 128
+            || stage.chars().any(char::is_control)
+        {
+            return Err("Knowledge Sync stage must contain 1..=128 printable bytes".into());
+        }
         let mut guard = self
             .current
             .lock()
@@ -303,6 +341,40 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn open_rejects_unknown_or_malformed_persisted_job_state() {
+        let temp = TestDirectory::new();
+        let state_dir = temp.path().join("State").join("SyncJobs");
+        fs::create_dir_all(&state_dir).unwrap();
+        let state_path = state_dir.join("current.json");
+        let mut record = SyncJobRecord {
+            schema_version: 1,
+            job_id: Uuid::new_v4().to_string(),
+            status: "running".into(),
+            stage: "embedding".into(),
+            pause_requested: false,
+            resumable: true,
+            started_at_unix: 1,
+            updated_at_unix: 1,
+            last_error: None,
+            pause_reason: None,
+        };
+
+        record.status = "unknown".into();
+        fs::write(&state_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(SyncJobManager::open(temp.path()).is_err());
+
+        record.status = "running".into();
+        record.schema_version = 2;
+        fs::write(&state_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(SyncJobManager::open(temp.path()).is_err());
+
+        record.schema_version = 1;
+        record.job_id = "not-a-uuid".into();
+        fs::write(&state_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(SyncJobManager::open(temp.path()).is_err());
     }
 
     #[test]
