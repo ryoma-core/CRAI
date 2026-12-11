@@ -70,7 +70,7 @@ Write-Host "Acceptance process exit code: $acceptanceExitCode"
 | 2 | Query & Reasoning | Intent planner, adaptive BM25/ANN, Graph/Temporal/Symbol routes, answer evidence gate | Per-mode retrieval and answer evaluation on operator-provided cases; evidence completeness and abstention checks; stable generation fingerprints |
 | 3 | Project Engineering | Parser-derived symbol/dependency graph, Rust CFG, dataflow, taint, impact and backward slicing | Per-language precision/recall; unresolved/ambiguous reference reporting; Windows compiler cross-check; explicit unsupported-language boundaries |
 | 4 | DAG Scheduler | Persistent worker, leases, fencing, retry backoff, cycle detection, recovery; independent-SQLite-pool single-winner claim test | Execute multi-process contention on Windows; lease-expiry and worker-kill fault injection; fairness/starvation; restart and idempotency evidence |
-| 5 | Multi-Agent | Architect/Developer/Reviewer/Tester roles, runtime pools, evidence arbitration, Ryoma Decision Constitution, hard two-round peer review, SQLite-backed cross-process per-endpoint capacity leases with TTL renewal | Real OS-process capacity contention and owner-kill recovery fixture is implemented and awaits CI execution; Windows process-level isolation; adversarial arbitration fixtures; human-adjudicated disagreement report |
+| 5 | Multi-Agent | Architect/Developer/Reviewer/Tester roles, runtime pools, evidence arbitration, Ryoma Decision Constitution, hard two-round peer review, SQLite-backed cross-process per-endpoint capacity leases with TTL renewal, OS child-process owner-kill recovery regression, bounded human-adjudicated disagreement examples | Execute Windows process-level capacity recovery test and collect at least ten operator-adjudicated labels with evidence/rationale; verify identity governance and cross-run calibration |
 | 6 | Cognitive Memory | Working/episodic/semantic/procedural/archive tiers, provenance-gated promotion, consolidation, authenticated bounded source export; read-only retrieval repeatability evaluation and privacy-preserving longitudinal metadata snapshot comparison are available | Execute snapshots across controlled Sync interruption/resume cycles; contradiction-safe merge; embedding similarity evaluation; export/deletion and rebuild verification across repeated user sessions |
 | 7 | Asset MCP | Paired Windows Agent, one-time pairing-code consumption helper and expiry tests, current-user DPAPI protect/unprotect tests, revoked-token fail-closed handling, approval-gated jobs, interactive Blender workflow | API lifecycle acceptance exercises one-time pairing, authenticated heartbeat, replay denial and revocation with cleanup; backend tests cover concurrent one-time code consumption; Windows DPAPI round-trip tests added. Execute these on Windows; local Agent process reconnect/desktop-session recovery; cancellation and upgrade E2E; authorization and audit verification |
 | 8 | Asset Production | Per-job AppContainer supervisor is wired to the strict background Blender generation path; CreateProcessW + STARTUPINFOEX + SECURITY_CAPABILITIES; suspended launch, exact token SID/restricted-state checks, per-worker kill-on-close Job Object, durable SID-scoped ACL recovery, concurrent-worker preservation, workspace/source/extension ACL lifecycle, actual TokenCapabilities inspection rejecting internetClient/internetClientServer/privateNetworkClientServer, artifact hashes/revisions/QA/promotion; Asset Research Jobs with Wikipedia/Wikidata adapters, source hashes/licenses, editable approved Design Briefs, and approval-gated handoff to existing Asset Jobs | Execute `Test-CraiAssetPipelineE2E.ps1` against a disposable linked Bevy Asset Project to verify real Blender generation, independent GLB validation, and exact Bevy reload; execute loopback and non-loopback private-interface egress denial probes on Windows; public Internet access is denied by the enforced absence of internetClient capability; hostile descendant and forced-supervisor termination evidence; Blender revision recovery; fault injection for ACL restore, profile deletion and nested Job assignment; malformed-journal fail-closed and concurrent startup-recovery serialization tests are implemented but await Windows execution |
@@ -417,3 +417,27 @@ repository work.
 - This is one longitudinal evidence primitive, not a full Cognitive Memory
   certificate. Contradiction-safe merge and repeated-session semantic quality
   still require controlled operator scenarios.
+
+## Human-adjudicated Agent arbitration evaluation
+
+- The arbitration quality API now returns the newest bounded disagreement
+  examples with run_id, finding_id, caller-asserted labeler_id, expected and
+  actual decisions, rationale, evidence references, and timestamp. It reports
+  both disagreement-example truncation and total label-row truncation.
+- Added backend/evaluation/Invoke-AgentArbitrationEvaluation.ps1. It reports
+  the synthetic benchmark, persisted Developer arbitration history, and
+  project-scoped human label agreement/disagreement summary.
+- A JSONL label contains run_id, finding_id, expected_decision, labeler_id,
+  rationale, and optional evidence_refs. Decisions are accept, reject, defer.
+- Submitting labels is an append-only write and requires both
+  -SubmitHumanLabels and -ConfirmHumanLabels. The script never submits labels
+  merely because a file was supplied.
+- Run the read-only report with CRAI_CONTROL_TOKEN in the process environment:
+  .\backend\evaluation\Invoke-AgentArbitrationEvaluation.ps1 -ProjectId <project-id> -OutputPath .\artifacts\agent-arbitration-evaluation.json
+- The report requires at least ten persisted labels to return PASS. It is an
+  adjudication/disagreement report, not a calibrated model-quality score.
+  Labeler identity is caller-asserted and must be governed by the operator.
+- Reports include human rationale and evidence references. Protect them as
+  project data; tokens are never written to reports.
+- Invoke-TwelveDomainAcceptance.ps1 can include the read-only report with
+  -RunAgentArbitrationEvaluation and WorkspaceProjectId.
