@@ -375,6 +375,7 @@ function App() {
 
   const [projects, set프로젝트] = useState<ProjectEntry[]>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+  const [assetWorkspaceNavigation, setAssetWorkspaceNavigation] = useState<{ projectId: string; jobId: string } | null>(null)
   const [projectSnapshots, setProjectSnapshots] = useState<ProjectSnapshot[]>([])
   const [projectScans, setProjectScans] = useState<Record<string, ProjectScan[]>>({})
   const [projectDiff, setProjectDiff] = useState<ProjectDiff | null>(null)
@@ -2092,7 +2093,12 @@ ${fileContext}`
           </div>
         </header>
 
-        {activeView === 'assets' && <AssetWorkspace />}
+        {activeView === 'assets' && (
+          <AssetWorkspace
+            initialProjectId={assetWorkspaceNavigation?.projectId}
+            initialJobId={assetWorkspaceNavigation?.jobId}
+          />
+        )}
 
         {activeView === 'evaluation' && (
           <EvaluationWorkspace />
@@ -2501,7 +2507,14 @@ ${fileContext}`
                               </div>
                             </div>
                           ))}
-                          <ProjectEngineeringPanel key={project.id} projectId={project.id} />
+                          <ProjectEngineeringPanel
+                            key={project.id}
+                            projectId={project.id}
+                            onOpenAssetProject={(assetProjectId, jobId) => {
+                              setAssetWorkspaceNavigation({ projectId: assetProjectId, jobId })
+                              setActiveView('assets')
+                            }}
+                          />
                         </div>
                       )}
                     </article>
