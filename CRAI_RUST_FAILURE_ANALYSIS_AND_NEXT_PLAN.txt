@@ -3494,3 +3494,61 @@ to validate the code commit.
 
 END CI #126 FAILURE RECORD
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - CI #128 FULL SUCCESS
+====================================================================
+
+1. VALIDATED SOURCE
+-------------------
+Repository: ryoma-core/CRAI
+Branch: master
+Exact tested commit:
+d4baf91cde19723188e47e46602a1d6430f89905
+
+Workflow run:
+https://github.com/ryoma-core/CRAI/actions/runs/48693598010
+Run number: 128
+Conclusion: SUCCESS
+Head SHA matches the exact code commit above.
+
+2. JOB AND STEP RESULTS
+-----------------------
+Frontend install and production build: SUCCESS
+- Install frontend dependencies: SUCCESS
+- Frontend lint: SUCCESS
+- Frontend production build: SUCCESS
+
+Backend format, check, tests, and release build: SUCCESS
+- Rust formatting: SUCCESS
+- Backend cargo check: SUCCESS
+- Backend Clippy diagnostics: SUCCESS
+- Backend tests: SUCCESS
+- Backend release build: SUCCESS
+
+The long-type diagnostics dump step was skipped because it is conditional;
+this does not indicate a failed required validation step.
+
+3. INTERPRETATION
+-----------------
+This validates the repository state at the exact commit above for the
+workflow's configured checks. It closes the previously recorded CI #126
+rustfmt failure and confirms that the formatting repair did not expose a
+backend compile, Clippy, test, release-build, or frontend build failure.
+
+It does NOT establish runtime E2E correctness, DAG recovery correctness,
+transaction atomicity under injected failures, or reasoning quality.
+
+4. NEXT IMPLEMENTATION WORK
+---------------------------
+Continue from the existing source audit:
+- inspect all ignored SQL results in DAG claim, lease expiry recovery,
+  resume failure, worker shutdown, and scheduler telemetry;
+- classify each as intentionally best-effort or correctness-critical;
+- verify transaction boundaries for multi-row state transitions;
+- add regression tests for consistency under injected persistence failures;
+- continue execution identity and evidence lineage tracing.
+
+END CI #128 SUCCESS RECORD
+====================================================================
