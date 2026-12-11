@@ -38,11 +38,7 @@ fn decode_evidence_envelope(
     let message_envelope =
         message_envelope_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     if let Some(envelope) = message_envelope {
-        if evidence_envelope_matches_execution(
-            &envelope,
-            parent_execution_id,
-            query_execution_id,
-        ) {
+        if evidence_envelope_matches_execution(&envelope, parent_execution_id, query_execution_id) {
             return Some(envelope);
         }
     }
@@ -672,14 +668,13 @@ mod tests {
         })
         .to_string();
 
-        let decoded =
-            decode_evidence_envelope(
-                Some(&message),
-                Some(&outcome),
-                "parent-expected",
-                "query-expected",
-            )
-            .unwrap();
+        let decoded = decode_evidence_envelope(
+            Some(&message),
+            Some(&outcome),
+            "parent-expected",
+            "query-expected",
+        )
+        .unwrap();
         assert_eq!(decoded["source"], "correct-execution");
         assert_eq!(decoded["parent_execution_id"], "parent-expected");
     }
@@ -699,15 +694,13 @@ mod tests {
         })
         .to_string();
 
-        assert!(
-            decode_evidence_envelope(
-                Some(&message),
-                Some(&outcome),
-                "parent-requested",
-                "query-1",
-            )
-            .is_none()
-        );
+        assert!(decode_evidence_envelope(
+            Some(&message),
+            Some(&outcome),
+            "parent-requested",
+            "query-1",
+        )
+        .is_none());
     }
 
     #[test]
@@ -727,15 +720,13 @@ mod tests {
         })
         .to_string();
 
-        assert!(
-            decode_evidence_envelope(
-                Some(&message),
-                Some(&outcome),
-                "parent-1",
-                "query-current",
-            )
-            .is_none()
-        );
+        assert!(decode_evidence_envelope(
+            Some(&message),
+            Some(&outcome),
+            "parent-1",
+            "query-current",
+        )
+        .is_none());
     }
 
     #[test]
