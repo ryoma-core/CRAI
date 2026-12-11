@@ -1661,8 +1661,11 @@ async fn claim_ready_tasks_impl(
                     .unwrap_or_else(|| {
                         "DAG task Agent Run failed before a terminal response".to_owned()
                     });
-                let mut failure_connection =
-                    match acquire_scheduler_connection(state_for_task.agent_db.clone()).await {
+                let mut failure_connection = match acquire_scheduler_connection(
+                    state_for_task.agent_db.clone(),
+                )
+                .await
+                {
                         Ok(connection) => connection,
                         Err(error) => {
                             eprintln!(
@@ -2101,7 +2104,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                             heartbeat_owner.clone(),
                             heartbeat_epoch,
                             now,
-                            renewed_until
+                            renewed_until,
                         )
                         .await
                         {
