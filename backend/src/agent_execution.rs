@@ -19430,8 +19430,8 @@ pub async fn get_arbitration_quality(
                 "run_id":key.0,
                 "finding_id":key.1,
                 "labeler_id":key.2,
-                "expected_decision":expected,
-                "actual_decision":actual,
+                "expected_decision":expected.clone(),
+                "actual_decision":actual.clone(),
                 "rationale":row.get::<String,_>("rationale"),
                 "evidence_refs":evidence_refs,
                 "created_at_unix":row.get::<i64,_>("created_at_unix")
