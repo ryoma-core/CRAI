@@ -5884,3 +5884,10 @@ Current source additions to include in that run:
   still reserved for the user's controlled local validation.
 
 ====================================================================
+
+
+FINAL VALIDATION REQUEST:
+- All rustfmt and PowerShell parser findings from CI #241 and #243 have
+  corrections on master. The next workflow is the authoritative validation
+  for the current source head; no later edits should be treated as validated
+  until its Linux and Windows Backend tests and release builds both succeed.
