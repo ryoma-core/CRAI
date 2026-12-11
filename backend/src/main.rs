@@ -7474,6 +7474,10 @@ mod sse_instrumentation_tests {
     }
 }
 
+fn agent_dispatch_lease_expired(expires_at_unix: i64, now_unix: i64) -> bool {
+    expires_at_unix <= now_unix
+}
+
 fn strip_untrusted_parent_execution_id(payload: &mut Value) {
     if let Some(object) = payload.as_object_mut() {
         object.remove("crai_parent_execution_id");
@@ -7483,6 +7487,13 @@ fn strip_untrusted_parent_execution_id(payload: &mut Value) {
 #[cfg(test)]
 mod parent_execution_id_input_tests {
     use super::*;
+
+    #[test]
+    fn agent_dispatch_lease_is_expired_at_exact_deadline() {
+        assert!(!agent_dispatch_lease_expired(101, 100));
+        assert!(agent_dispatch_lease_expired(100, 100));
+        assert!(agent_dispatch_lease_expired(99, 100));
+    }
 
     #[test]
     fn external_parent_execution_id_is_removed_without_mutating_other_payload_fields() {
@@ -7637,13 +7648,16 @@ async fn chat(
             let agent_run_id: Option<String> = sqlx::Row::get(&dispatch, "agent_run_id");
             let dispatch_parent_execution_id: Option<String> =
                 sqlx::Row::get(&dispatch, "parent_execution_id");
-            if dispatch_status != "claimed" || dispatch_task_id != task_id || lease_expires < now {
+            if dispatch_status != "claimed"
+                || dispatch_task_id != task_id
+                || agent_dispatch_lease_expired(lease_expires, now)
+            {
                 return Err((
                     StatusCode::CONFLICT,
                     Json(json!({
                         "error":"Task dispatch lease is not claimable",
                         "dispatch_status":dispatch_status,
-                        "lease_expired":lease_expires < now
+                        "lease_expired":agent_dispatch_lease_expired(lease_expires, now)
                     })),
                 ));
             }
