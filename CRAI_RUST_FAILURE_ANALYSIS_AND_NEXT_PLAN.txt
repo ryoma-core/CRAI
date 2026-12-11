@@ -5007,3 +5007,51 @@ NEXT PLAN
    source and CI work is complete.
 
 ================================================================================
+
+
+================================================================================
+CI #215 FINAL RESULT AND CI #216 FOLLOW-UP
+================================================================================
+
+CI #215 final result:
+https://github.com/ryoma-core/CRAI/actions/runs/48746665541
+Head: 9f1c948f4b0a1316149c2ebbf340fc1628863817
+Conclusion: SUCCESS
+- Backend formatting, cargo check, Clippy, tests and release build: PASS.
+- Backend tests: 1,015 passed, 0 failed, 2 ignored, plus 2 additional target
+  tests passed.
+- Frontend lint and production build: PASS.
+- The new Execution Trace HTTP authorization contract test passed.
+
+CI #216:
+https://github.com/ryoma-core/CRAI/actions/runs/48747709895
+Head: d91fc0a73784ed5695a8dde5ef673b076bf1ed2d
+Observed:
+- Game E2E SDK format/check/Clippy/tests/release build: PASS.
+- Frontend lint/build: PASS.
+- Backend Rust formatting: FAIL only due rustfmt formatting differences in
+  backend/src/evidence_envelope.rs and the asset_projects INSERT in the new
+  HTTP test fixture. Backend cargo check, Clippy, tests and release build were
+  skipped by the formatting gate.
+- Windows Asset Agent format, cargo check, Clippy and tests: PASS.
+- Windows Asset Agent release build was still running when this note was
+  written; do not claim its final result until the workflow completes.
+
+Formatting correction prepared:
+abcccf23efdac6a872a1696ce39f9b9d2b933af6
+This correction is based on d91fc0a73784ed5695a8dde5ef673b076bf1ed2d and
+contains only the exact rustfmt changes reported by CI #216.
+
+Additional CI improvement:
+- The Windows Asset Agent job now runs the repository-wide PowerShell parser
+  validation before Rust checks, covering the twelve-domain local runner and
+  workstation scripts without executing them.
+
+Next:
+1. Wait for CI #216 Windows Asset Agent release build to finish.
+2. Push the rustfmt correction and PowerShell syntax validation step.
+3. Run a fresh full CI on the exact resulting SHA.
+4. Fix any source/test/Windows build failure using the actual diagnostics.
+5. Keep the local runtime, Knowledge Sync, Blender E2E, and fault-injection
+  checks for the user's disposable Windows workstation validation.
+================================================================================

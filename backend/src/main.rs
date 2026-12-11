@@ -11258,9 +11258,7 @@ mod execution_trace_http_contract_tests {
         .execute(&pools.agent)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO asset_projects (id,name,target_project_id) VALUES (?,?,?)",
-        )
+        sqlx::query("INSERT INTO asset_projects (id,name,target_project_id) VALUES (?,?,?)")
         .bind("asset-project-http")
         .bind("HTTP Trace Asset Project")
         .bind("allowed-project")

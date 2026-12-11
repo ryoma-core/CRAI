@@ -103,6 +103,10 @@ jobs:
           workspaces: |
             asset-agent -> target
 
+      - name: PowerShell syntax validation
+        shell: pwsh
+        run: ./scripts/Test-CraiPowerShellSyntax.ps1 -RepositoryRoot $env:GITHUB_WORKSPACE
+
       - name: Rust formatting
         run: cargo fmt --manifest-path asset-agent/Cargo.toml --all -- --check
 

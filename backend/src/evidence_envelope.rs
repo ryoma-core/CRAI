@@ -39,10 +39,7 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
         }
     }
 
-    if let Some(parent_execution_id) = envelope
-        .get("parent_execution_id")
-        .and_then(Value::as_str)
-    {
+    if let Some(parent_execution_id) = envelope.get("parent_execution_id").and_then(Value::as_str) {
         if let Some(cognitive_core) = envelope.get("cognitive_core") {
             let cognitive_parent = cognitive_core
                 .get("parent_execution_id")
@@ -55,7 +52,10 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
             {
                 if nested_parent != parent_execution_id {
-                    return Err("Evidence Envelope nested Cognitive Core Parent Execution ID mismatch".into());
+                    return Err(
+                        "Evidence Envelope nested Cognitive Core Parent Execution ID mismatch"
+                            .into(),
+                    );
                 }
             }
         }
@@ -78,7 +78,9 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
             {
                 if retrieval_parent != parent_execution_id {
-                    return Err("Evidence Envelope RetrievalRun Parent Execution ID mismatch".into());
+                    return Err(
+                        "Evidence Envelope RetrievalRun Parent Execution ID mismatch".into(),
+                    );
                 }
             }
         }

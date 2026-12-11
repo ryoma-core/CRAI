@@ -239,11 +239,12 @@ Remediation committed after that run:
   the owning project to be permission-checked before any trace data is returned.
 - The test also verifies that denied responses do not contain QueryExecution
   or RetrievalRun records and that missing Parent IDs return HTTP 404.
-- The local twelve-domain runner is being aligned with the CI package checks:
+- The local twelve-domain runner now aligns with the CI package checks:
   Backend check/Clippy/all-target tests, Asset Agent check/Clippy/tests, and
   Game E2E SDK check/Clippy/tests.
-- CI coverage is being expanded to include the Windows Asset Agent package
-  and the reusable Game E2E SDK, in addition to Backend and Frontend.
+- CI now covers the Windows Asset Agent package and reusable Game E2E SDK,
+  in addition to Backend and Frontend. The Windows job also runs repository-wide
+  PowerShell syntax validation without executing workstation scripts.
 
 This update does not certify the twelve domains as COMPLETE. The remaining
 Windows/runtime/browser/Blender/Bevy/Knowledge/Cross-System acceptance gates
