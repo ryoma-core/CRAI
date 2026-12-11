@@ -695,6 +695,16 @@ fn is_authentication_failure(status: reqwest::StatusCode) -> bool {
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
     )
 }
+
+const ACTIVE_JOB_HEARTBEAT_FAILURE_LIMIT: u32 = 3;
+
+fn active_job_heartbeat_failure_requires_termination(
+    status: Option<reqwest::StatusCode>,
+    consecutive_failures: u32,
+) -> bool {
+    status.is_some_and(is_authentication_failure)
+        || consecutive_failures >= ACTIVE_JOB_HEARTBEAT_FAILURE_LIMIT
+}
 async fn post_json(
     client: &Client,
     config: &Config,
@@ -4367,6 +4377,7 @@ async fn run() -> Result<(), String> {
                         let heartbeat_client = control_client.clone();
                         let heartbeat_config = config.clone();
                         let heartbeat = tokio::spawn(async move {
+                            let mut consecutive_failures = 0;
                             loop {
                                 sleep(Duration::from_secs(60)).await;
                                 match api(
@@ -4377,19 +4388,37 @@ async fn run() -> Result<(), String> {
                                 .send()
                                 .await
                                 {
-                                    Ok(response) if response.status().is_success() => {}
-                                    Ok(response) if is_authentication_failure(response.status()) => {
-                                        return Err(format!(
-                                            "Active-job heartbeat was denied (HTTP {}). The Agent credential was revoked or expired; terminating the active job.",
-                                            response.status()
-                                        ));
+                                    Ok(response) if response.status().is_success() => {
+                                        consecutive_failures = 0;
                                     }
-                                    Ok(response) => eprintln!(
-                                        "Active-job heartbeat rejected: HTTP {}",
-                                        response.status()
-                                    ),
+                                    Ok(response) => {
+                                        let status = response.status();
+                                        consecutive_failures += 1;
+                                        if active_job_heartbeat_failure_requires_termination(
+                                            Some(status),
+                                            consecutive_failures,
+                                        ) {
+                                            return Err(format!(
+                                                "Active-job heartbeat could not renew its lease after {consecutive_failures} consecutive failures (HTTP {status}); terminating the active job."
+                                            ));
+                                        }
+                                        eprintln!(
+                                            "Active-job heartbeat rejected: HTTP {status} (consecutive failures: {consecutive_failures}/{ACTIVE_JOB_HEARTBEAT_FAILURE_LIMIT})"
+                                        );
+                                    }
                                     Err(error) => {
-                                        eprintln!("Active-job heartbeat failed: {error}")
+                                        consecutive_failures += 1;
+                                        if active_job_heartbeat_failure_requires_termination(
+                                            None,
+                                            consecutive_failures,
+                                        ) {
+                                            return Err(format!(
+                                                "Active-job heartbeat could not renew its lease after {consecutive_failures} consecutive network failures; terminating the active job: {error}"
+                                            ));
+                                        }
+                                        eprintln!(
+                                            "Active-job heartbeat failed: {error} (consecutive failures: {consecutive_failures}/{ACTIVE_JOB_HEARTBEAT_FAILURE_LIMIT})"
+                                        );
                                     }
                                 }
                             }
@@ -4499,6 +4528,36 @@ fn protected_config_migration_atomically_replaces_an_existing_file() {
 
 #[cfg(test)]
 mod agent_authentication_tests {
+    #[test]
+    fn active_job_lease_heartbeat_terminates_after_consecutive_failures() {
+        use reqwest::StatusCode;
+
+        assert!(super::active_job_heartbeat_failure_requires_termination(
+            Some(StatusCode::UNAUTHORIZED),
+            1
+        ));
+        assert!(super::active_job_heartbeat_failure_requires_termination(
+            Some(StatusCode::FORBIDDEN),
+            1
+        ));
+        assert!(!super::active_job_heartbeat_failure_requires_termination(
+            Some(StatusCode::SERVICE_UNAVAILABLE),
+            1
+        ));
+        assert!(!super::active_job_heartbeat_failure_requires_termination(
+            None,
+            2
+        ));
+        assert!(super::active_job_heartbeat_failure_requires_termination(
+            None,
+            3
+        ));
+        assert!(super::active_job_heartbeat_failure_requires_termination(
+            Some(StatusCode::SERVICE_UNAVAILABLE),
+            3
+        ));
+    }
+
     #[test]
     fn revoked_or_unauthorized_agent_credentials_are_terminal() {
         assert!(super::is_authentication_failure(
