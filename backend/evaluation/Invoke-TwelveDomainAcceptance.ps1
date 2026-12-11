@@ -528,6 +528,7 @@ try {
     $report = [ordered]@{
         schema_version=1;run_id=$runId;started_at_utc=$started.ToString('o');finished_at_utc=(Get-Date).ToUniversalTime().ToString('o')
         repository_root=$RepositoryRoot;git_head=$head;working_tree_dirty=$dirty;overall_status=$overall
+        workspace_project_id=$WorkspaceProjectId;trace_project_id=$TraceProjectId
         full_acceptance_complete=$fullAcceptanceComplete;full_acceptance_gaps=@($fullAcceptanceGaps);game_e2e=$game
         appcontainer_probe_status=$appContainerProbeStatus;appcontainer_supervisor_lifecycle_status=$appContainerSupervisorLifecycleStatus
         asset_agent_lifecycle_status=$assetAgentLifecycleStatus;asset_pipeline_e2e_status=$assetPipelineE2EStatus
@@ -555,6 +556,7 @@ try {
             'Backend and Asset Agent suites are not independent certification of every domain.',
             'Frontend lint/build do not prove browser workflow behavior; opt-in browser E2E checks remain separate.',
             'The Asset Agent pairing lifecycle probe exercises the backend API contract with a temporary revoked Agent; it does not launch the real local Agent process or prove desktop-session reconnect.',
+            'Cross-System Ledger E2E appends exactly two immutable UI namespace events to the explicitly confirmed disposable Workspace Project; preserve their IDs and report.',
             'Asset Agent tests do not prove Blender generation, OS sandboxing, or GLB re-import behavior.',
             'Runtime VRAM, KV cache, latency percentiles, throughput, failover soak, and memory-pressure behavior require the optional runtime soak and additional Backend-level tests.',
             'The AppContainer boundary probe is diagnostic only. The supervisor lifecycle acceptance exercises actual worker creation, Job Object containment, normal/abnormal exit, and crash ACL recovery, but a live Blender job and broader network-boundary certification remain separate gates.',
