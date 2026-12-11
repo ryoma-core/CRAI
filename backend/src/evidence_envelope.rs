@@ -72,7 +72,10 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
                 }
             }
         }
-        if let Some(retrieval_run) = envelope.get("retrieval_run").filter(|value| !value.is_null()) {
+        if let Some(retrieval_run) = envelope
+            .get("retrieval_run")
+            .filter(|value| !value.is_null())
+        {
             let retrieval_parent = retrieval_run
                 .get("parent_execution_id")
                 .and_then(Value::as_str)
@@ -82,9 +85,7 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
                         .to_owned()
                 })?;
             if retrieval_parent != parent_execution_id {
-                return Err(
-                    "Evidence Envelope RetrievalRun Parent Execution ID mismatch".into(),
-                );
+                return Err("Evidence Envelope RetrievalRun Parent Execution ID mismatch".into());
             }
         }
     }
