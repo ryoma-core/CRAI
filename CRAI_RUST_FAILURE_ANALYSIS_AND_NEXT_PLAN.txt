@@ -4138,3 +4138,93 @@ NEXT ACTIONS
 
 END CI #141 FAILURE RECORD
 ====================================================================
+
+
+====================================================================
+CI #143 SUCCESS RECORD - 2026-12-11
+====================================================================
+
+RUN
+---
+Run: #143
+Run ID: 48706655918
+URL: https://github.com/ryoma-core/CRAI/actions/runs/48706655918
+Head SHA: 17d6e54eda2237484f90e94a205d03106ea77515
+Code correction included in tested tree:
+94a1a19c52e535040e844583aaf606a16b6b49d7
+Conclusion: SUCCESS
+
+FRONTEND
+--------
+- Dependency installation: PASS
+- Lint: PASS
+- Production build: PASS
+
+BACKEND
+-------
+- Rust formatting: PASS
+- cargo check: PASS
+- Clippy: PASS
+- Backend tests: PASS
+- Release build: PASS
+
+TEST EVIDENCE
+-------------
+The two DAG failure-cleanup regression tests both executed and passed:
+- dispatch_failure_rolls_back_when_project_task_transition_affects_no_row
+- dispatch_failure_rolls_back_when_project_task_update_is_rejected
+
+Backend test summary:
+1006 passed; 0 failed; 2 ignored.
+
+Additional test target summary:
+2 passed; 0 failed; 0 ignored.
+
+INTERPRETATION
+--------------
+The Project Task rows_affected invariant and rollback behavior for the
+inspected DAG worker failure-cleanup path are validated by the full CI run.
+The earlier Agent Resume failure-cleanup transaction fix was separately
+validated by CI #137.
+
+This does NOT establish full DAG Scheduler recovery correctness. The
+following race/recovery cases remain open:
+- Worker termination and child heartbeat task lifecycle;
+- lease loss racing with recovery and heartbeat renewal;
+- stale worker writes after lease owner/epoch changes;
+- simultaneous Resume attempts and duplicate Agent Run prevention;
+- process restart recovery for interrupted dispatches;
+- atomic consistency across Dispatch, Project Task, and Event Ledger
+  for every failure path;
+- DB lock contention and retry/backoff state preservation.
+
+TEN-AREA STATUS AFTER CI #143
+-----------------------------
+Phase 1 (DAG failure transaction invariants):
+- Targeted cleanup invariants and injected task-update failure tests: PASS.
+- Agent Resume failure transaction tests: previously PASS in CI #137.
+- Full scheduler recovery/race matrix: NOT COMPLETE.
+
+Phase 2 (canonical Parent Execution ID): NOT STARTED.
+Phase 3 (cancellation/deadline/resource budgets): NOT STARTED.
+Phase 4 (Multi-Agent provenance/arbitration): NOT STARTED.
+Phase 5 (Self-Repair postconditions/rollback): NOT STARTED.
+Phase 6 (Knowledge semantic/temporal/conflict reasoning): NOT STARTED.
+Phase 7 (Experience Memory): NOT STARTED.
+Phase 8 (Blender -> GLB -> Bevy E2E): NOT STARTED.
+Phase 9 (Game Development E2E): NOT STARTED.
+Phase 10 (unified Evaluation Harness baselines/gates): NOT STARTED.
+
+NEXT IMPLEMENTATION
+-------------------
+Proceed with Phase 2: canonical Parent Execution ID and cross-database
+correlation. First map every request entry point and persistence boundary.
+Keep existing QueryExecution, RetrievalRun, Agent Run, Dispatch, and Repair
+Attempt IDs as child identities. Add one opaque parent correlation ID
+without cross-database foreign keys. Define propagation and persistence
+contracts before schema changes, then add migration and end-to-end lineage
+tests. Verify that a single chat request can be traced through retrieval,
+agent follow-up, DAG dispatch, repair, and final evidence envelope.
+
+END CI #143 SUCCESS RECORD
+====================================================================
