@@ -5997,9 +5997,14 @@ impl AgentRuntimePoolPermit {
             loop {
                 tokio::time::sleep(renewal_interval).await;
                 let now = unix_now_seconds();
-                let mut renewal_connection = match renewal_pool.acquire().await {
-                    Ok(connection) => connection,
-                    Err(_) => {
+                let mut renewal_connection = match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    renewal_pool.acquire(),
+                )
+                .await
+                {
+                    Ok(Ok(connection)) => connection,
+                    Ok(Err(_)) | Err(_) => {
                         let _ = lost_tx.send(true);
                         break;
                     }
@@ -6937,6 +6942,13 @@ async fn run_tool_followup_inner(
         }
     } else {
         request_future.await
+    };
+    let request_result = match (_runtime_pool_permit.as_ref(), request_result) {
+        (Some(permit), Ok(_)) if permit.ensure_valid().is_err() => Err(
+            "Agent runtime endpoint capacity lease was lost before request completion"
+                .to_string(),
+        ),
+        (_, result) => result,
     };
     let (status, body) = match request_result {
         Ok(result) => result,
