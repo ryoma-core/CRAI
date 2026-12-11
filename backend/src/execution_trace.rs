@@ -25,8 +25,8 @@ fn decode_evidence_envelope(
     outcome_json: Option<&str>,
     parent_execution_id: &str,
 ) -> Option<Value> {
-    let message_envelope = message_envelope_json
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let message_envelope =
+        message_envelope_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     if let Some(envelope) = message_envelope {
         if evidence_envelope_matches_parent(&envelope, parent_execution_id) {
             return Some(envelope);
@@ -39,14 +39,11 @@ fn decode_evidence_envelope(
         .filter(|envelope| evidence_envelope_matches_parent(envelope, parent_execution_id))
 }
 
-fn group_retrieval_runs_by_execution(
-    retrieval_runs: &[Value],
-) -> HashMap<String, Vec<Value>> {
+fn group_retrieval_runs_by_execution(retrieval_runs: &[Value]) -> HashMap<String, Vec<Value>> {
     let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
     for retrieval in retrieval_runs {
-        if let Some(query_execution_id) = retrieval
-            .get("query_execution_id")
-            .and_then(Value::as_str)
+        if let Some(query_execution_id) =
+            retrieval.get("query_execution_id").and_then(Value::as_str)
         {
             grouped
                 .entry(query_execution_id.to_owned())
@@ -494,10 +491,8 @@ mod tests {
             .execute(&agent_db)
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO agent_run_repair_attempts (id,parent_execution_id) VALUES (?,?)",
-        )
-        .bind("repair-child-1")
+        sqlx::query("INSERT INTO agent_run_repair_attempts (id,parent_execution_id) VALUES (?,?)")
+            .bind("repair-child-1")
         .bind(parent_id)
         .execute(&agent_db)
         .await
@@ -521,10 +516,8 @@ mod tests {
             .unwrap();
         // Legacy rows have no correlation identity and must never be
         // attributed to a newly-created Parent Execution ID.
-        sqlx::query(
-            "INSERT INTO query_executions (id,parent_execution_id) VALUES (?,NULL)",
-        )
-        .bind("query-child-legacy")
+        sqlx::query("INSERT INTO query_executions (id,parent_execution_id) VALUES (?,NULL)")
+            .bind("query-child-legacy")
         .execute(&user_db)
         .await
         .unwrap();
@@ -534,20 +527,18 @@ mod tests {
             .await
             .unwrap();
 
-        let user_query_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM query_executions WHERE parent_execution_id=?",
-        )
-        .bind(parent_id)
-        .fetch_one(&user_db)
-        .await
-        .unwrap();
-        let retrieval_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM retrieval_runs WHERE parent_execution_id=?",
-        )
-        .bind(parent_id)
-        .fetch_one(&user_db)
-        .await
-        .unwrap();
+        let user_query_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE parent_execution_id=?")
+                .bind(parent_id)
+                .fetch_one(&user_db)
+                .await
+                .unwrap();
+        let retrieval_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE parent_execution_id=?")
+                .bind(parent_id)
+                .fetch_one(&user_db)
+                .await
+                .unwrap();
         let agent_run_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id=?")
                 .bind(parent_id)
@@ -596,21 +587,16 @@ mod tests {
         .fetch_one(&user_db)
         .await
         .unwrap();
-        let legacy_agent_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id IS NULL",
-        )
-        .fetch_one(&agent_db)
-        .await
-        .unwrap();
+        let legacy_agent_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id IS NULL")
+                .fetch_one(&agent_db)
+                .await
+                .unwrap();
 
         assert_eq!(legacy_user_count, 1);
         assert_eq!(legacy_agent_count, 1);
         assert_eq!(
-            user_query_count
-                + retrieval_count
-                + agent_run_count
-                + dispatch_count
-                + repair_count,
+            user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
             6
         );
     }
@@ -636,8 +622,7 @@ mod tests {
             "evidence_envelope": {"parent_execution_id": "parent-1", "evidence_ids": ["e1"]}
         });
         let outcome_raw = outcome.to_string();
-        let decoded =
-            decode_evidence_envelope(None, Some(&outcome_raw), "parent-1").unwrap();
+        let decoded = decode_evidence_envelope(None, Some(&outcome_raw), "parent-1").unwrap();
         assert_eq!(decoded["parent_execution_id"], "parent-1");
         assert_eq!(decoded["evidence_ids"][0], "e1");
     }
