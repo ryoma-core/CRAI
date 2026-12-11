@@ -5163,3 +5163,171 @@ Next:
    gates and all domain-specific E2E criteria have fresh evidence.
 
 ================================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - TWELVE-DOMAIN BASELINE AUDIT AFTER CI #218
+====================================================================
+
+A. SOURCE-OF-TRUTH RECONCILIATION
+---------------------------------
+The repository default branch is ChatGPT, but the active development branch
+and the branch policy documented in docs/engineering/TWELVE_DOMAIN_COMPLETION_MATRIX.md
+are master. The ChatGPT default branch currently points to ca17a01c and is
+not the source revision used by CI #218.
+
+The user-supplied baseline 1af715afaed37f06727843a1c6ccb998569dd344 is the
+exact head of CI #218. The current master head at this audit is
+c13259510ac5199c3e8f1baa5ec722cbc3613954, one commit ahead of 1af715a.
+The intervening commit changes the home acceptance verdict aggregation and
+updates documentation/checklists. It does not contain application source
+changes.
+
+Do not edit the stale ChatGPT branch. Continue against master unless the
+repository branch policy is explicitly changed.
+
+B. CI EVIDENCE
+--------------
+CI #218: SUCCESS
+https://github.com/ryoma-core/CRAI/actions/runs/48748784959
+Head: 1af715afaed37f06727843a1c6ccb998569dd344
+- Backend format, cargo check, Clippy, tests, release build: PASS.
+- Windows Asset Agent PowerShell syntax validation, format, check, Clippy,
+  tests, release build: PASS.
+- Game E2E SDK format, check, Clippy, tests, release build: PASS.
+- Frontend lint and production build: PASS.
+
+CI #219: SUCCESS
+https://github.com/ryoma-core/CRAI/actions/runs/48750241633
+Head: c13259510ac5199c3e8f1baa5ec722cbc3613954
+- Backend job: PASS.
+- Windows Asset Agent job: PASS.
+- Game E2E SDK job: PASS.
+- Frontend job: PASS.
+
+CI #219 validates the acceptance-runner verdict aggregation correction on
+master. It does NOT execute the user's local Runtime, Knowledge Sync,
+Blender desktop workflow, AppContainer workstation probes, browser E2E,
+or real Bevy project integration.
+
+C. TWELVE-DOMAIN COMPLETION MATRIX AUDIT
+---------------------------------------
+The authoritative acceptance contract is:
+docs/engineering/TWELVE_DOMAIN_COMPLETION_MATRIX.md
+
+Important distinction: source presence and package CI success are not
+equivalent to domain completion. The matrix explicitly requires operator-
+provided evaluation data and target-Windows evidence for multiple areas.
+
+Current outstanding evidence, grouped by the matrix's actual domains:
+
+1. Knowledge Intelligence
+   - Execute operator-labeled confidence calibration and temporal-conflict
+     diagnostics on Windows.
+   - Run large-graph traversal benchmarks.
+   - Preserve read-only behavior and do not auto-adjust confidence weights.
+
+2. Query & Reasoning
+   - Evaluate each retrieval mode and answer mode against operator-provided
+     cases; measure evidence completeness, abstention, and stable fingerprints.
+   - Complete human-labeled claim decomposition/evidence attribution evaluation.
+   - Verify the QueryExecution -> RetrievalRun -> Evidence Envelope ->
+     Conversation save/read chain on the workstation.
+
+3. Project Engineering
+   - Measure per-language parser/analysis precision and recall.
+   - Verify unresolved and ambiguous references and Windows compiler cross-checks.
+   - Document unsupported language boundaries.
+
+4. DAG Scheduler
+   - Run separate-process contention, lease expiry, worker-kill, restart,
+     fairness/starvation, and idempotency fault-injection on disposable staging.
+   - The existing test-dag-dispatch-recovery.py is destructive to its selected
+     Backend process and MUST NOT be run against production or local user data.
+
+5. Multi-Agent
+   - Verify real OS-process capacity leases, owner-kill recovery, and Windows
+     process isolation.
+   - Run adversarial arbitration fixtures and preserve human-adjudicated
+     disagreement results.
+
+6. Cognitive Memory
+   - Run longitudinal retention, contradiction-safe merge, embedding similarity,
+     export/deletion, and rebuild verification.
+   - Unit-level lifecycle code does not prove long-term memory quality.
+
+7. Asset Agent / Asset MCP
+   - Run the Windows API lifecycle for one-time pairing, authenticated heartbeat,
+     replay denial, revocation, and cleanup.
+   - Verify local Agent process reconnect and desktop-session recovery.
+   - Confirm cancellation, upgrade, authorization, and audit behavior.
+
+8. Asset Production / Runtime Sandbox
+   - Execute Blender -> GLB independent validation -> linked Bevy reload on a
+     disposable Asset Project.
+   - Execute loopback and non-loopback private-interface denial, hostile
+     descendant termination, supervisor termination, ACL restore, profile
+     deletion, nested Job assignment, malformed journal, and concurrent
+     recovery tests on Windows.
+   - Job Objects alone are not a filesystem/network sandbox.
+
+9. Runtime Optimization / Observability
+   - Collect fresh host/process CPU, RAM, GPU, VRAM, disk, network and inference
+     telemetry with sample attribution and coverage.
+   - Calibrate diagnosis under controlled pressure; verify shared admission,
+     expiry/hysteresis, failover, concurrent load, and soak.
+   - Validate trace/metrics/log correlation against real runtime operations.
+
+10. Game E2E Platform
+    - Execute SDK conformance and host-runner lifecycle tests on Windows.
+    - Verify a real disposable Bevy adapter and conformance fixture.
+    - Actual user game-project integration is a later separate milestone and
+      must not block reusable platform completion.
+
+11. Unified UI
+    - Run all critical browser routes and read-only evidence playback.
+    - Verify complete write workflows, approval/replay, trace-to-artifact
+      navigation, Asset Studio and workspace write flows using disposable data.
+
+12. Cross-System Intelligence
+    - Complete producer-specific reconciliation adapters, conflict policy,
+      projection consumers, checkpoint recovery, and causal completeness.
+    - Verify real producer events rather than relying only on schema/unit tests.
+
+D. SAFETY / EXECUTION BOUNDARY
+------------------------------
+No CRAI Runtime, Knowledge Sync, Blender job, or workstation acceptance command
+was started during this audit. The user's requirement to reserve live Runtime
+verification for the home workstation remains in force.
+
+Static source review, deterministic tests, documentation, and CI may continue.
+Destructive staging-only fault injection must remain separately opt-in and must
+never be included in ordinary CI or package-only acceptance.
+
+E. NEXT IMPLEMENTATION ORDER
+----------------------------
+1. Reconcile QueryExecution Parent ID propagation across all producers and
+   persisted records; add deterministic tests for missing, mismatched, and
+   cross-project IDs without exposing unauthorized trace data.
+2. Audit Knowledge Sync job recovery and retrieval Generation consistency;
+   add crash/restart tests using disposable SQLite fixtures only.
+3. Audit DAG lease/fencing/retry/idempotency contracts across scheduler,
+   dispatch, Agent Run, and cross-system event records.
+4. Audit Multi-Agent owner lease and arbitration lifecycle under process loss.
+5. Audit Cognitive Memory provenance, contradiction handling, retention, and
+   export/deletion boundaries.
+6. Audit Self-Repair patch preflight, rollback compensation, audit atomicity,
+   and idempotent retry.
+7. Audit Asset Agent pairing/revocation and supervisor security invariants.
+8. Audit Game E2E SDK evidence schema and Windows host-runner lifecycle.
+9. Audit Cross-System producer reconciliation and projection rebuild recovery.
+10. Audit Runtime/Sandbox and Observability contracts, keeping live runtime
+    tests deferred to the user's workstation.
+11. Run package/static CI after each coherent source change. A green CI job
+    only verifies the code paths it actually executes.
+12. Keep the completion matrix evidence-driven. Do not mark any domain COMPLETE
+    solely because CI #218/#219 passed.
+
+Last audited master: c13259510ac5199c3e8f1baa5ec722cbc3613954
+Last verified CI: #219 (SUCCESS)
+====================================================================
