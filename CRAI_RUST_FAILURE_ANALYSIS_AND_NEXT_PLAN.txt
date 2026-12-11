@@ -6094,3 +6094,12 @@ Next:
    Game E2E. Keep operational acceptance distinct from code-level tests.
 
 ====================================================================
+
+
+CI follow-up correction:
+- Run #259 was cancelled after the next source commit was pushed to master,
+  so its in-progress Backend jobs are not a final verification result.
+- Run #260 is the current full CI for the combined Evidence Envelope trace and
+  DAG lease-loss cancellation changes. Its Frontend and Game E2E SDK jobs have
+  passed; Backend Linux/Windows and Asset Agent Windows jobs were still running
+  at this checkpoint.
