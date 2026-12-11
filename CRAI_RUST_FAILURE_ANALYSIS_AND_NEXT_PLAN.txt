@@ -3441,3 +3441,56 @@ CI attempt 124 for the earlier code commit c574ca10d2181956ca4ee5b7cc7e77f4925a7
 was cancelled by a subsequent push before validation steps ran. It is NOT a
 pass or a code failure. A clean run will be started after this logical patch
 and its documentation are both on master.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - CI #126 RUSTFMT FAILURE
+====================================================================
+
+CI RUN
+------
+Run: 126
+URL: https://github.com/ryoma-core/CRAI/actions/runs/48692553761
+Tested HEAD: c7a4fcea68d401516e900996c5d1acaa8799d70e
+Conclusion: FAILURE
+
+JOB RESULTS
+-----------
+Backend format/check/tests/release: FAILURE
+Frontend install/lint/build: PASS
+
+The backend job stopped at Rust formatting. cargo check, Clippy, backend
+tests, and release build were skipped. This is not a compiler or test failure.
+
+EXACT RUSTFMT DIAGNOSTIC
+------------------------
+File: backend/src/studio_workflow.rs
+Line: 1685
+
+rustfmt expected:
+    eprintln!("DAG dispatch cleanup failed for task {task_id}: {error}");
+
+Source had a multi-line invocation:
+    eprintln!(
+        "DAG dispatch cleanup failed for task {task_id}: {error}"
+    );
+
+Root cause:
+The source edit retained a multi-line eprintln! call even though rustfmt
+collapses this short invocation to one line. The failure is directly
+confirmed by the CI formatter diff, not inferred.
+
+NEXT ACTION
+-----------
+Apply exactly the rustfmt layout above, inspect the final source around the
+changed block, and push the code fix. Run the full workflow for the exact
+new code SHA. Do not treat the cancelled intermediate runs as validation.
+
+Process correction:
+Append investigation notes before the code-fix push where possible, because
+the workflow concurrency group cancels an in-progress run when another push
+arrives on master. This avoids accidentally cancelling the run being used
+to validate the code commit.
+
+END CI #126 FAILURE RECORD
+====================================================================
