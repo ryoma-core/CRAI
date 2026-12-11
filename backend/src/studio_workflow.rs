@@ -1174,6 +1174,22 @@ async fn renew_dispatch_lease(
     Ok(renewed.rows_affected() == 1)
 }
 
+async fn mark_project_task_failed_in_transaction(
+    tx: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND project_id=? AND status='in_progress'",
+    )
+    .bind(task_id)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub async fn claim_ready_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -1698,24 +1714,36 @@ async fn claim_ready_tasks_impl(
                 .await;
                 match updated {
                     Ok(result) if result.rows_affected() == 1 => {
-                        if let Err(error) = sqlx::query(
-                            "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-                             WHERE id=? AND project_id=? AND status='in_progress'",
+                        match mark_project_task_failed_in_transaction(
+                            &mut *failure_tx,
+                            &project_for_task,
+                            &task_id,
                         )
-                        .bind(task_id.clone())
-                        .bind(project_for_task.clone())
-                        .execute(&mut *failure_tx)
                         .await
                         {
-                            eprintln!(
-                                "DAG dispatch failure task update failed for {task_id}; rolling back dispatch transition: {error}"
-                            );
-                            if let Err(rollback_error) = failure_tx.rollback().await {
+                            Ok(true) => {}
+                            Ok(false) => {
                                 eprintln!(
-                                    "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
+                                    "DAG dispatch failure task transition affected no row for {task_id}; rolling back dispatch transition"
                                 );
+                                if let Err(rollback_error) = failure_tx.rollback().await {
+                                    eprintln!(
+                                        "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
+                                    );
+                                }
+                                return;
                             }
-                            return;
+                            Err(error) => {
+                                eprintln!(
+                                    "DAG dispatch failure task update failed for {task_id}; rolling back dispatch transition: {error}"
+                                );
+                                if let Err(rollback_error) = failure_tx.rollback().await {
+                                    eprintln!(
+                                        "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
+                                    );
+                                }
+                                return;
+                            }
                         }
                         if let Err(error) = agent_control::record_event_in_transaction_owned(
                             &mut *failure_tx,
@@ -2390,6 +2418,134 @@ mod tests {
             details: json!({"depends_on":depends_on,"priority":priority}),
             details_parse_error: false,
         }
+    }
+
+    #[tokio::test]
+    async fn dispatch_failure_rolls_back_when_project_task_transition_affects_no_row() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE project_tasks(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('dispatch-1','project-1','running','worker-1',3,500,10);
+             INSERT INTO project_tasks(id,project_id,status)
+                VALUES('task-1','project-1','completed');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let mut tx = db.begin().await.unwrap();
+        let dispatch_update = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=100
+             WHERE id='dispatch-1' AND project_id='project-1'
+               AND lease_owner='worker-1' AND lease_epoch=3
+               AND status='running' AND lease_expires_at_unix>=100",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(dispatch_update.rows_affected(), 1);
+        assert!(!mark_project_task_failed_in_transaction(
+            &mut tx,
+            "project-1",
+            "task-1"
+        )
+        .await
+        .unwrap());
+        tx.rollback().await.unwrap();
+
+        let dispatch_status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let task_status: String =
+            sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(dispatch_status, "running");
+        assert_eq!(task_status, "completed");
+    }
+
+    #[tokio::test]
+    async fn dispatch_failure_rolls_back_when_project_task_update_is_rejected() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE agent_task_dispatches(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+             );
+             CREATE TABLE project_tasks(
+                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             INSERT INTO agent_task_dispatches VALUES
+                ('dispatch-1','project-1','running','worker-1',3,500,10);
+             INSERT INTO project_tasks(id,project_id,status)
+                VALUES('task-1','project-1','in_progress');
+             CREATE TRIGGER reject_task_failure BEFORE UPDATE ON project_tasks
+             BEGIN SELECT RAISE(ABORT,'task store unavailable'); END;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let mut tx = db.begin().await.unwrap();
+        let dispatch_update = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=100
+             WHERE id='dispatch-1' AND project_id='project-1'
+               AND lease_owner='worker-1' AND lease_epoch=3
+               AND status='running' AND lease_expires_at_unix>=100",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(dispatch_update.rows_affected(), 1);
+        assert!(mark_project_task_failed_in_transaction(
+            &mut tx,
+            "project-1",
+            "task-1"
+        )
+        .await
+        .is_err());
+        tx.rollback().await.unwrap();
+
+        let dispatch_status: String = sqlx::query_scalar(
+            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let task_status: String =
+            sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(dispatch_status, "running");
+        assert_eq!(task_status, "in_progress");
     }
 
     #[tokio::test]
