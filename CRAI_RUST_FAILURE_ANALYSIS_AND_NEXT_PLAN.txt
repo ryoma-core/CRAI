@@ -5891,3 +5891,78 @@ FINAL VALIDATION REQUEST:
   corrections on master. The next workflow is the authoritative validation
   for the current source head; no later edits should be treated as validated
   until its Linux and Windows Backend tests and release builds both succeed.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - EXECUTION TRACE EVIDENCE IDENTITY HARDENING
+====================================================================
+
+1. SOURCE AUDIT
+---------------
+Inspected the current master source rather than the repository default
+ChatGPT branch. The default branch and master are divergent; application
+source and the current twelve-domain acceptance matrix are on master.
+
+The Parent Execution ID path already creates one server-owned identity for
+the Chat request, strips caller-supplied crai_parent_execution_id values,
+reuses a persisted and validated dispatch identity for internal DAG work,
+and propagates the identity through Cognitive Core, QueryExecution,
+RetrievalRun, Agent Run, dispatch, repair lineage, and Evidence Envelope
+metadata. The execution trace reads the correlated records from the User DB
+and Agent DB and checks project read permission before returning them.
+
+2. CONFIRMED EVIDENCE ATTRIBUTION GAP
+-------------------------------------
+backend/src/execution_trace.rs previously selected a persisted message or
+outcome Evidence Envelope by Parent Execution ID only.
+
+The Evidence Envelope contract also requires query_execution_id. Two
+different QueryExecution records may share one Parent Execution ID, so
+Parent-only matching was insufficient to prove that the envelope belonged
+to the QueryExecution row currently being serialized.
+
+3. FIX APPLIED TO MASTER
+------------------------
+Code commit:
+b2be800584824ab911d3bc795aeb8d5324b5a76c
+fix(trace): validate evidence envelope query identity
+
+Formatting commit:
+aacc88b3e99abd34821e6d02f7a8f11974b57db8
+style(trace): format evidence identity checks
+
+Changes:
+- Evidence Envelope matching now checks both Parent Execution ID and
+  QueryExecution ID whenever those fields are present.
+- A mismatched message envelope is ignored and the matching query outcome
+  envelope remains eligible as the fallback.
+- Legacy envelopes that do not contain the additive Parent/Query identity
+  fields remain readable for backward compatibility.
+- Added a regression test proving that an envelope carrying the correct
+  Parent Execution ID but a different QueryExecution ID is not returned.
+
+4. VERIFICATION STATUS
+----------------------
+- GitHub Actions Run #120 succeeded for its tested earlier commit
+  12c4e81c1731141ece2424fbe4f2a25f6086a429. It is not evidence for the
+  later trace identity patch.
+- A workflow run lookup for code commit b2be800 and formatting commit
+  aacc88b returned no run. No compiler, formatter, Clippy, or test result
+  is claimed for this patch.
+- The formatting changes were applied from the expected rustfmt layout,
+  but only a fresh CI run can establish that cargo fmt --check passes.
+
+5. NEXT REQUIRED WORK
+---------------------
+1) Obtain a CI run for the current master HEAD and verify Linux and Windows
+   Backend format, check, Clippy, all-target tests, and release builds.
+2) Verify the new evidence identity regression test executes on both targets.
+3) Extend the execution trace acceptance to validate the Evidence Envelope's
+   RetrievalRun ID against the RetrievalRun actually linked to the same
+   QueryExecution, while preserving valid legacy records.
+4) Continue the remaining twelve-domain matrix. Source presence and unit
+   tests must remain separate from Windows/runtime/browser/Blender/Bevy
+   acceptance evidence.
+5) Do not start CRAI Runtime or Knowledge Sync during repository work.
+
+====================================================================
