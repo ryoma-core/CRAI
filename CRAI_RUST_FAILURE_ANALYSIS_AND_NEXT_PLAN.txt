@@ -3985,3 +3985,77 @@ Then run the full GitHub Actions workflow and record exact results.
 
 END TEN-AREA PHASE 1 AUDIT
 ====================================================================
+
+
+====================================================================
+CI #139 FAILURE RECORD - 2026-12-11
+====================================================================
+
+RUN
+---
+Run: #139
+Run ID: 48700660113
+URL: https://github.com/ryoma-core/CRAI/actions/runs/48700660113
+Head SHA: 6e08f25c13a63d5c703dea84719ff4d2b78cd4ab
+Conclusion: FAILURE
+
+FRONTEND
+--------
+- Frontend lint: PASS
+- Frontend production build: PASS
+
+BACKEND
+-------
+- Rust formatting: FAIL
+- cargo check: SKIPPED
+- Clippy: SKIPPED
+- Backend tests: SKIPPED
+- Release build: SKIPPED
+
+EXACT FAILURE
+-------------
+Command:
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+
+File:
+backend/src/studio_workflow.rs
+
+Rustfmt reported formatting-only diffs in the two new tests around lines
+2459 and 2524.
+
+1. The negated assertion must be formatted as:
+   assert!(
+       !mark_project_task_failed_in_transaction(&mut tx, "project-1", "task-1")
+           .await
+           .unwrap()
+   );
+
+2. The error assertion must be formatted as:
+   assert!(
+       mark_project_task_failed_in_transaction(&mut tx, "project-1", "task-1")
+           .await
+           .is_err()
+   );
+
+3. The dispatch_status query_scalar declarations must be collapsed to the
+   formatter's one-line query_scalar invocation followed by fetch_one/await/
+   unwrap chain, as shown in the CI diff.
+
+ROOT CAUSE
+----------
+The tests were manually formatted and pushed without running the exact
+workspace formatter against the final source. This is a process failure,
+not evidence of a Rust type or logic failure. Because rustfmt is the first
+backend gate, no compile, Clippy, test, or release-build result exists for
+this SHA.
+
+CORRECTION
+----------
+- Apply the exact rustfmt output to studio_workflow.rs.
+- Before pushing, inspect the complete source diff and run the exact
+  cargo fmt command where a compatible checkout/toolchain is available.
+- Wait for the new run's exact SHA and require all backend gates to pass.
+- Do not mark the DAG regression tests validated until they execute.
+
+END CI #139 FAILURE RECORD
+====================================================================
