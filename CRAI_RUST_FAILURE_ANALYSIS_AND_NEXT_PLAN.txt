@@ -4538,3 +4538,53 @@ PHASE 2 EXIT CRITERIA STILL OPEN
 
 END PHASE 2 LEGACY / PROPAGATION AUDIT
 ====================================================================
+
+
+====================================================================
+PHASE 2 UPDATE: EXECUTION TRACE RETRIEVAL VISIBILITY
+====================================================================
+
+ADDITIONAL TRACE DEFECT FOUND
+-----------------------------
+During review of Execution Trace response assembly, RetrievalRun rows were
+only emitted through a map keyed by query_execution_id and consumed while
+serializing QueryExecution rows. A RetrievalRun selected by Parent Execution
+ID but linked to a QueryExecution row that was not present in the same
+Parent-ID result set could therefore be counted but omitted from the response.
+
+CORRECTION
+----------
+File: backend/src/execution_trace.rs
+
+- Build an independent top-level retrieval_runs response array directly
+  from every RetrievalRun row selected by Parent Execution ID.
+- Include retrieval_run_id, parent_execution_id, query_execution_id,
+  strategy, status, metadata and created_at in each returned row.
+- Keep the nested QueryExecution.retrieval_runs view as a convenience.
+- Include parent_execution_id in each QueryExecution response object.
+- Select qe.parent_execution_id explicitly in the QueryExecution SQL projection.
+- Extract retrieval grouping into group_retrieval_runs_by_execution.
+- Add a regression test proving all retrieval rows remain represented even
+  when they are not nested under the expected QueryExecution.
+
+This is an additive response-contract change. Existing nested retrieval_runs
+data remains available; the new top-level array makes orphaned/mismatched
+links observable rather than silently hiding them.
+
+LATEST SOURCE COMMIT
+--------------------
+43ea24246945f956d4c997a0ace38616dd779a6a
+(Execution Trace SQL projection)
+
+The subsequent grouping extraction is committed at:
+50284d42fa6a969223dde0b3c23a496f0a0bf030
+
+The latest source commit before this documentation update is:
+50284d42fa6a969223dde0b3c23a496f0a0bf030
+
+Validation remains pending. The exact source commit has not produced a
+GitHub Actions run through the connected workflow-run lookup. Do not treat
+the new test as executed until the backend CI reports it.
+
+END PHASE 2 RETRIEVAL TRACE UPDATE
+====================================================================
