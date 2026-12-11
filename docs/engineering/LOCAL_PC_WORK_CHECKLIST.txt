@@ -623,6 +623,20 @@ situation, decision, rationale, outcome, tags, or profile content. The
 comparison flags unexpected disappearance, lifecycle changes, orphan
 projections/relations, and incomplete hierarchy coverage.
 
+Human-adjudicated Multi-Agent report (requires CRAI_CONTROL_TOKEN and at
+least ten labels for a PASS):
+    .\backend\evaluation\Invoke-AgentArbitrationEvaluation.ps1 -ProjectId <project-id> -OutputPath .\artifacts\agent-arbitration-evaluation.json
+
+To submit a human label, prepare JSONL with run_id, finding_id,
+expected_decision (accept/reject/defer), labeler_id, rationale, and optional
+evidence_refs, then explicitly run:
+    .\backend\evaluation\Invoke-AgentArbitrationEvaluation.ps1 -ProjectId <project-id> -HumanLabelsFile .\artifacts\human-arbitration-labels.jsonl -SubmitHumanLabels -ConfirmHumanLabels
+
+Label submission is append-only. Labeler identity is caller-asserted, not
+independently authenticated. The report contains human rationale/evidence
+references, so protect it as project data. Do not fabricate labels or use
+synthetic benchmark outputs as human adjudication.
+
 The package runner treats ALL of these as required:
 - PowerShell syntax validation across repository scripts.
 - Backend rustfmt, cargo check, Clippy, all-target tests, release build.
