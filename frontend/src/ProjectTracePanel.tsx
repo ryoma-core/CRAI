@@ -108,9 +108,19 @@ type ReconciliationResponse = {
   expected_count: number
   present_count: number
   missing_count: number
+  mismatched_count: number
   complete: boolean
-  present_events: { external_event_id: string; event_id: string; event_hash: string }[]
+  present_events: { external_event_id: string; event_id: string; event_hash: string; event_type?: string; payload_sha256?: string }[]
   missing_external_event_ids: string[]
+  mismatched_events: Array<{
+    external_event_id: string
+    expected_event_type?: string | null
+    actual_event_type: string
+    expected_payload_sha256?: string | null
+    actual_payload_sha256: string
+    event_type_mismatch: boolean
+    payload_mismatch: boolean
+  }>
   policy: string
 }
 
@@ -155,6 +165,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
   const [reconcileBusy, setReconcileBusy] = useState(false)
   const [reconcileSource, setReconcileSource] = useState('blender')
   const [reconcileIdsText, setReconcileIdsText] = useState('')
+  const [reconcileEventsText, setReconcileEventsText] = useState('')
   const [reconciliation, setReconciliation] = useState<ReconciliationResponse | null>(null)
   const [projection, setProjection] = useState<ProjectionResponse | null>(null)
   const [projectionError, setProjectionError] = useState('')
@@ -230,13 +241,49 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
 
   const reconcileProducerEvents = async () => {
     const expectedIds = reconcileIdsText.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
-    if (expectedIds.length === 0 || expectedIds.length > 500) {
-      setError('Producer Event ID는 1개 이상 500개 이하로 입력해 주세요.')
-      return
-    }
-    if (new Set(expectedIds).size !== expectedIds.length) {
-      setError('중복 Event ID가 있습니다. 중복을 제거해 주세요.')
-      return
+    let expectedEvents: Array<{ external_event_id: string; event_type?: string; payload_sha256?: string }> = []
+    if (reconcileEventsText.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(reconcileEventsText)
+        if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 500) {
+          throw new Error('expected_events는 1개 이상 500개 이하의 JSON 배열이어야 합니다.')
+        }
+        expectedEvents = parsed.map((item, index) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new Error(`expected_events[${index}]는 객체여야 합니다.`)
+          }
+          const value = item as Record<string, unknown>
+          const external_event_id = typeof value.external_event_id === 'string' ? value.external_event_id.trim() : ''
+          const event_type = typeof value.event_type === 'string' ? value.event_type.trim() : undefined
+          const payload_sha256 = typeof value.payload_sha256 === 'string' ? value.payload_sha256.trim().toLowerCase() : undefined
+          if (!external_event_id || external_event_id.length > 128) {
+            throw new Error(`expected_events[${index}].external_event_id가 비어 있거나 128자를 초과합니다.`)
+          }
+          if (event_type !== undefined && (!event_type || event_type.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(event_type))) {
+            throw new Error(`expected_events[${index}].event_type 형식이 올바르지 않습니다.`)
+          }
+          if (payload_sha256 !== undefined && !/^[a-f0-9]{64}$/.test(payload_sha256)) {
+            throw new Error(`expected_events[${index}].payload_sha256는 SHA-256 16진수 64자여야 합니다.`)
+          }
+          return { external_event_id, ...(event_type ? { event_type } : {}), ...(payload_sha256 ? { payload_sha256 } : {}) }
+        })
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Expected event JSON 형식이 올바르지 않습니다.')
+        return
+      }
+      if (new Set(expectedEvents.map((event) => event.external_event_id)).size !== expectedEvents.length) {
+        setError('Expected event JSON에 중복 external_event_id가 있습니다.')
+        return
+      }
+    } else {
+      if (expectedIds.length === 0 || expectedIds.length > 500) {
+        setError('Producer Event ID는 1개 이상 500개 이하로 입력해 주세요.')
+        return
+      }
+      if (new Set(expectedIds).size !== expectedIds.length) {
+        setError('중복 Event ID가 있습니다. 중복을 제거해 주세요.')
+        return
+      }
     }
     setReconcileBusy(true)
     setError('')
@@ -247,7 +294,9 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
       const response = await fetch('/api/projects/' + encodeURIComponent(projectId) + '/events/reconcile', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ source: reconcileSource, expected_external_event_ids: expectedIds }),
+        body: JSON.stringify(expectedEvents.length > 0
+          ? { source: reconcileSource, expected_events: expectedEvents }
+          : { source: reconcileSource, expected_external_event_ids: expectedIds }),
       })
       const body = await response.json().catch(() => null)
       if (!response.ok) throw new Error(body?.error || 'Producer reconciliation HTTP ' + response.status)
@@ -262,6 +311,7 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
         expected_count: result.expected_count,
         present_count: result.present_count,
         missing_count: result.missing_count,
+        mismatched_count: result.mismatched_count,
         complete: result.complete,
       })
     } catch (cause) {
@@ -480,16 +530,31 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
                 onChange={(event) => { setReconcileIdsText(event.target.value); setReconciliation(null) }}
                 rows={3}
               />
-              <button type="button" onClick={() => void reconcileProducerEvents()} disabled={reconcileBusy || !reconcileIdsText.trim()}>
+              <textarea
+                aria-label="Expected producer events with optional integrity expectations"
+                placeholder={'선택 사항: 더 강한 대조를 위한 JSON 배열\n[{"external_event_id":"job-42","event_type":"asset.completed","payload_sha256":"64자리 SHA-256"}]'}
+                value={reconcileEventsText}
+                onChange={(event) => { setReconcileEventsText(event.target.value); setReconciliation(null) }}
+                rows={3}
+              />
+              <small>JSON을 입력하면 ID 목록 대신 event_type 및 payload_sha256까지 검증합니다. SHA-256은 Ledger의 payload + evidence_refs fingerprint와 일치해야 합니다.</small>
+              <button type="button" onClick={() => void reconcileProducerEvents()} disabled={reconcileBusy || (!reconcileIdsText.trim() && !reconcileEventsText.trim())}>
                 {reconcileBusy ? '대조 중…' : 'Ledger 대조'}
               </button>
             </div>
             {reconciliation && (
               <div className="project-trace-reconciliation-result">
-                <strong>{reconciliation.complete ? 'COMPLETE' : 'MISSING EVENTS'} · {reconciliation.present_count}/{reconciliation.expected_count}</strong>
-                <span>누락 {reconciliation.missing_count}개 · {reconciliation.policy}</span>
+                <strong>{reconciliation.complete ? 'COMPLETE' : 'INCOMPLETE'} · {reconciliation.present_count}/{reconciliation.expected_count}</strong>
+                <span>누락 {reconciliation.missing_count}개 · 불일치 {reconciliation.mismatched_count}개 · {reconciliation.policy}</span>
                 {reconciliation.missing_external_event_ids.length > 0 && (
-                  <pre>{reconciliation.missing_external_event_ids.join('\n')}</pre>
+                  <pre>{'MISSING\n' + reconciliation.missing_external_event_ids.join('\n')}</pre>
+                )}
+                {reconciliation.mismatched_events.length > 0 && (
+                  <pre>{'MISMATCHED\n' + reconciliation.mismatched_events.map((event) => [
+                    event.external_event_id,
+                    event.event_type_mismatch ? `event_type: expected=${event.expected_event_type ?? '(any)'} actual=${event.actual_event_type}` : '',
+                    event.payload_mismatch ? `payload_sha256: expected=${event.expected_payload_sha256 ?? '(any)'} actual=${event.actual_payload_sha256}` : '',
+                  ].filter(Boolean).join(' · ')).join('\n')}</pre>
                 )}
               </div>
             )}
