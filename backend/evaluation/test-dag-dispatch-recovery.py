@@ -185,7 +185,7 @@ try:
         active = db.execute(
             """SELECT COUNT(*) FROM agent_task_dispatches
                WHERE project_id=? AND task_id=? AND status IN ('claimed','running')
-                 AND lease_expires_at_unix>=? AND lease_expires_at_unix<9223372036854775807""",
+                 AND lease_expires_at_unix>? AND lease_expires_at_unix<9223372036854775807""",
             (project_id, initial["task_id"], int(time.time())),
         ).fetchone()[0]
 
