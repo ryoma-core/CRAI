@@ -2459,21 +2459,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(dispatch_update.rows_affected(), 1);
-        assert!(!mark_project_task_failed_in_transaction(
-            &mut tx,
-            "project-1",
-            "task-1"
-        )
-        .await
-        .unwrap());
+        assert!(
+            !mark_project_task_failed_in_transaction(&mut tx, "project-1", "task-1")
+                .await
+                .unwrap()
+        );
         tx.rollback().await.unwrap();
 
-        let dispatch_status: String = sqlx::query_scalar(
-            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
+        let dispatch_status: String =
+            sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         let task_status: String =
             sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
                 .fetch_one(&db)
@@ -2524,13 +2521,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(dispatch_update.rows_affected(), 1);
-        assert!(mark_project_task_failed_in_transaction(
-            &mut tx,
-            "project-1",
-            "task-1"
-        )
-        .await
-        .is_err());
+        assert!(
+            mark_project_task_failed_in_transaction(&mut tx, "project-1", "task-1")
+                .await
+                .is_err()
+        );
         tx.rollback().await.unwrap();
 
         let dispatch_status: String = sqlx::query_scalar(
