@@ -7905,6 +7905,14 @@ async fn chat(
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    // The hook lifecycle request identity is the canonical parent for this
+    // Chat execution. Child subsystem IDs remain independent and immutable.
+    let parent_execution_id = if hook_request_id.trim().is_empty() {
+        Uuid::new_v4().to_string()
+    } else {
+        hook_request_id.clone()
+    };
+    payload["crai_parent_execution_id"] = json!(parent_execution_id);
     let dynamic_reasoning_plan = json!({
         "reasoning": cognitive_plan.as_ref().map(|plan| plan.reasoning.as_json()).unwrap_or_else(|| json!({})),
         "hook_plan": hook_plan,
@@ -8050,6 +8058,7 @@ async fn chat(
                 .as_deref()
                 .expect("QueryExecution ID was initialized")
                 .to_owned(),
+            parent_execution_id.clone(),
             query.clone(),
             "query-planner/1.0.0".to_owned(),
             query_plan.decomposed,
@@ -8301,6 +8310,7 @@ async fn chat(
         retrieval_run_metadata = Some(json!({
             "hook_lifecycle": retrieval_hook_event,
             "schema": "cr-retrieval-run/1.0.0",
+            "parent_execution_id": parent_execution_id,
             "strategy": adaptive_retrieval.strategy,
             "adaptive_retrieval": adaptive_retrieval.as_json(),
             "retrieval_route_plan": retrieval_route_plan.as_json(),
@@ -8355,6 +8365,7 @@ async fn chat(
             retrieval_run_id
                 .clone()
                 .expect("RetrievalRun ID was initialized"),
+            parent_execution_id.clone(),
             query_execution_id
                 .clone()
                 .expect("QueryExecution ID was initialized"),
@@ -9108,6 +9119,7 @@ async fn chat(
         // Preserve the exact Cognitive Core decision for every Agent follow-up.
         // This is control-plane metadata and is added only after the model request.
         payload["crai_cognitive_intent"] = json!(cognitive_plan.intent.as_str());
+        payload["crai_parent_execution_id"] = json!(parent_execution_id);
         payload["crai_prompt_policy"] = prompt_policy_metadata.clone();
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         body = agent_execution::process_chat_response_owned(
