@@ -13,6 +13,19 @@ use std::{
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
+fn decode_evidence_envelope(
+    message_envelope_json: Option<&str>,
+    outcome_json: Option<&str>,
+) -> Option<Value> {
+    message_envelope_json
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .or_else(|| {
+            outcome_json
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|outcome| outcome.get("evidence_envelope").cloned())
+        })
+}
+
 fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({ "error": message.to_string() })))
 }
@@ -36,7 +49,7 @@ pub async fn get_execution_trace(
 
     let query_rows = sqlx::query(
         "SELECT qe.id,qe.project_id,qe.status,qe.query_text,qe.message_id,qe.created_at,
-                m.evidence_envelope_json
+                qe.outcome_json,m.evidence_envelope_json
          FROM query_executions qe
          LEFT JOIN messages m ON m.id=qe.message_id
          WHERE qe.parent_execution_id=?
@@ -48,7 +61,7 @@ pub async fn get_execution_trace(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let retrieval_rows = sqlx::query(
-        "SELECT id,query_execution_id,strategy,status,created_at
+        "SELECT id,query_execution_id,strategy,status,metadata_json,created_at
          FROM retrieval_runs WHERE parent_execution_id=?
          ORDER BY created_at,id",
     )
@@ -58,7 +71,7 @@ pub async fn get_execution_trace(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let agent_run_rows = sqlx::query(
-        "SELECT id,project_id,conversation_id,status,request_text,started_at_unix,
+        "SELECT id,parent_execution_id,project_id,conversation_id,status,request_text,started_at_unix,
                 updated_at_unix,finished_at_unix
          FROM agent_runs WHERE parent_execution_id=?
          ORDER BY started_at_unix,id",
@@ -69,7 +82,7 @@ pub async fn get_execution_trace(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let dispatch_rows = sqlx::query(
-        "SELECT id,project_id,task_id,agent_role,status,attempt,agent_run_id,
+        "SELECT id,parent_execution_id,project_id,task_id,agent_role,status,attempt,agent_run_id,
                 lease_epoch,created_at_unix,updated_at_unix
          FROM agent_task_dispatches WHERE parent_execution_id=?
          ORDER BY created_at_unix,id",
@@ -80,7 +93,7 @@ pub async fn get_execution_trace(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let repair_attempt_rows = sqlx::query(
-        "SELECT id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
+        "SELECT id,parent_execution_id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
          FROM agent_run_repair_attempts WHERE parent_execution_id=?
          ORDER BY created_at_unix,id",
     )
@@ -146,6 +159,8 @@ pub async fn get_execution_trace(
     let mut retrievals_by_execution: HashMap<String, Vec<Value>> = HashMap::new();
     for row in &retrieval_rows {
         let query_execution_id: String = row.get("query_execution_id");
+        let metadata_raw: String = row.get("metadata_json");
+        let metadata = serde_json::from_str::<Value>(&metadata_raw).unwrap_or(Value::Null);
         retrievals_by_execution
             .entry(query_execution_id)
             .or_default()
@@ -153,6 +168,7 @@ pub async fn get_execution_trace(
                 "retrieval_run_id": row.get::<String, _>("id"),
                 "strategy": row.get::<String, _>("strategy"),
                 "status": row.get::<String, _>("status"),
+                "metadata": metadata,
                 "created_at": row.get::<String, _>("created_at")
             }));
     }
@@ -162,9 +178,11 @@ pub async fn get_execution_trace(
         .map(|row| {
             let query_execution_id: String = row.get("id");
             let evidence_raw: Option<String> = row.get("evidence_envelope_json");
-            let evidence_envelope = evidence_raw
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+            let outcome_raw: Option<String> = row.get("outcome_json");
+            let evidence_envelope = decode_evidence_envelope(
+                evidence_raw.as_deref(),
+                outcome_raw.as_deref(),
+            );
             json!({
                 "query_execution_id": query_execution_id,
                 "project_id": row.get::<Option<String>, _>("project_id"),
@@ -183,6 +201,7 @@ pub async fn get_execution_trace(
         .map(|row| {
             json!({
                 "agent_run_id": row.get::<String, _>("id"),
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
                 "project_id": row.get::<String, _>("project_id"),
                 "conversation_id": row.get::<Option<String>, _>("conversation_id"),
                 "status": row.get::<String, _>("status"),
@@ -199,6 +218,7 @@ pub async fn get_execution_trace(
         .map(|row| {
             json!({
                 "dispatch_id": row.get::<String, _>("id"),
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
                 "project_id": row.get::<String, _>("project_id"),
                 "task_id": row.get::<String, _>("task_id"),
                 "agent_role": row.get::<String, _>("agent_role"),
@@ -217,6 +237,7 @@ pub async fn get_execution_trace(
         .map(|row| {
             json!({
                 "repair_attempt_id": row.get::<String, _>("id"),
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
                 "project_id": row.get::<String, _>("project_id"),
                 "agent_run_id": row.get::<String, _>("run_id"),
                 "attempt_number": row.get::<i64, _>("attempt_number"),
@@ -271,6 +292,7 @@ pub async fn get_execution_trace(
         .collect();
 
     let total_records = query_executions.len()
+        + retrieval_rows.len()
         + agent_runs.len()
         + dispatches.len()
         + asset_jobs.len()
@@ -289,6 +311,7 @@ pub async fn get_execution_trace(
         "project_ids": project_ids,
         "counts": {
             "query_executions": query_executions.len(),
+            "retrieval_runs": retrieval_rows.len(),
             "agent_runs": agent_runs.len(),
             "dag_dispatches": dispatches.len(),
             "asset_jobs": asset_jobs.len(),
@@ -302,4 +325,29 @@ pub async fn get_execution_trace(
         "repair_attempts": repair_attempts,
         "repair_lineage": repair_lineage
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evidence_envelope_falls_back_to_query_outcome_when_message_link_is_missing() {
+        let outcome = json!({
+            "answer_gate": "accepted",
+            "evidence_envelope": {"parent_execution_id": "parent-1", "evidence_ids": ["e1"]}
+        });
+        let outcome_raw = outcome.to_string();
+        let decoded = decode_evidence_envelope(None, Some(&outcome_raw)).unwrap();
+        assert_eq!(decoded["parent_execution_id"], "parent-1");
+        assert_eq!(decoded["evidence_ids"][0], "e1");
+    }
+
+    #[test]
+    fn persisted_message_evidence_envelope_takes_precedence_over_outcome_copy() {
+        let message = json!({"source": "message"}).to_string();
+        let outcome = json!({"evidence_envelope": {"source": "outcome"}}).to_string();
+        let decoded = decode_evidence_envelope(Some(&message), Some(&outcome)).unwrap();
+        assert_eq!(decoded["source"], "message");
+    }
 }
