@@ -636,6 +636,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
             run_id TEXT NOT NULL,
+            parent_execution_id TEXT,
             attempt_number INTEGER NOT NULL CHECK(attempt_number BETWEEN 1 AND 3),
             error_fingerprint TEXT NOT NULL,
             error_summary TEXT NOT NULL DEFAULT '',
@@ -1394,6 +1395,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     for (table, column) in [
         ("agent_runs", "parent_execution_id"),
         ("agent_task_dispatches", "parent_execution_id"),
+        ("agent_run_repair_attempts", "parent_execution_id"),
         ("semantic_repair_lineage", "parent_execution_id"),
     ] {
         let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
@@ -1420,6 +1422,11 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_semantic_repair_lineage_parent ON semantic_repair_lineage(parent_execution_id,created_at_unix)"
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_agent_repair_attempts_parent ON agent_run_repair_attempts(parent_execution_id,created_at_unix)"
     )
     .execute(pool)
     .await?;
