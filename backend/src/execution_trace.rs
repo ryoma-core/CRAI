@@ -26,6 +26,24 @@ fn decode_evidence_envelope(
         })
 }
 
+fn group_retrieval_runs_by_execution(
+    retrieval_runs: &[Value],
+) -> HashMap<String, Vec<Value>> {
+    let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
+    for retrieval in retrieval_runs {
+        if let Some(query_execution_id) = retrieval
+            .get("query_execution_id")
+            .and_then(Value::as_str)
+        {
+            grouped
+                .entry(query_execution_id.to_owned())
+                .or_default()
+                .push(retrieval.clone());
+        }
+    }
+    grouped
+}
+
 fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({ "error": message.to_string() })))
 }
@@ -175,18 +193,7 @@ pub async fn get_execution_trace(
 
     // Keep every retrieval visible at the top level. Nested grouping is only
     // a convenience and must not hide rows with a mismatched execution link.
-    let mut retrievals_by_execution: HashMap<String, Vec<Value>> = HashMap::new();
-    for retrieval in &retrieval_runs {
-        if let Some(query_execution_id) = retrieval
-            .get("query_execution_id")
-            .and_then(Value::as_str)
-        {
-            retrievals_by_execution
-                .entry(query_execution_id.to_owned())
-                .or_default()
-                .push(retrieval.clone());
-        }
-    }
+    let mut retrievals_by_execution = group_retrieval_runs_by_execution(&retrieval_runs);
 
     let query_executions: Vec<Value> = query_rows
         .iter()
@@ -542,18 +549,7 @@ mod tests {
             json!({"retrieval_run_id": "linked", "query_execution_id": "query-1"}),
             json!({"retrieval_run_id": "orphaned", "query_execution_id": "query-other"}),
         ];
-        let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
-        for retrieval in &retrievals {
-            if let Some(query_execution_id) = retrieval
-                .get("query_execution_id")
-                .and_then(Value::as_str)
-            {
-                grouped
-                    .entry(query_execution_id.to_owned())
-                    .or_default()
-                    .push(retrieval.clone());
-            }
-        }
+        let grouped = group_retrieval_runs_by_execution(&retrievals);
 
         assert_eq!(retrievals.len(), 2);
         assert_eq!(grouped.get("query-1").map(Vec::len), Some(1));
