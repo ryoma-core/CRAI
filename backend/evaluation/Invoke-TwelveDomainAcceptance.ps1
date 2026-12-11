@@ -122,7 +122,7 @@ if ($RunCognitiveMemorySnapshotEvaluation) {
 }
 if ($RunAgentArbitrationEvaluation) {
     if (-not $ControlToken) { throw '-RunAgentArbitrationEvaluation requires CRAI_CONTROL_TOKEN.' }
-    if (-not $WorkspaceProjectId) { throw '-RunAgentArbitrationEvaluation requires -WorkspaceProjectId.' }
+    if (-not $ArbitrationProjectId) { throw '-RunAgentArbitrationEvaluation requires -ArbitrationProjectId with existing Developer arbitration runs.' }
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
@@ -361,7 +361,7 @@ try {
             $ledgerOutput = Join-Path $temp 'cross-system-ledger-e2e.json'
             $ledgerArgs = @(
                 '-NoProfile','-ExecutionPolicy','Bypass','-File',$ledgerScript,
-                '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
+                '-ProjectId',$ArbitrationProjectId,'-BackendBaseUrl',$BackendBaseUrl,
                 '-ConfirmDisposableProject','-OutputPath',$ledgerOutput
             )
             $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
@@ -656,6 +656,7 @@ try {
         cognitive_memory_snapshot_status=$cognitiveMemorySnapshotStatus
         cognitive_memory_baseline_snapshot=$CognitiveMemoryBaselineSnapshot
         agent_arbitration_evaluation_status=$agentArbitrationEvaluationStatus
+        arbitration_project_id=$ArbitrationProjectId
         runtime_soak_status=$runtimeSoakStatus;runtime_telemetry_status=$runtimeTelemetryStatus
         runtime_failover_continuity_status=$runtimeFailoverContinuityStatus;runtime_memory_pressure_status=$runtimeMemoryPressureStatus
         domain_status=[ordered]@{
