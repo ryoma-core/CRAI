@@ -11436,6 +11436,8 @@ mod execution_trace_http_contract_tests {
 
         drop(app);
         drop(state);
+        pools.user.close().await;
+        pools.agent.close().await;
         std::fs::remove_dir_all(root).unwrap();
     }
 }
