@@ -185,11 +185,12 @@ try {
         }
         $reference = ($rounds[0].chunk_ids -join '|')
         $stable = @($rounds | Where-Object { ($_.chunk_ids -join '|') -ne $reference }).Count -eq 0
+        $stableIndexCount = @($rounds | Select-Object -ExpandProperty indexed_chunks -Unique).Count -eq 1
         $casePrecision = ($rounds | Measure-Object -Property precision_at_k -Average).Average
         $caseMrr = ($rounds | Measure-Object -Property reciprocal_rank -Average).Average
         $recallRounds = @($rounds | Where-Object { $null -ne $_.recall_at_k })
         $caseRecall = if ($recallRounds.Count -gt 0) { ($recallRounds | Measure-Object -Property recall_at_k -Average).Average } else { $null }
-        $passed = $stable -and
+        $passed = $stable -and $stableIndexCount -and
             (@($rounds | Where-Object { $_.invalid_evidence_count -gt 0 -or $_.duplicate_chunk_ids -gt 0 }).Count -eq 0) -and
             $casePrecision -ge $MinimumPrecisionAtK -and
             $caseMrr -ge $MinimumMRR -and
@@ -205,6 +206,7 @@ try {
             recall_at_k = if ($null -ne $caseRecall) { [Math]::Round($caseRecall,4) } else { $null }
             mrr = [Math]::Round($caseMrr,4)
             stable_top_k = $stable
+            stable_index_count = $stableIndexCount
             passed = $passed
             rounds = @($rounds)
         })
