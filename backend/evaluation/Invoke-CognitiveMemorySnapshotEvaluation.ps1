@@ -55,6 +55,15 @@ $client.Timeout = [TimeSpan]::FromSeconds(60)
 $client.DefaultRequestHeaders.Accept.ParseAdd('application/json')
 [void]$client.DefaultRequestHeaders.TryAddWithoutValidation('x-crai-control-token',$ControlToken)
 $base = $backendUri.GetLeftPart([UriPartial]::Authority).TrimEnd('/')
+if ($baseline -and $baseline.backend_base_url -ne $base) {
+    throw 'Baseline snapshot belongs to a different Backend URL; refusing cross-instance memory comparison.'
+}
+if ($baseline) {
+    $baselineIds = @($baseline.experiences | ForEach-Object { [string]$_.id })
+    if ($baselineIds.Count -ne @($baselineIds | Select-Object -Unique).Count) {
+        throw 'Baseline snapshot contains duplicate experience IDs.'
+    }
+}
 $started = [DateTime]::UtcNow
 $experiences = [System.Collections.Generic.List[object]]::new()
 $deletionAudit = [System.Collections.Generic.List[object]]::new()
