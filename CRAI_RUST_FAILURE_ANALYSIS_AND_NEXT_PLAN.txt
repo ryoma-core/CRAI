@@ -4320,3 +4320,78 @@ complete.
 
 END PHASE 2 UPDATE
 ====================================================================
+
+
+====================================================================
+PHASE 2 UPDATE: CI #188 FAILURE AND CROSS-DATABASE REGRESSION TEST
+====================================================================
+
+CI RUN #188
+-----------
+Run: #188
+Run ID: 48713552614
+URL: https://github.com/ryoma-core/CRAI/actions/runs/48713552614
+Head SHA: 6cae1e568a50268673c292a34f0664f1cc838013
+Conclusion: FAILURE
+
+Frontend:
+- Dependency installation: PASS
+- Lint: PASS
+- Production build: PASS
+
+Backend:
+- Rust formatting: FAIL
+- cargo check: SKIPPED
+- Clippy: SKIPPED
+- Backend tests: SKIPPED
+- Release build: SKIPPED
+
+Exact formatter diagnostics from backend/src/hook_system.rs:
+- lifecycle_dispatch_emits_one_receipt_per_registered_event_handler:
+  rustfmt requires the dispatch_request_lifecycle call to be a single line.
+- lifecycle_receipts_share_request_correlation_id:
+  rustfmt requires a line break before the assignment, followed by the
+  dispatch_request_lifecycle call on one line.
+
+The CI runner used rustc 1.100.1, while rust-toolchain.toml overrode the
+active toolchain to 1.100.0. The formatter failure is formatting-only;
+there is no compile/test evidence for this SHA.
+
+CORRECTION APPLIED
+------------------
+- Applied the exact two rustfmt hunks to backend/src/hook_system.rs.
+- Added a regression test in backend/src/execution_trace.rs using two
+  independent in-memory SQLite pools (User DB and Agent DB).
+- The test persists QueryExecution and RetrievalRun child records in User DB,
+  Agent Run, Dispatch and Repair Attempt child records in Agent DB, all under
+  one Parent Execution ID.
+- It inserts unrelated records under a different Parent ID and asserts that
+  each database's correlation query returns only the matching records.
+- Existing child record IDs remain distinct; no cross-database foreign key
+  is introduced.
+
+VALIDATION
+----------
+The correction commits are not yet validated by CI at the time of this
+append. The cross-database test is a persistence/correlation contract test;
+it does not substitute for an HTTP-level request test or a live Chat E2E run.
+
+REMAINING PHASE 2 EXIT CRITERIA
+-------------------------------
+1. CI formatting, cargo check, Clippy, backend tests and release build pass
+   for the exact final source SHA.
+2. Frontend lint and production build pass for the same SHA.
+3. Add/verify an HTTP-level execution trace contract test where practical,
+   including permission behavior and evidence envelope response.
+4. Verify caller-provided Parent IDs are stripped and only an authenticated,
+   persisted internal DAG dispatch can restore its Parent ID.
+5. Verify one real Chat request carries the same Parent ID through Cognitive
+   Core metadata, Hook Lifecycle receipts, QueryExecution, RetrievalRun,
+   Agent Run, Dispatch, Repair Attempt and final Evidence Envelope.
+6. Verify legacy rows with NULL Parent IDs are not attributed to new requests.
+
+Phase 2 remains IN PROGRESS. Do not mark complete based only on the
+cross-database SQLite test or a green compile.
+
+END PHASE 2 CI #188 UPDATE
+====================================================================
