@@ -31,6 +31,20 @@ type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
 
+async fn cancel_on_lease_loss<F>(
+    operation: F,
+    lease_lost: tokio::sync::oneshot::Receiver<()>,
+) -> Option<F::Output>
+where
+    F: std::future::Future + Send,
+{
+    tokio::select! {
+        biased;
+        _ = lease_lost => None,
+        result = operation => Some(result),
+    }
+}
+
 /// The Project Engineering DAG admits one live Agent Task across all projects.
 const GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1;
 
@@ -1665,10 +1679,7 @@ async fn claim_ready_tasks_impl(
             });
             let chat_future = crate::chat(State(state_for_task.clone()), Json(request));
             assert_send_future(&chat_future);
-            let chat_result = tokio::select! {
-                result = chat_future => Some(result),
-                _ = lease_lost_rx => None,
-            };
+            let chat_result = cancel_on_lease_loss(chat_future, lease_lost_rx).await;
             heartbeat.abort();
             let Some(chat_result) = chat_result else {
                 return;
@@ -2125,7 +2136,9 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 let heartbeat_project = project_id.clone();
                 let heartbeat_owner = recovery_lease_owner.clone();
                 let heartbeat_epoch = recovery_epoch;
+                let (lease_lost_tx, lease_lost_rx) = tokio::sync::oneshot::channel::<()>();
                 let heartbeat = tokio::spawn(async move {
+                    let mut lease_lost_tx = Some(lease_lost_tx);
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
                         let now = SystemTime::now()
@@ -2145,11 +2158,19 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         .await
                         {
                             Ok(true) => {}
-                            Ok(false) => break,
+                            Ok(false) => {
+                                if let Some(sender) = lease_lost_tx.take() {
+                                    let _ = sender.send(());
+                                }
+                                break;
+                            }
                             Err(error) => {
                                 eprintln!(
                                     "Persistent DAG recovery lease renewal failed for {heartbeat_dispatch}: {error}"
                                 );
+                                if let Some(sender) = lease_lost_tx.take() {
+                                    let _ = sender.send(());
+                                }
                                 break;
                             }
                         }
@@ -2163,8 +2184,14 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     Some(recovery_lease_owner.clone()),
                 );
                 assert_send_future(&resume_future);
-                let resume_result = resume_future.await;
+                let resume_result = cancel_on_lease_loss(resume_future, lease_lost_rx).await;
                 heartbeat.abort();
+                let Some(resume_result) = resume_result else {
+                    eprintln!(
+                        "Persistent DAG recovery stopped because dispatch lease was lost: {dispatch_id}"
+                    );
+                    continue;
+                };
                 if let Err((status, Json(error))) = resume_result {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -2417,6 +2444,35 @@ fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dispatch_lease_loss_drops_the_in_flight_operation_future() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct DropFlag(Arc<AtomicBool>);
+
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let future_dropped = dropped.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let operation = async move {
+            let _drop_flag = DropFlag(future_dropped);
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        };
+        let (lease_lost_tx, lease_lost_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(cancel_on_lease_loss(operation, lease_lost_rx));
+        started_rx.await.unwrap();
+        lease_lost_tx.send(()).unwrap();
+
+        assert_eq!(task.await.unwrap(), None);
+        assert!(dropped.load(Ordering::SeqCst));
+    }
 
     fn task(id: &str, status: &str, depends_on: &[&str], priority: i64) -> TaskRecord {
         TaskRecord {
