@@ -6103,3 +6103,56 @@ CI follow-up correction:
   DAG lease-loss cancellation changes. Its Frontend and Game E2E SDK jobs have
   passed; Backend Linux/Windows and Asset Agent Windows jobs were still running
   at this checkpoint.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-12 - EVIDENCE ENVELOPE RETRIEVAL IDENTITY
+====================================================================
+
+Code commit:
+443f0c912613ac6d46d831949e1495642c03aafa
+fix(trace): verify evidence retrieval run linkage
+
+Confirmed gap:
+Execution trace previously checked the Evidence Envelope Parent Execution ID
+and QueryExecution ID, but did not prove that its retrieval_run_id referred to
+a persisted RetrievalRun belonging to that same Parent + Query pair.
+
+Fix:
+- Evidence Envelope matching now requires a retrieval_run_id.
+- The ID must resolve to one of the persisted RetrievalRun records loaded for
+  the requested Parent Execution.
+- The matching row must carry the same parent_execution_id and
+  query_execution_id as the trace record.
+- A missing or cross-query/cross-parent RetrievalRun reference causes the
+  envelope to be omitted; it is not silently attributed to another query.
+- Added a regression test for an envelope whose parent and query are correct
+  but whose retrieval_run_id is not linked to the current execution.
+- Updated valid fixtures to include the required RetrievalRun identity.
+
+Compatibility note:
+The Evidence Envelope validator already requires query_execution_id and
+retrieval_run_id. This trace check aligns retrieval with that persisted
+contract. Historical records without an Evidence Envelope remain unaffected;
+legacy envelopes missing required RetrievalRun identity are not returned as
+verified evidence.
+
+CI:
+- Run #260 completed successfully for the prior combined trace Parent/Query
+  identity and DAG lease-loss cancellation changes. Linux/Windows Backend,
+  Asset Agent Windows, Game E2E SDK, and Frontend jobs all passed.
+- Run #261 was queued/in progress for commit 443f0c9 when this note was
+  written. Final CI status is pending; do not claim this retrieval identity
+  change is verified until Run #261 succeeds.
+
+Next:
+1) Complete CI #261 and correct any formatter/compiler/Clippy/test failures.
+2) Add an integration-level trace test proving the selected Evidence Envelope
+   retrieval_run_id is the same persisted row nested beneath the matching
+   QueryExecution, while unrelated retrieval rows remain visible only at the
+   top level according to the trace contract.
+3) Continue the twelve-domain matrix, prioritizing multi-process Windows DAG
+   fault injection, Cognitive Memory contradiction/semantic evaluation,
+   Self-Repair postcondition/rollback, and actual Blender-to-GLB-to-Bevy E2E.
+
+====================================================================
