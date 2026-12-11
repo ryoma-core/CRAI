@@ -1666,14 +1666,14 @@ async fn claim_ready_tasks_impl(
                 )
                 .await
                 {
-                        Ok(connection) => connection,
-                        Err(error) => {
-                            eprintln!(
-                                "DAG dispatch failure could not acquire a database connection for {dispatch_id}: {error}"
-                            );
-                            return;
-                        }
-                    };
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        eprintln!(
+                            "DAG dispatch failure could not acquire a database connection for {dispatch_id}: {error}"
+                        );
+                        return;
+                    }
+                };
                 let mut failure_tx = match (&mut *failure_connection).begin().await {
                     Ok(tx) => tx,
                     Err(error) => {
