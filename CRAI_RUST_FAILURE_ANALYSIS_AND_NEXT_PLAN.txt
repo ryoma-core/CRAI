@@ -4059,3 +4059,82 @@ CORRECTION
 
 END CI #139 FAILURE RECORD
 ====================================================================
+
+
+====================================================================
+CI #141 FAILURE RECORD - 2026-12-11
+====================================================================
+
+RUN
+---
+Run: #141
+Run ID: 48706036048
+URL: https://github.com/ryoma-core/CRAI/actions/runs/48706036048
+Head SHA: 43eebce0847b3b6428651fddb94c490fc1c45ba5
+Conclusion: FAILURE
+
+FRONTEND
+--------
+- Frontend dependency installation: PASS
+- Frontend lint: PASS
+- Frontend production build: PASS
+
+BACKEND
+-------
+- Rust formatting: FAIL
+- cargo check: SKIPPED
+- Clippy: SKIPPED
+- Backend tests: SKIPPED
+- Release build: SKIPPED
+
+EXACT FAILURE
+-------------
+Command:
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+
+File:
+backend/src/studio_workflow.rs
+
+At line 2528, the dispatch_status query_scalar declaration remained
+formatted as a multi-line function call. CI rustfmt requires:
+
+    let dispatch_status: String =
+        sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+
+The previous correction did not apply this exact hunk. The source still had
+the query_scalar call and SQL string split across lines, despite the prior
+manual review. This is a repeated formatter-verification failure.
+
+ROOT CAUSE
+----------
+The prior patch was based on an incomplete/manual interpretation of the
+formatter output rather than applying the exact diff from the actual CI job
+log. No compiler, Clippy, or test evidence exists for this SHA because the
+format gate failed first.
+
+CORRECTION
+----------
+- Applied the exact one-line query_scalar invocation above to
+  backend/src/studio_workflow.rs.
+- Correction commit:
+  94a1a19c52e535040e844583aaf606a16b6b49d7
+- The full CI workflow for this exact SHA must be inspected.
+- Do not claim formatting, compilation, or regression tests pass until the
+  corresponding CI steps complete successfully.
+- Before the next code push, fetch the exact CI rustfmt output and compare
+  the entire affected file, not only the edited assertion.
+
+NEXT ACTIONS
+------------
+1. Inspect CI for commit 94a1a19c52e535040e844583aaf606a16b6b49d7.
+2. If rustfmt passes, let cargo check, Clippy, tests, and release build run.
+3. If another gate fails, capture its complete actionable diagnostics and
+   append them here before applying the next correction.
+4. Keep the DAG failure-cleanup transaction invariant tests unvalidated
+   until they execute in CI.
+
+END CI #141 FAILURE RECORD
+====================================================================
