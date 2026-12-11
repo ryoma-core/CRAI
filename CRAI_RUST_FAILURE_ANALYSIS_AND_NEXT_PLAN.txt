@@ -5785,3 +5785,67 @@ Workflow:
   Windows check/Clippy/tests/release, Game E2E SDK, and Frontend build.
 
 ====================================================================
+
+
+====================================================================
+COGNITIVE MEMORY SNAPSHOTS, HUMAN ARBITRATION, AND CI #242
+====================================================================
+
+Cognitive Memory longitudinal evidence:
+- Added backend/evaluation/Invoke-CognitiveMemorySnapshotEvaluation.ps1.
+- The script pages through the authenticated source-of-truth memory export and
+  reads the bounded hierarchy projection. It stores metadata only: experience
+  IDs/categories/timestamps, verification and lifecycle state, deletion audit
+  IDs, tier/relation counts, and a profile fingerprint. It does not copy
+  experience content, rationale, outcomes, tags, profile text, or lifecycle
+  evidence text.
+- First-run baseline creation and later snapshot comparison are separate
+  operations. OutputPath cannot overwrite the supplied baseline, and the
+  baseline must belong to the same Backend URL.
+- Comparison checks unexpected missing experiences, intentional deletions,
+  retention ratio, lifecycle changes, projection coverage, orphan nodes/
+  relations, truncated lifecycle history, and truncated deletion audit.
+- The current hierarchy API is bounded to 200 memory nodes/relations. The
+  script fails closed when the active/archived source set exceeds that
+  projection window rather than claiming full coverage.
+- The twelve-domain runner can opt into the comparison with
+  -RunCognitiveMemorySnapshotEvaluation and -CognitiveMemoryBaselineSnapshot.
+  It sources CRAI_CONTROL_TOKEN through the child process environment, never
+  the command line.
+- This snapshot is longitudinal evidence only when captured before and after
+  known operator-controlled Sync/resume cycles. It does not itself run Sync
+  or certify contradiction-safe merge/deletion/rebuild semantics.
+
+Human-adjudicated Multi-Agent evaluation:
+- get_arbitration_quality now returns bounded newest disagreement examples
+  with run/finding IDs, caller-asserted labeler, expected/actual decisions,
+  rationale, evidence references, and timestamp. It separately reports
+  disagreement-example truncation and total label-row truncation.
+- Added backend/evaluation/Invoke-AgentArbitrationEvaluation.ps1 to combine
+  the synthetic benchmark, persisted Developer arbitration history, and
+  project-scoped human-label quality/disagreement data.
+- Human labels can only be submitted with both -SubmitHumanLabels and
+  -ConfirmHumanLabels. Submissions are append-only and use the caller-asserted
+  labeler identity. The report is inconclusive if fewer than ten labels exist
+  or if bounded examples/rows were truncated.
+- The acceptance runner uses a separate ArbitrationProjectId containing
+  completed Developer arbitration runs. It does not incorrectly reuse the
+  disposable WorkspaceProjectId or submit labels automatically.
+- Missing labels are reported as SKIPPED/inconclusive, not a false PASS.
+
+CI #242:
+- https://github.com/ryoma-core/CRAI/actions/runs/48764668567
+- Linux Backend format/check/Clippy/tests/release passed.
+- Frontend lint/build, Asset Agent Windows format/check/Clippy/tests/release,
+  and Game E2E SDK format/check/Clippy/tests/release passed.
+- Windows Backend format/check/Clippy passed, but its tests were cancelled
+  when the newer workflow run superseded #242. Windows Backend tests/release
+  therefore remain unverified by #242.
+- The current follow-up run was triggered before the final arbitration key
+  ownership correction and is not the final verification target.
+- The final consolidated run must include the latest arbitration quality
+  response, memory snapshot scripts, acceptance runner wiring, and the
+  OS-process capacity test on Windows. Do not mark these as verified until
+  both Linux and Windows Backend tests and release builds pass.
+
+====================================================================
