@@ -79,9 +79,12 @@ pub async fn get_execution_trace(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let retrieval_rows = sqlx::query(
-        "SELECT id,query_execution_id,strategy,status,metadata_json,created_at
-         FROM retrieval_runs WHERE parent_execution_id=?
-         ORDER BY created_at,id",
+        "SELECT rr.id,rr.parent_execution_id,rr.query_execution_id,rr.strategy,rr.status,
+                rr.metadata_json,rr.created_at,qe.project_id
+         FROM retrieval_runs rr
+         LEFT JOIN query_executions qe ON qe.id=rr.query_execution_id
+         WHERE rr.parent_execution_id=?
+         ORDER BY rr.created_at,rr.id",
     )
     .bind(&parent_execution_id)
     .fetch_all(&state.user_db)
@@ -154,6 +157,11 @@ pub async fn get_execution_trace(
             project_ids.insert(project_id);
         }
     }
+    for row in &retrieval_rows {
+        if let Some(project_id) = row.get::<Option<String>, _>("project_id") {
+            project_ids.insert(project_id);
+        }
+    }
     for row in &agent_run_rows {
         project_ids.insert(row.get::<String, _>("project_id"));
     }
@@ -182,6 +190,7 @@ pub async fn get_execution_trace(
             json!({
                 "retrieval_run_id": row.get::<String, _>("id"),
                 "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
+                "project_id": row.get::<Option<String>, _>("project_id"),
                 "query_execution_id": row.get::<String, _>("query_execution_id"),
                 "strategy": row.get::<String, _>("strategy"),
                 "status": row.get::<String, _>("status"),
