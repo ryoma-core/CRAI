@@ -6085,7 +6085,23 @@ async fn claim_agent_runtime_pool_lease_with_capacity(
     runtime_url: String,
     capacity: usize,
 ) -> Result<Option<String>, String> {
+    claim_agent_runtime_pool_lease_with_capacity_and_ttl(
+        pool,
+        runtime_url,
+        capacity,
+        AGENT_RUNTIME_POOL_LEASE_TTL_SECS,
+    )
+    .await
+}
+
+async fn claim_agent_runtime_pool_lease_with_capacity_and_ttl(
+    pool: sqlx::SqlitePool,
+    runtime_url: String,
+    capacity: usize,
+    lease_ttl_secs: i64,
+) -> Result<Option<String>, String> {
     let now = unix_now_seconds();
+    let lease_ttl_secs = lease_ttl_secs.max(1);
     let capacity = capacity.clamp(1, 64) as i64;
     let endpoint = runtime_url.trim_end_matches('/').to_owned();
     let mut tx_connection = pool
@@ -6118,7 +6134,7 @@ async fn claim_agent_runtime_pool_lease_with_capacity(
     )
     .bind(lease_id.clone())
     .bind(endpoint)
-    .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
+    .bind(now.saturating_add(lease_ttl_secs))
     .bind(now)
     .execute(&mut *tx)
     .await
