@@ -19661,6 +19661,61 @@ mod agent_runtime_pool_lease_tests {
     }
 
     #[tokio::test]
+    async fn lost_endpoint_capacity_lease_interrupts_the_waiting_request() {
+        use super::{unix_now_seconds, AgentRuntimePoolPermit};
+        use tokio::sync::Semaphore;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE agent_runtime_pool_leases (
+                id TEXT PRIMARY KEY,
+                runtime_url TEXT NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let now = unix_now_seconds();
+        sqlx::query(
+            "INSERT INTO agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix)
+             VALUES('owned','http://127.0.0.1:8082',?,?)",
+        )
+        .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let local_permit = Arc::new(Semaphore::new(1))
+            .acquire_owned()
+            .await
+            .unwrap();
+        let permit = AgentRuntimePoolPermit::new_with_renewal_interval(
+            pool.clone(),
+            "owned".to_owned(),
+            local_permit,
+            Duration::from_millis(5),
+        );
+        sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id='owned'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(1), permit.wait_lost())
+            .await
+            .expect("lost capacity lease should notify the active request");
+        assert!(permit.ensure_valid().is_err());
+        drop(permit);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn expired_endpoint_capacity_lease_is_reclaimed() {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
