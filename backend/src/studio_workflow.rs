@@ -1492,13 +1492,15 @@ async fn claim_ready_tasks_impl(
             )
         })?;
         let dispatch_id = Uuid::new_v4().to_string();
+        let parent_execution_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO agent_task_dispatches(
-                id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
+                id,parent_execution_id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
                 lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
-             ) VALUES(?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
+             ) VALUES(?,?, ?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
         )
         .bind(dispatch_id.clone())
+        .bind(parent_execution_id.clone())
         .bind(project_id.clone())
         .bind(task_id.to_owned())
         .bind(role.to_owned())
@@ -1515,7 +1517,7 @@ async fn claim_ready_tasks_impl(
             project_id.clone(),
             "agent_task.dispatched".to_owned(),
             Some(task_id.clone()),
-            json!({"dispatch_id":dispatch_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
+            json!({"dispatch_id":dispatch_id,"parent_execution_id":parent_execution_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let task_value = json!({
             "id":task_id.clone(),"title":task_title,"status":"in_progress",
@@ -1525,6 +1527,7 @@ async fn claim_ready_tasks_impl(
         });
         claimed.push(json!({
             "dispatch_id":dispatch_id,
+            "parent_execution_id":parent_execution_id,
             "task_id":task_id,
             "agent_role":role,
             "attempt":next_attempt,
@@ -1563,6 +1566,10 @@ async fn claim_ready_tasks_impl(
             .as_str()
             .unwrap_or_default()
             .to_string();
+        let parent_execution_id = claim["parent_execution_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let task_role = claim["agent_role"]
             .as_str()
             .unwrap_or("Developer")
@@ -1598,6 +1605,7 @@ async fn claim_ready_tasks_impl(
             let request = json!({
                 "project_id":project_for_task.clone(),
                 "crai_task_dispatch_id":dispatch_id.clone(),
+                "crai_parent_execution_id":parent_execution_id.clone(),
                 "crai_task_id":task_id.clone(),
                 "crai_task_lease_owner":lease_owner.clone(),
                 "crai_task_lease_epoch":lease_epoch,
