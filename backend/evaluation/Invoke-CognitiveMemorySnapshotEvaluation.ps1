@@ -43,7 +43,7 @@ if ($backendUri.UserInfo -or $backendUri.Query -or $backendUri.Fragment) {
 $baseline = $null
 if ($BaselineSnapshot) {
     $baseline = Get-Content -LiteralPath $BaselineSnapshot -Raw | ConvertFrom-Json -ErrorAction Stop
-    if ($baseline.schema_version -ne 1 -or $baseline.snapshot_type -ne 'crai_cognitive_memory_metadata_snapshot' -or @($baseline.experiences).Count -lt 0) {
+    if ($baseline.schema_version -ne 1 -or $baseline.snapshot_type -ne 'crai_cognitive_memory_metadata_snapshot' -or $null -eq $baseline.experiences) {
         throw 'Baseline snapshot schema or type is unsupported.'
     }
 }
