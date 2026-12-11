@@ -392,13 +392,19 @@ try {
             $memorySnapshotOutput = Join-Path (Split-Path -Parent $OutputPath) 'cognitive-memory-snapshot.json'
             $memorySnapshotArgs = @(
                 '-NoProfile','-ExecutionPolicy','Bypass','-File',$memorySnapshotScript,
-                '-BackendBaseUrl',$BackendBaseUrl,'-ControlToken',$ControlToken,
+                '-BackendBaseUrl',$BackendBaseUrl,
                 '-BaselineSnapshot',$CognitiveMemoryBaselineSnapshot,
                 '-MinimumRetentionPercent',[string]$CognitiveMemoryMinimumRetentionPercent,
                 '-OutputPath',$memorySnapshotOutput
             )
-            $memorySnapshotRun = Invoke-CraiCommand 'Cognitive Memory longitudinal snapshot evaluation' $powerShell.Source $memorySnapshotArgs $RepositoryRoot
-            $cognitiveMemorySnapshotStatus = $memorySnapshotRun.status
+            $previousControlToken = $env:CRAI_CONTROL_TOKEN
+            try {
+                $env:CRAI_CONTROL_TOKEN = $ControlToken
+                $memorySnapshotRun = Invoke-CraiCommand 'Cognitive Memory longitudinal snapshot evaluation' $powerShell.Source $memorySnapshotArgs $RepositoryRoot
+                $cognitiveMemorySnapshotStatus = $memorySnapshotRun.status
+            } finally {
+                $env:CRAI_CONTROL_TOKEN = $previousControlToken
+            }
         }
     }
 
