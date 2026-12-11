@@ -7474,6 +7474,32 @@ mod sse_instrumentation_tests {
     }
 }
 
+fn strip_untrusted_parent_execution_id(payload: &mut Value) {
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("crai_parent_execution_id");
+    }
+}
+
+#[cfg(test)]
+mod parent_execution_id_input_tests {
+    use super::*;
+
+    #[test]
+    fn external_parent_execution_id_is_removed_without_mutating_other_payload_fields() {
+        let mut payload = json!({
+            "crai_parent_execution_id": "caller-forged-parent",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": true
+        });
+
+        strip_untrusted_parent_execution_id(&mut payload);
+
+        assert!(payload.get("crai_parent_execution_id").is_none());
+        assert_eq!(payload["messages"][0]["content"], "hello");
+        assert_eq!(payload["stream"], true);
+    }
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
@@ -7484,9 +7510,7 @@ async fn chat(
     let user_db = state.user_db.clone();
     // Never trust a caller-supplied parent ID. Internal DAG dispatches restore
     // their correlation identity only after the persisted lease is validated.
-    if let Some(object) = payload.as_object_mut() {
-        object.remove("crai_parent_execution_id");
-    }
+    strip_untrusted_parent_execution_id(&mut payload);
 
     // Extract the latest user message before modifying the payload.
     let user_query = payload
