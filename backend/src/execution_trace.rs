@@ -498,16 +498,18 @@ mod tests {
         assert_eq!(dispatch_count, 1);
         assert_eq!(repair_count, 1);
 
-        let legacy_user_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE parent_execution_id IS NULL")
-                .fetch_one(&user_db)
-                .await
-                .unwrap();
-        let legacy_agent_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id IS NULL")
-                .fetch_one(&agent_db)
-                .await
-                .unwrap();
+        let legacy_user_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM query_executions WHERE parent_execution_id IS NULL",
+        )
+        .fetch_one(&user_db)
+        .await
+        .unwrap();
+        let legacy_agent_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id IS NULL",
+        )
+        .fetch_one(&agent_db)
+        .await
+        .unwrap();
 
         assert_eq!(legacy_user_count, 1);
         assert_eq!(legacy_agent_count, 1);
