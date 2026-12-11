@@ -255,7 +255,9 @@ mod tests {
         assert_eq!(rows[0].get::<String, _>("id"), first_id);
         assert_eq!(rows[0].get::<String, _>("repair_id"), "task-1");
         assert_eq!(
-            rows[0].get::<Option<String>, _>("parent_execution_id").as_deref(),
+            rows[0]
+                .get::<Option<String>, _>("parent_execution_id")
+                .as_deref(),
             Some("parent-execution-1")
         );
         assert_eq!(rows[0].get::<i64, _>("sequence"), 1);
