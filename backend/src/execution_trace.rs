@@ -444,6 +444,20 @@ mod tests {
             .execute(&agent_db)
             .await
             .unwrap();
+        // Legacy rows have no correlation identity and must never be
+        // attributed to a newly-created Parent Execution ID.
+        sqlx::query(
+            "INSERT INTO query_executions (id,parent_execution_id) VALUES (?,NULL)",
+        )
+        .bind("query-child-legacy")
+        .execute(&user_db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO agent_runs (id,parent_execution_id) VALUES (?,NULL)")
+            .bind("agent-child-legacy")
+            .execute(&agent_db)
+            .await
+            .unwrap();
 
         let user_query_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE parent_execution_id=?")
@@ -483,6 +497,20 @@ mod tests {
         assert_eq!(agent_run_count, 1);
         assert_eq!(dispatch_count, 1);
         assert_eq!(repair_count, 1);
+
+        let legacy_user_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE parent_execution_id IS NULL")
+                .fetch_one(&user_db)
+                .await
+                .unwrap();
+        let legacy_agent_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id IS NULL")
+                .fetch_one(&agent_db)
+                .await
+                .unwrap();
+
+        assert_eq!(legacy_user_count, 1);
+        assert_eq!(legacy_agent_count, 1);
         assert_eq!(
             user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
             5
