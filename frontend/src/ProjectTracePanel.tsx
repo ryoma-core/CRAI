@@ -159,10 +159,22 @@ export default function ProjectTracePanel({
 }) {
   // A project switch is a new panel session. Keying the stateful body resets
   // timeline expansion and playback without cascading setState calls in an effect.
-  return <ProjectTracePanelContent key={projectId} projectId={projectId} />
+  return (
+    <ProjectTracePanelContent
+      key={projectId}
+      projectId={projectId}
+      onOpenAssetProject={onOpenAssetProject}
+    />
+  )
 }
 
-function ProjectTracePanelContent({ projectId }: { projectId: string }) {
+function ProjectTracePanelContent({
+  projectId,
+  onOpenAssetProject,
+}: {
+  projectId: string
+  onOpenAssetProject?: (assetProjectId: string, jobId: string) => void
+}) {
   const [trace, setTrace] = useState<TraceResponse | null>(null)
   const [causalTrace, setCausalTrace] = useState<CausalTraceResponse | null>(null)
   const [causalTraceBusyProjectId, setCausalTraceBusyProjectId] = useState<string | null>(null)
