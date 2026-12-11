@@ -3414,3 +3414,30 @@ CI run for the code commit:
 
 The run must be checked to completion. A queued/in-progress run is not a
 validation pass.
+
+
+7. PRIMARY DISPATCH UPDATE ERROR VISIBILITY
+-------------------------------------------
+A second discarded failure mode was found in the same worker path. The
+dispatch UPDATE result was only inspected through is_ok_and(...). A SQL error
+therefore behaved like a zero-row fenced update and was silently swallowed.
+
+The follow-up patch explicitly logs SQL errors from the primary dispatch
+failure-state UPDATE. A successful UPDATE affecting zero rows remains a
+non-mutating outcome, consistent with a stale/lost lease fence; it is not
+reported as a database error.
+
+The failure path now reports failures from:
+- primary fenced dispatch failure UPDATE;
+- project task failure-state UPDATE;
+- failure audit event insertion;
+- transaction commit.
+
+The transaction still needs a future atomicity policy/test for secondary
+write failure. This patch intentionally exposes evidence first and does not
+pretend to solve partial-commit consistency.
+
+CI attempt 124 for the earlier code commit c574ca10d2181956ca4ee5b7cc7e77f4925a728e
+was cancelled by a subsequent push before validation steps ran. It is NOT a
+pass or a code failure. A clean run will be started after this logical patch
+and its documentation are both on master.
