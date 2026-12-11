@@ -11840,7 +11840,9 @@ async fn fail_dispatch_after_resume_claim_miss(
                     "Resume-failure dispatch reset rollback failed for {dispatch_id}: {rollback_error}"
                 );
             }
-            return Err(format!("Could not reset failed Agent Task Dispatch: {error}"));
+            return Err(format!(
+                "Could not reset failed Agent Task Dispatch: {error}"
+            ));
         }
     };
     if reset.rows_affected() != 1 {
@@ -11871,7 +11873,9 @@ async fn fail_dispatch_after_resume_claim_miss(
                     "Resume-failure task-update rollback failed for {dispatch_id}: {rollback_error}"
                 );
             }
-            return Err(format!("Could not mark resumed Project Task failed: {error}"));
+            return Err(format!(
+                "Could not mark resumed Project Task failed: {error}"
+            ));
         }
     };
     if task_update.rows_affected() != 1 {
@@ -11885,9 +11889,9 @@ async fn fail_dispatch_after_resume_claim_miss(
         ));
     }
 
-    tx.commit()
-        .await
-        .map_err(|error| format!("Could not commit resume-failure transaction for {dispatch_id}: {error}"))?;
+    tx.commit().await.map_err(|error| {
+        format!("Could not commit resume-failure transaction for {dispatch_id}: {error}")
+    })?;
     Ok(true)
 }
 
@@ -19906,7 +19910,6 @@ mod resumed_dispatch_identity_tests {
     }
 }
 
-
 #[cfg(test)]
 mod resume_failure_transaction_tests {
     use super::fail_dispatch_after_resume_claim_miss;
@@ -19953,17 +19956,21 @@ mod resume_failure_transaction_tests {
         .unwrap();
 
         let result = fail_dispatch_after_resume_claim_miss(
-            &db, "project-1", "dispatch-1", "owner-1", 7, 100,
+            &db,
+            "project-1",
+            "dispatch-1",
+            "owner-1",
+            7,
+            100,
         )
         .await;
         assert!(result.is_err());
 
-        let dispatch_status: String = sqlx::query_scalar(
-            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
+        let dispatch_status: String =
+            sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         let task_status: String =
             sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
                 .fetch_one(&db)
@@ -19978,17 +19985,21 @@ mod resume_failure_transaction_tests {
     async fn successful_resume_failure_cleanup_updates_both_rows_atomically() {
         let db = fixture().await;
         assert!(fail_dispatch_after_resume_claim_miss(
-            &db, "project-1", "dispatch-1", "owner-1", 7, 100,
+            &db,
+            "project-1",
+            "dispatch-1",
+            "owner-1",
+            7,
+            100,
         )
         .await
         .unwrap());
 
-        let dispatch_status: String = sqlx::query_scalar(
-            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
+        let dispatch_status: String =
+            sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         let task_status: String =
             sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
                 .fetch_one(&db)
@@ -20003,18 +20014,22 @@ mod resume_failure_transaction_tests {
     async fn stale_owner_or_epoch_cannot_reset_dispatch_or_task() {
         let db = fixture().await;
         let stale = fail_dispatch_after_resume_claim_miss(
-            &db, "project-1", "dispatch-1", "old-owner", 6, 100,
+            &db,
+            "project-1",
+            "dispatch-1",
+            "old-owner",
+            6,
+            100,
         )
         .await
         .unwrap();
         assert!(!stale);
 
-        let dispatch_status: String = sqlx::query_scalar(
-            "SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
+        let dispatch_status: String =
+            sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='dispatch-1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         let task_status: String =
             sqlx::query_scalar("SELECT status FROM project_tasks WHERE id='task-1'")
                 .fetch_one(&db)
