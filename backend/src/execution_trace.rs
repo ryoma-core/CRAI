@@ -1,0 +1,234 @@
+use crate::{agent_control, AppState};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::{collections::BTreeSet, sync::Arc};
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": message.to_string() })))
+}
+
+/// Return the persisted child records associated with one Parent Execution ID.
+/// User DB and Agent DB remain independent; correlation is performed by the
+/// opaque ID and every project is permission-checked before any records return.
+pub async fn get_execution_trace(
+    State(state): State<Arc<AppState>>,
+    Path(parent_execution_id): Path<String>,
+) -> ApiResult {
+    if parent_execution_id.trim().is_empty()
+        || parent_execution_id.len() > 128
+        || parent_execution_id.contains('\0')
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Parent Execution ID is invalid",
+        ));
+    }
+
+    let query_rows = sqlx::query(
+        "SELECT qe.id,qe.project_id,qe.status,qe.query_text,qe.message_id,qe.created_at,
+                rr.id AS retrieval_run_id,rr.strategy,rr.status AS retrieval_status,
+                rr.created_at AS retrieval_created_at,m.evidence_envelope_json
+         FROM query_executions qe
+         LEFT JOIN retrieval_runs rr ON rr.query_execution_id=qe.id
+         LEFT JOIN messages m ON m.id=qe.message_id
+         WHERE qe.parent_execution_id=?
+         ORDER BY qe.created_at,qe.id,rr.created_at,rr.id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.user_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let agent_run_rows = sqlx::query(
+        "SELECT id,project_id,conversation_id,status,request_text,started_at_unix,
+                updated_at_unix,finished_at_unix
+         FROM agent_runs WHERE parent_execution_id=?
+         ORDER BY started_at_unix,id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let dispatch_rows = sqlx::query(
+        "SELECT id,project_id,task_id,agent_role,status,attempt,agent_run_id,
+                lease_epoch,created_at_unix,updated_at_unix
+         FROM agent_task_dispatches WHERE parent_execution_id=?
+         ORDER BY created_at_unix,id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let repair_attempt_rows = sqlx::query(
+        "SELECT id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
+         FROM agent_run_repair_attempts WHERE parent_execution_id=?
+         ORDER BY created_at_unix,id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let repair_lineage_rows = sqlx::query(
+        "SELECT id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,
+                event_type,summary,created_at_unix
+         FROM semantic_repair_lineage WHERE parent_execution_id=?
+         ORDER BY created_at_unix,id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let mut project_ids = BTreeSet::new();
+    for row in &query_rows {
+        if let Some(project_id) = row.get::<Option<String>, _>("project_id") {
+            project_ids.insert(project_id);
+        }
+    }
+    for row in &agent_run_rows {
+        project_ids.insert(row.get::<String, _>("project_id"));
+    }
+    for row in &dispatch_rows {
+        project_ids.insert(row.get::<String, _>("project_id"));
+    }
+    for row in &repair_attempt_rows {
+        project_ids.insert(row.get::<String, _>("project_id"));
+    }
+    for row in &repair_lineage_rows {
+        project_ids.insert(row.get::<String, _>("project_id"));
+    }
+
+    for project_id in &project_ids {
+        agent_control::require_permission(
+            &state,
+            project_id,
+            "workspace.read",
+            "project",
+        )
+        .await?;
+    }
+
+    let query_executions: Vec<Value> = query_rows
+        .iter()
+        .map(|row| {
+            let evidence_raw: Option<String> = row.get("evidence_envelope_json");
+            let evidence_envelope = evidence_raw
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+            json!({
+                "query_execution_id": row.get::<String, _>("id"),
+                "project_id": row.get::<Option<String>, _>("project_id"),
+                "status": row.get::<String, _>("status"),
+                "query": row.get::<String, _>("query_text"),
+                "message_id": row.get::<Option<String>, _>("message_id"),
+                "created_at": row.get::<String, _>("created_at"),
+                "retrieval_run": row.get::<Option<String>, _>("retrieval_run_id").map(|id| json!({
+                    "retrieval_run_id": id,
+                    "strategy": row.get::<Option<String>, _>("strategy"),
+                    "status": row.get::<Option<String>, _>("retrieval_status"),
+                    "created_at": row.get::<Option<String>, _>("retrieval_created_at")
+                })),
+                "evidence_envelope": evidence_envelope
+            })
+        })
+        .collect();
+
+    let agent_runs: Vec<Value> = agent_run_rows
+        .iter()
+        .map(|row| json!({
+            "agent_run_id": row.get::<String, _>("id"),
+            "project_id": row.get::<String, _>("project_id"),
+            "conversation_id": row.get::<Option<String>, _>("conversation_id"),
+            "status": row.get::<String, _>("status"),
+            "request": row.get::<String, _>("request_text"),
+            "started_at_unix": row.get::<i64, _>("started_at_unix"),
+            "updated_at_unix": row.get::<i64, _>("updated_at_unix"),
+            "finished_at_unix": row.get::<Option<i64>, _>("finished_at_unix")
+        }))
+        .collect();
+
+    let dispatches: Vec<Value> = dispatch_rows
+        .iter()
+        .map(|row| json!({
+            "dispatch_id": row.get::<String, _>("id"),
+            "project_id": row.get::<String, _>("project_id"),
+            "task_id": row.get::<String, _>("task_id"),
+            "agent_role": row.get::<String, _>("agent_role"),
+            "status": row.get::<String, _>("status"),
+            "attempt": row.get::<i64, _>("attempt"),
+            "agent_run_id": row.get::<Option<String>, _>("agent_run_id"),
+            "lease_epoch": row.get::<i64, _>("lease_epoch"),
+            "created_at_unix": row.get::<i64, _>("created_at_unix"),
+            "updated_at_unix": row.get::<i64, _>("updated_at_unix")
+        }))
+        .collect();
+
+    let repair_attempts: Vec<Value> = repair_attempt_rows
+        .iter()
+        .map(|row| json!({
+            "repair_attempt_id": row.get::<String, _>("id"),
+            "project_id": row.get::<String, _>("project_id"),
+            "agent_run_id": row.get::<String, _>("run_id"),
+            "attempt_number": row.get::<i64, _>("attempt_number"),
+            "error_fingerprint": row.get::<String, _>("error_fingerprint"),
+            "error_summary": row.get::<String, _>("error_summary"),
+            "created_at_unix": row.get::<i64, _>("created_at_unix")
+        }))
+        .collect();
+
+    let repair_lineage: Vec<Value> = repair_lineage_rows
+        .iter()
+        .map(|row| json!({
+            "lineage_event_id": row.get::<String, _>("id"),
+            "project_id": row.get::<String, _>("project_id"),
+            "task_id": row.get::<Option<String>, _>("task_id"),
+            "patch_batch_id": row.get::<String, _>("patch_batch_id"),
+            "repair_id": row.get::<String, _>("repair_id"),
+            "parent_event_id": row.get::<Option<String>, _>("parent_event_id"),
+            "sequence": row.get::<i64, _>("sequence"),
+            "event_type": row.get::<String, _>("event_type"),
+            "summary": row.get::<String, _>("summary"),
+            "created_at_unix": row.get::<i64, _>("created_at_unix")
+        }))
+        .collect();
+
+    let total_records = query_executions.len()
+        + agent_runs.len()
+        + dispatches.len()
+        + repair_attempts.len()
+        + repair_lineage.len();
+    if total_records == 0 {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Parent Execution ID was not found",
+        ));
+    }
+
+    Ok(Json(json!({
+        "schema": "cr-execution-trace/1.0.0",
+        "parent_execution_id": parent_execution_id,
+        "project_ids": project_ids,
+        "counts": {
+            "query_executions": query_executions.len(),
+            "agent_runs": agent_runs.len(),
+            "dag_dispatches": dispatches.len(),
+            "repair_attempts": repair_attempts.len(),
+            "repair_lineage_events": repair_lineage.len()
+        },
+        "query_executions": query_executions,
+        "agent_runs": agent_runs,
+        "dag_dispatches": dispatches,
+        "repair_attempts": repair_attempts,
+        "repair_lineage": repair_lineage
+    })))
+}
