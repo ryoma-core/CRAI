@@ -395,6 +395,8 @@ pub fn dispatch_engine_event(
 }
 
 /// Dispatch built-in lifecycle observers for the request planning boundary.
+/// The caller supplies the canonical Parent Execution ID after request/lease
+/// validation; lifecycle receipts must not mint a competing request identity.
 /// These handlers are intentionally side-effect-free; engine execution remains
 /// owned by the existing subsystem call sites.
 pub fn dispatch_request_lifecycle(
