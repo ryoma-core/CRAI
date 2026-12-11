@@ -6007,3 +6007,49 @@ Verification:
   success until run #259 completes.
 
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - DAG RECOVERY LEASE-LOSS CANCELLATION GAP
+====================================================================
+
+Source inspected:
+backend/src/studio_workflow.rs
+
+Confirmed behavior difference:
+- First-attempt DAG execution creates a oneshot signal. If the heartbeat cannot
+  renew the dispatch lease or renewal returns no matching owner/epoch, it
+  signals lease loss. The chat future is selected against that signal and is
+  dropped when lease ownership is lost.
+- Recovery execution starts a separate heartbeat, but on renewal failure it
+  only breaks the heartbeat loop. The recovery path then awaits
+  resume_future directly. It does not signal or cancel the in-flight resume.
+
+Impact:
+A recovery worker can continue model/tool work after its dispatch lease has
+been lost. The existing fenced DB mutations reject stale state writes, but
+they do not by themselves cancel an already-running model request or prevent
+all external work that may be in flight.
+
+Required fix:
+1) Give the recovery heartbeat a oneshot lease-loss signal.
+2) Select the resume future against that signal so lease loss drops the future.
+3) On lease loss, do not run the old worker's resume-failure finalization; leave
+   dispatch/task state to the current lease owner and recovery policy.
+4) Extract/reuse a small future-vs-lease-loss helper if it improves consistency.
+5) Add a regression test with a Drop probe proving the pending operation future
+   is dropped when the lease-loss signal arrives.
+6) Verify stale owner fencing and existing recovery rollback tests remain green.
+
+This is a source-confirmed gap, not yet fixed at the time of this entry.
+
+CI #259 checkpoint:
+- Linux and Windows Backend Rust formatting: PASS (both advanced to later steps).
+- Frontend lint/build: PASS.
+- Asset Agent Windows full check/test/release job: PASS.
+- Game E2E SDK full check/test/release job: PASS.
+- Linux Backend tests and Windows Backend cargo check were still running.
+- No Backend final PASS is claimed until both platform jobs complete all
+  required check, Clippy, tests, and release-build steps.
+
+====================================================================
