@@ -56,19 +56,25 @@ if ($HumanLabelsFile) {
         try { $label = $line | ConvertFrom-Json -ErrorAction Stop } catch {
             throw "Invalid human label JSONL at line $($lineNumber): $($_.Exception.Message)"
         }
-        if ([string]::IsNullOrWhiteSpace([string]$label.run_id) -or
-            [string]::IsNullOrWhiteSpace([string]$label.finding_id) -or
-            [string]::IsNullOrWhiteSpace([string]$label.labeler_id) -or
-            [string]::IsNullOrWhiteSpace([string]$label.rationale) -or
-            [string]$label.rationale.Length -gt 4096 -or
-            [string]$label.run_id.Length -gt 128 -or
-            [string]$label.finding_id.Length -gt 128 -or
-            [string]$label.labeler_id.Length -gt 128 -or
-            @('accept','reject','defer') -notcontains [string]$label.expected_decision) {
+        $runId = [string]$label.run_id
+        $findingId = [string]$label.finding_id
+        $labelerId = [string]$label.labeler_id
+        $rationale = [string]$label.rationale
+        $expectedDecision = [string]$label.expected_decision
+        if ([string]::IsNullOrWhiteSpace($runId) -or
+            [string]::IsNullOrWhiteSpace($findingId) -or
+            [string]::IsNullOrWhiteSpace($labelerId) -or
+            [string]::IsNullOrWhiteSpace($rationale) -or
+            $rationale.Length -gt 4096 -or
+            $runId.Length -gt 128 -or
+            $findingId.Length -gt 128 -or
+            $labelerId.Length -gt 128 -or
+            @('accept','reject','defer') -notcontains $expectedDecision) {
             throw "Human label line $($lineNumber) contains invalid or unbounded fields."
         }
         $evidenceRefs = @($label.evidence_refs | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
-        if ($evidenceRefs.Count -gt 32 -or @($evidenceRefs | Where-Object { $_.Length -gt 256 }).Count -gt 0) {
+        $oversizedEvidenceRefs = @($evidenceRefs | Where-Object { $_.Length -gt 256 })
+        if ($evidenceRefs.Count -gt 32 -or $oversizedEvidenceRefs.Count -gt 0) {
             throw "Human label line $($lineNumber) has too many or oversized evidence_refs."
         }
         $labels.Add([pscustomobject]@{
