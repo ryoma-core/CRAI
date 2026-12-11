@@ -1439,6 +1439,38 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+    sqlx::query(
+        "UPDATE agent_runs
+         SET parent_execution_id=(
+             SELECT d.parent_execution_id FROM agent_task_dispatches d
+             WHERE d.agent_run_id=agent_runs.id AND d.project_id=agent_runs.project_id
+             ORDER BY d.created_at_unix DESC,d.id DESC LIMIT 1
+         )
+         WHERE parent_execution_id IS NULL
+           AND EXISTS (
+             SELECT 1 FROM agent_task_dispatches d
+             WHERE d.agent_run_id=agent_runs.id AND d.project_id=agent_runs.project_id
+           )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE agent_run_repair_attempts
+         SET parent_execution_id=(
+             SELECT r.parent_execution_id FROM agent_runs r
+             WHERE r.id=agent_run_repair_attempts.run_id
+               AND r.project_id=agent_run_repair_attempts.project_id
+         )
+         WHERE parent_execution_id IS NULL
+           AND EXISTS (
+             SELECT 1 FROM agent_runs r
+             WHERE r.id=agent_run_repair_attempts.run_id
+               AND r.project_id=agent_run_repair_attempts.project_id
+               AND r.parent_execution_id IS NOT NULL
+           )",
+    )
+    .execute(pool)
+    .await?;
 
     let runtime_probe_columns = sqlx::query("PRAGMA table_info(agent_runtime_probe_health)")
         .fetch_all(pool)
