@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::{BTreeSet, HashMap}, sync::Arc};
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -33,13 +33,21 @@ pub async fn get_execution_trace(
 
     let query_rows = sqlx::query(
         "SELECT qe.id,qe.project_id,qe.status,qe.query_text,qe.message_id,qe.created_at,
-                rr.id AS retrieval_run_id,rr.strategy,rr.status AS retrieval_status,
-                rr.created_at AS retrieval_created_at,m.evidence_envelope_json
+                m.evidence_envelope_json
          FROM query_executions qe
-         LEFT JOIN retrieval_runs rr ON rr.query_execution_id=qe.id
          LEFT JOIN messages m ON m.id=qe.message_id
          WHERE qe.parent_execution_id=?
-         ORDER BY qe.created_at,qe.id,rr.created_at,rr.id",
+         ORDER BY qe.created_at,qe.id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.user_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let retrieval_rows = sqlx::query(
+        "SELECT id,query_execution_id,strategy,status,created_at
+         FROM retrieval_runs WHERE parent_execution_id=?
+         ORDER BY created_at,id",
     )
     .bind(&parent_execution_id)
     .fetch_all(&state.user_db)
@@ -118,26 +126,36 @@ pub async fn get_execution_trace(
         .await?;
     }
 
+    let mut retrievals_by_execution: HashMap<String, Vec<Value>> = HashMap::new();
+    for row in &retrieval_rows {
+        let query_execution_id: String = row.get("query_execution_id");
+        retrievals_by_execution
+            .entry(query_execution_id)
+            .or_default()
+            .push(json!({
+                "retrieval_run_id": row.get::<String, _>("id"),
+                "strategy": row.get::<String, _>("strategy"),
+                "status": row.get::<String, _>("status"),
+                "created_at": row.get::<String, _>("created_at")
+            }));
+    }
+
     let query_executions: Vec<Value> = query_rows
         .iter()
         .map(|row| {
+            let query_execution_id: String = row.get("id");
             let evidence_raw: Option<String> = row.get("evidence_envelope_json");
             let evidence_envelope = evidence_raw
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
             json!({
-                "query_execution_id": row.get::<String, _>("id"),
+                "query_execution_id": query_execution_id,
                 "project_id": row.get::<Option<String>, _>("project_id"),
                 "status": row.get::<String, _>("status"),
                 "query": row.get::<String, _>("query_text"),
                 "message_id": row.get::<Option<String>, _>("message_id"),
                 "created_at": row.get::<String, _>("created_at"),
-                "retrieval_run": row.get::<Option<String>, _>("retrieval_run_id").map(|id| json!({
-                    "retrieval_run_id": id,
-                    "strategy": row.get::<Option<String>, _>("strategy"),
-                    "status": row.get::<Option<String>, _>("retrieval_status"),
-                    "created_at": row.get::<Option<String>, _>("retrieval_created_at")
-                })),
+                "retrieval_runs": retrievals_by_execution.remove(&query_execution_id).unwrap_or_default(),
                 "evidence_envelope": evidence_envelope
             })
         })
