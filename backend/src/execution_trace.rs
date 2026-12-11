@@ -383,7 +383,8 @@ mod tests {
         sqlx::query(
             "CREATE TABLE query_executions (
                 id TEXT PRIMARY KEY,
-                parent_execution_id TEXT NOT NULL
+                parent_execution_id TEXT,
+                project_id TEXT
             )",
         )
         .execute(&user_db)
@@ -428,18 +429,42 @@ mod tests {
         .unwrap();
 
         let parent_id = "parent-cross-db-1";
-        sqlx::query("INSERT INTO query_executions (id,parent_execution_id) VALUES (?,?)")
-            .bind("query-child-1")
-            .bind(parent_id)
-            .execute(&user_db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO query_executions (id,parent_execution_id,project_id) VALUES (?,?,?)",
+        )
+        .bind("query-child-1")
+        .bind(parent_id)
+        .bind("project-main")
+        .execute(&user_db)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO retrieval_runs (id,parent_execution_id,query_execution_id) VALUES (?,?,?)",
         )
         .bind("retrieval-child-1")
         .bind(parent_id)
         .bind("query-child-1")
+        .execute(&user_db)
+        .await
+        .unwrap();
+
+        // A mismatched QueryExecution parent must not make the RetrievalRun
+        // disappear or bypass the owning project's permission check.
+        sqlx::query(
+            "INSERT INTO query_executions (id,parent_execution_id,project_id) VALUES (?,?,?)",
+        )
+        .bind("query-child-mismatched")
+        .bind("parent-unrelated")
+        .bind("project-private")
+        .execute(&user_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO retrieval_runs (id,parent_execution_id,query_execution_id) VALUES (?,?,?)",
+        )
+        .bind("retrieval-child-mismatched")
+        .bind(parent_id)
+        .bind("query-child-mismatched")
         .execute(&user_db)
         .await
         .unwrap();
@@ -465,12 +490,15 @@ mod tests {
         .unwrap();
 
         // A second execution proves the trace query does not mix unrelated work.
-        sqlx::query("INSERT INTO query_executions (id,parent_execution_id) VALUES (?,?)")
-            .bind("query-child-unrelated")
-            .bind("parent-unrelated")
-            .execute(&user_db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO query_executions (id,parent_execution_id,project_id) VALUES (?,?,?)",
+        )
+        .bind("query-child-unrelated")
+        .bind("parent-unrelated")
+        .bind("project-unrelated")
+        .execute(&user_db)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO agent_runs (id,parent_execution_id) VALUES (?,?)")
             .bind("agent-child-unrelated")
             .bind("parent-unrelated")
@@ -526,7 +554,19 @@ mod tests {
         .unwrap();
 
         assert_eq!(user_query_count, 1);
-        assert_eq!(retrieval_count, 1);
+        assert_eq!(retrieval_count, 2);
+
+        let mismatched_retrieval_project: Option<String> = sqlx::query_scalar(
+            "SELECT qe.project_id FROM retrieval_runs rr
+             LEFT JOIN query_executions qe ON qe.id=rr.query_execution_id
+             WHERE rr.parent_execution_id=? AND rr.id=?",
+        )
+        .bind(parent_id)
+        .bind("retrieval-child-mismatched")
+        .fetch_one(&user_db)
+        .await
+        .unwrap();
+        assert_eq!(mismatched_retrieval_project.as_deref(), Some("project-private"));
         assert_eq!(agent_run_count, 1);
         assert_eq!(dispatch_count, 1);
         assert_eq!(repair_count, 1);
@@ -548,7 +588,7 @@ mod tests {
         assert_eq!(legacy_agent_count, 1);
         assert_eq!(
             user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
-            5
+            6
         );
     }
 
