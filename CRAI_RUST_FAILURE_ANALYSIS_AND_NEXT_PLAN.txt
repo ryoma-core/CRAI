@@ -5055,3 +5055,50 @@ Next:
 5. Keep the local runtime, Knowledge Sync, Blender E2E, and fault-injection
   checks for the user's disposable Windows workstation validation.
 ================================================================================
+
+
+================================================================================
+CI #216 FINAL RESULT AND CI #217 FOLLOW-UP
+================================================================================
+
+CI #216 final result:
+https://github.com/ryoma-core/CRAI/actions/runs/48747709895
+Head: d91fc0a73784ed5695a8dde5ef673b076bf1ed2d
+Overall conclusion: FAILURE because Backend stopped at rustfmt.
+Other package results:
+- Game E2E SDK: format/check/Clippy/tests/release build PASS.
+  Test targets: 12 + 5 tests passed, no failures.
+- Frontend lint and production build: PASS.
+- Windows Asset Agent: format/check/Clippy/tests/release build PASS.
+  Asset Agent tests: 33 passed, 0 failed.
+- Backend: rustfmt failed before cargo check/Clippy/tests/release. Exact diff:
+  backend/src/main.rs, asset_projects fixture method-chain indentation.
+  No backend compiler/test failure was observed in this run.
+
+CI #217:
+https://github.com/ryoma-core/CRAI/actions/runs/48748470944
+Head: f694385ce08382a8a102ca3f814d77f5bb610219
+Observed:
+- Game E2E SDK: all steps PASS.
+- Frontend: lint/build PASS.
+- Backend rustfmt still found one method-chain indentation difference in
+  backend/src/main.rs around the asset_projects HTTP fixture. Backend
+  cargo check, Clippy, tests and release build were skipped.
+- The newly enabled Windows PowerShell syntax validator found one real
+  parser error in scripts/Test-CraiBrowserE2E.ps1, line 76, column 486.
+  The JavaScript CSS selector embedded in a PowerShell double-quoted string
+  contained unescaped inner double quotes:
+  section[aria-label="Cross-system projection checkpoint"]
+- The parser scanned 62 PowerShell scripts and reported exactly this one
+  parser error. Asset Agent Rust checks were skipped because the syntax
+  gate correctly failed first.
+
+Corrections prepared in the next commit:
+- Align the asset_projects SQL method chain to rustfmt's exact continuation
+  indentation.
+- Escape the two inner CSS-selector quotes with PowerShell backticks so the
+  JavaScript expression remains intact after PowerShell string expansion.
+- Re-run the repository-wide parser and all CI jobs. Do not suppress or skip
+  the syntax check.
+
+================================================================================

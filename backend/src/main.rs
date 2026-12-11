@@ -11259,12 +11259,12 @@ mod execution_trace_http_contract_tests {
         .await
         .unwrap();
         sqlx::query("INSERT INTO asset_projects (id,name,target_project_id) VALUES (?,?,?)")
-        .bind("asset-project-http")
-        .bind("HTTP Trace Asset Project")
-        .bind("allowed-project")
-        .execute(&pools.agent)
-        .await
-        .unwrap();
+            .bind("asset-project-http")
+            .bind("HTTP Trace Asset Project")
+            .bind("allowed-project")
+            .execute(&pools.agent)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO asset_jobs
              (id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)

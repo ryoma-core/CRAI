@@ -251,3 +251,13 @@ Windows/runtime/browser/Blender/Bevy/Knowledge/Cross-System acceptance gates
 still require fresh target-workstation evidence. See
 `docs/engineering/LOCAL_PC_WORK_CHECKLIST.txt` and
 `docs/CRAI_WEB_LOCAL_VALIDATION_PLAN_2026-12-11.txt`.
+
+
+## 2026-12-11 Windows script syntax gate finding
+
+The new Windows CI parser gate scanned 62 PowerShell scripts and found one
+pre-existing parser error in `scripts/Test-CraiBrowserE2E.ps1:76`: the CSS
+selector for the Cross-system projection checkpoint used unescaped double
+quotes inside a PowerShell double-quoted JavaScript expression. The fix
+escapes those inner quotes with PowerShell backticks. The parser gate remains
+enabled; it must pass before Windows Asset Agent checks proceed.
