@@ -19627,7 +19627,10 @@ mod role_state_atomicity_tests {
 
 #[cfg(test)]
 mod agent_runtime_pool_lease_tests {
-    use super::{claim_agent_runtime_pool_lease_with_capacity, AGENT_RUNTIME_POOL_LEASE_TTL_SECS};
+    use super::{
+        claim_agent_runtime_pool_lease_with_capacity,
+        claim_agent_runtime_pool_lease_with_capacity_and_ttl, AGENT_RUNTIME_POOL_LEASE_TTL_SECS,
+    };
     use sqlx::{
         sqlite::{SqliteConnectOptions, SqlitePoolOptions},
         SqlitePool,
@@ -19645,6 +19648,121 @@ mod agent_runtime_pool_lease_tests {
             .connect_with(options)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "spawned as a child process by the Agent runtime capacity recovery test"]
+    async fn agent_runtime_pool_process_child() {
+        let mode = std::env::var("CRAI_AGENT_POOL_PROCESS_MODE").unwrap();
+        let database_path = std::path::PathBuf::from(
+            std::env::var("CRAI_AGENT_POOL_PROCESS_DB").unwrap(),
+        );
+        let acquired_path = std::path::PathBuf::from(
+            std::env::var("CRAI_AGENT_POOL_PROCESS_ACQUIRED").unwrap(),
+        );
+        let pool = open_shared_pool(&database_path).await;
+        let lease = claim_agent_runtime_pool_lease_with_capacity_and_ttl(
+            pool.clone(),
+            "http://127.0.0.1:8082".to_owned(),
+            1,
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(lease.is_some(), "child process should acquire the endpoint lease");
+        std::fs::write(acquired_path, "claimed").unwrap();
+
+        match mode.as_str() {
+            "hold" => std::future::pending::<()>().await,
+            "recover" => pool.close().await,
+            other => panic!("unsupported Agent pool child mode: {other}"),
+        }
+    }
+
+    async fn wait_for_child_file(path: &std::path::Path) {
+        for _ in 0..500 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for Agent pool child file: {}", path.display());
+    }
+
+    fn spawn_agent_pool_child(
+        mode: &str,
+        database_path: &std::path::Path,
+        acquired_path: &std::path::Path,
+    ) -> std::process::Child {
+        use std::process::{Command, Stdio};
+
+        Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("agent_execution::agent_runtime_pool_lease_tests::agent_runtime_pool_process_child")
+            .arg("--ignored")
+            .arg("--nocapture")
+            .env("CRAI_AGENT_POOL_PROCESS_MODE", mode)
+            .env("CRAI_AGENT_POOL_PROCESS_DB", database_path)
+            .env("CRAI_AGENT_POOL_PROCESS_ACQUIRED", acquired_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn endpoint_capacity_recovers_after_real_owner_process_termination() {
+        let database_path =
+            std::env::temp_dir().join(format!("crai-agent-pool-process-{}.sqlite", Uuid::new_v4()));
+        let owner_acquired = database_path.with_extension("owner");
+        let recovery_acquired = database_path.with_extension("recovery");
+        let schema_pool = open_shared_pool(&database_path).await;
+        sqlx::query(
+            "CREATE TABLE agent_runtime_pool_leases (
+                id TEXT PRIMARY KEY,
+                runtime_url TEXT NOT NULL,
+                lease_expires_at_unix INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&schema_pool)
+        .await
+        .unwrap();
+        schema_pool.close().await;
+
+        let mut owner = spawn_agent_pool_child("hold", &database_path, &owner_acquired);
+        wait_for_child_file(&owner_acquired).await;
+
+        let contender_pool = open_shared_pool(&database_path).await;
+        let blocked = claim_agent_runtime_pool_lease_with_capacity_and_ttl(
+            contender_pool.clone(),
+            "http://127.0.0.1:8082".to_owned(),
+            1,
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(blocked.is_none(), "second OS process must respect the active capacity lease");
+        contender_pool.close().await;
+
+        owner.kill().unwrap();
+        let _ = owner.wait().unwrap();
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+        let mut recovery = spawn_agent_pool_child("recover", &database_path, &recovery_acquired);
+        wait_for_child_file(&recovery_acquired).await;
+        let status = recovery.wait().unwrap();
+        assert!(status.success(), "recovery child failed: {status}");
+
+        for path in [
+            database_path.clone(),
+            database_path.with_extension("sqlite-wal"),
+            database_path.with_extension("sqlite-shm"),
+            owner_acquired,
+            recovery_acquired,
+        ] {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[tokio::test]
