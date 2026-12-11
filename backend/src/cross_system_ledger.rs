@@ -831,9 +831,7 @@ pub async fn reconcile_events(
             .get("payload_sha256")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if let Some(mismatch) =
-            reconciliation_mismatch(expected, actual_type, actual_digest)
-        {
+        if let Some(mismatch) = reconciliation_mismatch(expected, actual_type, actual_digest) {
             mismatched.push(mismatch);
         }
     }
