@@ -13,22 +13,32 @@ use std::{
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
-fn evidence_envelope_matches_parent(envelope: &Value, parent_execution_id: &str) -> bool {
-    envelope
+fn evidence_envelope_matches_execution(
+    envelope: &Value,
+    parent_execution_id: &str,
+    query_execution_id: &str,
+) -> bool {
+    let parent_matches = envelope
         .get("parent_execution_id")
         .and_then(Value::as_str)
-        .is_none_or(|stored_id| stored_id == parent_execution_id)
+        .is_none_or(|stored_id| stored_id == parent_execution_id);
+    let query_matches = envelope
+        .get("query_execution_id")
+        .and_then(Value::as_str)
+        .is_none_or(|stored_id| stored_id == query_execution_id);
+    parent_matches && query_matches
 }
 
 fn decode_evidence_envelope(
     message_envelope_json: Option<&str>,
     outcome_json: Option<&str>,
     parent_execution_id: &str,
+    query_execution_id: &str,
 ) -> Option<Value> {
     let message_envelope =
         message_envelope_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     if let Some(envelope) = message_envelope {
-        if evidence_envelope_matches_parent(&envelope, parent_execution_id) {
+        if evidence_envelope_matches_execution(&envelope, parent_execution_id, query_execution_id) {
             return Some(envelope);
         }
     }
@@ -36,7 +46,7 @@ fn decode_evidence_envelope(
     outcome_json
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .and_then(|outcome| outcome.get("evidence_envelope").cloned())
-        .filter(|envelope| evidence_envelope_matches_parent(envelope, parent_execution_id))
+        .filter(|envelope| evidence_envelope_matches_execution(envelope, parent_execution_id, query_execution_id))
 }
 
 fn group_retrieval_runs_by_execution(retrieval_runs: &[Value]) -> HashMap<String, Vec<Value>> {
@@ -224,6 +234,7 @@ pub async fn get_execution_trace(
                 evidence_raw.as_deref(),
                 outcome_raw.as_deref(),
                 &parent_execution_id,
+                &query_execution_id,
             );
             json!({
                 "query_execution_id": query_execution_id,
@@ -625,10 +636,14 @@ mod tests {
     fn evidence_envelope_falls_back_to_query_outcome_when_message_link_is_missing() {
         let outcome = json!({
             "answer_gate": "accepted",
-            "evidence_envelope": {"parent_execution_id": "parent-1", "evidence_ids": ["e1"]}
+            "evidence_envelope": {
+                "parent_execution_id": "parent-1",
+                "query_execution_id": "query-1",
+                "evidence_ids": ["e1"]
+            }
         });
         let outcome_raw = outcome.to_string();
-        let decoded = decode_evidence_envelope(None, Some(&outcome_raw), "parent-1").unwrap();
+        let decoded = decode_evidence_envelope(None, Some(&outcome_raw), "parent-1", "query-1").unwrap();
         assert_eq!(decoded["parent_execution_id"], "parent-1");
         assert_eq!(decoded["evidence_ids"][0], "e1");
     }
@@ -637,42 +652,106 @@ mod tests {
     fn mismatched_message_evidence_falls_back_to_matching_query_outcome() {
         let message = json!({
             "parent_execution_id": "different-parent",
+            "query_execution_id": "query-expected",
             "source": "wrong-execution"
         })
         .to_string();
         let outcome = json!({
             "evidence_envelope": {
                 "parent_execution_id": "parent-expected",
+                "query_execution_id": "query-expected",
                 "source": "correct-execution"
             }
         })
         .to_string();
 
         let decoded =
-            decode_evidence_envelope(Some(&message), Some(&outcome), "parent-expected").unwrap();
+            decode_evidence_envelope(
+                Some(&message),
+                Some(&outcome),
+                "parent-expected",
+                "query-expected",
+            )
+            .unwrap();
         assert_eq!(decoded["source"], "correct-execution");
         assert_eq!(decoded["parent_execution_id"], "parent-expected");
     }
 
     #[test]
     fn mismatched_evidence_envelopes_are_not_returned_for_another_parent() {
-        let message = json!({"parent_execution_id": "parent-a"}).to_string();
+        let message = json!({
+            "parent_execution_id": "parent-a",
+            "query_execution_id": "query-1"
+        })
+        .to_string();
         let outcome = json!({
-            "evidence_envelope": {"parent_execution_id": "parent-b"}
+            "evidence_envelope": {
+                "parent_execution_id": "parent-b",
+                "query_execution_id": "query-1"
+            }
         })
         .to_string();
 
         assert!(
-            decode_evidence_envelope(Some(&message), Some(&outcome), "parent-requested").is_none()
+            decode_evidence_envelope(
+                Some(&message),
+                Some(&outcome),
+                "parent-requested",
+                "query-1",
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn evidence_envelope_from_another_query_execution_is_rejected() {
+        let message = json!({
+            "parent_execution_id": "parent-1",
+            "query_execution_id": "query-other",
+            "source": "wrong-query"
+        })
+        .to_string();
+        let outcome = json!({
+            "evidence_envelope": {
+                "parent_execution_id": "parent-1",
+                "query_execution_id": "query-other",
+                "source": "wrong-query"
+            }
+        })
+        .to_string();
+
+        assert!(
+            decode_evidence_envelope(
+                Some(&message),
+                Some(&outcome),
+                "parent-1",
+                "query-current",
+            )
+            .is_none()
         );
     }
 
     #[test]
     fn persisted_message_evidence_envelope_takes_precedence_over_outcome_copy() {
-        let message = json!({"source": "message"}).to_string();
-        let outcome = json!({"evidence_envelope": {"source": "outcome"}}).to_string();
-        let decoded =
-            decode_evidence_envelope(Some(&message), Some(&outcome), "parent-message").unwrap();
+        let message = json!({
+            "source": "message",
+            "query_execution_id": "query-message"
+        })
+        .to_string();
+        let outcome = json!({
+            "evidence_envelope": {
+                "source": "outcome",
+                "query_execution_id": "query-message"
+            }
+        })
+        .to_string();
+        let decoded = decode_evidence_envelope(
+            Some(&message),
+            Some(&outcome),
+            "parent-message",
+            "query-message",
+        )
+        .unwrap();
         assert_eq!(decoded["source"], "message");
     }
 }
