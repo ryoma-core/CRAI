@@ -201,6 +201,8 @@ impl DynamicReasoningPlan {
 
 #[derive(Debug, Clone)]
 pub struct CognitivePlan {
+    /// Canonical request identity shared with downstream execution stages.
+    pub parent_execution_id: Option<String>,
     pub intent: TaskIntent,
     pub response: ResponsePlan,
     /// Preserve the current retrieval behavior until retrieval evaluation
@@ -210,6 +212,11 @@ pub struct CognitivePlan {
 }
 
 impl CognitivePlan {
+    pub fn with_parent_execution_id(mut self, parent_execution_id: String) -> Self {
+        self.parent_execution_id = Some(parent_execution_id);
+        self
+    }
+
     pub fn from_question(question: &str) -> Self {
         let normalized = question.to_lowercase();
 
@@ -293,6 +300,7 @@ impl CognitivePlan {
         };
 
         Self {
+            parent_execution_id: None,
             intent,
             response: ResponsePlan::from_question(question),
             retrieval_top_k,
@@ -388,5 +396,20 @@ mod tests {
         let plan = CognitivePlan::from_question("Rust Ownership을 설명해 줘.");
         assert_eq!(plan.response.max_tokens, 24_576);
         assert_eq!(plan.retrieval_top_k, 16);
+    }
+}
+
+#[cfg(test)]
+mod parent_execution_id_tests {
+    use super::*;
+
+    #[test]
+    fn cognitive_plan_retains_the_canonical_parent_execution_id() {
+        let plan = CognitivePlan::from_question("Explain the retrieval pipeline")
+            .with_parent_execution_id("parent-cognitive-1".to_owned());
+        assert_eq!(
+            plan.parent_execution_id.as_deref(),
+            Some("parent-cognitive-1")
+        );
     }
 }
