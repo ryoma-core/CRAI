@@ -520,18 +520,20 @@ mod tests {
             .await
             .unwrap();
 
-        let user_query_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM query_executions WHERE parent_execution_id=?")
-                .bind(parent_id)
-                .fetch_one(&user_db)
-                .await
-                .unwrap();
-        let retrieval_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_runs WHERE parent_execution_id=?")
-                .bind(parent_id)
-                .fetch_one(&user_db)
-                .await
-                .unwrap();
+        let user_query_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM query_executions WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_one(&user_db)
+        .await
+        .unwrap();
+        let retrieval_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM retrieval_runs WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_one(&user_db)
+        .await
+        .unwrap();
         let agent_run_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM agent_runs WHERE parent_execution_id=?")
                 .bind(parent_id)
@@ -566,7 +568,10 @@ mod tests {
         .fetch_one(&user_db)
         .await
         .unwrap();
-        assert_eq!(mismatched_retrieval_project.as_deref(), Some("project-private"));
+        assert_eq!(
+            mismatched_retrieval_project.as_deref(),
+            Some("project-private")
+        );
         assert_eq!(agent_run_count, 1);
         assert_eq!(dispatch_count, 1);
         assert_eq!(repair_count, 1);
@@ -587,7 +592,11 @@ mod tests {
         assert_eq!(legacy_user_count, 1);
         assert_eq!(legacy_agent_count, 1);
         assert_eq!(
-            user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
+            user_query_count
+                + retrieval_count
+                + agent_run_count
+                + dispatch_count
+                + repair_count,
             6
         );
     }
