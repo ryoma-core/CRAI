@@ -613,7 +613,10 @@ Full disposable-workstation acceptance:
        $env:CRAI_CONTROL_TOKEN = '<local control token>'
 3. Supply the exact local model alias, a runtime query fixture, a disposable
    Asset Project ID, a disposable Workspace Project ID, and a relative test
-   file path inside that disposable workspace.
+   file path inside that disposable workspace. In Asset Studio, link the
+   disposable Asset Project's target Game Project to the same Workspace
+   Project so Project Trace can resolve its asset_job events and navigate to
+   the exact Asset Studio job.
 4. Run:
        .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -Full -RunRuntimeMemoryPressure -RuntimeModelId '<exact model alias>' -RuntimeQueriesFile '.\backend\evaluation\runtime-acceptance-queries.example.txt' -AssetProjectId '<disposable asset project id>' -WorkspaceProjectId '<disposable workspace project id>' -WorkspaceTestFilePath '<disposable relative file path>' -OutputPath '.\artifacts\twelve-domain-acceptance.json'
 5. Preserve the JSON report, Git SHA, console output, runtime logs, generated
