@@ -38,7 +38,11 @@ fn decode_evidence_envelope(
     let message_envelope =
         message_envelope_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     if let Some(envelope) = message_envelope {
-        if evidence_envelope_matches_execution(&envelope, parent_execution_id, query_execution_id) {
+        if evidence_envelope_matches_execution(
+            &envelope,
+            parent_execution_id,
+            query_execution_id,
+        ) {
             return Some(envelope);
         }
     }
@@ -46,7 +50,9 @@ fn decode_evidence_envelope(
     outcome_json
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .and_then(|outcome| outcome.get("evidence_envelope").cloned())
-        .filter(|envelope| evidence_envelope_matches_execution(envelope, parent_execution_id, query_execution_id))
+        .filter(|envelope| {
+            evidence_envelope_matches_execution(envelope, parent_execution_id, query_execution_id)
+        })
 }
 
 fn group_retrieval_runs_by_execution(retrieval_runs: &[Value]) -> HashMap<String, Vec<Value>> {
@@ -643,7 +649,8 @@ mod tests {
             }
         });
         let outcome_raw = outcome.to_string();
-        let decoded = decode_evidence_envelope(None, Some(&outcome_raw), "parent-1", "query-1").unwrap();
+        let decoded =
+            decode_evidence_envelope(None, Some(&outcome_raw), "parent-1", "query-1").unwrap();
         assert_eq!(decoded["parent_execution_id"], "parent-1");
         assert_eq!(decoded["evidence_ids"][0], "e1");
     }
