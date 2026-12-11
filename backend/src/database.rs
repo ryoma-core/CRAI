@@ -1430,6 +1430,15 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+    // Preserve a stable correlation identity for pre-migration dispatches.
+    // These legacy IDs are deterministic and do not imply a Chat QueryExecution.
+    sqlx::query(
+        "UPDATE agent_task_dispatches
+         SET parent_execution_id='legacy-dispatch:' || id
+         WHERE parent_execution_id IS NULL",
+    )
+    .execute(pool)
+    .await?;
 
     let runtime_probe_columns = sqlx::query("PRAGMA table_info(agent_runtime_probe_health)")
         .fetch_all(pool)
