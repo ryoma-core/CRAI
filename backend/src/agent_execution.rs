@@ -10489,7 +10489,8 @@ pub async fn process_chat_response(
         "agent_run.started".to_owned(),
         Some(run_id.clone()),
         json!({
-            "run_id":run_id,"conversation_id":conversation_id.clone(),
+            "run_id":run_id,"parent_execution_id":parent_execution_id.clone(),
+            "conversation_id":conversation_id.clone(),
             "request_bytes":user_request.len(),"resume_available":resume_available,
             "planned_action_count":actions.len()
         }),
