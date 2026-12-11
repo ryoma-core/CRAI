@@ -212,7 +212,8 @@ export default function AssetWorkspace({
       : null
     if (initialJobId && !jobRow) return
     navigationTargetRef.current = targetKey
-    ;(jobRow ?? projectCard).scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const target = jobRow ?? projectCard
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [initialProjectId, initialJobId, projects, jobs])
 
   const createProject = async (event: FormEvent) => {
