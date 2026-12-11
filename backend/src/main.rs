@@ -7707,7 +7707,7 @@ async fn chat(
                 "UPDATE agent_task_dispatches
                  SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
                  WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
-                   AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+                   AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
             )
             .bind(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300))
             .bind(now)
