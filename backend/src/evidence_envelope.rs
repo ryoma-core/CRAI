@@ -72,16 +72,19 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
                 }
             }
         }
-        if let Some(retrieval_run) = envelope.get("retrieval_run") {
-            if let Some(retrieval_parent) = retrieval_run
+        if let Some(retrieval_run) = envelope.get("retrieval_run").filter(|value| !value.is_null()) {
+            let retrieval_parent = retrieval_run
                 .get("parent_execution_id")
                 .and_then(Value::as_str)
-            {
-                if retrieval_parent != parent_execution_id {
-                    return Err(
-                        "Evidence Envelope RetrievalRun Parent Execution ID mismatch".into(),
-                    );
-                }
+                .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+                .ok_or_else(|| {
+                    "Evidence Envelope RetrievalRun Parent Execution ID is missing or invalid"
+                        .to_owned()
+                })?;
+            if retrieval_parent != parent_execution_id {
+                return Err(
+                    "Evidence Envelope RetrievalRun Parent Execution ID mismatch".into(),
+                );
             }
         }
     }
@@ -342,6 +345,24 @@ mod tests {
             "retrieval":event,
             "generation":event
         });
+        assert!(validate_envelope(&value).is_ok());
+    }
+
+    #[test]
+    fn rejects_retrieval_run_without_canonical_parent_execution_id() {
+        let mut value = valid_envelope();
+        value["parent_execution_id"] = json!("parent-1");
+        value["retrieval_run"] = json!({"schema":"cr-retrieval-run/1.0.0"});
+        assert!(validate_envelope(&value)
+            .unwrap_err()
+            .contains("RetrievalRun Parent Execution ID is missing or invalid"));
+
+        value["retrieval_run"] = json!({"parent_execution_id":"other-parent"});
+        assert!(validate_envelope(&value)
+            .unwrap_err()
+            .contains("RetrievalRun Parent Execution ID mismatch"));
+
+        value["retrieval_run"] = json!({"parent_execution_id":"parent-1"});
         assert!(validate_envelope(&value).is_ok());
     }
 
