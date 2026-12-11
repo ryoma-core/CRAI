@@ -60,7 +60,8 @@ if ($baseline -and $baseline.backend_base_url -ne $base) {
 }
 if ($baseline) {
     $baselineIds = @($baseline.experiences | ForEach-Object { [string]$_.id })
-    if ($baselineIds.Count -ne @($baselineIds | Select-Object -Unique).Count) {
+    $uniqueBaselineIds = @($baselineIds | Select-Object -Unique)
+    if ($baselineIds.Count -ne $uniqueBaselineIds.Count) {
         throw 'Baseline snapshot contains duplicate experience IDs.'
     }
 }
