@@ -4228,3 +4228,95 @@ agent follow-up, DAG dispatch, repair, and final evidence envelope.
 
 END CI #143 SUCCESS RECORD
 ====================================================================
+
+
+====================================================================
+PHASE 2 UPDATE: CANONICAL PARENT EXECUTION ID - IMPLEMENTATION IN PROGRESS
+====================================================================
+
+SOURCE AUDIT FINDINGS
+---------------------
+The previous TEN-AREA status marked Phase 2 as not started. That status was
+stale relative to the source tree. The following pieces already existed:
+- User DB: query_executions.parent_execution_id and retrieval_runs.parent_execution_id.
+- Agent DB: agent_runs, agent_task_dispatches, agent_run_repair_attempts and
+  semantic_repair_lineage parent_execution_id columns and parent indexes.
+- Chat restored a DAG dispatch parent ID only after validating the persisted
+  dispatch lease.
+- QueryExecution, RetrievalRun, Agent Run and Evidence Envelope already carried
+  the parent ID in their respective persistence paths.
+- GET /api/executions/{parent_execution_id} already correlated User DB and
+  Agent DB records without cross-database foreign keys.
+
+Two concrete gaps were found:
+1. The canonical parent ID was selected after CognitivePlan construction.
+   Hook lifecycle also generated its own request ID, so Cognitive Core and
+   lifecycle did not receive the same identity at the time they were created.
+2. Execution trace read Evidence Envelope only through messages.evidence_envelope_json.
+   QueryExecution also persists the envelope in outcome_json, but the trace did
+   not fall back to that durable copy when a message link was absent. Retrieval
+   metadata was also omitted from the trace response.
+
+PATCH APPLIED TO MASTER
+----------------------
+Files:
+- backend/src/main.rs
+- backend/src/cognitive_core.rs
+- backend/src/hook_system.rs
+- backend/src/execution_trace.rs
+
+Changes:
+1. Select/create the Parent Execution ID after internal DAG lease validation
+   and before Cognitive Core planning. Caller-supplied IDs remain stripped at
+   handler entry; only a persisted, validated DAG dispatch can restore one.
+2. Store the ID in CognitivePlan and pass the same ID into Hook Lifecycle
+   dispatch instead of generating a second request identity.
+3. Keep existing child IDs unchanged: QueryExecution, RetrievalRun, Agent Run,
+   DAG Dispatch and Repair Attempt remain independently addressable.
+4. Execution trace now returns RetrievalRun metadata, exposes the parent ID
+   on Agent Run/Dispatch/Repair records, and reads Evidence Envelope from the
+   durable QueryExecution outcome when the message-level copy is unavailable.
+5. Execution trace record counts now include RetrievalRun rows.
+
+REGRESSION TESTS ADDED
+----------------------
+- CognitivePlan retains its canonical Parent Execution ID.
+- Hook lifecycle receipts preserve the caller-provided canonical ID.
+- Execution trace falls back to QueryExecution outcome_json for Evidence
+  Envelope when the message link is missing.
+- Message-level Evidence Envelope remains preferred when both copies exist.
+
+VALIDATION STATUS
+-----------------
+Source commits were pushed to master with CI skipped while assembling the
+coherent change set. A full GitHub Actions run must validate the final commit.
+No Phase 2 completion claim is made until:
+- cargo fmt --check passes;
+- cargo check --locked passes;
+- Clippy all-targets passes;
+- all backend tests pass;
+- release build passes;
+- frontend lint/build pass;
+- the exact final SHA has a successful GitHub Actions run.
+
+REMAINING PHASE 2 WORK
+----------------------
+- Add an end-to-end test that seeds User DB and Agent DB records with one
+  Parent Execution ID and exercises the execution-trace response contract.
+- Verify one real Chat request produces the same ID in Cognitive Core metadata,
+  Hook Lifecycle receipts, QueryExecution, RetrievalRun, Agent Run,
+  Dispatch, Repair Attempt and final Evidence Envelope.
+- Verify the internal DAG lease path preserves the persisted Parent ID and
+  external callers cannot override it.
+- Verify legacy migration rows remain distinguishable and are not falsely
+  attributed to a new Chat execution.
+
+NEXT ACTION
+-----------
+Inspect the full CI result for the final Phase 2 patch SHA. Fix only failures
+supported by exact diagnostics, append the result, then complete the
+cross-database trace and real-request lineage tests before marking Phase 2
+complete.
+
+END PHASE 2 UPDATE
+====================================================================
