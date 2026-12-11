@@ -5331,3 +5331,57 @@ E. NEXT IMPLEMENTATION ORDER
 Last audited master: c13259510ac5199c3e8f1baa5ec722cbc3613954
 Last verified CI: #219 (SUCCESS)
 ====================================================================
+
+
+====================================================================
+IMPLEMENTATION BATCH: EXECUTION CORRELATION AND LEASE DEADLINE HARDENING
+====================================================================
+
+Changes committed after the CI #219 baseline:
+
+1. backend/src/evidence_envelope.rs
+   - A non-null nested RetrievalRun now MUST carry a valid
+     parent_execution_id and it MUST equal the enclosing Evidence Envelope
+     Parent Execution ID.
+   - Previously, a missing nested RetrievalRun Parent ID silently bypassed
+     the consistency check even when the envelope had a canonical Parent ID.
+   - Added deterministic tests for missing, mismatched, and matching values.
+   - Legacy envelopes without Parent ID remain readable; null RetrievalRun
+     metadata remains allowed for requests that did not execute retrieval.
+
+2. backend/src/agent_message_bus.rs
+   - Dispatch message publication now treats lease_expires_at_unix == now
+     as expired. The previous expires < now check admitted a message exactly
+     at the expiry second.
+   - Added a deterministic boundary test covering before, at, and after expiry.
+
+3. backend/src/main.rs
+   - Claimed task dispatch authorization now uses the same exclusive expiry
+     boundary: expires_at_unix <= now is expired.
+   - The renewal UPDATE now requires lease_expires_at_unix > now, preventing
+     a lease from being extended at its exact expiration deadline.
+   - Added a deterministic boundary test for the dispatch expiry predicate.
+
+Commits:
+- 35e7c38e: require RetrievalRun Parent Execution ID correlation.
+- 11061d99: reject Agent messages at the lease expiry boundary.
+- 46e39076: align task dispatch expiry checks.
+- 7e68e4d5: prevent renewal at the expiry boundary.
+
+Validation:
+- These commits were initially created with [skip ci] while batching the
+  related source edits. They have NOT yet been validated by CI.
+- No CRAI Runtime, Knowledge Sync, Blender job, or workstation E2E was run.
+- Next action: trigger a normal CI run on the consolidated master head and
+  inspect every job, including format, cargo check, Clippy, tests and release
+  builds. Do not mark these fixes validated until that run is green.
+
+Remaining broad work:
+- Continue the 12-domain source audit beyond these focused fixes.
+- The acceptance matrix still requires target-Windows process contention,
+  AppContainer/ACL recovery, real Blender -> GLB -> Bevy execution, browser
+  write workflows, runtime telemetry/soak/failover, producer reconciliation,
+  and operator-provided longitudinal Knowledge/Memory evaluation.
+- The user's local Runtime must remain stopped until the user performs
+  workstation validation.
+====================================================================
