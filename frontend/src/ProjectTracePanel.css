@@ -22,7 +22,7 @@
 
 .project-trace-reconciliation-controls {
   display: grid;
-  grid-template-columns: minmax(120px, 180px) minmax(220px, 1fr) auto;
+  grid-template-columns: minmax(120px, 180px) minmax(220px, 1fr) minmax(220px, 1fr) auto;
   gap: 8px;
   align-items: stretch;
 }
