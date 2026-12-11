@@ -6156,3 +6156,16 @@ Next:
    Self-Repair postcondition/rollback, and actual Blender-to-GLB-to-Bevy E2E.
 
 ====================================================================
+
+
+CI #261 formatting failure and correction:
+- Run #261 tested code commit 443f0c912613ac6d46d831949e1495642c03aafa.
+- Linux Backend stopped at Rust formatting. Frontend and Game E2E SDK passed.
+- The exact rustfmt diff identified three layout issues in execution_trace.rs:
+  1) A retrieval_run_id equality expression should remain on one line.
+  2) The Evidence Envelope matcher call was over-indented.
+  3) One test's let assignment should format as a direct function call followed by .unwrap().
+- Applied the exact CI layout in:
+  a85c4f9b54b4df5caf1dd4cda4e94edcd0faae93
+  style(trace): apply CI 261 rustfmt corrections
+- This correction has not yet received a confirmed full CI result. Run #261 was still active in Windows Backend and Asset Agent when this checkpoint was recorded; its final result must not be inferred.
