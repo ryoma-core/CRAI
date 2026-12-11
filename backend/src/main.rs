@@ -7944,6 +7944,7 @@ async fn chat(
         });
     payload["crai_parent_execution_id"] = json!(parent_execution_id);
     let dynamic_reasoning_plan = json!({
+        "parent_execution_id": parent_execution_id,
         "reasoning": cognitive_plan.as_ref().map(|plan| plan.reasoning.as_json()).unwrap_or_else(|| json!({})),
         "hook_plan": hook_plan,
         "lifecycle_dispatch": lifecycle_dispatch
