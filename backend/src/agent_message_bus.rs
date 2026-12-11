@@ -17,6 +17,10 @@ use uuid::Uuid;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
+fn dispatch_lease_is_current(expires_at_unix: i64, now_unix: i64) -> bool {
+    expires_at_unix > now_unix
+}
+
 fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error": message.to_string()})))
 }
@@ -405,7 +409,7 @@ pub async fn send_message(
     if status != "running"
         || lease_epoch != input.lease_epoch
         || lease_owner != input.lease_owner
-        || expires < now_unix()
+        || !dispatch_lease_is_current(expires, now_unix())
     {
         return Err(err(
             StatusCode::CONFLICT,
@@ -701,6 +705,13 @@ mod tests {
             ..first_page
         };
         assert!(validate_list_cursor(&invalid_global_sequence).is_err());
+    }
+
+    #[test]
+    fn dispatch_lease_expires_at_the_exact_deadline() {
+        assert!(dispatch_lease_is_current(101, 100));
+        assert!(!dispatch_lease_is_current(100, 100));
+        assert!(!dispatch_lease_is_current(99, 100));
     }
 
     #[test]
