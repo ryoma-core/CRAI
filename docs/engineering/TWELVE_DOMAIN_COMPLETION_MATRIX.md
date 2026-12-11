@@ -66,12 +66,12 @@ Write-Host "Acceptance process exit code: $acceptanceExitCode"
 
 | # | Domain | Existing foundation | Remaining completion evidence |
 |---:|---|---|---|
-| 1 | Knowledge Intelligence | Typed graph entities/relations, aliases, temporal validity, claim-backed paths, confidence policy | Windows execution of operator-labeled confidence calibration and exclusive-predicate temporal-conflict diagnostics; large-graph traversal benchmark |
+| 1 | Knowledge Intelligence | Typed graph entities/relations, aliases, temporal validity, claim-backed paths, confidence policy; read-only repeated retrieval evaluation now reports precision@k, source-path recall, MRR, evidence provenance, duplicate IDs, and top-k stability across repeated queries | Windows execution of operator-labeled confidence calibration and exclusive-predicate temporal-conflict diagnostics; large-graph traversal benchmark; run the new retrieval evaluation with a repository-specific labeled JSONL dataset |
 | 2 | Query & Reasoning | Intent planner, adaptive BM25/ANN, Graph/Temporal/Symbol routes, answer evidence gate | Per-mode retrieval and answer evaluation on operator-provided cases; evidence completeness and abstention checks; stable generation fingerprints |
 | 3 | Project Engineering | Parser-derived symbol/dependency graph, Rust CFG, dataflow, taint, impact and backward slicing | Per-language precision/recall; unresolved/ambiguous reference reporting; Windows compiler cross-check; explicit unsupported-language boundaries |
 | 4 | DAG Scheduler | Persistent worker, leases, fencing, retry backoff, cycle detection, recovery; independent-SQLite-pool single-winner claim test | Execute multi-process contention on Windows; lease-expiry and worker-kill fault injection; fairness/starvation; restart and idempotency evidence |
 | 5 | Multi-Agent | Architect/Developer/Reviewer/Tester roles, runtime pools, evidence arbitration, Ryoma Decision Constitution, hard two-round peer review, SQLite-backed cross-process per-endpoint capacity leases with TTL renewal | Real OS-process capacity contention and owner-kill recovery fixture is implemented and awaits CI execution; Windows process-level isolation; adversarial arbitration fixtures; human-adjudicated disagreement report |
-| 6 | Cognitive Memory | Working/episodic/semantic/procedural/archive tiers, provenance-gated promotion, consolidation, authenticated bounded source export | Longitudinal retention tests; contradiction-safe merge; embedding similarity evaluation; export/deletion and rebuild verification |
+| 6 | Cognitive Memory | Working/episodic/semantic/procedural/archive tiers, provenance-gated promotion, consolidation, authenticated bounded source export; read-only retrieval repeatability evaluation is available as a separate evidence input | Longitudinal retention across source changes and interrupted/resumed Sync; contradiction-safe merge; embedding similarity evaluation; export/deletion and rebuild verification across repeated user sessions |
 | 7 | Asset MCP | Paired Windows Agent, one-time pairing-code consumption helper and expiry tests, current-user DPAPI protect/unprotect tests, revoked-token fail-closed handling, approval-gated jobs, interactive Blender workflow | API lifecycle acceptance exercises one-time pairing, authenticated heartbeat, replay denial and revocation with cleanup; backend tests cover concurrent one-time code consumption; Windows DPAPI round-trip tests added. Execute these on Windows; local Agent process reconnect/desktop-session recovery; cancellation and upgrade E2E; authorization and audit verification |
 | 8 | Asset Production | Per-job AppContainer supervisor is wired to the strict background Blender generation path; CreateProcessW + STARTUPINFOEX + SECURITY_CAPABILITIES; suspended launch, exact token SID/restricted-state checks, per-worker kill-on-close Job Object, durable SID-scoped ACL recovery, concurrent-worker preservation, workspace/source/extension ACL lifecycle, actual TokenCapabilities inspection rejecting internetClient/internetClientServer/privateNetworkClientServer, artifact hashes/revisions/QA/promotion; Asset Research Jobs with Wikipedia/Wikidata adapters, source hashes/licenses, editable approved Design Briefs, and approval-gated handoff to existing Asset Jobs | Execute `Test-CraiAssetPipelineE2E.ps1` against a disposable linked Bevy Asset Project to verify real Blender generation, independent GLB validation, and exact Bevy reload; execute loopback and non-loopback private-interface egress denial probes on Windows; public Internet access is denied by the enforced absence of internetClient capability; hostile descendant and forced-supervisor termination evidence; Blender revision recovery; fault injection for ACL restore, profile deletion and nested Job assignment; malformed-journal fail-closed and concurrent startup-recovery serialization tests are implemented but await Windows execution |
 | 9 | Runtime Optimization | Runtime profiles, health probes, failover, lease-drained switching, KV-cache and tiered-memory estimates, cross-process RuntimeManager admission, Windows sequential/concurrent/soak benchmarks, host/process CPU-RAM-GPU-VRAM-disk-network telemetry, Agent/LLM admission telemetry, rule-based bottleneck diagnosis, adaptive DAG dispatch and host-wide LLM admission throttling | Run Resource Intelligence collector and verify sample freshness/attribution; calibrate CPU/RAM/VRAM/GPU/disk/network/LLM diagnosis with controlled pressure; execute two-Backend shared-admission contention and recovery; validate adaptive LLM/DAG limits, expiry/hysteresis, per-process VRAM and actual inference latency; run concurrent load, failover, and soak under memory pressure
@@ -369,3 +369,22 @@ repository work.
   the same as the disposable Workspace Project used for Project Trace.
   Otherwise no linked asset_job event is expected and the browser reports
   the navigation check as skipped/inconclusive.
+
+## Read-only Knowledge retrieval evaluation
+
+- Added backend/evaluation/Invoke-KnowledgeRetrievalEvaluation.ps1. It reads
+  operator-supplied JSONL cases and calls POST /api/knowledge/search without
+  starting Knowledge Sync or mutating the index.
+- Each case can specify query, top_k, expected_source_paths, and expected_terms.
+  Repeated rounds calculate precision@k, source-path recall when labels are
+  supplied, MRR, evidence provenance validity, duplicate chunk IDs, index
+  count stability, and exact top-k chunk stability.
+- Invoke-TwelveDomainAcceptance.ps1 can run it with
+  -RunKnowledgeRetrievalEvaluation -KnowledgeEvaluationCasesFile <path>.
+  The report records case-level metrics and configured thresholds.
+- Dataset line format (one JSON object per line):
+  {"case_id":"rust-ownership","query":"How does the project handle owned event payloads?","expected_source_paths":["backend/src/agent_execution.rs"],"expected_terms":["owned"],"top_k":5}
+- This is a repeatability/quality probe over the current index, not a
+  longitudinal Cognitive Memory retention certificate. Memory promotion,
+  contradiction-safe merge, deletion/rebuild, interrupted Sync and resume
+  must still be evaluated across operator-controlled sessions and snapshots.
