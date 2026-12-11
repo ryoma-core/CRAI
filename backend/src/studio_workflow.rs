@@ -1700,6 +1700,10 @@ async fn claim_ready_tasks_impl(
                             "DAG dispatch failure event could not be recorded for {dispatch_id}: {error}"
                         );
                     }
+                } else if let Err(error) = updated {
+                    eprintln!(
+                        "DAG dispatch failure state could not be persisted for {dispatch_id}: {error}"
+                    );
                 }
                 if let Err(error) = failure_tx.commit().await {
                     eprintln!(
