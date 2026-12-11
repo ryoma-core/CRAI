@@ -2487,7 +2487,7 @@ async fn persist_agent_role_state_fenced(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
            AND status='running' AND lease_owner=? AND lease_epoch=?
-           AND lease_expires_at_unix>=?",
+           AND lease_expires_at_unix>?",
     )
     .bind(dispatch_id.clone())
     .bind(project_id.clone())
@@ -2875,7 +2875,7 @@ async fn set_execution_stage_fenced(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
            AND status='running' AND lease_owner=? AND lease_epoch=?
-           AND lease_expires_at_unix>=?",
+           AND lease_expires_at_unix>?",
     )
     .bind(dispatch_id)
     .bind(project_id.clone())
@@ -9589,7 +9589,7 @@ async fn finalize_agent_run(
         let checked = sqlx::query(
             "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
              WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
-               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
         )
         .bind(dispatch_id.to_owned())
         .bind(project_id.clone())
@@ -9931,7 +9931,7 @@ async fn guard_dispatch_lease_tx(
     let guarded = sqlx::query(
         "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
-           AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+           AND status='running' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
     )
     .bind(dispatch_id.to_owned())
     .bind(project_id.to_owned())
@@ -10455,7 +10455,7 @@ pub async fn process_chat_response(
              SET status='running',agent_run_id=?,lease_expires_at_unix=?,updated_at_unix=?
              WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
                AND COALESCE(parent_execution_id,'')=COALESCE(?,'')
-               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
         )
         .bind(run_id.clone())
         .bind(now.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
@@ -11846,7 +11846,7 @@ async fn fail_dispatch_after_resume_claim_miss(
         "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
          retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
          WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
-           AND status='running' AND lease_expires_at_unix>=?",
+           AND status='running' AND lease_expires_at_unix>?",
     )
     .bind(now)
     .bind(now)
@@ -12388,7 +12388,7 @@ pub(crate) async fn resume_run_impl(
                 "UPDATE agent_task_dispatches SET status='running',
                  lease_expires_at_unix=?,updated_at_unix=?
                  WHERE id=? AND project_id=? AND agent_run_id=?
-                   AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?"
+                   AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?"
             ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
              .bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone()).bind(expected_epoch).bind(now)
              .execute(&mut *dispatch_tx).await
@@ -17826,7 +17826,7 @@ mod tests {
         let claim_sql = "UPDATE agent_task_dispatches
             SET lease_owner=?,lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?
             WHERE id=? AND project_id=? AND status='claimed'
-              AND lease_owner='worker-old' AND lease_epoch=7 AND lease_expires_at_unix>=?";
+              AND lease_owner='worker-old' AND lease_epoch=7 AND lease_expires_at_unix>?";
         let left_db = db.clone();
         let right_db = db.clone();
         let (left, right) = tokio::join!(
@@ -17892,7 +17892,7 @@ mod tests {
             "UPDATE agent_task_dispatches SET status='completed'
              WHERE id='dispatch-race' AND project_id='project-race'
                AND status='claimed' AND lease_owner=? AND lease_epoch=8
-               AND lease_expires_at_unix>=100",
+               AND lease_expires_at_unix>100",
         )
         .bind(&winner)
         .execute(&db)
@@ -17921,13 +17921,13 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO agent_task_dispatches VALUES('dispatch-1','project-1','run-1','running','worker-a',7,99,50)"
+            "INSERT INTO agent_task_dispatches VALUES('dispatch-1','project-1','run-1','running','worker-a',7,100,50)"
         ).execute(&db).await.unwrap();
         let expired = sqlx::query(
             "UPDATE agent_task_dispatches SET status='completed',updated_at_unix=100
              WHERE id='dispatch-1' AND project_id='project-1' AND agent_run_id='run-1'
                AND status='running' AND lease_owner='worker-a' AND lease_epoch=7
-               AND lease_expires_at_unix>=100",
+               AND lease_expires_at_unix>100",
         )
         .execute(&db)
         .await
@@ -17947,7 +17947,7 @@ mod tests {
             "UPDATE agent_task_dispatches SET status='completed',updated_at_unix=100
              WHERE id='dispatch-1' AND project_id='project-1' AND agent_run_id='run-1'
                AND status='running' AND lease_owner='worker-a' AND lease_epoch=7
-               AND lease_expires_at_unix>=100",
+               AND lease_expires_at_unix>100",
         )
         .execute(&db)
         .await
