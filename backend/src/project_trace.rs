@@ -180,7 +180,7 @@ pub async fn project_trace(
     })?;
 
     let asset_rows = sqlx::query(
-        "SELECT aj.id,aj.job_type,aj.title,aj.status,aj.result_json,aj.created_at_unix,aj.updated_at_unix
+        "SELECT aj.id,aj.asset_project_id,aj.job_type,aj.title,aj.status,aj.result_json,aj.created_at_unix,aj.updated_at_unix
          FROM asset_jobs aj
          WHERE EXISTS(
              SELECT 1 FROM asset_projects ap
@@ -446,6 +446,7 @@ pub async fn project_trace(
             "timestamp_unix": row.get::<i64,_>("created_at_unix"),
             "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
             "kind": "asset_job",
+            "asset_project_id": row.get::<String,_>("asset_project_id"),
             "job_type": row.get::<String,_>("job_type"),
             "title": row.get::<String,_>("title"),
             "status": row.get::<String,_>("status"),
