@@ -19427,8 +19427,8 @@ pub async fn get_arbitration_quality(
             agreement = agreement.saturating_add(1);
         } else if disagreements.len() < 100 {
             let evidence_refs_json: String = row.get("evidence_refs_json");
-            let evidence_refs = serde_json::from_str::<Value>(&evidence_refs_json)
-                .unwrap_or_else(|_| json!([]));
+            let evidence_refs =
+                serde_json::from_str::<Value>(&evidence_refs_json).unwrap_or_else(|_| json!([]));
             disagreements.push(json!({
                 "run_id":key.0,
                 "finding_id":key.1,
