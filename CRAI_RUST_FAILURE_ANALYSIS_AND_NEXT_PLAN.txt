@@ -3396,3 +3396,21 @@ has completed.
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+6. PATCH FORMATTING FOLLOW-UP
+-----------------------------
+The first diagnostic message edit was inspected immediately after commit.
+The generated source contained an overlong whitespace run inside a string
+literal because the edit operation folded a source line. This was corrected
+in a follow-up commit by shortening the diagnostic text. The final source
+snippet was re-fetched and checked before validation.
+
+Formatting follow-up commit:
+c574ca10d2181956ca4ee5b7cc7e77f4925a728e
+
+CI run for the code commit:
+- No workflow run was returned at the time of this lookup.
+
+The run must be checked to completion. A queued/in-progress run is not a
+validation pass.
