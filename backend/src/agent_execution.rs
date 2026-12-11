@@ -11535,7 +11535,7 @@ pub async fn attach_verification(
             "Independent Compiler Check evidence attached to the Agent Run",
             json!({
                 "run_id":run_id,
-                "parent_execution_id":parent_execution_id,
+                "parent_execution_id":parent_execution_id.clone(),
                 "check_id":payload.check_id,
                 "command":command,
                 "status":check_status,
