@@ -4462,3 +4462,79 @@ Do not mark Phase 2 complete. Outstanding evidence:
 
 END PHASE 2 INPUT TRUST UPDATE
 ====================================================================
+
+
+====================================================================
+PHASE 2 UPDATE: LEGACY ISOLATION AND AGENT PROPAGATION AUDIT
+====================================================================
+
+LEGACY CORRELATION MIGRATION AUDIT
+----------------------------------
+Reviewed the Agent DB initialization migration in backend/src/database.rs.
+
+Observed migration behavior:
+- Existing agent_task_dispatches rows with NULL Parent ID receive the
+  deterministic synthetic identity 'legacy-dispatch:' || dispatch_id.
+- Existing agent_runs rows with NULL Parent ID inherit the latest linked
+  dispatch Parent ID when a matching dispatch exists in the same project.
+- Existing agent_run_repair_attempts rows with NULL Parent ID inherit the
+  Parent ID from their owning Agent Run when available.
+- User DB QueryExecution and RetrievalRun Parent ID columns remain nullable;
+  NULL legacy records are not assigned a new Chat Parent ID.
+
+This means the Agent DB's migrated legacy records are generally isolated by
+synthetic legacy IDs rather than NULL. The regression test additionally
+covers NULL values as a defensive query-isolation case, not as a claim that
+all deployed legacy Agent DB rows remain NULL after initialization.
+
+AGENT RUN / REPAIR PROPAGATION AUDIT
+-----------------------------------
+Reviewed backend/src/agent_execution.rs:
+- Agent Run creation reads crai_parent_execution_id from the authenticated
+  internal request payload and persists it in agent_runs.parent_execution_id.
+- Internal dispatch binding compares the dispatch row's Parent ID against
+  the request Parent ID, in addition to project/task/lease owner/epoch/expiry
+  constraints.
+- Repair attempt reservation is followed by an UPDATE selecting the Parent
+  ID from its owning Agent Run, inside the same transaction.
+- Existing repair regression coverage already asserts that a repair attempt
+  inherits 'parent-repair-1' from its Agent Run.
+
+Reviewed backend/src/studio_workflow.rs:
+- Dispatch claim creates and persists a dispatch-scoped Parent ID.
+- The claimed Parent ID is returned in the claim payload.
+- The internal worker request passes crai_parent_execution_id together with
+  dispatch ID, task ID, lease owner and lease epoch.
+- Chat strips the caller-provided value at entry, then restores only the
+  value read from the persisted dispatch after validating the dispatch lease.
+
+ADDITIONAL REGRESSION TEST
+--------------------------
+File: backend/src/execution_trace.rs
+- Added legacy NULL rows in both in-memory databases.
+- Asserts that records associated with a real Parent ID remain exactly
+  scoped to that ID while legacy NULL rows remain independently countable.
+- Reformatted the new NULL-count SQL assertions to conventional Rust layout.
+
+CURRENT VALIDATION STATUS
+------------------------
+Latest source commit at the time of this update:
+30c8b795277c334f224e5347b7b9dfb851702009
+
+The source and documentation changes are present on master. No GitHub Actions
+run has been returned for the exact commit SHAs created by the connected
+GitHub file-update action. CI #188 remains an earlier SHA and failed at the
+Rust formatting step. No successful formatting, compilation, Clippy, backend
+test or release-build result is claimed for these latest changes.
+
+PHASE 2 EXIT CRITERIA STILL OPEN
+-------------------------------
+- Full CI must run against the exact final source SHA.
+- HTTP-level Execution Trace endpoint response and permission behavior need
+  integration coverage.
+- A controlled live Chat request must confirm end-to-end Parent ID identity.
+- Legacy User DB NULL rows and migrated Agent DB synthetic legacy identities
+  must remain excluded from newly generated request traces.
+
+END PHASE 2 LEGACY / PROPAGATION AUDIT
+====================================================================
