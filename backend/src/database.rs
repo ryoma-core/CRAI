@@ -2548,7 +2548,7 @@ mod tests {
             None,
             "multi_query_hybrid_rrf".to_owned(),
             5,
-            json!({"channel_hits":[],"fallback_reasons":[]}),
+            serde_json::json!({"channel_hits":[],"fallback_reasons":[]}),
             "backend-test-instance".to_owned(),
             "execution-owner-mismatch".to_owned(),
             mismatch_token,
