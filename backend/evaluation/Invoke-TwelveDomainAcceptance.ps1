@@ -31,6 +31,9 @@ param(
     [string]$RuntimeBaseUrl = 'http://127.0.0.1:8081',
     [string]$RuntimeCacheTypeK,
     [string]$RuntimeCacheTypeV,
+    [switch]$RunKnowledgeRetrievalEvaluation,
+    [string]$KnowledgeEvaluationCasesFile,
+    [ValidateRange(1,10)][int]$KnowledgeEvaluationRepeatCount = 3,
     [ValidateRange(0,1048576)][int]$RuntimeExpectedContextTokens = 0,
     [ValidateRange(-1,1000)][int]$RuntimeExpectedGpuLayers = -1,
     [ValidateRange(16,2048)][int]$RuntimeMemoryPressureMiB = 256,
@@ -95,6 +98,13 @@ if ($RunCrossSystemLedgerE2E) {
         throw '-RunCrossSystemLedgerE2E requires -ConfirmDisposableWorkspace and -WorkspaceProjectId because it appends immutable events.'
     }
     if (-not $ControlToken) { throw '-RunCrossSystemLedgerE2E requires CRAI_CONTROL_TOKEN.' }
+}
+if ($RunKnowledgeRetrievalEvaluation) {
+    if (-not $KnowledgeEvaluationCasesFile) { throw '-RunKnowledgeRetrievalEvaluation requires -KnowledgeEvaluationCasesFile.' }
+    $KnowledgeEvaluationCasesFile = [IO.Path]::GetFullPath($KnowledgeEvaluationCasesFile)
+    if (-not (Test-Path -LiteralPath $KnowledgeEvaluationCasesFile -PathType Leaf)) {
+        throw "Knowledge evaluation cases file not found: $KnowledgeEvaluationCasesFile"
+    }
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
@@ -258,6 +268,7 @@ try {
     $workspaceWriteBrowserE2EStatus = 'NOT_REQUESTED'
     $assetStudioE2EStatus = 'NOT_REQUESTED'
     $crossSystemLedgerE2EStatus = 'NOT_REQUESTED'
+    $knowledgeRetrievalEvaluationStatus = 'NOT_REQUESTED'
 
     $appContainerProbeStatus = 'NOT_REQUESTED'
     if ($RunAppContainerProbe) {
@@ -335,6 +346,25 @@ try {
             )
             $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
             $crossSystemLedgerE2EStatus = $ledgerRun.status
+        }
+    }
+
+    if ($RunKnowledgeRetrievalEvaluation) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Knowledge retrieval repeatability evaluation' 'PowerShell executable was not found.'
+            $knowledgeRetrievalEvaluationStatus = 'SKIPPED'
+        } else {
+            $knowledgeEvaluationScript = Join-Path $RepositoryRoot 'backend\evaluation\Invoke-KnowledgeRetrievalEvaluation.ps1'
+            if (-not (Test-Path -LiteralPath $knowledgeEvaluationScript -PathType Leaf)) { throw "Knowledge retrieval evaluation script missing: $knowledgeEvaluationScript" }
+            $knowledgeEvaluationOutput = Join-Path $temp 'knowledge-retrieval-evaluation.json'
+            $knowledgeEvaluationArgs = @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$knowledgeEvaluationScript,
+                '-CasesFile',$KnowledgeEvaluationCasesFile,'-BackendBaseUrl',$BackendBaseUrl,
+                '-RepeatCount',[string]$KnowledgeEvaluationRepeatCount,
+                '-OutputPath',$knowledgeEvaluationOutput
+            )
+            $knowledgeEvaluationRun = Invoke-CraiCommand 'Knowledge retrieval repeatability evaluation' $powerShell.Source $knowledgeEvaluationArgs $RepositoryRoot
+            $knowledgeRetrievalEvaluationStatus = $knowledgeEvaluationRun.status
         }
     }
 
@@ -487,7 +517,7 @@ try {
         'Game E2E SDK Rust format','Game E2E SDK cargo check','Game E2E SDK Clippy diagnostics','Game E2E SDK conformance tests','Game E2E SDK release build'
     )
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E','Knowledge retrieval repeatability evaluation')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -521,7 +551,10 @@ try {
     if ($crossSystemLedgerE2EStatus -ne 'PASS') {
         $fullAcceptanceGaps.Add('Cross-System Ledger producer reconciliation and end-to-end causation verification have not passed.')
     }
-    $fullAcceptanceGaps.Add('Longitudinal retrieval and Cognitive Memory evaluation still require operator-supplied evaluation cases.')
+    if ($knowledgeRetrievalEvaluationStatus -ne 'PASS') {
+        $fullAcceptanceGaps.Add('Evidence-grounded retrieval precision/recall/MRR and repeatability evaluation has not passed with operator-supplied cases.')
+    }
+    $fullAcceptanceGaps.Add('Longitudinal Cognitive Memory retention across source changes, interrupted Sync, resume, and repeated user sessions still requires operator evaluation cases.')
     $fullAcceptanceComplete = ($fullAcceptanceGaps.Count -eq 0)
     $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped -or -not $fullAcceptanceComplete) {'PARTIAL'} else {'PASS'}
 
@@ -535,6 +568,8 @@ try {
         browser_e2e_status=$browserE2EStatus;workspace_write_browser_e2e_status=$workspaceWriteBrowserE2EStatus
         asset_studio_e2e_status=$assetStudioE2EStatus
         cross_system_ledger_e2e_status=$crossSystemLedgerE2EStatus
+        knowledge_retrieval_evaluation_status=$knowledgeRetrievalEvaluationStatus
+        knowledge_evaluation_cases_file=$KnowledgeEvaluationCasesFile
         runtime_soak_status=$runtimeSoakStatus;runtime_telemetry_status=$runtimeTelemetryStatus
         runtime_failover_continuity_status=$runtimeFailoverContinuityStatus;runtime_memory_pressure_status=$runtimeMemoryPressureStatus
         domain_status=[ordered]@{
@@ -543,7 +578,7 @@ try {
             project_engineering=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             dag_scheduler=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
-            cognitive_memory=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            cognitive_memory=if ($backendPass -and $knowledgeRetrievalEvaluationStatus -eq 'PASS') {'RETRIEVAL_QUALITY_REPEATABILITY_PASS_LONGITUDINAL_MEMORY_RETENTION_PENDING'} elseif ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             asset_mcp=if ($assetAgentLifecycleStatus -eq 'PASS' -and $assetPass) {'PAIRING_HEARTBEAT_REPLAY_DENIAL_AND_REVOCATION_API_PASS_LOCAL_AGENT_RECONNECT_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_PAIRING_LIFECYCLE_PENDING'} else {'NOT_VERIFIED'}
             asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS' -and $assetPipelineE2EStatus -eq 'PASS') {'APPCONTAINER_TOKEN_NETWORK_CAPABILITIES_AND_PRIVATE_INTERFACE_LOOPBACK_PROBES_PLUS_LIVE_BLENDER_GLB_BEVY_E2E_PASS'} elseif ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_E2E_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS' -and $runtimeTelemetryStatus -eq 'PASS' -and $runtimeFailoverContinuityStatus -eq 'PASS' -and $runtimeMemoryPressureStatus -eq 'PASS') {'RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE_PASS_PRIORITY_CLASS_SCHEDULING_PENDING'} else {'NOT_FULLY_MEASURED_REQUIRES_RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE'}
