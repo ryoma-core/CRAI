@@ -4797,3 +4797,53 @@ END PHASE 2 CI #207 UPDATE
 ================================================================
 
 CI checkpoint: source formatting chain correction c3acc262e9a446effcab48fada04295f8856570f is included in this tree; request full validation on this commit.
+
+
+================================================================================
+CI #208 FAILURE ANALYSIS AND CORRECTION
+Date: 2026-12-11
+Run: https://github.com/ryoma-core/CRAI/actions/runs/48736493668
+Head before correction: ebe2f20939c5fba6510a2853fe4c0619aff140d5
+Result: Frontend PASS; Rust formatting PASS; Backend cargo check FAIL.
+Backend job: 149818109366
+
+Observed compiler errors (all E0425):
+- backend/src/main.rs:8354
+- backend/src/main.rs:8829
+- backend/src/main.rs:8962
+- backend/src/main.rs:8996
+- backend/src/main.rs:9100
+Each reported: cannot find value 'hook_request_id' in this scope.
+
+Root cause:
+Phase 2 renamed the request-scoped hook correlation identity to the canonical
+parent_execution_id and changed dispatch_request_lifecycle to receive that
+canonical ID. Five later dispatch_engine_event call sites retained the old
+identifier name. This was a partial rename/refactor defect, not a Rust
+ownership, Send, or lifetime failure. Formatting had passed, so compilation
+finally exposed the stale references.
+
+Correction:
+- Replaced all five stale '&hook_request_id' arguments in backend/src/main.rs
+  with '&parent_execution_id'.
+- Verified by source-level count that exactly five stale references existed,
+  all five were replaced, and no 'hook_request_id' token remained.
+- Correction commit: 088bc21aa786ab8d08d3135a170cff2c211112e2
+
+Important:
+- cargo check stopped at these five name-resolution errors.
+- Clippy, backend tests, and release build were skipped by workflow dependency.
+- No claim is made that those later stages pass.
+- No CRAI runtime was started.
+
+Next plan:
+1. Run CI on the correction commit.
+2. If cargo check passes, inspect Clippy diagnostics, then backend tests and
+   release build results. Fix all actual diagnostics rather than suppressing them.
+3. Audit every hook event call site against the canonical parent_execution_id
+   contract and add a focused regression test/helper if it prevents stale
+   identifier drift.
+4. Continue the Phase 2 HTTP trace permission and controlled Chat E2E checks.
+5. Phase 2 remains incomplete until the exact final commit passes formatting,
+   cargo check, Clippy, backend tests, release build, and the required E2E
+   correlation/authorization checks.
