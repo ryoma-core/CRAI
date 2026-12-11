@@ -24,6 +24,8 @@ fn now() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
+
+const ASSET_JOB_LEASE_TTL_SECONDS: i64 = 30 * 60;
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
@@ -726,12 +728,14 @@ async fn renew_agent_job_lease(
 ) -> Result<bool, sqlx::Error> {
     let renewed = sqlx::query(
         "UPDATE asset_jobs SET updated_at_unix=?
-         WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'",
+         WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'
+           AND updated_at_unix>?",
     )
     .bind(timestamp)
     .bind(job_id)
     .bind(project_id)
     .bind(device_id)
+    .bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
     .execute(pool)
     .await?;
     Ok(renewed.rows_affected() == 1)
@@ -2733,17 +2737,17 @@ pub async fn next_job(
             "in_flight_jobs_terminated":false
         })));
     }
-    sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix < ?")
-        .bind(timestamp).bind(&project_id).bind(timestamp.saturating_sub(1800)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix <= ?")
+        .bind(timestamp).bind(&project_id).bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
 
     // One global slot prevents paired workers from running Asset workloads concurrently.
     // Agent heartbeats refresh updated_at_unix; crashed workers expire through the
     // existing stale-lease window without adding another table or lease schema.
     let active_asset_jobs: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM asset_jobs
-         WHERE status='running' AND updated_at_unix >= ?",
+         WHERE status='running' AND updated_at_unix > ?",
     )
-    .bind(timestamp.saturating_sub(1800))
+    .bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -4688,7 +4692,8 @@ mod asset_job_heartbeat_tests {
              VALUES
                 ('active-job','project-a','agent-a','running',10),
                 ('queued-job','project-a','agent-a','queued',10),
-                ('other-agent-job','project-a','agent-b','running',10)",
+                ('other-agent-job','project-a','agent-b','running',10),
+                ('stale-job','project-a','agent-a','running',10)",
         )
         .execute(&pool)
         .await
@@ -4718,6 +4723,12 @@ mod asset_job_heartbeat_tests {
             !renew_agent_job_lease(&pool, "agent-a", "project-b", "active-job", 30)
                 .await
                 .unwrap()
+        );
+        assert!(
+            !renew_agent_job_lease(&pool, "agent-a", "project-a", "stale-job", 1_810)
+                .await
+                .unwrap(),
+            "a heartbeat at or after the stale lease deadline must not revive the job"
         );
 
         let updated_at: i64 =
