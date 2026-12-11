@@ -6053,3 +6053,44 @@ CI #259 checkpoint:
   required check, Clippy, tests, and release-build steps.
 
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - DAG RECOVERY LEASE-LOSS CANCELLATION FIX
+====================================================================
+
+Code commit:
+6886836bcd77fdf2da28876f5456b4fb1dd99e7a
+fix(dag): cancel recovery when dispatch lease is lost
+
+Changes in backend/src/studio_workflow.rs:
+- Added one shared cancel_on_lease_loss future selector.
+- The selector prioritizes an already-signalled lease-loss event.
+- First-attempt DAG execution now uses the shared selector.
+- Recovery heartbeat now sends lease loss when renewal returns false or
+  encounters a database error.
+- Recovery Resume is selected against the lease-loss signal. If the lease is
+  lost, the in-flight resume future is dropped and the stale worker skips
+  resume-failure finalization, leaving state to the current lease owner.
+- Added dispatch_lease_loss_drops_the_in_flight_operation_future, which uses
+  a Drop probe to verify cancellation actually drops a pending operation.
+
+Verification:
+- GitHub Actions run #260 was created for this commit and was pending when
+  this entry was written.
+- Run #259 was still in progress at the same checkpoint. Its completed jobs
+  included Frontend, Asset Agent Windows, and Game E2E SDK. Backend Linux
+  release and Windows Backend tests had not yet reported final completion.
+- No final CI success is claimed for the DAG cancellation change.
+
+Next:
+1) Complete CI #260 and fix any format/check/Clippy/test/release regression.
+2) Add RetrievalRun identity verification to Evidence Envelope trace matching;
+   Parent and QueryExecution IDs are now checked, but the persisted
+   retrieval_run_id must also be linked to a RetrievalRun under that same
+   QueryExecution and Parent Execution.
+3) Continue the remaining acceptance gaps in DAG, Multi-Agent, Knowledge,
+   Self-Repair, cancellation/budget, Memory, Asset/Bevy, Evaluation, and
+   Game E2E. Keep operational acceptance distinct from code-level tests.
+
+====================================================================
