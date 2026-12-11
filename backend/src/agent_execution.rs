@@ -5997,12 +5997,10 @@ impl AgentRuntimePoolPermit {
             loop {
                 tokio::time::sleep(renewal_interval).await;
                 let now = unix_now_seconds();
-                let mut renewal_connection = match tokio::time::timeout(
-                    Duration::from_secs(10),
-                    renewal_pool.acquire(),
-                )
-                .await
-                {
+                let mut renewal_connection =
+                    match tokio::time::timeout(Duration::from_secs(10), renewal_pool.acquire())
+                        .await
+                    {
                     Ok(Ok(connection)) => connection,
                     Ok(Err(_)) | Err(_) => {
                         let _ = lost_tx.send(true);
@@ -6945,8 +6943,7 @@ async fn run_tool_followup_inner(
     };
     let request_result = match (_runtime_pool_permit.as_ref(), request_result) {
         (Some(permit), Ok(_)) if permit.ensure_valid().is_err() => Err(
-            "Agent runtime endpoint capacity lease was lost before request completion"
-                .to_string(),
+            "Agent runtime endpoint capacity lease was lost before request completion".to_string(),
         ),
         (_, result) => result,
     };
@@ -19614,9 +19611,7 @@ mod role_state_atomicity_tests {
 
 #[cfg(test)]
 mod agent_runtime_pool_lease_tests {
-    use super::{
-        claim_agent_runtime_pool_lease_with_capacity, AGENT_RUNTIME_POOL_LEASE_TTL_SECS,
-    };
+    use super::{claim_agent_runtime_pool_lease_with_capacity, AGENT_RUNTIME_POOL_LEASE_TTL_SECS};
     use sqlx::{
         sqlite::{SqliteConnectOptions, SqlitePoolOptions},
         SqlitePool,
@@ -19706,10 +19701,7 @@ mod agent_runtime_pool_lease_tests {
         .await
         .unwrap();
 
-        let local_permit = Arc::new(Semaphore::new(1))
-            .acquire_owned()
-            .await
-            .unwrap();
+        let local_permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
         let permit = AgentRuntimePoolPermit::new_with_renewal_interval(
             pool.clone(),
             "owned".to_owned(),
