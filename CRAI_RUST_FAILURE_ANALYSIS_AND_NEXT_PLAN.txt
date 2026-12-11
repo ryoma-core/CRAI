@@ -5385,3 +5385,76 @@ Remaining broad work:
 - The user's local Runtime must remain stopped until the user performs
   workstation validation.
 ====================================================================
+
+
+====================================================================
+CI #220 FAILURE ANALYSIS AND SOURCE AUDIT CONTINUATION
+====================================================================
+
+CI:
+- Run: https://github.com/ryoma-core/CRAI/actions/runs/48755170193
+- Head: 3bd6e48042d58add220ec169b70b367f560d305d
+- Result: FAILURE.
+- Backend job failed at the Rust formatting step. Cargo check, Clippy,
+  backend tests, and release build were skipped because the workflow uses
+  fail-fast sequential steps.
+- Exact rustfmt differences were confined to
+  backend/src/evidence_envelope.rs:
+  1. Expand the retrieval_run let-if condition over multiple lines.
+  2. Collapse the short mismatch return expression to one line.
+- The failure was formatting-only based on the available CI log. It is not
+  evidence that backend compilation or tests pass.
+- Frontend lint/build, Windows Asset Agent format/check/Clippy/tests/release,
+  and Game E2E SDK format/check/Clippy/tests/release all passed in #220.
+
+Remediation:
+- Applied the exact rustfmt layout to backend/src/evidence_envelope.rs.
+- Commit: e6367b49f41c273cb2aacb4d44645df6ea1067c3.
+- The next CI run must verify the format fix and then execute the backend
+  compile, Clippy, tests, and release build. Do not infer those results.
+
+Further source audit findings:
+- The 12-domain matrix distinguishes code foundations from Windows and
+  connected-runtime evidence; the remaining gates cannot be removed by
+  changing status strings.
+- Cross-System Ledger currently has bounded generic producer reconciliation
+  by source + external event ID, with optional event type and payload digest
+  matching. The API is read-only and correctly reports missing/mismatched
+  events. The UI currently submits only external IDs, so it does not expose
+  the API's stronger event-type/payload-fingerprint verification contract.
+- Cognitive Memory working-context cleanup is state-based (run release and
+  terminal-run reconciliation), not TTL-based. Do not add a time TTL that
+  would erase active/paused/recoverable contexts.
+- Knowledge Sync persists job state and restart interruption recovery, but
+  its in-process Arc<Mutex> ownership assumes one backend process per
+  knowledge root. Multi-process ownership must be addressed before claiming
+  shared-root multi-backend safety.
+- Runtime Manager already has separate OS-process tests for admission
+  priority and owner-process termination recovery. Windows execution remains
+  a separate target-platform gate.
+- Current backend unit tests include deterministic evidence-envelope
+  correlation, message/dispatch lease deadline, ledger idempotency and
+  projection rebuild, memory cleanup, and runtime cross-process admission
+  coverage. These are source/test coverage facts, not successful execution
+  evidence for this commit.
+
+Next implementation sequence:
+1. Verify CI after rustfmt remediation; resolve all compile, Clippy, test,
+   and release failures before expanding code.
+2. Upgrade Project Trace producer reconciliation UI to accept and submit
+   optional event_type + payload_sha256 expectations, preserving the
+   existing ID-only workflow for compatibility.
+3. Add deterministic UI/API contract coverage for the richer reconciliation
+   request and ensure mismatch results are displayed without mutating ledger.
+4. Continue cross-domain correlation audit across QueryExecution, RetrievalRun,
+   Agent Run, Asset Job, Runtime, and ledger event producers.
+5. Continue Knowledge Sync single-process ownership/recovery audit and add
+   tests for corrupt/truncated durable state and event-log recovery before
+   considering multi-process changes.
+6. Audit Asset Agent reconnect/desktop-session lifecycle and add executable
+   acceptance only where the process/session contract can be tested safely.
+7. Keep Windows AppContainer, Blender-to-GLB-to-Bevy, live runtime soak,
+   UI browser workflows, and operator-labeled longitudinal evaluations as
+   explicit opt-in acceptance gates. Do not start CRAI Runtime or Knowledge
+   Sync during repository work.
+====================================================================
