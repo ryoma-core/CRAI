@@ -8351,7 +8351,7 @@ async fn chat(
             }
         }
         let retrieval_hook_event = hook_system::dispatch_engine_event(
-            &hook_request_id,
+            &parent_execution_id,
             "retrieval_completed",
             cognitive_plan
                 .as_ref()
@@ -8826,7 +8826,7 @@ async fn chat(
         .await
         .map_err(|error| {
             let lifecycle_event = hook_system::dispatch_engine_event(
-                &hook_request_id,
+                &parent_execution_id,
                 "generation_failed",
                 cognitive_plan.intent.as_str(),
                 json!({
@@ -8959,7 +8959,7 @@ async fn chat(
 
     let mut body: Value = response.json().await.map_err(|error| {
         let lifecycle_event = hook_system::dispatch_engine_event(
-            &hook_request_id,
+            &parent_execution_id,
             "generation_failed",
             cognitive_plan.intent.as_str(),
             json!({
@@ -8993,7 +8993,7 @@ async fn chat(
             .await;
         }
         let lifecycle_event = hook_system::dispatch_engine_event(
-            &hook_request_id,
+            &parent_execution_id,
             "generation_failed",
             cognitive_plan.intent.as_str(),
             json!({
@@ -9097,7 +9097,7 @@ async fn chat(
     }
 
     body["crai_hook_lifecycle"]["generation_completed"] = hook_system::dispatch_engine_event(
-        &hook_request_id,
+        &parent_execution_id,
         "generation_completed",
         cognitive_plan.intent.as_str(),
         json!({
