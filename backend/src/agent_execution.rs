@@ -19417,7 +19417,7 @@ pub async fn get_arbitration_quality(
             row.get::<String, _>("finding_id"),
             row.get::<String, _>("labeler_id"),
         );
-        if !latest.insert(key) {
+        if !latest.insert(key.clone()) {
             continue;
         }
         let expected: String = row.get("expected_decision");
