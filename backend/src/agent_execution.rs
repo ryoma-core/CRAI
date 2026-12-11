@@ -10334,6 +10334,12 @@ pub async fn process_chat_response(
     }
 
     let run_id = Uuid::new_v4().to_string();
+    let parent_execution_id = request_payload
+        .get("crai_parent_execution_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned);
     let now = now_unix();
     let resumable_payload = build_resumable_request_payload(&request_payload);
     let resume_available = resumable_payload.is_some();
@@ -10350,11 +10356,11 @@ pub async fn process_chat_response(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query(
         "INSERT INTO agent_runs(
-            id,project_id,conversation_id,status,request_text,request_payload_json,initial_answer,
+            id,parent_execution_id,project_id,conversation_id,status,request_text,request_payload_json,initial_answer,
             tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
-         ) VALUES(?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
+         ) VALUES(?,?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
     )
-        .bind(run_id.clone()).bind(project_id.clone()).bind(conversation_id.clone()).bind(truncate_text(&user_request,8192))
+        .bind(run_id.clone()).bind(parent_execution_id.clone()).bind(project_id.clone()).bind(conversation_id.clone()).bind(truncate_text(&user_request,8192))
         .bind(request_payload_json.clone()).bind(clean_content.clone()).bind(initial_actions_json.clone())
         .bind(now).bind(now).execute(&mut *run_tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
