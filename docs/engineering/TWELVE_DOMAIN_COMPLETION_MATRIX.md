@@ -77,7 +77,7 @@ Write-Host "Acceptance process exit code: $acceptanceExitCode"
 | 9 | Runtime Optimization | Runtime profiles, health probes, failover, lease-drained switching, KV-cache and tiered-memory estimates, cross-process RuntimeManager admission, Windows sequential/concurrent/soak benchmarks, host/process CPU-RAM-GPU-VRAM-disk-network telemetry, Agent/LLM admission telemetry, rule-based bottleneck diagnosis, adaptive DAG dispatch and host-wide LLM admission throttling | Run Resource Intelligence collector and verify sample freshness/attribution; calibrate CPU/RAM/VRAM/GPU/disk/network/LLM diagnosis with controlled pressure; execute two-Backend shared-admission contention and recovery; validate adaptive LLM/DAG limits, expiry/hysteresis, per-process VRAM and actual inference latency; run concurrent load, failover, and soak under memory pressure
 | 10 | Game E2E Platform | Reusable Bevy E2E contract, nine-category structural/nontrivial assertion gate, Windows Cargo execution/evidence runner, run-scoped provenance, GLB/Bevy loading checks, animation runtime helpers, engine-neutral Rust Adapter SDK, bounded host process runner with timeout/cancellation and Windows kill-on-close Job Object containment | SDK evidence validation rejects malformed/incomplete JSON; host-runner lifecycle fixtures cover normal exit, nonzero exit-code propagation, zero-timeout rejection, timeout, cancellation, and (Windows-only) descendant cleanup after parent termination. Execute these tests on Windows and verify an actual Bevy adapter with a disposable conformance fixture. Real game integration remains deferred. |
 | 11 | Unified UI | Intelligence, Asset, Evaluation, Project Engineering and Trace workspaces; unified event timeline, read-only evidence playback, causal trace, Cognitive Memory export and Producer Event Reconciliation controls; Engineering trace E2E plus a dedicated Asset Studio CDP runner for authenticated reads, SHA-256-verified artifact downloads and opt-in approval/cancel UI workflow | Acceptance runner can invoke the read-only CRAI browser E2E, Asset Studio CDP suite, Asset Agent lifecycle API probe, and the approved Asset Pipeline E2E; run on Windows with a disposable Asset Project; verify all critical routes, complete UI write workflows, trace-to-artifact navigation, and safe replay with explicit approval |
-| 12 | Cross-System Intelligence | Append-only hash-chained ledger, idempotency, causation/evidence links, bounded producer reconciliation, global job/action admission policy, linked-project authorization, durable projection checkpoint schema, integrity-checked incremental projection rebuild and checkpoint recovery API | Producer-specific reconciliation adapters and coverage, conflict resolution policy, projection consumers and cross-domain causal completeness; later connection to actual game data |
+| 12 | Cross-System Intelligence | Append-only hash-chained ledger, idempotency, causation/evidence links, bounded producer reconciliation, global job/action admission policy, linked-project authorization, durable projection checkpoint schema, integrity-checked incremental projection rebuild and checkpoint recovery API; disposable-project E2E now exercises ingestion, idempotent replay, conflict rejection, strong event_type/payload_sha256 reconciliation, causal trace, and ledger verification | Execute the new Windows producer E2E against a disposable Project; add producer-specific Blender/Game/Runtime/Knowledge adapters and verify their real event coverage, conflict policy, projection recovery, and cross-domain causal completeness |
 
 ## Platform-first scope for domains 8-12
 
@@ -327,3 +327,31 @@ navigation; producer-to-ledger E2E with a disposable project; longitudinal
 Knowledge/Memory evaluation; and Runtime failover/soak/resource-pressure
 acceptance. CRAI Runtime and Knowledge Sync were not started during this
 repository work.
+
+## 2026-12-11 disposable producer reconciliation E2E
+
+- Added scripts/Test-CraiCrossSystemLedgerE2E.ps1. It appends exactly two
+  immutable UI-namespace test events to a disposable Project, links the child
+  to the parent through causation_id, verifies identical replay returns the
+  original event ID and payload fingerprint, verifies conflicting reuse
+  returns HTTP 409, performs strong event-type and payload-SHA reconciliation,
+  checks mismatch detection, reads the causal trace, and verifies the full
+  ledger hash chain.
+- The script refuses to run without -ConfirmDisposableProject; the test
+  events remain in the selected Project because the ledger is append-only.
+- Invoke-TwelveDomainAcceptance.ps1 -Full now runs this E2E before the
+  browser trace E2E so the browser has actual cross-system events to inspect.
+  The full mode reuses the explicitly confirmed disposable WorkspaceProjectId;
+  it never targets an arbitrary live Project by default.
+- Browser E2E now submits structured expected_events JSON with event_type
+  when the trace exposes it. ID-only reconciliation remains a compatibility
+  fallback, but the stronger integrity check is reported as skipped and makes
+  the browser result inconclusive when no event type is available.
+- The acceptance runner now requires TraceProjectId for standalone browser
+  E2E. Full mode defaults it to the explicitly supplied disposable
+  WorkspaceProjectId; a browser mount-only pass can no longer be mistaken
+  for Project Trace acceptance.
+- This is an executable acceptance path, not an executed Windows/operator
+  result. Do not mark Domain 12 complete until the script passes against the
+  target Windows Backend and a disposable Project, and real producer adapters
+  have been covered.
