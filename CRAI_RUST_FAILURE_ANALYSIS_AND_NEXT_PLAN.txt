@@ -5458,3 +5458,114 @@ Next implementation sequence:
    explicit opt-in acceptance gates. Do not start CRAI Runtime or Knowledge
    Sync during repository work.
 ====================================================================
+
+
+====================================================================
+ASSET AGENT LEASE CONTRACT, RECOVERY, AND CROSS-DOMAIN HARDENING
+====================================================================
+
+Source head for this batch:
+- 8567ac228f9ca333ca65ac697f524f3534f0b89e
+- Compared with the previous verified baseline
+  c13259510ac5199c3e8f1baa5ec722cbc3613954:
+  30 commits ahead, 0 behind; 13 files changed.
+- This comparison is source history only. It is not a full 12-domain
+  acceptance verdict.
+
+Additional exact-expiry audit:
+- The initial lease review found that the strict deadline fix in main.rs
+  did not cover all agent_execution.rs paths.
+- Updated all eight remaining agent_task_dispatches lease predicates to
+  exclusive validity (lease_expires_at_unix > now), including Role checkpoint,
+  execution-stage, finalization, mutation, and resume/recovery paths.
+- Updated the matching SQL test predicates and changed the finalization
+  fixture to expire at the exact current second.
+- Updated the DAG recovery evaluation probe to use the same strict lease
+  validity contract.
+- Asset pairing codes now expire at the exact deadline, with a regression
+  fixture for expires_at_unix == now.
+- Asset job leases now share ASSET_JOB_LEASE_TTL_SECONDS (30 minutes):
+  stale requeue uses updated_at_unix <= now - TTL, active counts and lease
+  renewal use updated_at_unix > now - TTL. An expired job cannot be revived
+  by a late heartbeat.
+
+Asset Agent heartbeat defect and correction:
+- Confirmed backend registered POST /api/asset-agent/heartbeat while the
+  Asset Agent api() helper issued GET. The Agent's heartbeat method did not
+  match the route contract.
+- Confirmed the old idle heartbeat updated every running asset job assigned
+  to the Agent, so a restarted but idle process could refresh a dead worker's
+  job timestamp and prevent stale-lease recovery.
+- Idle heartbeat now updates Agent liveness only.
+- Added POST /api/asset-agent/jobs/{job_id}/heartbeat. It renews only a
+  running job that still matches the authenticated Agent, Asset Project,
+  and non-expired 30-minute lease.
+- Asset Agent now uses POST for both the idle heartbeat and the job-scoped
+  heartbeat. Active-job heartbeat failures terminate the worker after an
+  authentication denial or three consecutive failures; dropping the job
+  future releases its Windows JobGuard and terminates the child process tree.
+- Added backend tests proving only the matching active job is renewed and a
+  heartbeat at the exact stale deadline cannot revive it.
+- Added an Asset Agent request-contract test proving heartbeat requests use
+  POST and carry the paired token header.
+
+Knowledge Sync hardening:
+- set_stage, pause, and generic update now mutate a cloned candidate record,
+  persist it, and publish it to in-memory state only after persistence succeeds.
+- Added regression coverage showing failed disk persistence does not publish
+  an unpersisted stage or pause request.
+- Recovery validates schema version, UUID job ID, supported status, stage,
+  and pause reason. Unknown or malformed durable state fails closed rather
+  than being silently accepted.
+- TTL remains intentionally state-based; active, paused, interrupted, and
+  resumable work must not be erased by a generic time-to-live cleanup.
+
+Cross-System Ledger and Trace UI:
+- Producer ingest responses now return payload_sha256, including idempotent
+  replay responses, so producers can retain the exact reconciliation
+  fingerprint returned by the ledger.
+- Extracted pure expected-vs-actual integrity comparison and added tests for
+  matching, mismatching event_type/payload digest, and ID-only expectations.
+- Project Trace UI now accepts an optional expected_events JSON array with
+  external_event_id, event_type, and payload_sha256; ID-only reconciliation
+  remains backward compatible. Missing and mismatched events are displayed
+  separately.
+- The UI layout was adjusted for the additional integrity input.
+
+CI workflow:
+- Added a Windows Backend job alongside the existing Linux Backend job.
+  It runs rustfmt, cargo check, Clippy, all-target tests, and release build.
+  This is necessary because CRAI's primary target includes Windows and the
+  previous CI did not compile/test the Backend on Windows.
+- CI #229 exposed rustfmt-only differences in Asset Agent and Backend files;
+  those were corrected.
+- CI #232 exposed an immutable JoinHandle borrow in the active heartbeat
+  select! branch; changed it to a mutable JoinHandle before select.
+- CI #234 exposed one additional rustfmt layout difference in the new
+  heartbeat handler; corrected it.
+- Latest consolidated code CI at time of this entry: #235
+  https://github.com/ryoma-core/CRAI/actions/runs/48758298140
+  Frontend production build and Game E2E SDK format/check/Clippy/tests/release
+  passed. Asset Agent Windows format/check/Clippy/tests/release passed.
+  Linux Backend format/check/Clippy/tests passed; Linux release build and
+  Windows Backend check/Clippy/tests/release were still running. Do not mark
+  the consolidated CI green until the run's final conclusion is success.
+
+Remaining work and external acceptance:
+1. Verify final CI #235, fix every remaining failure, and rerun.
+2. Run the full 12-domain source/contract audit after the heartbeat changes.
+3. Complete real Agent process restart/reconnect E2E on Windows, including
+   revocation and stale-lease recovery. Unit/compile tests do not prove the
+   OS process lifecycle.
+4. Complete unified browser UI approval/replay/artifact-navigation E2E.
+5. Run real producer-to-ledger reconciliation E2E and verify idempotent
+   replay, mismatch handling, and read-only reconciliation against a
+   disposable project.
+6. Run longitudinal Knowledge/Memory evaluations over repeated sync,
+   interruption, resume, and evidence-quality cycles.
+7. Run Windows AppContainer/ACL recovery, Blender -> GLB -> Bevy, Runtime
+   failover/soak/resource-pressure, and operator workflow acceptance.
+8. Do not start CRAI Runtime or Knowledge Sync during repository work.
+   These remain for the user's controlled local validation after the
+   repository-side checks are complete.
+====================================================================
