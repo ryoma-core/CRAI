@@ -48,7 +48,7 @@ pub async fn get_execution_trace(
     }
 
     let query_rows = sqlx::query(
-        "SELECT qe.id,qe.project_id,qe.status,qe.query_text,qe.message_id,qe.created_at,
+        "SELECT qe.id,qe.parent_execution_id,qe.project_id,qe.status,qe.query_text,qe.message_id,qe.created_at,
                 qe.outcome_json,m.evidence_envelope_json
          FROM query_executions qe
          LEFT JOIN messages m ON m.id=qe.message_id
