@@ -18,6 +18,7 @@ param(
     [string]$WorkspaceTestFilePath,
     [string]$TraceProjectId,
     [switch]$RunAssetStudioE2E,
+    [switch]$RunCrossSystemLedgerE2E,
     [string]$AssetProjectId,
     [string]$BackendBaseUrl = 'http://127.0.0.1:1869',
     [ValidateRange(1,65535)][int]$BrowserDevToolsPort = 9222,
@@ -55,6 +56,7 @@ if ($Full) {
     $RunAssetAgentLifecycle = $true
     $RunBrowserE2E = $true
     $RunAssetStudioE2E = $true
+    $RunCrossSystemLedgerE2E = $true
     if (-not $TraceProjectId) { $TraceProjectId = $WorkspaceProjectId }
     $RunRuntimeSoak = $true
     $RunRuntimeTelemetry = $true
@@ -87,6 +89,12 @@ if ($RunWorkspaceWriteBrowserE2E) {
 }
 if ($RunBrowserE2E -and -not $TraceProjectId) {
     throw '-RunBrowserE2E requires -TraceProjectId so the browser test verifies a real project trace rather than only the React mount.'
+}
+if ($RunCrossSystemLedgerE2E) {
+    if (-not $ConfirmDisposableWorkspace -or -not $WorkspaceProjectId) {
+        throw '-RunCrossSystemLedgerE2E requires -ConfirmDisposableWorkspace and -WorkspaceProjectId because it appends immutable events.'
+    }
+    if (-not $ControlToken) { throw '-RunCrossSystemLedgerE2E requires CRAI_CONTROL_TOKEN.' }
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
@@ -249,6 +257,7 @@ try {
     $browserE2EStatus = 'NOT_REQUESTED'
     $workspaceWriteBrowserE2EStatus = 'NOT_REQUESTED'
     $assetStudioE2EStatus = 'NOT_REQUESTED'
+    $crossSystemLedgerE2EStatus = 'NOT_REQUESTED'
 
     $appContainerProbeStatus = 'NOT_REQUESTED'
     if ($RunAppContainerProbe) {
@@ -360,6 +369,24 @@ try {
         }
     }
 
+    if ($RunCrossSystemLedgerE2E) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Cross-System Ledger producer reconciliation E2E' 'PowerShell executable was not found.'
+            $crossSystemLedgerE2EStatus = 'SKIPPED'
+        } else {
+            $ledgerScript = Join-Path $RepositoryRoot 'scripts\\Test-CraiCrossSystemLedgerE2E.ps1'
+            if (-not (Test-Path -LiteralPath $ledgerScript -PathType Leaf)) { throw "Cross-System Ledger E2E script missing: $ledgerScript" }
+            $ledgerOutput = Join-Path $temp 'cross-system-ledger-e2e.json'
+            $ledgerArgs = @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$ledgerScript,
+                '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
+                '-ConfirmDisposableProject','-OutputPath',$ledgerOutput
+            )
+            $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
+            $crossSystemLedgerE2EStatus = $ledgerRun.status
+        }
+    }
+
     $runtimeSoakStatus = 'NOT_REQUESTED'
     $runtimeTelemetryStatus = 'NOT_REQUESTED'
     $runtimeFailoverContinuityStatus = 'NOT_REQUESTED'
@@ -459,7 +486,7 @@ try {
         'Game E2E SDK Rust format','Game E2E SDK cargo check','Game E2E SDK Clippy diagnostics','Game E2E SDK conformance tests','Game E2E SDK release build'
     )
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -490,7 +517,9 @@ try {
     if ($browserE2EStatus -ne 'PASS' -or $workspaceWriteBrowserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS') {
         $fullAcceptanceGaps.Add('Unified UI approval, replay, and artifact-navigation workflows have not passed.')
     }
-    $fullAcceptanceGaps.Add('Cross-System Ledger producer reconciliation and end-to-end causation verification have not passed.')
+    if ($crossSystemLedgerE2EStatus -ne 'PASS') {
+        $fullAcceptanceGaps.Add('Cross-System Ledger producer reconciliation and end-to-end causation verification have not passed.')
+    }
     $fullAcceptanceGaps.Add('Longitudinal retrieval and Cognitive Memory evaluation still require operator-supplied evaluation cases.')
     $fullAcceptanceComplete = ($fullAcceptanceGaps.Count -eq 0)
     $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped -or -not $fullAcceptanceComplete) {'PARTIAL'} else {'PASS'}
@@ -503,6 +532,7 @@ try {
         asset_agent_lifecycle_status=$assetAgentLifecycleStatus;asset_pipeline_e2e_status=$assetPipelineE2EStatus
         browser_e2e_status=$browserE2EStatus;workspace_write_browser_e2e_status=$workspaceWriteBrowserE2EStatus
         asset_studio_e2e_status=$assetStudioE2EStatus
+        cross_system_ledger_e2e_status=$crossSystemLedgerE2EStatus
         runtime_soak_status=$runtimeSoakStatus;runtime_telemetry_status=$runtimeTelemetryStatus
         runtime_failover_continuity_status=$runtimeFailoverContinuityStatus;runtime_memory_pressure_status=$runtimeMemoryPressureStatus
         domain_status=[ordered]@{
@@ -517,7 +547,7 @@ try {
             runtime_optimization=if ($runtimeSoakStatus -eq 'PASS' -and $runtimeTelemetryStatus -eq 'PASS' -and $runtimeFailoverContinuityStatus -eq 'PASS' -and $runtimeMemoryPressureStatus -eq 'PASS') {'RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE_PASS_PRIORITY_CLASS_SCHEDULING_PENDING'} else {'NOT_FULLY_MEASURED_REQUIRES_RUNTIME_SOAK_TELEMETRY_FAILOVER_AND_MEMORY_PRESSURE'}
             game_e2e=$game.status
             unified_ui=if ($browserE2EStatus -eq 'PASS' -and $workspaceWriteBrowserE2EStatus -eq 'PASS' -and $assetStudioE2EStatus -eq 'PASS' -and $frontendPass) {'FRONTEND_BROWSER_AND_DISPOSABLE_WORKSPACE_WRITE_PASS_APPROVAL_REPLAY_PENDING'} elseif ($frontendPass) {'FRONTEND_LINT_BUILD_PASS_BROWSER_E2E_PENDING'} else {'NOT_VERIFIED_OR_SKIPPED'}
-            cross_system_intelligence=if ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
+            cross_system_intelligence=if ($backendPass -and $crossSystemLedgerE2EStatus -eq 'PASS') {'BACKEND_SUITE_AND_DISPOSABLE_PRODUCER_LEDGER_RECONCILIATION_E2E_PASS_LONGITUDINAL_PRODUCER_COVERAGE_PENDING'} elseif ($backendPass) {'BACKEND_SUITE_PASS_LEDGER_INTEGRATION_E2E_PENDING'} else {'NOT_VERIFIED'}
         }
         commands=@($results)
         limitations=@(
