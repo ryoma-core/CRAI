@@ -275,3 +275,55 @@ The home acceptance runner received a final report-integrity correction: the
 new cargo check and Clippy stages are now included in the required command
 set and the Backend, Asset Agent, and Game E2E SDK package PASS predicates.
 The exact correction is validated by the next CI run.
+
+
+## 2026-12-11 cross-domain hardening batch
+
+The following source-level corrections are now committed to master. They
+advance implementation and deterministic test coverage, but do not promote
+any domain to Complete without the separate Windows/operator E2E evidence
+defined above.
+
+- **Domain 4, DAG Scheduler:** dispatch lease checks now use exclusive
+  validity (expires_at > now) across the remaining Agent Execution
+  checkpoint, stage, finalization, mutation, and recovery SQL paths. Exact
+  expiry is covered by regression fixtures. The DAG recovery evaluation
+  probe uses the same predicate.
+- **Domain 6, Cognitive Memory / Knowledge Sync:** durable state transitions
+  publish to memory only after persistence succeeds. Recovery rejects
+  unknown schema versions, invalid job IDs, unsupported states, invalid
+  stages, and unsupported pause reasons. Cleanup remains state-based rather
+  than applying a destructive generic TTL.
+- **Domain 7, Asset MCP:** idle heartbeat and active-job lease renewal are
+  separate. Idle heartbeat updates Agent liveness only; a new job-scoped POST
+  endpoint renews only the matching running job, owner, project, and
+  unexpired 30-minute lease. The Agent now uses POST for its heartbeat calls.
+  Revoked credentials or repeated active-heartbeat failures cancel the job
+  future and release its Windows Job Object. Backend tests cover scoped
+  renewal and exact stale expiry; Agent tests cover the POST request contract.
+- **Domain 11, Unified UI:** Project Trace producer reconciliation accepts
+  optional event type and SHA-256 expectations, shows missing and mismatched
+  events separately, and preserves the existing ID-only request path.
+- **Domain 12, Cross-System Intelligence:** ledger ingestion returns the
+  payload fingerprint needed by producers for later reconciliation,
+  including idempotent replay responses. Deterministic tests cover matching,
+  mismatch, and ID-only reconciliation.
+- **CI:** added a Windows Backend job for formatting, check, Clippy, all-target
+  tests, and release build. This supplements the Linux Backend, Windows Asset
+  Agent, Game E2E SDK, and Frontend jobs.
+
+**Validation status for this batch:** CI #235 is running against code head
+8567ac228f9ca333ca65ac697f524f3534f0b89e. Frontend lint/build, Game E2E SDK
+format/check/Clippy/tests/release, and Asset Agent Windows
+format/check/Clippy/tests/release have passed. Linux Backend format/check/
+Clippy/tests have passed. Linux Backend release build and Windows Backend
+tests/release were still running when this section was written. The final
+workflow conclusion must be success before recording the batch as CI-verified.
+
+**Still pending:** Windows Agent process restart/reconnect and desktop-session
+recovery; Windows AppContainer/ACL and process-kill fault injection; real
+Blender-to-GLB-to-Bevy execution; full browser approval/replay/artifact
+navigation; producer-to-ledger E2E with a disposable project; longitudinal
+Knowledge/Memory evaluation; and Runtime failover/soak/resource-pressure
+acceptance. CRAI Runtime and Knowledge Sync were not started during this
+repository work.
