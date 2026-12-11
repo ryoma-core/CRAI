@@ -2496,6 +2496,18 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(query_status, "retrieved");
+        let query_parent: String =
+            sqlx::query_scalar("SELECT parent_execution_id FROM query_executions WHERE id='qe-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
+        let retrieval_parent: String =
+            sqlx::query_scalar("SELECT parent_execution_id FROM retrieval_runs WHERE id='rr-1'")
+                .fetch_one(&databases.user)
+                .await
+                .unwrap();
+        assert_eq!(query_parent, "parent-chat-1");
+        assert_eq!(retrieval_parent, query_parent);
         complete_query_execution(
             databases.user.clone(),
             "qe-1".to_owned(),
