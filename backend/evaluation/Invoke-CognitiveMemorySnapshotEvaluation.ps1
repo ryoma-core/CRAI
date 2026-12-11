@@ -5,7 +5,7 @@ param(
     [string]$BaselineSnapshot,
     [switch]$CreateBaselineOnly,
     [ValidateRange(1,50)][int]$PageSize = 50,
-    [ValidateRange(0.0,1.0)][double]$MinimumRetentionPercent = 0.95,
+    [ValidateRange(0.0,1.0)][double]$MinimumRetentionRatio = 0.95,
     [string]$OutputPath = '.\artifacts\cognitive-memory-snapshot.json'
 )
 
@@ -254,8 +254,8 @@ try {
             intentionally_deleted_count = $intentionallyDeleted.Count
             unexpected_missing_count = $unexpectedMissing.Count
             unexpected_missing_ids = $unexpectedMissing
-            retention_percent = $retention
-            minimum_retention_percent = $MinimumRetentionPercent
+            retention_ratio = $retention
+            minimum_retention_ratio = $MinimumRetentionRatio
             lifecycle_state_changes = @($lifecycleChanges)
             new_deletion_audit_entries = $newDeletionAudit.Count
             profile_changed = ($baseline.profile_fingerprint_sha256 -ne $profileFingerprint)
@@ -266,7 +266,7 @@ try {
             $orphanRelationCount -eq 0 -and
             $lifecycleTruncatedCount -eq 0 -and
             -not $deletionAuditTruncated
-        $status = if ($unexpectedMissing.Count -eq 0 -and $retention -ge $MinimumRetentionPercent -and $structuralIssues) { 'PASS' } else { 'FAIL' }
+        $status = if ($unexpectedMissing.Count -eq 0 -and $retention -ge $MinimumRetentionRatio -and $structuralIssues) { 'PASS' } else { 'FAIL' }
     } else {
         $structuralIssues = $projectionCoverageComplete -and
             $missingProjection.Count -eq 0 -and
