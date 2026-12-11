@@ -440,4 +440,5 @@ repository work.
 - Reports include human rationale and evidence references. Protect them as
   project data; tokens are never written to reports.
 - Invoke-TwelveDomainAcceptance.ps1 can include the read-only report with
-  -RunAgentArbitrationEvaluation and WorkspaceProjectId.
+  -RunAgentArbitrationEvaluation and -ArbitrationProjectId pointing to a Project
+  that contains persisted Developer arbitration runs.
