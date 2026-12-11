@@ -386,6 +386,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
         CREATE TABLE IF NOT EXISTS agent_runs (
             id TEXT PRIMARY KEY,
+            parent_execution_id TEXT,
             project_id TEXT NOT NULL,
             conversation_id TEXT,
             status TEXT NOT NULL CHECK(status IN ('running','completed','awaiting_approval','awaiting_user_verification','failed')),
@@ -451,6 +452,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         -- while completed/failed attempts remain available for audit and recovery.
         CREATE TABLE IF NOT EXISTS agent_task_dispatches (
             id TEXT PRIMARY KEY,
+            parent_execution_id TEXT,
             project_id TEXT NOT NULL,
             task_id TEXT NOT NULL,
             agent_role TEXT NOT NULL CHECK(agent_role IN ('Architect','Developer','Reviewer','Tester')),
@@ -1383,6 +1385,41 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // Parent Execution correlation spans the independent User and Agent
+    // databases through opaque IDs, never cross-database foreign keys.
+    for (table, column) in [
+        ("agent_runs", "parent_execution_id"),
+        ("agent_task_dispatches", "parent_execution_id"),
+        ("semantic_repair_lineage", "parent_execution_id"),
+    ] {
+        let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
+            .fetch_all(pool)
+            .await?;
+        if !columns
+            .iter()
+            .any(|row| row.get::<String, _>("name").eq_ignore_ascii_case(column))
+        {
+            sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))
+                .execute(pool)
+                .await?;
+        }
+    }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_agent_runs_parent ON agent_runs(parent_execution_id,started_at_unix DESC)"
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_agent_dispatches_parent ON agent_task_dispatches(parent_execution_id,created_at_unix DESC)"
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_semantic_repair_lineage_parent ON semantic_repair_lineage(parent_execution_id,created_at_unix)"
     )
     .execute(pool)
     .await?;
@@ -2400,6 +2437,7 @@ mod tests {
         let fencing_token = create_query_execution(
             databases.user.clone(),
             "qe-1".to_owned(),
+            "parent-chat-1".to_owned(),
             "Explain Rust ownership".to_owned(),
             "query-planner/1".to_owned(),
             true,
@@ -2644,6 +2682,7 @@ mod tests {
         create_query_execution(
             first.user.clone(),
             "qe-interrupted".to_owned(),
+            "parent-interrupted-1".to_owned(),
             "test interrupted query".to_owned(),
             "query-planner/1.0.0".to_owned(),
             false,
