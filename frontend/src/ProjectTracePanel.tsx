@@ -22,6 +22,7 @@ type TraceEvent = {
   kind: string
   event_type?: string
   external_event_id?: string
+  asset_project_id?: string
   status?: string
   actor?: string
   source?: string
@@ -149,7 +150,13 @@ type TraceResponse = {
   limitations: string[]
 }
 
-export default function ProjectTracePanel({ projectId }: { projectId: string }) {
+export default function ProjectTracePanel({
+  projectId,
+  onOpenAssetProject,
+}: {
+  projectId: string
+  onOpenAssetProject?: (assetProjectId: string, jobId: string) => void
+}) {
   // A project switch is a new panel session. Keying the stateful body resets
   // timeline expansion and playback without cascading setState calls in an effect.
   return <ProjectTracePanelContent key={projectId} projectId={projectId} />
@@ -632,7 +639,12 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
           </div>}
           <div className="project-trace-events">
             {events.map((event) => (
-              <article className="project-trace-event" key={event.kind + ':' + event.id}>
+              <article
+                className="project-trace-event"
+                key={event.kind + ':' + event.id}
+                data-trace-event-id={event.id}
+                data-trace-event-kind={event.kind}
+              >
                 <div className="project-trace-event-marker" />
                 <div className="project-trace-event-main">
                   <div className="project-trace-event-meta">
@@ -652,6 +664,11 @@ function ProjectTracePanelContent({ projectId }: { projectId: string }) {
                   {event.kind === 'cross_system_event' && <div className="project-trace-event-actions">
                     <button type="button" disabled={causalTraceBusyProjectId === projectId} onClick={() => { void loadCausalTrace(event.id) }}>
                       {causalTraceBusyProjectId === projectId ? '인과관계 조회 중…' : '인과관계 추적'}
+                    </button>
+                  </div>}
+                  {event.kind === 'asset_job' && event.asset_project_id && onOpenAssetProject && <div className="project-trace-event-actions">
+                    <button type="button" onClick={() => onOpenAssetProject(event.asset_project_id!, event.id)}>
+                      Asset Studio에서 작업 열기
                     </button>
                   </div>}
                   <div className="project-trace-event-actions">
