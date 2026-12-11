@@ -626,7 +626,7 @@ async fn consume_pairing_code(
 ) -> Result<Option<String>, sqlx::Error> {
     let project_id = sqlx::query_scalar::<_, String>(
         "SELECT asset_project_id FROM asset_pairing_codes
-         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?",
+         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>?",
     )
     .bind(code_hash)
     .bind(timestamp)
@@ -639,7 +639,7 @@ async fn consume_pairing_code(
 
     let consumed = sqlx::query(
         "UPDATE asset_pairing_codes SET consumed_at_unix=?
-         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>=?",
+         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>?",
     )
     .bind(timestamp)
     .bind(code_hash)
@@ -4574,7 +4574,8 @@ mod pairing_code_lifecycle_tests {
         let pool = test_database().await;
         sqlx::query(
             "INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix)
-             VALUES('expired-hash','project-1',99,10)",
+             VALUES('expired-hash','project-1',99,10),
+                   ('exact-expiry-hash','project-1',100,10)",
         )
         .execute(&pool)
         .await
@@ -4586,6 +4587,13 @@ mod pairing_code_lifecycle_tests {
                 .await
                 .unwrap(),
             None
+        );
+        assert_eq!(
+            consume_pairing_code(&mut *tx, "exact-expiry-hash", 100)
+                .await
+                .unwrap(),
+            None,
+            "a pairing code is expired at its exact deadline"
         );
         assert_eq!(
             consume_pairing_code(&mut *tx, "unknown-hash", 100)
