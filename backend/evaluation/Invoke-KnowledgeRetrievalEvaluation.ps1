@@ -122,10 +122,10 @@ try {
             $response = Invoke-KnowledgeSearch -Query $case.query -TopK $case.top_k
             $results = @($response.results)
             if ([int]$response.total_results -ne $results.Count) {
-                throw "$($case.case_id) round $round: total_results does not match results array length."
+                throw "$($case.case_id) round $($round): total_results does not match results array length."
             }
             if ([int]$response.indexed_chunks -le 0) {
-                throw "$($case.case_id) round $round: Knowledge index reports zero indexed chunks."
+                throw "$($case.case_id) round $($round): Knowledge index reports zero indexed chunks."
             }
             $relevantRanks = [Collections.Generic.List[int]]::new()
             $matchedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
