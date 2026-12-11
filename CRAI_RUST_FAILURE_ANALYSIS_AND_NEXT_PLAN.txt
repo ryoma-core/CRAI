@@ -4588,3 +4588,55 @@ the new test as executed until the backend CI reports it.
 
 END PHASE 2 RETRIEVAL TRACE UPDATE
 ====================================================================
+
+
+====================================================================
+PHASE 2 UPDATE: RETRIEVAL PROJECT-AUTHORIZATION HARDENING
+====================================================================
+
+SECURITY REVIEW FINDING
+-----------------------
+The additive top-level RetrievalRun response fixed silent omission of
+retrieval rows whose query_execution_id did not resolve to a QueryExecution
+included in the same Parent Execution trace. That also exposed a permission
+boundary that needed to be explicit: such a RetrievalRun could have an owning
+QueryExecution in a different Parent Execution scope. Permission checks based
+only on QueryExecution rows selected by the requested Parent ID would not
+necessarily include that owning project's project_id.
+
+CORRECTION
+----------
+File: backend/src/execution_trace.rs
+
+- RetrievalRun query now LEFT JOINs its owning QueryExecution and selects
+  qe.project_id.
+- The project ID from every selected RetrievalRun is added to the same
+  permission-check set before any trace response is returned.
+- Top-level RetrievalRun objects include their owning project_id.
+- The owning project is therefore permission-checked even if its
+  QueryExecution is not included in the requested Parent ID's query list.
+
+REGRESSION COVERAGE
+-------------------
+Extended the independent-database test:
+- Adds a QueryExecution under a different Parent ID and a private project.
+- Adds a RetrievalRun under the requested Parent ID linked to that
+  differently-correlated QueryExecution.
+- Asserts the RetrievalRun is selected and its owning project is resolved
+  through the join.
+- RetrievalRun count expectation now includes the mismatched-link row.
+- Legacy NULL and unrelated Parent ID records remain separately scoped.
+
+The test validates the SQL ownership lookup and correlation data shape.
+It does not execute the HTTP permission middleware itself; an HTTP-level
+permission test remains an explicit Phase 2 exit criterion.
+
+LATEST SOURCE COMMIT
+--------------------
+5bb4399ae0d6947a56a890dbead3ebd22e10c2d0
+
+No exact-SHA GitHub Actions run has been returned for the connected
+GitHub file-update commits. No test execution or CI success is claimed.
+
+END PHASE 2 RETRIEVAL AUTHORIZATION UPDATE
+====================================================================
