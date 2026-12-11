@@ -5664,3 +5664,91 @@ Current verification discipline:
 - CRAI Runtime and Knowledge Sync have not been started by this repository
   work. Preserve that boundary for the user's controlled local validation.
 ====================================================================
+
+
+====================================================================
+FINAL INTEGRATION BATCH: TRACE NAVIGATION AND KNOWLEDGE EVALUATION
+====================================================================
+
+Additional Multi-Agent capacity verification:
+- AgentRuntimePoolPermit now publishes a watch-based lost signal if its
+  authoritative SQLite capacity lease cannot be renewed. The renewal task
+  has a bounded 10-second SQLite acquisition timeout and treats missing,
+  expired, or unrenewable leases as loss of ownership.
+- The active follow-up request races its HTTP operation against the lost
+  signal; loss cancels the request. A validity check immediately before and
+  after request completion closes the final dispatch/completion race.
+- Added an OS child-process regression test. A real child process claims a
+  capacity-1 endpoint lease; a second process is denied; the parent kills the
+  owner process; after a short test-only lease TTL, a recovery child claims
+  the slot. Production continues to use the 120-second lease TTL.
+- The test-only TTL helper is internal. Production callers continue through
+  claim_agent_runtime_pool_lease_with_capacity and the production constant.
+
+Unified UI trace-to-asset navigation:
+- Project Trace's asset_job query now returns asset_project_id alongside the
+  authoritative job ID.
+- Project Trace cards expose an explicit Asset Studio navigation action.
+  The callback is forwarded through ProjectEngineeringPanel to App, which
+  switches views and passes the exact Asset Project ID and Job ID to
+  AssetWorkspace.
+- AssetWorkspace waits until both the project card and job row have loaded,
+  then scrolls to the exact target. A ref prevents periodic refresh from
+  repeatedly scrolling the user.
+- Browser E2E now clicks the trace action and verifies the exact
+  data-asset-project-id and data-asset-job-id in Asset Studio. It reports
+  SKIPPED/inconclusive if the disposable Asset Project is not linked to the
+  Project Trace Workspace Project.
+- The local workstation checklist now explicitly requires that link.
+
+Knowledge retrieval evaluation:
+- Added backend/evaluation/Invoke-KnowledgeRetrievalEvaluation.ps1.
+  It reads an operator-authored JSONL ground-truth dataset and queries the
+  existing /api/knowledge/search endpoint repeatedly without starting
+  Runtime or Knowledge Sync and without mutating the index.
+- Metrics: precision@k, source-path recall when labels are supplied, MRR,
+  evidence provenance validity, duplicate chunk IDs, index count stability,
+  and top-k result stability across repeated rounds.
+- Added optional -RunKnowledgeRetrievalEvaluation and
+  -KnowledgeEvaluationCasesFile inputs to Invoke-TwelveDomainAcceptance.ps1.
+  The evaluation report is captured in the aggregate acceptance JSON.
+- This is a read-only quality/repeatability probe. It does not certify
+  Cognitive Memory retention across source changes, interruption/resume,
+  deletion/rebuild, or repeated user sessions. Those remain open.
+
+Cross-System and browser acceptance:
+- scripts/Test-CraiCrossSystemLedgerE2E.ps1 appends two immutable parent/child
+  events only to an explicitly confirmed disposable Project, then checks
+  identical replay, conflict rejection, strong reconciliation, mismatch
+  detection, causal trace, and ledger integrity.
+- Full acceptance executes that producer test before the browser trace test.
+- Browser E2E submits structured expected_events with event_type where
+  available, and the runner requires a real TraceProjectId instead of
+  accepting a React mount-only result.
+- UI acceptance gaps are derived from actual browser, workspace write, and
+  Asset Studio artifact checks rather than being permanently hardcoded.
+- The Asset Studio browser result excludes an unrequested optional approval
+  step from blocking read-only artifact verification; approval/apply/rollback
+  is independently exercised by the disposable Workspace write E2E.
+
+Validation state:
+- CI #235 failed one Windows Backend test because the SQLite pools remained
+  open while the test deleted its temporary directory (OS error 32).
+- The test now clones the pools into AppState, drops Router/AppState, awaits
+  close() on both pools, then removes the temporary directory.
+- CI #238 and #240 failed at rustfmt before completing the new code paths;
+  the reported formatting differences were corrected.
+- The current consolidated head includes later Windows cleanup ownership
+  changes, Agent capacity loss cancellation and OS-process recovery tests,
+  trace-to-Asset-Studio navigation, the new Knowledge retrieval evaluation,
+  and the full acceptance runner updates. None of these later changes is
+  considered verified until a fresh consolidated CI succeeds.
+- Next: run Linux and Windows Backend formatting, check, Clippy, all tests,
+  and release builds; Asset Agent Windows tests/release; Game E2E SDK tests/
+  release; frontend lint/build; and PowerShell syntax validation. Fix all
+  failures before recording completion.
+- Then execute the Full Windows acceptance against explicitly disposable
+  Workspace and Asset Projects, with the Asset Project linked to the
+  Workspace Project. Preserve the JSON report and all generated event IDs.
+- Do not start CRAI Runtime or Knowledge Sync during repository work.
+====================================================================
