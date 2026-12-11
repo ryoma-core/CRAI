@@ -4395,3 +4395,70 @@ cross-database SQLite test or a green compile.
 
 END PHASE 2 CI #188 UPDATE
 ====================================================================
+
+
+====================================================================
+PHASE 2 UPDATE: INPUT TRUST BOUNDARY AND VALIDATION BLOCKER
+====================================================================
+
+ADDITIONAL REGRESSION TEST
+--------------------------
+File: backend/src/main.rs
+
+- Extracted the caller-supplied Parent ID removal into
+  strip_untrusted_parent_execution_id.
+- Chat invokes this sanitizer before reading or processing the request.
+- Added a unit test proving that an external crai_parent_execution_id is
+  removed while messages and stream fields remain unchanged.
+- The existing internal DAG dispatch path injects its persisted Parent ID
+  only after the dispatch lease and claimability checks. This ordering was
+  re-inspected and retained.
+
+PHASE 2 TEST COVERAGE NOW ADDED
+-------------------------------
+1. CognitivePlan retains the canonical Parent ID.
+2. Hook Lifecycle receipts use the caller-provided canonical Parent ID.
+3. Execution Trace falls back to QueryExecution outcome_json for Evidence
+   Envelope when the message-level link is absent.
+4. Message-level Evidence Envelope takes precedence when both copies exist.
+5. Independent User DB and Agent DB records correlate through the same opaque
+   Parent ID while unrelated records remain excluded.
+6. External caller-supplied Parent ID is stripped without changing other
+   request payload fields.
+
+VALIDATION BLOCKER
+------------------
+The GitHub Actions workflow file .github/workflows/backend-ci.yml confirms
+that push to master should run CRAI CI. However, the GitHub connector commits
+created for this patch have no workflow run associated with their exact SHAs
+when queried through fetch_commit_workflow_runs(event="push").
+
+Exact current source commit:
+771930fc89f38c237441895078cf625f9b6689ca
+
+The prior CI #188 result remains a formatting failure on an earlier SHA
+(6cae1e568a50268673c292a34f0664f1cc838013). The two exact rustfmt hunks from
+that run have been applied. No successful CI result exists yet for the
+current source commit, and no compile/test result is claimed.
+
+The available GitHub connector actions expose workflow-run reads and reruns
+but no workflow_dispatch action. A rerun of #188 would test its old SHA, not
+the current source. Therefore it is not a valid substitute for testing the
+current commit. A normal GitHub push or Actions workflow_dispatch from an
+authorized repository session is required to validate this exact SHA.
+
+PHASE 2 REMAINS IN PROGRESS
+---------------------------
+Do not mark Phase 2 complete. Outstanding evidence:
+- Run the full CRAI CI against 771930fc89f38c237441895078cf625f9b6689ca.
+- Inspect rustfmt output before any further source edits.
+- Confirm cargo check, Clippy, all backend tests and release build.
+- Add/execute an HTTP-level execution-trace response test including
+  project permission checks.
+- Run a controlled Chat E2E request and inspect the same Parent ID across
+  Cognitive Core, Hook Lifecycle, QueryExecution, RetrievalRun, Agent Run,
+  Dispatch, Repair Attempt and final Evidence Envelope.
+- Verify NULL Parent ID legacy rows remain isolated from newly created traces.
+
+END PHASE 2 INPUT TRUST UPDATE
+====================================================================
