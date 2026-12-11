@@ -1676,23 +1676,36 @@ async fn claim_ready_tasks_impl(
                     .as_ref()
                     .is_ok_and(|result| result.rows_affected() == 1)
                 {
-                    let _ = sqlx::query(
+                    if let Err(error) = sqlx::query(
                         "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                          WHERE id=? AND project_id=? AND status='in_progress'",
                     )
                     .bind(task_id.clone())
                     .bind(project_for_task.clone())
                     .execute(&mut *failure_tx)
-                    .await;
-                    let _ = agent_control::record_event_in_transaction_owned(
+                    .await
+                    {
+                        eprintln!(
+                            "DAG dispatch failure cleanup could not update project task {task_id}                              for dispatch {dispatch_id}: {error}"
+                        );
+                    }
+                    if let Err(error) = agent_control::record_event_in_transaction_owned(
                         &mut *failure_tx,
                         project_for_task.clone(),
                         "agent_task.dispatch_failed".to_owned(),
                         Some(task_id.clone()),
                         json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message}),
-                    ).await;
+                    ).await {
+                        eprintln!(
+                            "DAG dispatch failure event could not be recorded for {dispatch_id}: {error}"
+                        );
+                    }
                 }
-                let _ = failure_tx.commit().await;
+                if let Err(error) = failure_tx.commit().await {
+                    eprintln!(
+                        "DAG dispatch failure transaction could not be committed for {dispatch_id}: {error}"
+                    );
+                }
             }
         });
     }
