@@ -25,6 +25,13 @@ if ($BaselineSnapshot) {
         throw "Baseline snapshot not found: $BaselineSnapshot"
     }
 }
+$snapshotPath = if ([IO.Path]::IsPathRooted($OutputPath)) { [IO.Path]::GetFullPath($OutputPath) } else { [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutputPath)) }
+if ($BaselineSnapshot -and $snapshotPath.Equals($BaselineSnapshot,[System.StringComparison]::OrdinalIgnoreCase)) {
+    throw 'OutputPath must not overwrite the BaselineSnapshot.'
+}
+if ($CreateBaselineOnly -and (Test-Path -LiteralPath $snapshotPath)) {
+    throw "Baseline output already exists; choose a new path to preserve the previous snapshot: $snapshotPath"
+}
 
 $backendUri = $null
 if (-not [Uri]::TryCreate($BackendBaseUrl.TrimEnd('/'), [UriKind]::Absolute, [ref]$backendUri)) {
@@ -293,7 +300,6 @@ try {
     $client.Dispose()
 }
 
-$snapshotPath = if ([IO.Path]::IsPathRooted($OutputPath)) { [IO.Path]::GetFullPath($OutputPath) } else { [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutputPath)) }
 $snapshotDirectory = Split-Path -Parent $snapshotPath
 if ($snapshotDirectory -and -not (Test-Path -LiteralPath $snapshotDirectory)) { New-Item -ItemType Directory -Path $snapshotDirectory -Force | Out-Null }
 $report = [ordered]@{
