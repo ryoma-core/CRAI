@@ -19392,7 +19392,8 @@ pub async fn get_arbitration_quality(
     agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
 
     let rows = sqlx::query(
-        "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision
+        "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
+                rationale,evidence_refs_json,created_at_unix
          FROM agent_arbitration_labels WHERE project_id=?
          ORDER BY created_at_unix DESC,id DESC LIMIT 5000",
     )
@@ -19405,6 +19406,8 @@ pub async fn get_arbitration_quality(
     let mut total = 0u64;
     let mut agreement = 0u64;
     let mut confusion = BTreeMap::<(String, String), u64>::new();
+    let mut disagreements = Vec::<Value>::new();
+    let mut disagreements_truncated = false;
     for row in rows {
         let key = (
             row.get::<String, _>("run_id"),
@@ -19419,6 +19422,22 @@ pub async fn get_arbitration_quality(
         total = total.saturating_add(1);
         if expected == actual {
             agreement = agreement.saturating_add(1);
+        } else if disagreements.len() < 100 {
+            let evidence_refs_json: String = row.get("evidence_refs_json");
+            let evidence_refs = serde_json::from_str::<Value>(&evidence_refs_json)
+                .unwrap_or_else(|_| json!([]));
+            disagreements.push(json!({
+                "run_id":key.0,
+                "finding_id":key.1,
+                "labeler_id":key.2,
+                "expected_decision":expected,
+                "actual_decision":actual,
+                "rationale":row.get::<String,_>("rationale"),
+                "evidence_refs":evidence_refs,
+                "created_at_unix":row.get::<i64,_>("created_at_unix")
+            }));
+        } else {
+            disagreements_truncated = true;
         }
         *confusion.entry((expected, actual)).or_default() += 1;
     }
@@ -19434,6 +19453,9 @@ pub async fn get_arbitration_quality(
         "disagreement_count": total.saturating_sub(agreement),
         "agreement_rate": if total == 0 { 0.0 } else { agreement as f64 / total as f64 },
         "confusion_matrix": matrix,
+        "disagreements": disagreements,
+        "disagreements_truncated": disagreements_truncated,
+        "disagreement_example_limit": 100,
         "calibrated_model_quality": false,
         "labeler_identity_assurance": "caller_asserted",
         "interpretation": "Agreement against persisted human adjudication labels with caller-asserted reviewer handles. This is a measured project signal, not a population-level or calibrated model-quality score."
