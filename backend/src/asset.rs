@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use std::{
     env,
     path::PathBuf,
@@ -712,15 +712,61 @@ pub async fn heartbeat_agent(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
     let timestamp = now();
-    sqlx::query("UPDATE asset_jobs SET updated_at_unix=? WHERE agent_id=? AND status='running'")
-        .bind(timestamp)
-        .bind(&device_id)
-        .execute(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(
         json!({"device_id":device_id,"asset_project_id":project_id,"status":"online","server_time_unix":timestamp}),
     ))
+}
+
+async fn renew_agent_job_lease(
+    pool: &SqlitePool,
+    device_id: &str,
+    project_id: &str,
+    job_id: &str,
+    timestamp: i64,
+) -> Result<bool, sqlx::Error> {
+    let renewed = sqlx::query(
+        "UPDATE asset_jobs SET updated_at_unix=?
+         WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'",
+    )
+    .bind(timestamp)
+    .bind(job_id)
+    .bind(project_id)
+    .bind(device_id)
+    .execute(pool)
+    .await?;
+    Ok(renewed.rows_affected() == 1)
+}
+
+pub async fn heartbeat_job(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let timestamp = now();
+    let renewed = renew_agent_job_lease(
+        &state.agent_db,
+        &device_id,
+        &project_id,
+        &job_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !renewed {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Active job lease is no longer owned by this Agent",
+        ));
+    }
+    Ok(Json(json!({
+        "device_id":device_id,
+        "asset_project_id":project_id,
+        "job_id":job_id,
+        "status":"running",
+        "lease_renewed":true,
+        "server_time_unix":timestamp
+    })))
 }
 pub async fn request_directory_registration(
     State(state): State<Arc<AppState>>,
@@ -4610,6 +4656,83 @@ mod pairing_code_lifecycle_tests {
         .await
         .unwrap();
         assert_eq!(consumed_at, None);
+        pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod asset_job_heartbeat_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn database() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE asset_jobs(
+                id TEXT PRIMARY KEY,
+                asset_project_id TEXT NOT NULL,
+                agent_id TEXT,
+                status TEXT NOT NULL,
+                updated_at_unix INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_jobs(id,asset_project_id,agent_id,status,updated_at_unix)
+             VALUES
+                ('active-job','project-a','agent-a','running',10),
+                ('queued-job','project-a','agent-a','queued',10),
+                ('other-agent-job','project-a','agent-b','running',10)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn active_job_heartbeat_renews_only_the_matching_running_job() {
+        let pool = database().await;
+        assert!(
+            renew_agent_job_lease(&pool, "agent-a", "project-a", "active-job", 20)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_agent_job_lease(&pool, "agent-a", "project-a", "queued-job", 30)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_agent_job_lease(&pool, "agent-a", "project-a", "other-agent-job", 30)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !renew_agent_job_lease(&pool, "agent-a", "project-b", "active-job", 30)
+                .await
+                .unwrap()
+        );
+
+        let updated_at: i64 =
+            sqlx::query_scalar("SELECT updated_at_unix FROM asset_jobs WHERE id='active-job'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(updated_at, 20);
+
+        let idle_job_updated_at: i64 =
+            sqlx::query_scalar("SELECT updated_at_unix FROM asset_jobs WHERE id='other-agent-job'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(idle_job_updated_at, 10);
         pool.close().await;
     }
 }
