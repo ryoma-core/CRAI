@@ -7907,11 +7907,19 @@ async fn chat(
         .to_owned();
     // The hook lifecycle request identity is the canonical parent for this
     // Chat execution. Child subsystem IDs remain independent and immutable.
-    let parent_execution_id = if hook_request_id.trim().is_empty() {
-        Uuid::new_v4().to_string()
-    } else {
-        hook_request_id.clone()
-    };
+    let parent_execution_id = payload
+        .get("crai_parent_execution_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if hook_request_id.trim().is_empty() {
+                Uuid::new_v4().to_string()
+            } else {
+                hook_request_id.clone()
+            }
+        });
     payload["crai_parent_execution_id"] = json!(parent_execution_id);
     let dynamic_reasoning_plan = json!({
         "reasoning": cognitive_plan.as_ref().map(|plan| plan.reasoning.as_json()).unwrap_or_else(|| json!({})),
