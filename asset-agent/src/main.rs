@@ -4378,6 +4378,12 @@ async fn run() -> Result<(), String> {
                                 .await
                                 {
                                     Ok(response) if response.status().is_success() => {}
+                                    Ok(response) if is_authentication_failure(response.status()) => {
+                                        return Err(format!(
+                                            "Active-job heartbeat was denied (HTTP {}). The Agent credential was revoked or expired; terminating the active job.",
+                                            response.status()
+                                        ));
+                                    }
                                     Ok(response) => eprintln!(
                                         "Active-job heartbeat rejected: HTTP {}",
                                         response.status()
@@ -4388,7 +4394,21 @@ async fn run() -> Result<(), String> {
                                 }
                             }
                         });
-                        let job_result = run_job(&job_client, &config, job).await;
+                        let mut job_future = Box::pin(run_job(&job_client, &config, job));
+                        let job_result = tokio::select! {
+                            result = &mut job_future => result,
+                            heartbeat_result = &mut heartbeat => {
+                                match heartbeat_result {
+                                    Ok(Err(error)) => Err(error),
+                                    Ok(Ok(())) => Err("Active-job heartbeat stopped unexpectedly".into()),
+                                    Err(error) => Err(format!("Active-job heartbeat task failed: {error}")),
+                                }
+                            }
+                        };
+                        // Dropping the active job future drops its owned Windows
+                        // JobGuard. The kill-on-close Job Object then terminates the
+                        // complete child process tree after credential revocation.
+                        drop(job_future);
                         heartbeat.abort();
                         if let Err(e) = job_result {
                             eprintln!("Asset job error: {e}");
