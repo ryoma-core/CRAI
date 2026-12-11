@@ -3552,3 +3552,98 @@ Continue from the existing source audit:
 
 END CI #128 SUCCESS RECORD
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - CI #130 RUSTFMT FAILURE
+====================================================================
+
+1. VALIDATED COMMIT AND RUN
+---------------------------
+Code commit:
+600c8a9539aa7c01c096d30d97b06b31cddc5f3c
+
+Workflow run:
+https://github.com/ryoma-core/CRAI/actions/runs/48695269491
+Run number: 130
+Conclusion: FAILURE
+Run head SHA matches the code commit above.
+
+2. JOB RESULTS
+--------------
+Backend format/check/tests/release: FAILURE
+Frontend install/lint/build: SUCCESS
+
+Frontend dependency installation, lint, and production build all passed.
+Backend stopped at the Rust formatting step. Backend cargo check, Clippy,
+tests, and release build were skipped. Therefore no compile or test result
+can be inferred from this run.
+
+3. EXACT RUSTFMT DIAGNOSTICS
+----------------------------
+Command:
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+
+File:
+backend/src/studio_workflow.rs
+
+Diagnostic A, around source line 1661:
+rustfmt requires the short match assignment to be formatted as:
+
+    let mut failure_connection = match acquire_scheduler_connection(
+        state_for_task.agent_db.clone(),
+    )
+    .await
+    {
+
+The committed source instead split the assignment and match expression
+differently. This is a formatting-only failure confirmed by the CI diff.
+
+Diagnostic B, around source line 2101:
+rustfmt requires a trailing comma after the final argument:
+
+    renewed_until,
+    
+The committed source omitted that comma. This is also confirmed by the
+CI diff.
+
+4. ROOT CAUSE
+-------------
+The previous patch introduced several nested async/transaction blocks, but
+the source was committed without running the exact repository formatter
+against the final complete file. Manual formatting of only the visibly
+changed statements was insufficient: rustfmt normalized the full expression
+shape and argument list.
+
+The CI failure does not prove a logic defect. It does prove that the required
+format gate was not locally reproduced before pushing. No backend compile,
+Clippy, unit-test, or release-build evidence exists for this commit because
+those steps were skipped.
+
+5. REQUIRED CORRECTION
+----------------------
+- Apply the exact rustfmt layout from the CI diagnostic.
+- Inspect the entire modified blocks, not just the reported lines.
+- Run the exact CI formatter command against the final source.
+- Review the diff for unintended formatter-only changes.
+- Run cargo check, Clippy and focused tests after formatting is clean.
+- Push only after the local checks available in the connected environment
+  have passed, then inspect the workflow for the exact pushed SHA.
+
+6. NEXT WORK AFTER THE FORMAT REPAIR
+------------------------------------
+Do not stop at formatting. Continue the scheduler reliability work:
+- Add injected failure tests for the newly atomic dispatch/task/event
+  transition, verifying rollback preserves all three records.
+- Add an injected task-status write failure test for recovery resume failure.
+- Audit remaining ignored SQL results in recovery and resume paths.
+- Inspect the resume_run_impl path around dispatch lease acquisition,
+  Agent Run claim, and failed-claim reset. Confirm that each state transition
+  is fenced and that dispatch/task state cannot diverge.
+- Continue the canonical execution identity trace across QueryExecution,
+  RetrievalRun, Agent Run, DAG Dispatch, Toolchain Job and Self-Repair.
+- Classify scheduler telemetry and idle-scheduler housekeeping as
+  best-effort, but retain explicit error visibility.
+
+END CI #130 FAILURE RECORD
+====================================================================
