@@ -361,7 +361,7 @@ try {
             $ledgerOutput = Join-Path $temp 'cross-system-ledger-e2e.json'
             $ledgerArgs = @(
                 '-NoProfile','-ExecutionPolicy','Bypass','-File',$ledgerScript,
-                '-ProjectId',$ArbitrationProjectId,'-BackendBaseUrl',$BackendBaseUrl,
+                '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
                 '-ConfirmDisposableProject','-OutputPath',$ledgerOutput
             )
             $ledgerRun = Invoke-CraiCommand 'Cross-System Ledger producer reconciliation E2E' $powerShell.Source $ledgerArgs $RepositoryRoot
@@ -425,7 +425,7 @@ try {
             $arbitrationOutput = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))) 'agent-arbitration-evaluation.json'
             $arbitrationArgs = @(
                 '-NoProfile','-ExecutionPolicy','Bypass','-File',$arbitrationScript,
-                '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
+                '-ProjectId',$ArbitrationProjectId,'-BackendBaseUrl',$BackendBaseUrl,
                 '-MinimumLabelCount','10','-OutputPath',$arbitrationOutput
             )
             $previousControlToken = $env:CRAI_CONTROL_TOKEN
