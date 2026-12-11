@@ -9270,6 +9270,7 @@ async fn chat(
         };
         let mut evidence_envelope = json!({
             "schema": "cr-evidence-envelope/1.0.0",
+            "parent_execution_id": parent_execution_id,
             "query_execution_id": query_execution_id,
             "retrieval_run_id": retrieval_run_id,
             "user_query": user_query,
