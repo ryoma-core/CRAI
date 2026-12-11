@@ -3311,3 +3311,88 @@ NEXT SOURCE TRACE:
 ====================================================================
 END SOURCE AUDIT UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - DAG FAILURE CLEANUP ERROR VISIBILITY
+====================================================================
+
+1. SOURCE BASELINE
+------------------
+Repository: ryoma-core/CRAI
+Branch: master
+Inspected HEAD before this change:
+ca17a01c0bf86a2f8b50552bf0ee12cb79e327b4
+Latest recorded TXT blob was fetched from master before editing. Existing
+history is preserved; this section is appended.
+
+2. CONFIRMED SOURCE FINDING
+---------------------------
+File: backend/src/studio_workflow.rs
+Function/path: claim_ready_tasks_impl spawned Agent worker failure handler.
+
+When the chat/Agent request returned an API error, the worker attempted to:
+- mark the fenced dispatch row failed;
+- mark its project task failed;
+- write agent_task.dispatch_failed to the event ledger;
+- commit the transaction.
+
+The dispatch update result was inspected, but the project task update result,
+event-ledger result, and transaction commit result were discarded with
+let _ =. This made secondary persistence failures invisible.
+
+Consequence:
+The dispatch could become failed while the corresponding project task
+remained in_progress, or the failure audit event could be missing, without
+a diagnostic identifying which persistence operation failed.
+
+This is a confirmed observability/error-reporting defect in the inspected
+failure path. It is not evidence that every scheduler recovery path has the
+same defect.
+
+3. PATCH APPLIED
+----------------
+Changed the three discarded results to explicit error checks:
+- project task failure-state update now emits a contextual error;
+- dispatch failure event insertion now emits a contextual error;
+- transaction commit now emits a contextual error.
+
+The primary dispatch update remains fenced by dispatch ID, project ID,
+lease owner, lease epoch, active status, and unexpired lease. No lease
+ownership or task scheduling semantics were changed.
+
+Important limitation:
+This patch makes partial cleanup failures visible but does not yet make
+the secondary writes a fail-fast rollback boundary. A follow-up should
+consider rolling back the whole failure transaction if task-state or event
+persistence fails, so the dispatch/task pair cannot be committed inconsistently.
+That change needs a focused test and careful treatment of the event writer's
+error type before implementation.
+
+4. VALIDATION PLAN
+------------------
+- Rust formatting check.
+- Backend cargo check.
+- Backend Clippy all-targets.
+- Backend all-target tests.
+- Backend release build.
+- Frontend lint and production build.
+- Confirm the workflow run's head SHA equals the code commit.
+
+No CI result is claimed in this entry until a run for the exact code commit
+has completed.
+
+5. NEXT INVESTIGATION
+---------------------
+- Inspect every ignored SQL result in DAG claim, lease expiry recovery,
+  resume failure, worker shutdown, and scheduler telemetry paths.
+- Classify each as intentionally best-effort or correctness-critical.
+- For correctness-critical multi-row transitions, prefer transaction rollback
+  over logging-and-committing partial state.
+- Add a regression test that injects a task-state or event-write failure and
+  verifies the intended dispatch/task consistency invariant.
+- Continue tracing the canonical execution identity across QueryExecution,
+  RetrievalRun, Agent Run, DAG dispatch, Toolchain Job, and Self-Repair.
+
+END OF SESSION UPDATE
+====================================================================
