@@ -6001,12 +6001,12 @@ impl AgentRuntimePoolPermit {
                     match tokio::time::timeout(Duration::from_secs(10), renewal_pool.acquire())
                         .await
                     {
-                    Ok(Ok(connection)) => connection,
-                    Ok(Err(_)) | Err(_) => {
-                        let _ = lost_tx.send(true);
-                        break;
-                    }
-                };
+                        Ok(Ok(connection)) => connection,
+                        Ok(Err(_)) | Err(_) => {
+                            let _ = lost_tx.send(true);
+                            break;
+                        }
+                    };
                 let renewed = sqlx::query(
                     "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
                 )
