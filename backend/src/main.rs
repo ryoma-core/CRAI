@@ -9327,6 +9327,19 @@ async fn chat(
         } else {
             "evidence_linked"
         };
+        let request_hook_lifecycle = dynamic_reasoning_plan
+            .get("lifecycle_dispatch")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let retrieval_hook_lifecycle = retrieval_run_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("hook_lifecycle"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let generation_hook_lifecycle = body
+            .pointer("/crai_hook_lifecycle/generation_completed")
+            .cloned()
+            .unwrap_or(Value::Null);
         let mut evidence_envelope = json!({
             "schema": "cr-evidence-envelope/1.0.0",
             "parent_execution_id": parent_execution_id,
@@ -9340,7 +9353,14 @@ async fn chat(
             "claims": claims,
             "claim_extraction": claim_extraction,
             "semantic_verification": semantic_verification,
-            "retrieval_run": retrieval_run_metadata.unwrap_or(Value::Null),
+            "cognitive_core": dynamic_reasoning_plan.clone(),
+            "hook_lifecycle": {
+                "parent_execution_id": parent_execution_id,
+                "request": request_hook_lifecycle,
+                "retrieval": retrieval_hook_lifecycle,
+                "generation": generation_hook_lifecycle
+            },
+            "retrieval_run": retrieval_run_metadata.clone().unwrap_or(Value::Null),
             "semantic_entailment": semantic_entailment
         });
         let evidence_contract_validation = match evidence_envelope::validate_envelope(
@@ -11224,6 +11244,94 @@ mod execution_trace_http_contract_tests {
         .unwrap();
 
         sqlx::query(
+            "INSERT INTO agent_runs
+             (id,parent_execution_id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES (?,?,?,?,?,?,?)",
+        )
+        .bind("agent-http-trace")
+        .bind("parent-http-trace")
+        .bind("allowed-project")
+        .bind("completed")
+        .bind("HTTP trace Agent Run")
+        .bind(1_i64)
+        .bind(1_i64)
+        .execute(&pools.agent)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_projects (id,name,target_project_id) VALUES (?,?,?)",
+        )
+        .bind("asset-project-http")
+        .bind("HTTP Trace Asset Project")
+        .bind("allowed-project")
+        .execute(&pools.agent)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_jobs
+             (id,asset_project_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
+             VALUES (?,?,?,?,?,?,?,?,?)",
+        )
+        .bind("asset-job-http")
+        .bind("asset-project-http")
+        .bind("static_prop")
+        .bind("HTTP Trace Asset")
+        .bind("trace contract fixture")
+        .bind("{}")
+        .bind("succeeded")
+        .bind(1_i64)
+        .bind(1_i64)
+        .execute(&pools.agent)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_asset_jobs
+             (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+             VALUES (?,?,?,?,?,?,?)",
+        )
+        .bind("agent-asset-link-http")
+        .bind("allowed-project")
+        .bind("agent-http-trace")
+        .bind("asset-action-http")
+        .bind("asset-project-http")
+        .bind("asset-job-http")
+        .bind(1_i64)
+        .execute(&pools.agent)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO project_patch_batches
+             (id,project_id,title,status,file_count,total_bytes)
+             VALUES (?,?,?,?,?,?)",
+        )
+        .bind("patch-batch-http")
+        .bind("allowed-project")
+        .bind("HTTP Trace Repair")
+        .bind("proposed")
+        .bind(1_i64)
+        .bind(0_i64)
+        .execute(&pools.agent)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO semantic_repair_lineage
+             (id,project_id,patch_batch_id,repair_id,parent_execution_id,sequence,event_type,summary,created_at_unix)
+             VALUES (?,?,?,?,?,?,?,?,?)",
+        )
+        .bind("repair-lineage-http")
+        .bind("allowed-project")
+        .bind("patch-batch-http")
+        .bind("repair-http")
+        .bind("parent-http-trace")
+        .bind(1_i64)
+        .bind("proposed")
+        .bind("HTTP trace repair lineage")
+        .bind(1_i64)
+        .execute(&pools.agent)
+        .await
+        .unwrap();
+
+        sqlx::query(
             "INSERT INTO project_permission_grants
              (id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix)
              VALUES ('read-allowed','allowed-project','workspace.read','project',NULL,0,1)",
@@ -11290,6 +11398,15 @@ mod execution_trace_http_contract_tests {
         assert_eq!(trace["query_executions"].as_array().unwrap().len(), 1);
         assert_eq!(trace["retrieval_runs"].as_array().unwrap().len(), 1);
         assert_eq!(trace["retrieval_runs"][0]["project_id"], "private-project");
+        assert_eq!(trace["agent_runs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            trace["asset_jobs"][0]["parent_execution_id"],
+            "parent-http-trace"
+        );
+        assert_eq!(
+            trace["repair_lineage"][0]["parent_execution_id"],
+            "parent-http-trace"
+        );
         let project_ids = trace["project_ids"].as_array().unwrap();
         assert!(project_ids.iter().any(|id| id == "allowed-project"));
         assert!(project_ids.iter().any(|id| id == "private-project"));

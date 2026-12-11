@@ -4894,3 +4894,116 @@ Next:
 3. Then continue Phase 2 HTTP-level trace authorization and real Chat correlation
    validation. Do not mark Phase 2 complete before those checks.
 4. CRAI runtime remains stopped.
+
+
+================================================================================
+2026-12-11 BATCH VALIDATION: EXECUTION TRACE HTTP AUTHORIZATION
+================================================================================
+
+BASELINE
+--------
+CI #213:
+https://github.com/ryoma-core/CRAI/actions/runs/48740057403
+Head: fc47763b7f365082ab5f3bbc9db2e88c2b81b9a4
+Conclusion: SUCCESS
+- Backend formatting: PASS
+- Backend cargo check: PASS
+- Backend Clippy: PASS
+- Backend tests: PASS
+- Backend release build: PASS
+- Frontend lint/build: PASS
+
+HTTP CONTRACT TEST
+------------------
+Implementation commit:
+9466401be4cb2bf5d5dcccb77e8f027a6e54f712
+
+Added a real Axum HTTP contract test for GET /api/executions/{parent_execution_id}.
+The fixture creates:
+- One QueryExecution in an allowed project under the requested Parent ID.
+- A second QueryExecution in a private project under a different Parent ID.
+- A RetrievalRun under the requested Parent ID that links to the private
+  QueryExecution.
+- Only the first project's workspace.read grant.
+
+Expected and asserted behavior:
+- The trace request is forbidden because the selected RetrievalRun's owning
+  QueryExecution belongs to a project without permission.
+- The denied response contains no QueryExecution or RetrievalRun arrays.
+- After granting workspace.read for the second project, the trace succeeds.
+- The trace returns the owning private project ID for the cross-linked
+  RetrievalRun and both project IDs in the authorization scope.
+- An unknown Parent ID returns HTTP 404.
+
+CI #214:
+https://github.com/ryoma-core/CRAI/actions/runs/48746472084
+Head: 9466401be4cb2bf5d5dcccb77e8f027a6e54f712
+Conclusion: FAILURE at Rust formatting only.
+No cargo check, Clippy, tests, or release build ran.
+The reported differences were limited to rustfmt wrapping and indentation
+inside the new HTTP test module.
+
+Formatting correction commit:
+9f1c948f4b0a1316149c2ebbf340fc1628863817
+
+CI #215:
+https://github.com/ryoma-core/CRAI/actions/runs/48746665541
+Head: 9f1c948f4b0a1316149c2ebbf340fc1628863817
+Status at time of this ledger update: backend release build was still running.
+Confirmed before release:
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend Clippy: PASS
+- Backend tests: PASS
+- Frontend lint/build: PASS
+Do not claim the release build or overall run succeeded until the workflow
+reports terminal success.
+
+FOLLOW-UP TRACE INTEGRITY WORK
+------------------------------
+Additional source-level review found two trace presentation gaps:
+1. Asset Job rows were filtered through their owning Agent Run's Parent ID
+   but did not expose parent_execution_id in the returned Asset Job object.
+2. Semantic Repair Lineage rows were filtered by Parent ID but did not expose
+   parent_execution_id in the returned lineage object.
+3. Generation-completed Hook Lifecycle receipts were present on the Chat
+   response body but were not explicitly preserved in the final Evidence
+   Envelope. Cognitive Core and request/retrieval hook metadata were present
+   through the retrieval metadata path, but the final generation receipt
+   needed an explicit durable envelope field.
+
+The follow-up change adds:
+- parent_execution_id to Asset Job and Repair Lineage trace objects.
+- Cognitive Core metadata to the Evidence Envelope.
+- Request, Retrieval, and Generation Hook Lifecycle receipts to the
+  Evidence Envelope.
+- Validation that the nested Cognitive Core, RetrievalRun, Hook Lifecycle
+  event IDs and handler receipt IDs match the envelope Parent Execution ID.
+- HTTP fixture coverage for Agent Run, Asset Job and Repair Lineage Parent IDs.
+
+CI COVERAGE EXPANSION
+---------------------
+The previous GitHub Actions workflow validated Backend and Frontend only.
+The follow-up expands CI to include:
+- Asset Agent on Windows: format, check, Clippy, tests, release build.
+- Game E2E SDK on Linux: format, check, Clippy, tests, release build.
+
+The Windows twelve-domain acceptance runner is also aligned with CI by adding
+check and Clippy stages for Backend, Asset Agent and Game E2E SDK, and by
+running all targets.
+
+NEXT PLAN
+---------
+1. Verify CI #215 terminal result on its exact SHA.
+2. Validate the trace metadata changes and expanded package CI on a new SHA.
+3. Fix any Windows Asset Agent or Game E2E SDK diagnostics from the new jobs.
+4. Keep Phase 2 open until a controlled real Chat E2E verifies one Parent ID
+   across Cognitive Core, Hook Lifecycle, QueryExecution, RetrievalRun,
+   Agent Run, Dispatch, Repair Attempt, and final Evidence Envelope.
+5. Keep all twelve domains open until their individual exit criteria have
+   target-environment evidence. In particular, do not start CRAI Runtime or
+   Knowledge Sync as part of this code-only batch.
+6. Provide the user one consolidated Windows validation sequence after the
+   source and CI work is complete.
+
+================================================================================

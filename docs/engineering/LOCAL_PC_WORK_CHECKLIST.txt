@@ -9,7 +9,7 @@ Workstation baseline
 --------------------
 - OS: Windows 11
 - Repository: D:\SaveProject\AI\CRAI
-- GitLab project: jim186918/CRAI
+- GitHub project: ryoma-core/CRAI
 - Branch: master
 - Models/data root: C:\RYOMA-AI and D:\RYOMA-AI
 - GPU: NVIDIA RTX 4070 SUPER, 12 GB VRAM
@@ -534,3 +534,55 @@ Execution priority:
    domain's explicit exit criteria are satisfied.
 
 Last updated: 2026-12-08
+
+
+12. GitHub baseline and expanded 12-domain validation (2026-12-11)
+-------------------------------------------------------------------
+Repository:
+- Canonical remote: https://github.com/ryoma-core/CRAI
+- Branch: master
+- The prior GitLab project is no longer the active source of truth.
+- Before local verification, inspect the remote and working tree:
+    git remote -v
+    git status --short
+    git fetch origin
+    git log -1 --oneline origin/master
+- Only fast-forward the local master when the working tree is clean. Preserve
+  local changes and record the exact Git HEAD used for every report.
+
+Automated validation now covers:
+- Backend: rustfmt, cargo check, Clippy, all-target tests, release build.
+- Asset Agent: Windows CI format/check/Clippy/tests/release build.
+- Game E2E SDK: CI format/check/Clippy/tests/release build.
+- Frontend: npm lint and production build.
+- The Windows twelve-domain runner executes the corresponding local package
+  checks and optional workstation E2E probes. Its report distinguishes PASS,
+  FAIL, SKIPPED, and remaining full-acceptance gaps.
+
+Initial local static/package validation:
+    .\backend\evaluation\Invoke-TwelveDomainAcceptance.ps1 -InstallFrontendDependencies -OutputPath .\artifacts\twelve-domain-acceptance.json
+
+This command runs package-level validation and reports optional runtime,
+Asset, browser, AppContainer, and game-project gates separately. PARTIAL is
+expected until those target-machine gates have fresh evidence; do not convert
+SKIPPED or NOT_RUN to PASS.
+
+Before any live E2E:
+- Use disposable projects/workspaces for writes, asset generation, and fault
+  injection.
+- Confirm CRAI_CONTROL_TOKEN, project permissions, Asset Project identity,
+  Runtime model identity, and query fixture paths.
+- Preserve Knowledge Generations, Checkpoints, and existing source data.
+- Start CRAI only when deliberately beginning the workstation validation
+  session. Do not run Knowledge Sync concurrently with runtime soak or memory
+  pressure tests.
+- Keep the exact Git HEAD, job IDs, logs, JSON reports, screenshots, and
+  artifact SHA-256 values together.
+
+The remaining workstation acceptance is not a code-completion claim. It
+requires actual Windows AppContainer/supervisor lifecycle, local Agent
+reconnect, Blender -> GLB -> Bevy re-import, runtime telemetry/soak/failover,
+browser approval/replay workflows, game adapter execution, Knowledge
+queryability, and Cross-System producer reconciliation evidence.
+
+Last updated: 2026-12-11

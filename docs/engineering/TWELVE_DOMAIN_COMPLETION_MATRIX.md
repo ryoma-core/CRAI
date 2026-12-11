@@ -228,3 +228,25 @@ Remediation committed after that run:
 - `af521da5`: Game E2E cancellation assertions now follow the platform contract: Unix signal termination has no numeric `ExitStatus::code()`; Windows reports a termination code.
 
 **Validation state:** these changes are committed to `master`, but have not yet been executed by the OCI runner. The 09:02 UTC log is pre-fix evidence. A new OCI `./test.sh` run after pulling the latest `master` is required before marking these regressions resolved.
+
+
+## 2026-12-11 implementation and validation update
+
+- GitHub master baseline: `9f1c948f4b0a1316149c2ebbf340fc1628863817` (before this follow-up batch).
+- CI #213 passed Backend format/check/Clippy/tests/release build and Frontend lint/build.
+- Added an HTTP-level Execution Trace authorization contract test. It verifies
+  that a RetrievalRun linked to a QueryExecution in another project causes
+  the owning project to be permission-checked before any trace data is returned.
+- The test also verifies that denied responses do not contain QueryExecution
+  or RetrievalRun records and that missing Parent IDs return HTTP 404.
+- The local twelve-domain runner is being aligned with the CI package checks:
+  Backend check/Clippy/all-target tests, Asset Agent check/Clippy/tests, and
+  Game E2E SDK check/Clippy/tests.
+- CI coverage is being expanded to include the Windows Asset Agent package
+  and the reusable Game E2E SDK, in addition to Backend and Frontend.
+
+This update does not certify the twelve domains as COMPLETE. The remaining
+Windows/runtime/browser/Blender/Bevy/Knowledge/Cross-System acceptance gates
+still require fresh target-workstation evidence. See
+`docs/engineering/LOCAL_PC_WORK_CHECKLIST.txt` and
+`docs/CRAI_WEB_LOCAL_VALIDATION_PLAN_2026-12-11.txt`.

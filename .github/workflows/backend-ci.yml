@@ -83,3 +83,71 @@ jobs:
       - name: Frontend production build
         run: npm run build
         working-directory: frontend
+
+  asset-agent-windows:
+    name: Asset Agent Windows format, check, tests, and release build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            asset-agent -> target
+
+      - name: Rust formatting
+        run: cargo fmt --manifest-path asset-agent/Cargo.toml --all -- --check
+
+      - name: Asset Agent cargo check
+        run: cargo check --manifest-path asset-agent/Cargo.toml
+
+      - name: Asset Agent Clippy diagnostics
+        run: cargo clippy --manifest-path asset-agent/Cargo.toml --all-targets --message-format=short -- -W clippy::all
+
+      - name: Asset Agent tests
+        run: cargo test --manifest-path asset-agent/Cargo.toml --all-targets
+
+      - name: Asset Agent release build
+        run: cargo build --manifest-path asset-agent/Cargo.toml --release
+
+  game-e2e-sdk:
+    name: Game E2E SDK format, check, tests, and release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            game-e2e-sdk -> target
+
+      - name: Rust formatting
+        run: cargo fmt --manifest-path game-e2e-sdk/Cargo.toml --all -- --check
+
+      - name: Game E2E SDK cargo check
+        run: cargo check --manifest-path game-e2e-sdk/Cargo.toml
+
+      - name: Game E2E SDK Clippy diagnostics
+        run: cargo clippy --manifest-path game-e2e-sdk/Cargo.toml --all-targets --message-format=short -- -W clippy::all
+
+      - name: Game E2E SDK tests
+        run: cargo test --manifest-path game-e2e-sdk/Cargo.toml --all-targets
+
+      - name: Game E2E SDK release build
+        run: cargo build --manifest-path game-e2e-sdk/Cargo.toml --release

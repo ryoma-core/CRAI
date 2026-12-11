@@ -39,6 +39,51 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
         }
     }
 
+    if let Some(parent_execution_id) = envelope
+        .get("parent_execution_id")
+        .and_then(Value::as_str)
+    {
+        if let Some(cognitive_core) = envelope.get("cognitive_core") {
+            let cognitive_parent = cognitive_core
+                .get("parent_execution_id")
+                .and_then(Value::as_str);
+            if cognitive_parent != Some(parent_execution_id) {
+                return Err("Evidence Envelope Cognitive Core Parent Execution ID mismatch".into());
+            }
+            if let Some(nested_parent) = cognitive_core
+                .get("cognitive_core_parent_execution_id")
+                .and_then(Value::as_str)
+            {
+                if nested_parent != parent_execution_id {
+                    return Err("Evidence Envelope nested Cognitive Core Parent Execution ID mismatch".into());
+                }
+            }
+        }
+        if let Some(hook_lifecycle) = envelope.get("hook_lifecycle") {
+            let lifecycle_parent = hook_lifecycle
+                .get("parent_execution_id")
+                .and_then(Value::as_str);
+            if lifecycle_parent != Some(parent_execution_id) {
+                return Err("Evidence Envelope Hook Lifecycle Parent Execution ID mismatch".into());
+            }
+            for stage in ["request", "retrieval", "generation"] {
+                if let Some(event) = hook_lifecycle.get(stage).filter(|event| !event.is_null()) {
+                    validate_hook_lifecycle_event(event, parent_execution_id, stage)?;
+                }
+            }
+        }
+        if let Some(retrieval_run) = envelope.get("retrieval_run") {
+            if let Some(retrieval_parent) = retrieval_run
+                .get("parent_execution_id")
+                .and_then(Value::as_str)
+            {
+                if retrieval_parent != parent_execution_id {
+                    return Err("Evidence Envelope RetrievalRun Parent Execution ID mismatch".into());
+                }
+            }
+        }
+    }
+
     let evidence = envelope
         .get("evidence_ids")
         .and_then(Value::as_array)
@@ -169,6 +214,37 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_hook_lifecycle_event(
+    event: &Value,
+    parent_execution_id: &str,
+    stage: &str,
+) -> Result<(), String> {
+    let event_parent = event
+        .get("request_id")
+        .and_then(Value::as_str)
+        .or_else(|| event.get("parent_execution_id").and_then(Value::as_str));
+    if event_parent != Some(parent_execution_id) {
+        return Err(format!(
+            "Evidence Envelope {stage} Hook Lifecycle event Parent Execution ID mismatch"
+        ));
+    }
+    if let Some(receipts) = event.get("receipts").and_then(Value::as_array) {
+        for receipt in receipts {
+            if let Some(receipt_parent) = receipt
+                .pointer("/receipt/request_id")
+                .and_then(Value::as_str)
+            {
+                if receipt_parent != parent_execution_id {
+                    return Err(format!(
+                        "Evidence Envelope {stage} Hook Lifecycle receipt Parent Execution ID mismatch"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_nested_references(
     value: &Value,
     evidence_ids: &HashSet<String>,
@@ -243,6 +319,45 @@ mod tests {
     #[test]
     fn accepts_well_formed_envelope() {
         assert!(validate_envelope(&valid_envelope()).is_ok());
+    }
+
+    #[test]
+    fn accepts_consistent_cognitive_and_hook_lifecycle_correlation() {
+        let mut value = valid_envelope();
+        value["parent_execution_id"] = json!("parent-1");
+        value["cognitive_core"] = json!({
+            "parent_execution_id": "parent-1",
+            "cognitive_core_parent_execution_id": "parent-1"
+        });
+        value["retrieval_run"] = json!({"parent_execution_id":"parent-1"});
+        let event = json!({
+            "request_id":"parent-1",
+            "receipts":[{"receipt":{"request_id":"parent-1"}}]
+        });
+        value["hook_lifecycle"] = json!({
+            "parent_execution_id":"parent-1",
+            "request":event,
+            "retrieval":event,
+            "generation":event
+        });
+        assert!(validate_envelope(&value).is_ok());
+    }
+
+    #[test]
+    fn rejects_mismatched_cognitive_or_hook_lifecycle_correlation() {
+        let mut value = valid_envelope();
+        value["parent_execution_id"] = json!("parent-1");
+        value["cognitive_core"] = json!({"parent_execution_id":"other-parent"});
+        assert!(validate_envelope(&value).is_err());
+
+        value["cognitive_core"] = json!({"parent_execution_id":"parent-1"});
+        value["hook_lifecycle"] = json!({
+            "parent_execution_id":"parent-1",
+            "request":{"request_id":"parent-1"},
+            "retrieval":{"request_id":"parent-1"},
+            "generation":{"request_id":"other-parent"}
+        });
+        assert!(validate_envelope(&value).is_err());
     }
 
     #[test]

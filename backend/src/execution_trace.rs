@@ -135,7 +135,7 @@ pub async fn get_execution_trace(
 
     let asset_job_rows = sqlx::query(
         "SELECT link.job_id,link.project_id,link.run_id,link.action_key,
-                link.asset_project_id,job.job_type,job.title,job.status,
+                link.asset_project_id,run.parent_execution_id,job.job_type,job.title,job.status,
                 job.parent_job_id,job.revision_number,job.result_json,
                 job.created_at_unix,job.updated_at_unix
          FROM agent_run_asset_jobs link
@@ -151,7 +151,7 @@ pub async fn get_execution_trace(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let repair_lineage_rows = sqlx::query(
-        "SELECT id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,
+        "SELECT id,parent_execution_id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,
                 event_type,summary,created_at_unix
          FROM semantic_repair_lineage WHERE parent_execution_id=?
          ORDER BY created_at_unix,id",
@@ -304,6 +304,7 @@ pub async fn get_execution_trace(
                 "agent_run_id": row.get::<String, _>("run_id"),
                 "action_key": row.get::<String, _>("action_key"),
                 "asset_project_id": row.get::<String, _>("asset_project_id"),
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
                 "job_type": row.get::<String, _>("job_type"),
                 "title": row.get::<String, _>("title"),
                 "status": row.get::<String, _>("status"),
@@ -321,6 +322,7 @@ pub async fn get_execution_trace(
         .map(|row| {
             json!({
                 "lineage_event_id": row.get::<String, _>("id"),
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
                 "project_id": row.get::<String, _>("project_id"),
                 "task_id": row.get::<Option<String>, _>("task_id"),
                 "patch_batch_id": row.get::<String, _>("patch_batch_id"),

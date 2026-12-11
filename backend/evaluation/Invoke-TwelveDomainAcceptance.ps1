@@ -206,13 +206,19 @@ try {
     }
 
     [void](Invoke-CraiCommand 'Backend Rust format' $cargo.Source @('fmt','--manifest-path',$backendManifest,'--all','--','--check') $RepositoryRoot)
-    [void](Invoke-CraiCommand 'Backend workspace tests' $cargo.Source @('test','--manifest-path',$backendManifest,'--locked','--workspace','--','--nocapture') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Backend cargo check' $cargo.Source @('check','--manifest-path',$backendManifest,'--locked') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Backend Clippy diagnostics' $cargo.Source @('clippy','--manifest-path',$backendManifest,'--all-targets','--locked','--message-format=short','--','-W','clippy::all') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Backend workspace tests' $cargo.Source @('test','--manifest-path',$backendManifest,'--locked','--all-targets','--','--nocapture') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Backend release build' $cargo.Source @('build','--manifest-path',$backendManifest,'--release','--locked') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Asset Agent Rust format' $cargo.Source @('fmt','--manifest-path',$assetManifest,'--all','--','--check') $RepositoryRoot)
-    [void](Invoke-CraiCommand 'Asset Agent workspace tests' $cargo.Source @('test','--manifest-path',$assetManifest,'--locked','--workspace','--','--nocapture') $RepositoryRoot)
-    [void](Invoke-CraiCommand 'Asset Agent release build' $cargo.Source @('build','--manifest-path',$assetManifest,'--release','--locked') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Asset Agent cargo check' $cargo.Source @('check','--manifest-path',$assetManifest) $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Asset Agent Clippy diagnostics' $cargo.Source @('clippy','--manifest-path',$assetManifest,'--all-targets','--message-format=short','--','-W','clippy::all') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Asset Agent workspace tests' $cargo.Source @('test','--manifest-path',$assetManifest,'--all-targets','--','--nocapture') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Asset Agent release build' $cargo.Source @('build','--manifest-path',$assetManifest,'--release') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Game E2E SDK Rust format' $cargo.Source @('fmt','--manifest-path',$gameSdkManifest,'--all','--','--check') $RepositoryRoot)
-    [void](Invoke-CraiCommand 'Game E2E SDK conformance tests' $cargo.Source @('test','--manifest-path',$gameSdkManifest,'--','--nocapture') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Game E2E SDK cargo check' $cargo.Source @('check','--manifest-path',$gameSdkManifest) $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Game E2E SDK Clippy diagnostics' $cargo.Source @('clippy','--manifest-path',$gameSdkManifest,'--all-targets','--message-format=short','--','-W','clippy::all') $RepositoryRoot)
+    [void](Invoke-CraiCommand 'Game E2E SDK conformance tests' $cargo.Source @('test','--manifest-path',$gameSdkManifest,'--all-targets','--','--nocapture') $RepositoryRoot)
     [void](Invoke-CraiCommand 'Game E2E SDK release build' $cargo.Source @('build','--manifest-path',$gameSdkManifest,'--release') $RepositoryRoot)
 
     $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
