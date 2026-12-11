@@ -89,6 +89,23 @@ pub async fn get_execution_trace(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    let asset_job_rows = sqlx::query(
+        "SELECT link.job_id,link.project_id,link.run_id,link.action_key,
+                link.asset_project_id,job.job_type,job.title,job.status,
+                job.parent_job_id,job.revision_number,job.result_json,
+                job.created_at_unix,job.updated_at_unix
+         FROM agent_run_asset_jobs link
+         JOIN agent_runs run ON run.id=link.run_id AND run.project_id=link.project_id
+         JOIN asset_jobs job ON job.id=link.job_id
+             AND job.asset_project_id=link.asset_project_id
+         WHERE run.parent_execution_id=?
+         ORDER BY link.created_at_unix,link.job_id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     let repair_lineage_rows = sqlx::query(
         "SELECT id,project_id,task_id,patch_batch_id,repair_id,parent_event_id,sequence,
                 event_type,summary,created_at_unix
@@ -113,6 +130,9 @@ pub async fn get_execution_trace(
         project_ids.insert(row.get::<String, _>("project_id"));
     }
     for row in &repair_attempt_rows {
+        project_ids.insert(row.get::<String, _>("project_id"));
+    }
+    for row in &asset_job_rows {
         project_ids.insert(row.get::<String, _>("project_id"));
     }
     for row in &repair_lineage_rows {
@@ -207,6 +227,31 @@ pub async fn get_execution_trace(
         })
         .collect();
 
+    let asset_jobs: Vec<Value> = asset_job_rows
+        .iter()
+        .map(|row| {
+            let result_raw: Option<String> = row.get("result_json");
+            let result = result_raw
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+            json!({
+                "asset_job_id": row.get::<String, _>("job_id"),
+                "project_id": row.get::<String, _>("project_id"),
+                "agent_run_id": row.get::<String, _>("run_id"),
+                "action_key": row.get::<String, _>("action_key"),
+                "asset_project_id": row.get::<String, _>("asset_project_id"),
+                "job_type": row.get::<String, _>("job_type"),
+                "title": row.get::<String, _>("title"),
+                "status": row.get::<String, _>("status"),
+                "parent_job_id": row.get::<Option<String>, _>("parent_job_id"),
+                "revision_number": row.get::<i64, _>("revision_number"),
+                "result": result,
+                "created_at_unix": row.get::<i64, _>("created_at_unix"),
+                "updated_at_unix": row.get::<i64, _>("updated_at_unix")
+            })
+        })
+        .collect();
+
     let repair_lineage: Vec<Value> = repair_lineage_rows
         .iter()
         .map(|row| {
@@ -228,6 +273,7 @@ pub async fn get_execution_trace(
     let total_records = query_executions.len()
         + agent_runs.len()
         + dispatches.len()
+        + asset_jobs.len()
         + repair_attempts.len()
         + repair_lineage.len();
     if total_records == 0 {
@@ -245,12 +291,14 @@ pub async fn get_execution_trace(
             "query_executions": query_executions.len(),
             "agent_runs": agent_runs.len(),
             "dag_dispatches": dispatches.len(),
+            "asset_jobs": asset_jobs.len(),
             "repair_attempts": repair_attempts.len(),
             "repair_lineage_events": repair_lineage.len()
         },
         "query_executions": query_executions,
         "agent_runs": agent_runs,
         "dag_dispatches": dispatches,
+        "asset_jobs": asset_jobs,
         "repair_attempts": repair_attempts,
         "repair_lineage": repair_lineage
     })))
