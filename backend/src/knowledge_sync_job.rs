@@ -160,10 +160,7 @@ impl SyncJobManager {
     }
 
     pub fn set_stage(&self, stage: &str) -> Result<(), String> {
-        if stage.trim().is_empty()
-            || stage.len() > 128
-            || stage.chars().any(char::is_control)
-        {
+        if stage.trim().is_empty() || stage.len() > 128 || stage.chars().any(char::is_control) {
             return Err("Knowledge Sync stage must contain 1..=128 printable bytes".into());
         }
         let mut guard = self
@@ -401,7 +398,11 @@ mod tests {
         let manager = SyncJobManager::open(temp.path()).unwrap();
         manager.begin().unwrap();
 
-        let state_path = temp.path().join("State").join("SyncJobs").join("current.json");
+        let state_path = temp
+            .path()
+            .join("State")
+            .join("SyncJobs")
+            .join("current.json");
         let backup_path = temp
             .path()
             .join("State")
