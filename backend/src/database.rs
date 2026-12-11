@@ -2477,6 +2477,7 @@ mod tests {
         persist_retrieval_run(
             databases.user.clone(),
             "rr-1".to_owned(),
+            "parent-chat-1".to_owned(),
             "qe-1".to_owned(),
             Some("generation-1".to_owned()),
             "multi_query_hybrid_rrf".to_owned(),
