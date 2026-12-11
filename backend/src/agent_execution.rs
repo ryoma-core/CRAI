@@ -19391,16 +19391,19 @@ pub async fn get_arbitration_quality(
     }
     agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
 
+    const LABEL_LIMIT: i64 = 5000;
     let rows = sqlx::query(
         "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
                 rationale,evidence_refs_json,created_at_unix
          FROM agent_arbitration_labels WHERE project_id=?
-         ORDER BY created_at_unix DESC,id DESC LIMIT 5000",
+         ORDER BY created_at_unix DESC,id DESC LIMIT ?",
     )
     .bind(project_id)
+    .bind(LABEL_LIMIT + 1)
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let labels_truncated = rows.len() as i64 > LABEL_LIMIT;
 
     let mut latest = BTreeSet::new();
     let mut total = 0u64;
@@ -19408,7 +19411,7 @@ pub async fn get_arbitration_quality(
     let mut confusion = BTreeMap::<(String, String), u64>::new();
     let mut disagreements = Vec::<Value>::new();
     let mut disagreements_truncated = false;
-    for row in rows {
+    for row in rows.into_iter().take(LABEL_LIMIT as usize) {
         let key = (
             row.get::<String, _>("run_id"),
             row.get::<String, _>("finding_id"),
@@ -19449,6 +19452,8 @@ pub async fn get_arbitration_quality(
         "project_id": project_id,
         "scope": "latest_human_labels_per_finding_and_labeler",
         "label_count": total,
+        "labels_truncated": labels_truncated,
+        "label_limit": LABEL_LIMIT,
         "agreement_count": agreement,
         "disagreement_count": total.saturating_sub(agreement),
         "agreement_rate": if total == 0 { 0.0 } else { agreement as f64 / total as f64 },
