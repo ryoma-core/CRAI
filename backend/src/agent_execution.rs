@@ -14773,8 +14773,8 @@ mod tests {
             .unwrap();
         let now = now_unix();
         sqlx::query(
-            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
-             VALUES('repair-run','repair-project','running','repair',?,?)"
+            "INSERT INTO agent_runs(id,parent_execution_id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('repair-run','parent-repair-1','repair-project','running','repair',?,?)"
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
 
         assert!(claim_repair_attempt(
@@ -14789,6 +14789,13 @@ mod tests {
         )
         .await
         .unwrap());
+        let repair_parent: String = sqlx::query_scalar(
+            "SELECT parent_execution_id FROM agent_run_repair_attempts WHERE run_id='repair-run' LIMIT 1",
+        )
+        .fetch_one(&databases.agent)
+        .await
+        .unwrap();
+        assert_eq!(repair_parent, "parent-repair-1");
         assert!(!claim_repair_attempt(
             databases.agent.clone(),
             "repair-project".to_owned(),
