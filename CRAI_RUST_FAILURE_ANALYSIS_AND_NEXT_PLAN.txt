@@ -3865,3 +3865,123 @@ After formatting passes, continue the requested high-priority work:
 
 END CI #135 FAILURE RECORD
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-11 - TEN-AREA INTEGRATION WORK, PHASE 1
+====================================================================
+
+SOURCE BASELINE
+---------------
+Repository: ryoma-core/CRAI
+Branch: master
+Baseline commit: 9214be0bce9c250ad029efe1a4f18b0aca62a3b6
+CI #137 for this exact commit: SUCCESS
+- Frontend lint and production build: PASS
+- Rust formatting: PASS
+- Backend cargo check: PASS
+- Backend Clippy: PASS
+- Backend tests: PASS
+- Backend release build: PASS
+
+The ten-area work starts from this exact source. No CRAI runtime was started.
+
+AUDIT FINDING 1 - EXECUTION CORRELATION IS FRAGMENTED
+-----------------------------------------------------
+Confirmed in backend/src/main.rs:
+- hook_system creates a request_id (hook_request_id).
+- QueryExecution creates a separate UUID.
+- RetrievalRun creates a separate UUID and references QueryExecution.
+- Agent Run creates a separate UUID in agent_execution.rs.
+- DAG Dispatch creates a separate UUID in studio_workflow.rs and links Agent Run.
+- Self-Repair has attempt/fingerprint and semantic repair lineage identities.
+
+Confirmed in backend/src/database.rs:
+- query_executions and retrieval_runs are stored in the User DB.
+- agent_runs, agent_task_dispatches, and repair records are stored in the Agent DB.
+- QueryExecution -> RetrievalRun is a persisted FK relation.
+- Dispatch -> Agent Run is a persisted relation.
+
+Not yet confirmed:
+- A canonical parent execution ID carried through the User DB and Agent DB.
+- A persisted link from a chat request's hook_request_id to QueryExecution, Agent Run,
+  Dispatch, Toolchain/Asset Jobs, and Self-Repair.
+- A complete evidence lineage from specialist messages to final response.
+
+Design constraint:
+User DB and Agent DB are deliberately separate SQLite databases. Do not add
+cross-database foreign keys. Use a stable opaque correlation ID and explicit
+indexed columns or a dedicated correlation mapping table in each database.
+Keep child IDs distinct; do not replace existing entity identities.
+
+AUDIT FINDING 2 - DAG FAILURE CLEANUP HAS A STATE-INVARIANT GAP
+----------------------------------------------------------------
+File: backend/src/studio_workflow.rs
+Path: claim_ready_tasks_impl spawned worker failure handler.
+
+The Dispatch UPDATE is fenced by dispatch ID, project ID, lease owner, lease
+epoch, active status, and unexpired lease. It checks rows_affected == 1.
+
+The subsequent Project Task UPDATE filters by task ID, project ID, and
+status='in_progress', but the result currently checks only SQL error. It does
+not check rows_affected.
+
+Consequence:
+If the task row is missing or no longer in_progress, SQLite returns success
+with zero affected rows. The code can still insert agent_task.dispatch_failed
+and commit Dispatch='failed' while Project Task remains in another state.
+This is a confirmed consistency/validation gap in the inspected path.
+
+Required repair:
+- Treat rows_affected != 1 as a failed state transition.
+- Roll back the Dispatch update before returning.
+- Preserve stale lease fencing as a no-op.
+- Add tests for zero-row task transition and injected task UPDATE failure.
+- Verify the Dispatch row remains unchanged after rollback.
+
+AUDIT FINDING 3 - RECOVERY COVERAGE IS INCOMPLETE
+--------------------------------------------------
+The source includes:
+- fenced lease renewal;
+- expired dispatch selection;
+- bounded retry backoff;
+- recovery worker heartbeat;
+- Agent Run resume;
+- lease owner/epoch checks.
+
+Existing tests cover selected lease renewal and Agent Resume failure rollback.
+The full races remain unproven:
+- lease loss vs recovery;
+- worker termination vs heartbeat child lifecycle;
+- simultaneous resume;
+- process restart with interrupted in-flight dispatch;
+- stale worker writes after a new lease epoch.
+
+Do not claim the recovery subsystem complete based on CI compile/test pass alone.
+
+TEN-AREA IMPLEMENTATION ORDER
+-----------------------------
+Phase 1: DAG failure transaction invariant and targeted regression tests.
+Phase 2: canonical execution correlation across User DB / Agent DB boundaries.
+Phase 3: cancellation, heartbeat child-task lifetime, deadline and resource budgets.
+Phase 4: Multi-Agent evidence provenance and arbitration completion gates.
+Phase 5: Self-Repair postcondition and rollback verification.
+Phase 6: Knowledge semantic/temporal/conflict evaluation.
+Phase 7: persistent Experience Memory evaluation.
+Phase 8: Asset Blender -> GLB -> Bevy E2E.
+Phase 9: Game Development E2E.
+Phase 10: unified Evaluation Harness baselines and regression gates.
+
+Do not implement all ten as one giant patch. Each phase must have a bounded
+contract, additive migration where needed, regression tests, and CI for the
+exact pushed SHA. Keep local runtime stopped until code and tests are ready.
+
+NEXT IMMEDIATE PATCH
+--------------------
+Fix the Project Task rows_affected invariant in the DAG worker failure path.
+Add a small transaction helper and SQLite tests proving that a missing/non-
+in_progress task cannot allow the Dispatch failure transition to commit.
+Then run the full GitHub Actions workflow and record exact results.
+
+END TEN-AREA PHASE 1 AUDIT
+====================================================================
