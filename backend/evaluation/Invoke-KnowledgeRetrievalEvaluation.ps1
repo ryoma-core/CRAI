@@ -98,8 +98,8 @@ function Test-ExpectedPath {
     if ([string]::IsNullOrWhiteSpace($Actual)) { return $false }
     $normalized = $Actual.Replace('/','\').TrimStart([char]92)
     foreach ($candidate in $Expected) {
-        if ($normalized.Equals($candidate,[StringComparison]::OrdinalIgnoreCase) -or
-            $normalized.EndsWith('\' + $candidate,[StringComparison]::OrdinalIgnoreCase)) {
+        if ($normalized.Equals($candidate,[System.StringComparison]::OrdinalIgnoreCase) -or
+            $normalized.EndsWith('\' + $candidate,[System.StringComparison]::OrdinalIgnoreCase)) {
             return $true
         }
     }
@@ -110,7 +110,7 @@ function Test-ExpectedTerms {
     param([string]$Content,[string[]]$Terms)
     if ($Terms.Count -eq 0) { return $true }
     foreach ($term in $Terms) {
-        if ($Content.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+        if ($Content.IndexOf($term,[System.StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
     }
     return $true
 }
@@ -128,11 +128,11 @@ try {
                 throw "$($case.case_id) round $($round): Knowledge index reports zero indexed chunks."
             }
             $relevantRanks = [Collections.Generic.List[int]]::new()
-            $matchedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $matchedPaths = [Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
             $invalidEvidence = 0
             $chunkIds = [Collections.Generic.List[string]]::new()
             $duplicateChunkIds = 0
-            $seenChunkIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $seenChunkIds = [Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             $rank = 0
             foreach ($item in $results) {
                 $rank++
@@ -251,7 +251,7 @@ $directory = Split-Path -Parent $destination
 if ($directory -and -not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
 $report | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $destination -Encoding UTF8
 Write-Host "Knowledge Retrieval Evaluation: $status"
-Write-Host "Mean P@$DefaultTopK=$averagePrecision; Mean Recall=$averageRecall; Mean MRR=$averageMrr"
+Write-Host "Mean precision@k=$averagePrecision; Mean Recall=$averageRecall; Mean MRR=$averageMrr"
 Write-Host "Report: $destination"
 if ($failure) { Write-Error $failure }
 if ($status -ne 'PASS') { exit 2 }
