@@ -2525,6 +2525,51 @@ mod tests {
                 .unwrap();
         assert_eq!(query_parent, "parent-chat-1");
         assert_eq!(retrieval_parent, query_parent);
+
+        let mismatch_token = create_query_execution(
+            databases.user.clone(),
+            "qe-parent-mismatch".to_owned(),
+            "parent-correct".to_owned(),
+            "mismatched parent test".to_owned(),
+            "query-planner/1.0.0".to_owned(),
+            false,
+            vec!["mismatched parent test".to_owned()],
+            None,
+            "backend-test-instance".to_owned(),
+            "execution-owner-mismatch".to_owned(),
+        )
+        .await
+        .unwrap();
+        let mismatch_result = persist_retrieval_run(
+            databases.user.clone(),
+            "rr-parent-mismatch".to_owned(),
+            "parent-wrong".to_owned(),
+            "qe-parent-mismatch".to_owned(),
+            None,
+            "multi_query_hybrid_rrf".to_owned(),
+            5,
+            json!({"channel_hits":[],"fallback_reasons":[]}),
+            "backend-test-instance".to_owned(),
+            "execution-owner-mismatch".to_owned(),
+            mismatch_token,
+        )
+        .await;
+        assert!(mismatch_result.is_err());
+        let mismatch_retrieval_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM retrieval_runs WHERE id='rr-parent-mismatch'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .unwrap();
+        let mismatch_query_status: String = sqlx::query_scalar(
+            "SELECT status FROM query_executions WHERE id='qe-parent-mismatch'",
+        )
+        .fetch_one(&databases.user)
+        .await
+        .unwrap();
+        assert_eq!(mismatch_retrieval_count, 0);
+        assert_eq!(mismatch_query_status, "planned");
+
         complete_query_execution(
             databases.user.clone(),
             "qe-1".to_owned(),
