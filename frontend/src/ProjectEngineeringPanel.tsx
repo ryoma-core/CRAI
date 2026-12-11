@@ -51,7 +51,13 @@ const sampleFiles = JSON.stringify([
   { path: 'src/example.rs', proposed_content: '// Replace this with the complete proposed file content\n' },
 ], null, 2)
 
-export default function ProjectEngineeringPanel({ projectId }: { projectId: string }) {
+export default function ProjectEngineeringPanel({
+  projectId,
+  onOpenAssetProject,
+}: {
+  projectId: string
+  onOpenAssetProject?: (assetProjectId: string, jobId: string) => void
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState('')
@@ -611,7 +617,7 @@ export default function ProjectEngineeringPanel({ projectId }: { projectId: stri
   return (
     <section className="project-engineering-panel">
       <div className="project-management-heading">엔지니어링 에이전트 · 코드 분석</div>
-      <ProjectTracePanel projectId={projectId} />
+      <ProjectTracePanel projectId={projectId} onOpenAssetProject={onOpenAssetProject} />
       <section className="studio-workflow-card" aria-label="Game Studio workflow">
         <div className="studio-workflow-heading">
           <strong>STUDIO WORKFLOW</strong>
