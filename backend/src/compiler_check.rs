@@ -2337,7 +2337,8 @@ mod acceptance_auto_link_tests {
              );
              CREATE TABLE semantic_repair_lineage(
                 id TEXT PRIMARY KEY,project_id TEXT NOT NULL,task_id TEXT,patch_batch_id TEXT NOT NULL,
-                repair_id TEXT NOT NULL,parent_event_id TEXT,sequence INTEGER NOT NULL,event_type TEXT NOT NULL,
+                repair_id TEXT NOT NULL,parent_event_id TEXT,parent_execution_id TEXT,
+                sequence INTEGER NOT NULL,event_type TEXT NOT NULL,
                 summary TEXT NOT NULL,metadata_json TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
                 UNIQUE(project_id,repair_id,sequence)
              );"
