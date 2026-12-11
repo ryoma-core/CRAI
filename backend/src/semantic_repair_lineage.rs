@@ -161,7 +161,7 @@ mod tests {
              CREATE TABLE semantic_repair_lineage(
                  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT,
                  patch_batch_id TEXT NOT NULL, repair_id TEXT NOT NULL, parent_event_id TEXT,
-                 sequence INTEGER NOT NULL, event_type TEXT NOT NULL, summary TEXT NOT NULL,
+                 parent_execution_id TEXT, sequence INTEGER NOT NULL, event_type TEXT NOT NULL, summary TEXT NOT NULL,
                  metadata_json TEXT NOT NULL, created_at_unix INTEGER NOT NULL,
                  UNIQUE(project_id,repair_id,sequence)
              );
@@ -193,7 +193,7 @@ mod tests {
             "batch-1",
             "proposed",
             "first proposal",
-            json!({"title":"first"}),
+            json!({"title":"first","parent_execution_id":"parent-execution-1"}),
         )
         .await
         .unwrap();
@@ -207,7 +207,7 @@ mod tests {
             "batch-2",
             "approved",
             "second batch approval",
-            json!({"approved":true}),
+            json!({"approved":true,"parent_execution_id":"parent-execution-1"}),
         )
         .await
         .unwrap();
@@ -244,7 +244,7 @@ mod tests {
         missing_tx.rollback().await.unwrap();
 
         let rows = sqlx::query(
-            "SELECT id,repair_id,parent_event_id,sequence FROM semantic_repair_lineage
+            "SELECT id,repair_id,parent_event_id,parent_execution_id,sequence FROM semantic_repair_lineage
              WHERE project_id='project-1' ORDER BY sequence",
         )
         .fetch_all(&pool)
@@ -253,6 +253,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get::<String, _>("id"), first_id);
         assert_eq!(rows[0].get::<String, _>("repair_id"), "task-1");
+        assert_eq!(
+            rows[0].get::<Option<String>, _>("parent_execution_id").as_deref(),
+            Some("parent-execution-1")
+        );
         assert_eq!(rows[0].get::<i64, _>("sequence"), 1);
         assert_eq!(rows[1].get::<String, _>("id"), second_id);
         assert_eq!(rows[1].get::<String, _>("repair_id"), "task-1");
