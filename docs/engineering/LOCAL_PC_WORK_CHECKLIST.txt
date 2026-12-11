@@ -611,6 +611,18 @@ the dataset revision alongside the report. This probe measures retrieval
 quality and short-window top-k repeatability; it does not certify long-term
 Cognitive Memory retention across Sync, interruption, resume, or deletion.
 
+Cognitive Memory longitudinal metadata snapshots (requires CRAI_CONTROL_TOKEN
+in the process environment; does not start Sync or mutate memory):
+    .\backend\evaluation\Invoke-CognitiveMemorySnapshotEvaluation.ps1 -CreateBaselineOnly -OutputPath .\artifacts\cognitive-memory-baseline.json
+    .\backend\evaluation\Invoke-CognitiveMemorySnapshotEvaluation.ps1 -BaselineSnapshot .\artifacts\cognitive-memory-baseline.json -OutputPath .\artifacts\cognitive-memory-current.json
+
+Capture the baseline before the controlled Sync/resume experiment, then capture
+a new snapshot after each cycle. Preserve the associated operator run IDs.
+Snapshots retain metadata and lifecycle/audit identifiers only, not memory
+situation, decision, rationale, outcome, tags, or profile content. The
+comparison flags unexpected disappearance, lifecycle changes, orphan
+projections/relations, and incomplete hierarchy coverage.
+
 The package runner treats ALL of these as required:
 - PowerShell syntax validation across repository scripts.
 - Backend rustfmt, cargo check, Clippy, all-target tests, release build.
