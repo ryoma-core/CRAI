@@ -3151,3 +3151,163 @@ Q10. Which reasoning improvements have measurable baselines and golden tests?
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SOURCE AUDIT UPDATE: 2026-12-11 - FIRST CROSS-SYSTEM TRACE
+====================================================================
+
+A. CONFIRMED REQUEST-PATH INTEGRATION
+-------------------------------------
+Source revision audited: 4f523515ff14cef8466a35368c37f05bbf283e47
+
+The primary chat handler in backend/src/main.rs currently performs:
+1. CognitivePlan::from_question()
+2. hook_system request planning/lifecycle dispatch
+3. QueryPlan::from_question() and AdaptiveRetrievalProfile
+4. QueryExecution creation and QueryExecutionGuard ownership
+5. hybrid multi-query retrieval (BM25 + available ANN channels)
+6. optional project symbol search
+7. RetrievalRun persistence and citation registry construction
+8. optional archive fallback and acquisition/graph/temporal context
+9. ResponsePlanner and context budget enforcement
+10. model generation
+11. Agent follow-up pipeline for project requests
+12. semantic verification and answer gate
+13. evidence envelope validation and QueryExecution completion
+
+This confirms these components are not simply disconnected modules. The
+request path has a meaningful integration spine. The remaining question is
+whether state and evidence remain linked across every transition.
+
+B. CONFIRMED CORRELATION / IDENTITY FRAGMENTATION
+------------------------------------------------
+Observed independently generated identities:
+- hook_system request_id: main.rs around line 7904
+- QueryExecution ID: main.rs around line 8032
+- RetrievalRun ID: main.rs around line 8033
+- Agent Run ID: generated/persisted by Agent execution
+- DAG dispatch ID: studio_workflow.rs around line 1478
+- repair attempt/fingerprint identity: agent_execution.rs repair persistence
+
+QueryExecution is explicitly linked to RetrievalRun. DAG dispatch is linked
+to Agent Run through agent_task_dispatches.agent_run_id. Agent Run event
+correlation currently uses its own run ID in the inspected code paths.
+
+However, the inspected main chat payload does not establish one canonical
+request/correlation ID that is explicitly carried and persisted through
+QueryExecution -> Agent Run -> DAG dispatch -> Toolchain Job -> repair attempt
+-> final evidence/response. This is a CONFIRMED integration gap in the
+currently inspected source path, not proof that no indirect event links exist.
+
+Required next trace:
+- inspect QueryExecution schema and Agent Run creation/update APIs;
+- inspect Toolchain Job schema and repair-attempt foreign keys;
+- determine whether existing correlation fields can be reused;
+- introduce one stable parent execution ID only if no equivalent exists;
+- preserve distinct child IDs for query, retrieval, task, attempt, and job.
+Do not collapse distinct lifecycle identities into one primary key.
+
+C. CONFIRMED DAG CONCURRENCY POLICY
+-----------------------------------
+backend/src/studio_workflow.rs defines:
+  GLOBAL_MAX_PARALLEL_AGENT_TASKS: usize = 1
+
+The claim response explicitly reports:
+- execution_policy = global_single_flight
+- cross_project_parallelism = false
+
+This is stricter than the roadmap description of 1-4 independent ready tasks.
+The current implementation intentionally allows only one live Agent Task
+globally, even across different projects. This is a throughput limitation,
+not automatically a correctness bug.
+
+Do not simply raise the constant. First determine:
+- actual llama.cpp slot capacity and role-runtime separation;
+- GPU/VRAM and system RAM admission;
+- database connection capacity;
+- Windows worker process limits;
+- fairness across projects and starvation behavior;
+- whether shared mutable workspace operations conflict.
+Any future concurrency increase must be resource-admitted and tested.
+
+D. CONFIRMED FAILURE-HANDLING OBSERVATIONS
+------------------------------------------
+1. The DAG dispatch path renews a fenced lease and races the chat future
+   against a lease-lost oneshot. On lease loss, the chat future is dropped and
+   the spawned task returns without directly writing a terminal dispatch
+   result. The normal expiry/recovery path is expected to reconcile this later.
+   This is a deferred-recovery path, not yet a confirmed orphan bug. Test the
+   race between lease loss, Agent Run cancellation, lease expiry, and recovery.
+
+2. In the first-dispatch failure transaction, errors from updating the
+   project task, recording the audit event, and committing the failure
+   transaction are currently discarded in some branches. This is a confirmed
+   observability/error-propagation weakness. The primary dispatch update is
+   checked, but secondary persistence failures can be hidden. Fix only after
+   adding tests that prove the primary failure and cleanup error are both
+   preserved without falsely reporting a successful task transition.
+
+3. The recovery dispatch path also has several best-effort cleanup/event writes.
+   Each ignored SQL result must be classified as intentionally best-effort or
+   changed to structured logging/propagation. Do not indiscriminately turn
+   every cleanup failure into a replacement for the primary error.
+
+4. Query working-memory context/retrieval persistence failures are logged and
+   treated as deferred/best-effort, while QueryExecution and RetrievalRun
+   persistence failures are fatal. This is a meaningful policy distinction
+   that should be documented and tested. Decide which records are required
+   for correctness versus auxiliary recall.
+
+E. REASONING DEPTH: CONFIRMED CURRENT BOUNDARY
+----------------------------------------------
+The current Cognitive Core is a deterministic intent/response/retrieval
+planning layer. Query Planner decomposes some questions and selects retrieval
+routes. The chat handler then injects evidence/context and relies on the
+model plus semantic verification/answer gate.
+
+The architecture therefore has retrieval adaptation and answer validation
+foundations, but it is not yet a general symbolic planner or proof engine.
+The Knowledge Intelligence roadmap also explicitly distinguishes existing
+graph/confidence/conflict foundations from incomplete semantic resolution,
+contradiction lifecycle, counterfactual reasoning, gap analysis, and
+calibrated uncertainty.
+
+Do not add a large "reasoning engine" abstraction without measurable gains.
+First establish evaluation cases and identify which errors are caused by:
+- wrong intent/query decomposition;
+- missing retrieval channel or poor ranking;
+- entity/scope/temporal resolution;
+- unsupported generated claims;
+- weak conflict arbitration;
+- insufficient verification or answer calibration.
+
+F. INITIAL IMPLEMENTATION DECISIONS
+------------------------------------
+1. Keep local-PC security hardening low priority as requested. Retain existing
+   approval/permission gates where they protect destructive actions or
+   accidental execution; do not expand security scope without a concrete need.
+2. First close the execution identity/provenance contract across the request
+   and Agent/DAG/repair pipeline.
+3. In parallel, test and improve the DAG lease-loss/recovery and failure
+   transaction paths.
+4. Keep global single-flight until resource admission and concurrency tests
+   justify a safe increase.
+5. Establish reasoning quality baselines before adding expensive reasoning
+   stages.
+
+No application code was changed in this source-audit slice. This update records
+confirmed findings and the next code-level work; it must not be represented as
+an implementation completion.
+
+NEXT SOURCE TRACE:
+- QueryExecution table and guard lifecycle;
+- Agent Run create/resume/finalize persistence;
+- Toolchain Job identity and parent linkage;
+- repair attempts and evidence lineage;
+- DAG lease loss and expired dispatch recovery tests;
+- every ignored SQL result in the dispatch/recovery state machine.
+
+====================================================================
+END SOURCE AUDIT UPDATE
+====================================================================
