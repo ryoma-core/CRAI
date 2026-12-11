@@ -11360,11 +11360,12 @@ pub async fn attach_verification(
         .begin()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let run = sqlx::query("SELECT status,result_json,error_text,updated_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+    let run = sqlx::query("SELECT status,result_json,error_text,updated_at_unix,parent_execution_id FROM agent_runs WHERE id=? AND project_id=?")
         .bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&mut *tx).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     let existing_status: String = run.get("status");
+    let parent_execution_id: Option<String> = run.get("parent_execution_id");
     if !verification_can_attach(&existing_status) {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -11516,6 +11517,7 @@ pub async fn attach_verification(
             "Independent Compiler Check evidence attached to the Agent Run",
             json!({
                 "run_id":run_id,
+                "parent_execution_id":parent_execution_id,
                 "check_id":payload.check_id,
                 "command":command,
                 "status":check_status,
