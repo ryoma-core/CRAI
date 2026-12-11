@@ -739,6 +739,32 @@ fn validate_reconciliation_request(
     Ok((source, expected))
 }
 
+fn reconciliation_mismatch(
+    expected: &ExpectedProducerEvent,
+    actual_event_type: &str,
+    actual_payload_sha256: &str,
+) -> Option<Value> {
+    let event_type_mismatch = expected
+        .event_type
+        .as_deref()
+        .is_some_and(|value| value != actual_event_type);
+    let payload_mismatch = expected
+        .payload_sha256
+        .as_deref()
+        .is_some_and(|value| value != actual_payload_sha256);
+    (event_type_mismatch || payload_mismatch).then(|| {
+        json!({
+            "external_event_id":expected.external_event_id,
+            "expected_event_type":expected.event_type,
+            "actual_event_type":actual_event_type,
+            "expected_payload_sha256":expected.payload_sha256,
+            "actual_payload_sha256":actual_payload_sha256,
+            "event_type_mismatch":event_type_mismatch,
+            "payload_mismatch":payload_mismatch
+        })
+    })
+}
+
 /// Compares a producer's expected event IDs with the append-only project ledger.
 /// This is read-only and never creates, repairs, or deletes ledger events.
 pub async fn reconcile_events(
@@ -805,24 +831,10 @@ pub async fn reconcile_events(
             .get("payload_sha256")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let type_mismatch = expected
-            .event_type
-            .as_deref()
-            .is_some_and(|value| value != actual_type);
-        let digest_mismatch = expected
-            .payload_sha256
-            .as_deref()
-            .is_some_and(|value| value != actual_digest);
-        if type_mismatch || digest_mismatch {
-            mismatched.push(json!({
-                "external_event_id":expected.external_event_id,
-                "expected_event_type":expected.event_type,
-                "actual_event_type":actual_type,
-                "expected_payload_sha256":expected.payload_sha256,
-                "actual_payload_sha256":actual_digest,
-                "event_type_mismatch":type_mismatch,
-                "payload_mismatch":digest_mismatch
-            }));
+        if let Some(mismatch) =
+            reconciliation_mismatch(expected, actual_type, actual_digest)
+        {
+            mismatched.push(mismatch);
         }
     }
     let present = expected_events
@@ -1432,6 +1444,30 @@ mod reconciliation_tests {
             expected_events: Vec::new(),
         })
         .is_err());
+    }
+
+    #[test]
+    fn reconciliation_reports_event_type_and_payload_fingerprint_mismatches() {
+        let expected = ExpectedProducerEvent {
+            external_event_id: "event-42".into(),
+            event_type: Some("asset.completed".into()),
+            payload_sha256: Some("a".repeat(64)),
+        };
+        let mismatch = reconciliation_mismatch(&expected, "asset.failed", &"b".repeat(64))
+            .expect("both integrity expectations should be checked");
+        assert_eq!(mismatch["external_event_id"], "event-42");
+        assert_eq!(mismatch["event_type_mismatch"], true);
+        assert_eq!(mismatch["payload_mismatch"], true);
+
+        let matching = reconciliation_mismatch(&expected, "asset.completed", &"a".repeat(64));
+        assert!(matching.is_none());
+
+        let id_only = ExpectedProducerEvent {
+            external_event_id: "event-43".into(),
+            event_type: None,
+            payload_sha256: None,
+        };
+        assert!(reconciliation_mismatch(&id_only, "asset.completed", &"c".repeat(64)).is_none());
     }
 
     #[test]
