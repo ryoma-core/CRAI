@@ -16,6 +16,7 @@ param(
     [switch]$ConfirmDisposableWorkspace,
     [string]$WorkspaceProjectId,
     [string]$WorkspaceTestFilePath,
+    [string]$TraceProjectId,
     [switch]$RunAssetStudioE2E,
     [string]$AssetProjectId,
     [string]$BackendBaseUrl = 'http://127.0.0.1:1869',
@@ -54,6 +55,7 @@ if ($Full) {
     $RunAssetAgentLifecycle = $true
     $RunBrowserE2E = $true
     $RunAssetStudioE2E = $true
+    if (-not $TraceProjectId) { $TraceProjectId = $WorkspaceProjectId }
     $RunRuntimeSoak = $true
     $RunRuntimeTelemetry = $true
     $RunRuntimeFailoverContinuity = $true
@@ -82,6 +84,9 @@ if ($RunAssetPipelineE2E -and -not $ConfirmAssetPipelineExecution) {
 if ($RunWorkspaceWriteBrowserE2E) {
     if (-not $ConfirmDisposableWorkspace) { throw '-RunWorkspaceWriteBrowserE2E requires -ConfirmDisposableWorkspace.' }
     if (-not $WorkspaceProjectId -or -not $WorkspaceTestFilePath) { throw '-RunWorkspaceWriteBrowserE2E requires -WorkspaceProjectId and -WorkspaceTestFilePath.' }
+}
+if ($RunBrowserE2E -and -not $TraceProjectId) {
+    throw '-RunBrowserE2E requires -TraceProjectId so the browser test verifies a real project trace rather than only the React mount.'
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
@@ -314,7 +319,7 @@ try {
             $browserScript = Join-Path $RepositoryRoot 'scripts\Test-CraiBrowserE2E.ps1'
             if (-not (Test-Path -LiteralPath $browserScript -PathType Leaf)) { throw "Browser E2E script missing: $browserScript" }
             $browserOutput = Join-Path $temp 'browser-e2e.json'
-            $browserArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$browserScript,'-DevToolsPort',[string]$BrowserDevToolsPort,'-OutputPath',$browserOutput)
+            $browserArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$browserScript,'-DevToolsPort',[string]$BrowserDevToolsPort,'-ProjectId',$TraceProjectId,'-OutputPath',$browserOutput)
             $browserRun = Invoke-CraiCommand 'CRAI browser E2E' $powerShell.Source $browserArgs $RepositoryRoot
             $browserE2EStatus = $browserRun.status
         }
@@ -482,7 +487,9 @@ try {
     if ($browserE2EStatus -ne 'PASS' -or $workspaceWriteBrowserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS' -or -not $frontendPass) { $fullAcceptanceGaps.Add('Frontend, browser, Asset Studio, and disposable workspace-write E2E suites have not passed.') }
     if ($assetPipelineE2EStatus -ne 'PASS') { $fullAcceptanceGaps.Add('Live Blender generation, independent GLB validation, and exact linked Bevy re-import have not passed.') }
         $fullAcceptanceGaps.Add('Local Windows Agent process reconnect/desktop-session recovery E2E has not passed.')
-    $fullAcceptanceGaps.Add('Unified UI approval, replay, and artifact-navigation workflows have not passed.')
+    if ($browserE2EStatus -ne 'PASS' -or $workspaceWriteBrowserE2EStatus -ne 'PASS' -or $assetStudioE2EStatus -ne 'PASS') {
+        $fullAcceptanceGaps.Add('Unified UI approval, replay, and artifact-navigation workflows have not passed.')
+    }
     $fullAcceptanceGaps.Add('Cross-System Ledger producer reconciliation and end-to-end causation verification have not passed.')
     $fullAcceptanceGaps.Add('Longitudinal retrieval and Cognitive Memory evaluation still require operator-supplied evaluation cases.')
     $fullAcceptanceComplete = ($fullAcceptanceGaps.Count -eq 0)
