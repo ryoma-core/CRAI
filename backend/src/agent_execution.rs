@@ -10438,6 +10438,7 @@ pub async fn process_chat_response(
             "UPDATE agent_task_dispatches
              SET status='running',agent_run_id=?,lease_expires_at_unix=?,updated_at_unix=?
              WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
+               AND COALESCE(parent_execution_id,'')=COALESCE(?,'')
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?",
         )
         .bind(run_id.clone())
@@ -10446,6 +10447,7 @@ pub async fn process_chat_response(
         .bind(dispatch_id.to_owned())
         .bind(project_id.clone())
         .bind(task_id.to_owned())
+        .bind(parent_execution_id.clone())
         .bind(lease_owner.to_owned())
         .bind(lease_epoch)
         .bind(now)
