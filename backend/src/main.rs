@@ -7477,6 +7477,11 @@ async fn chat(
     // SQLx executor references borrowed from the Axum state through awaits.
     let agent_db = state.agent_db.clone();
     let user_db = state.user_db.clone();
+    // Never trust a caller-supplied parent ID. Internal DAG dispatches restore
+    // their correlation identity only after the persisted lease is validated.
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("crai_parent_execution_id");
+    }
 
     // Extract the latest user message before modifying the payload.
     let user_query = payload
@@ -7575,7 +7580,7 @@ async fn chat(
                 .unwrap_or_default()
                 .as_secs() as i64;
             let dispatch = sqlx::query(
-                "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
+                "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id,parent_execution_id FROM agent_task_dispatches
                  WHERE id=? AND project_id=?",
             )
             .bind(dispatch_id.clone())
@@ -7601,6 +7606,8 @@ async fn chat(
             let lease_owner: String = sqlx::Row::get(&dispatch, "lease_owner");
             let lease_epoch: i64 = sqlx::Row::get(&dispatch, "lease_epoch");
             let agent_run_id: Option<String> = sqlx::Row::get(&dispatch, "agent_run_id");
+            let dispatch_parent_execution_id: Option<String> =
+                sqlx::Row::get(&dispatch, "parent_execution_id");
             if dispatch_status != "claimed" || dispatch_task_id != task_id || lease_expires < now {
                 return Err((
                     StatusCode::CONFLICT,
@@ -7611,6 +7618,16 @@ async fn chat(
                     })),
                 ));
             }
+            let dispatch_parent_execution_id = dispatch_parent_execution_id
+                .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+                .ok_or_else(|| {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(json!({"error":"Task dispatch has no valid Parent Execution ID"})),
+                    )
+                })?;
+            payload["crai_parent_execution_id"] = json!(dispatch_parent_execution_id);
+
             let task_package_future = studio_workflow::build_task_work_package(
                 state.agent_db.clone(),
                 project_id.to_owned(),
