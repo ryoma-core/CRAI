@@ -92,7 +92,7 @@ pub async fn record_in_transaction(
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     crate::agent_control::record_event_in_transaction(&mut *tx,project_id,
         "semantic_repair.lineage_recorded",Some(&id),
-        json!({"repair_id":repair_id,"patch_batch_id":batch_id,"task_id":effective_task_id,"sequence":sequence,"event_type":event_type}))
+        json!({"repair_id":repair_id,"parent_execution_id":parent_execution_id,"patch_batch_id":batch_id,"task_id":effective_task_id,"sequence":sequence,"event_type":event_type}))
         .await.map_err(|e|e.to_string())?;
     Ok(id)
 }
