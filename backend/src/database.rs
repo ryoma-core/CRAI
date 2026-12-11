@@ -90,6 +90,7 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         r#"
         CREATE TABLE IF NOT EXISTS query_executions (
             id TEXT PRIMARY KEY,
+            parent_execution_id TEXT,
             schema_version TEXT NOT NULL,
             query_text TEXT NOT NULL,
             normalized_query TEXT NOT NULL,
@@ -109,6 +110,7 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
         CREATE TABLE IF NOT EXISTS retrieval_runs (
             id TEXT PRIMARY KEY,
+            parent_execution_id TEXT,
             query_execution_id TEXT NOT NULL REFERENCES query_executions(id) ON DELETE CASCADE,
             schema_version TEXT NOT NULL,
             generation_id TEXT,
@@ -186,6 +188,37 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(4)")
+        .execute(pool)
+        .await?;
+    // Version 5 adds a shared parent correlation ID without changing the
+    // existing QueryExecution and RetrievalRun child identities.
+    for (table, column) in [
+        ("query_executions", "parent_execution_id"),
+        ("retrieval_runs", "parent_execution_id"),
+    ] {
+        let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
+            .fetch_all(pool)
+            .await?;
+        if !columns
+            .iter()
+            .any(|row| row.get::<String, _>("name").eq_ignore_ascii_case(column))
+        {
+            sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))
+                .execute(pool)
+                .await?;
+        }
+    }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_query_executions_parent ON query_executions(parent_execution_id, created_at DESC)"
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_retrieval_runs_parent ON retrieval_runs(parent_execution_id, created_at DESC)"
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT OR IGNORE INTO schema_migrations(version) VALUES(5)")
         .execute(pool)
         .await?;
     // Recover only executions whose explicit lease expired. A different live
@@ -1998,6 +2031,7 @@ pub async fn initialize_split(
 pub fn create_query_execution(
     pool: SqlitePool,
     id: String,
+    parent_execution_id: String,
     query_text: String,
     planner_version: String,
     decomposed: bool,
@@ -2011,14 +2045,15 @@ pub fn create_query_execution(
         let mut connection = pool.acquire().await?;
         let result = sqlx::query(
             r#"INSERT INTO query_executions
-               (id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
+               (id, parent_execution_id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
                 decomposed, planned_queries_json, project_id, status, backend_instance_id,
                 owner_instance_id, owner_fencing_token, lease_expires_at, retrieval_started_at)
-               VALUES (?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
+               VALUES (?, ?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
                  (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
                  datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
         )
         .bind(id.clone())
+        .bind(parent_execution_id.clone())
         .bind(query_text.clone())
         .bind(normalized_query.clone())
         .bind(planner_version.clone())
@@ -2042,6 +2077,7 @@ pub fn create_query_execution(
 pub fn persist_retrieval_run(
     pool: SqlitePool,
     id: String,
+    parent_execution_id: String,
     query_execution_id: String,
     generation_id: Option<String>,
     strategy: String,
@@ -2056,11 +2092,12 @@ pub fn persist_retrieval_run(
         let mut tx = (&mut *connection).begin().await?;
         sqlx::query(
             r#"INSERT INTO retrieval_runs
-               (id, query_execution_id, schema_version, generation_id, strategy,
+               (id, parent_execution_id, query_execution_id, schema_version, generation_id, strategy,
                 top_k, status, metadata_json)
-               VALUES (?, ?, 'cr-retrieval-run/1.0.0', ?, ?, ?, 'completed', ?)"#,
+               VALUES (?, ?, ?, 'cr-retrieval-run/1.0.0', ?, ?, ?, 'completed', ?)"#,
         )
         .bind(id.clone())
+        .bind(parent_execution_id.clone())
         .bind(query_execution_id.clone())
         .bind(generation_id.clone())
         .bind(strategy.clone())
