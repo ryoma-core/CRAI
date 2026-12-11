@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import AssetVisionInspection from './AssetVisionInspection'
 import AssetResearchPanel from './AssetResearchPanel'
 import './AssetWorkspace.css'
@@ -40,7 +40,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
-export default function AssetWorkspace() {
+export default function AssetWorkspace({
+  initialProjectId,
+  initialJobId,
+}: {
+  initialProjectId?: string | null
+  initialJobId?: string | null
+} = {}) {
+  const navigationTargetRef = useRef<string | null>(null)
   const [hasControlToken, setHasControlToken] = useState(() => Boolean(window.sessionStorage.getItem('crai-control-token')))
   useEffect(() => {
     const refreshTokenState = () => setHasControlToken(Boolean(window.sessionStorage.getItem('crai-control-token')))
@@ -191,6 +198,22 @@ export default function AssetWorkspace() {
       window.clearInterval(interval)
     }
   }, [])
+
+  useEffect(() => {
+    if (!initialProjectId) return
+    const targetKey = `${initialProjectId}:${initialJobId ?? ''}`
+    if (navigationTargetRef.current === targetKey) return
+    const projectCard = Array.from(document.querySelectorAll<HTMLElement>('[data-asset-project-id]'))
+      .find((element) => element.dataset.assetProjectId === initialProjectId)
+    if (!projectCard) return
+    const jobRow = initialJobId
+      ? Array.from(projectCard.querySelectorAll<HTMLElement>('[data-asset-job-id]'))
+        .find((element) => element.dataset.assetJobId === initialJobId)
+      : null
+    if (initialJobId && !jobRow) return
+    navigationTargetRef.current = targetKey
+    ;(jobRow ?? projectCard).scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [initialProjectId, initialJobId, projects, jobs])
 
   const createProject = async (event: FormEvent) => {
     event.preventDefault()
