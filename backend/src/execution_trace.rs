@@ -156,21 +156,36 @@ pub async fn get_execution_trace(
         agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
     }
 
-    let mut retrievals_by_execution: HashMap<String, Vec<Value>> = HashMap::new();
-    for row in &retrieval_rows {
-        let query_execution_id: String = row.get("query_execution_id");
-        let metadata_raw: String = row.get("metadata_json");
-        let metadata = serde_json::from_str::<Value>(&metadata_raw).unwrap_or(Value::Null);
-        retrievals_by_execution
-            .entry(query_execution_id)
-            .or_default()
-            .push(json!({
+    let retrieval_runs: Vec<Value> = retrieval_rows
+        .iter()
+        .map(|row| {
+            let metadata_raw: String = row.get("metadata_json");
+            let metadata = serde_json::from_str::<Value>(&metadata_raw).unwrap_or(Value::Null);
+            json!({
                 "retrieval_run_id": row.get::<String, _>("id"),
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
+                "query_execution_id": row.get::<String, _>("query_execution_id"),
                 "strategy": row.get::<String, _>("strategy"),
                 "status": row.get::<String, _>("status"),
                 "metadata": metadata,
                 "created_at": row.get::<String, _>("created_at")
-            }));
+            })
+        })
+        .collect();
+
+    // Keep every retrieval visible at the top level. Nested grouping is only
+    // a convenience and must not hide rows with a mismatched execution link.
+    let mut retrievals_by_execution: HashMap<String, Vec<Value>> = HashMap::new();
+    for retrieval in &retrieval_runs {
+        if let Some(query_execution_id) = retrieval
+            .get("query_execution_id")
+            .and_then(Value::as_str)
+        {
+            retrievals_by_execution
+                .entry(query_execution_id.to_owned())
+                .or_default()
+                .push(retrieval.clone());
+        }
     }
 
     let query_executions: Vec<Value> = query_rows
@@ -185,6 +200,7 @@ pub async fn get_execution_trace(
             );
             json!({
                 "query_execution_id": query_execution_id,
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
                 "project_id": row.get::<Option<String>, _>("project_id"),
                 "status": row.get::<String, _>("status"),
                 "query": row.get::<String, _>("query_text"),
@@ -319,6 +335,7 @@ pub async fn get_execution_trace(
             "repair_lineage_events": repair_lineage.len()
         },
         "query_executions": query_executions,
+        "retrieval_runs": retrieval_runs,
         "agent_runs": agent_runs,
         "dag_dispatches": dispatches,
         "asset_jobs": asset_jobs,
@@ -517,6 +534,31 @@ mod tests {
             user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
             5
         );
+    }
+
+    #[test]
+    fn retrieval_runs_remain_visible_when_parent_execution_links_are_inconsistent() {
+        let retrievals = vec![
+            json!({"retrieval_run_id": "linked", "query_execution_id": "query-1"}),
+            json!({"retrieval_run_id": "orphaned", "query_execution_id": "query-other"}),
+        ];
+        let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
+        for retrieval in &retrievals {
+            if let Some(query_execution_id) = retrieval
+                .get("query_execution_id")
+                .and_then(Value::as_str)
+            {
+                grouped
+                    .entry(query_execution_id.to_owned())
+                    .or_default()
+                    .push(retrieval.clone());
+            }
+        }
+
+        assert_eq!(retrievals.len(), 2);
+        assert_eq!(grouped.get("query-1").map(Vec::len), Some(1));
+        assert_eq!(grouped.get("query-other").map(Vec::len), Some(1));
+        assert_eq!(retrievals[1]["retrieval_run_id"], "orphaned");
     }
 
     #[test]
