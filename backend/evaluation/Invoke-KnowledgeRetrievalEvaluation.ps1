@@ -110,7 +110,7 @@ function Test-ExpectedTerms {
     param([string]$Content,[string[]]$Terms)
     if ($Terms.Count -eq 0) { return $true }
     foreach ($term in $Terms) {
-        if (-not $Content.Contains($term,[StringComparison]::OrdinalIgnoreCase)) { return $false }
+        if ($Content.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
     }
     return $true
 }
