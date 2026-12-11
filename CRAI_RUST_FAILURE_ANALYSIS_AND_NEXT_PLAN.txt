@@ -5569,3 +5569,98 @@ Remaining work and external acceptance:
    These remain for the user's controlled local validation after the
    repository-side checks are complete.
 ====================================================================
+
+
+====================================================================
+WINDOWS SQLITE CLEANUP FAILURE, AGENT CAPACITY FENCING, AND LEDGER E2E
+====================================================================
+
+Windows CI failure #235:
+- Workflow: https://github.com/ryoma-core/CRAI/actions/runs/48758298140
+- Linux Backend passed format, check, Clippy, all tests, and release build.
+- Frontend lint/build, Asset Agent Windows format/check/Clippy/tests/release,
+  and Game E2E SDK format/check/Clippy/tests/release passed.
+- Windows Backend format/check/Clippy passed, but the test suite reported
+  1,024 passed, 1 failed, 2 ignored.
+- The single failure was
+  execution_trace_http_contract_tests::execution_trace_checks_every_linked_project_before_returning_records.
+- Exact error: Windows OS error 32, "The process cannot access the file
+  because it is being used by another process", at the final remove_dir_all
+  of the test's temporary SQLite directory.
+- Root cause: the test dropped Router/AppState but retained the original
+  SQLx SQLite pools, so Windows still had database handles open when the
+  directory deletion ran.
+- Correction: AppState now receives cloned pool handles; after dropping
+  Router and AppState, the test explicitly awaits close() on both original
+  pools before removing the temporary directory.
+- This is a test teardown defect, not evidence of a failed authorization
+  behavior. The correction still requires a fresh Windows test result.
+
+Agent runtime endpoint capacity lease audit:
+- The in-process semaphore was only a fast local gate. The SQLite
+  agent_runtime_pool_leases table is the actual cross-process endpoint
+  capacity authority, using BEGIN IMMEDIATE, a normalized endpoint URL,
+  expiry cleanup, count, and insert in one write transaction.
+- The old documentation incorrectly said the capacity was per Backend
+  process. Updated docs to distinguish the distributed SQLite lease from
+  the local semaphore.
+- Found a reliability gap: the renewal task silently stopped when it could
+  not acquire SQLite or when the lease row was missing/expired. The follow-up
+  HTTP request could then continue after its global capacity lease had been
+  lost, allowing another Backend to claim the slot.
+- Added a watch-based lost signal. Renewal acquisition has a 10-second
+  timeout; acquisition failure, SQL failure, zero-row renewal, or exact
+  expiry signals lease loss. The in-flight Agent follow-up request races
+  against that signal and is cancelled on lease loss. A post-response
+  validity check closes the completion race.
+- Added a deterministic test that deletes the active lease and verifies
+  the permit signals loss.
+- Added a real OS child-process test fixture for endpoint capacity: one
+  child claims and holds a capacity-1 lease; a second process is denied;
+  the parent kills the owner process; after the short test TTL, a recovery
+  child claims the slot. The production TTL remains 120 seconds.
+- Parameterized the internal lease claim TTL only to make the owner-kill
+  regression fixture bounded; production callers continue to use the
+  120-second constant.
+- CI #238/#240 exposed rustfmt-only differences in the new renewal and
+  process-fixture code. These were corrected, but a fresh CI result against
+  the consolidated current head is still required.
+
+Acceptance runner and producer E2E corrections:
+- Browser E2E previously could report a React mount-only PASS because the
+  acceptance runner did not pass ProjectId. The runner now requires
+  TraceProjectId for standalone browser E2E and defaults it to the explicitly
+  confirmed disposable WorkspaceProjectId in Full mode.
+- Browser E2E now submits structured expected_events JSON with event_type
+  when the trace exposes it; the ID-only path remains backward compatible.
+  Missing stronger event metadata is reported as inconclusive, not PASS.
+- The runner's Unified UI approval/replay/artifact gap is now derived from
+  the actual browser, disposable workspace-write, and Asset Studio E2E
+  statuses rather than being added unconditionally.
+- Added scripts/Test-CraiCrossSystemLedgerE2E.ps1. It requires explicit
+  disposable-project confirmation, appends two immutable test events with a
+  parent/child causation edge, checks identical replay, rejects conflicting
+  replay, verifies strong producer reconciliation and mismatch detection,
+  reads the causal trace, and verifies the ledger hash chain.
+- Full acceptance runs the producer Ledger E2E before browser trace E2E so
+  the browser can inspect real cross-system events in the disposable project.
+- The acceptance matrix and Agent Runtime Pool documentation were updated
+  to reflect implemented fixtures and their still-pending execution evidence.
+
+Current verification discipline:
+- CI #235 is a recorded failure due to Windows SQLite test cleanup.
+- CI #238 failed at rustfmt before tests; its four format differences were
+  corrected.
+- CI #240 also failed at rustfmt in the nested renewal match; that layout was
+  corrected.
+- The SQLite pool ownership correction, Agent capacity loss handling,
+  OS-process recovery fixture, stronger browser E2E, disposable Ledger E2E,
+  and acceptance-runner wiring are later source changes. Do not infer they
+  passed from earlier CI runs.
+- Next: run one consolidated CI against the current master after all
+  remaining source/script changes; fix every format, compile, Clippy, test,
+  or release failure; then run the Windows operator acceptance using
+  disposable Workspace and Asset Projects.
+- CRAI Runtime and Knowledge Sync have not been started by this repository
+  work. Preserve that boundary for the user's controlled local validation.
+====================================================================
