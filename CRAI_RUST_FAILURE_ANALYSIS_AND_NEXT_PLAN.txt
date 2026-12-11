@@ -4751,3 +4751,47 @@ The documentation-only follow-up commit is f73fa50531462fe92f986a157510d7b132ba5
 The push-trigger lookup returned no workflow run for the documentation commit.
 A further documentation-only commit without a CI-skip marker is used to request
 a full workflow against the current tree; source files are unchanged.
+
+
+================================================================
+PHASE 2 UPDATE: CI #207 SECOND RUSTFMT FAILURE
+================================================================
+
+CI RUN #207
+-----------
+Run ID: 48716293077
+Head SHA: 83ccdd9b8a296e0b74b260d16d87ec005c61fec3
+Conclusion: FAILURE
+
+Frontend install, lint and production build: PASS.
+Backend formatting: FAIL.
+Backend cargo check, Clippy, tests and release build: SKIPPED.
+
+EXACT DIAGNOSTIC
+----------------
+The remaining rustfmt diffs were continuation indentation in two SQL
+builder chains in backend/src/execution_trace.rs:
+- agent_run_repair_attempts seed insert: bind/execute/await/unwrap chain;
+- legacy query_executions seed insert: execute/await/unwrap chain.
+
+The earlier correction compressed the SQL query calls but left the following
+method chain at the previous indentation. Rustfmt requires the chain to align
+under the call expression's continuation indentation. No semantic code issue
+was reported; no compile/test result exists for this SHA.
+
+CORRECTION APPLIED
+------------------
+Aligned both method chains exactly with rustfmt.
+
+Source correction commit:
+c3acc262e9a446effcab48fada04295f8856570f
+
+NEXT
+----
+Trigger a fresh full CI on the corrected tree. If formatting passes, proceed
+through cargo check, Clippy, backend tests and release build. Continue to keep
+Phase 2 open until HTTP permission contract and real Chat lineage E2E are
+verified. CRAI runtime remains stopped.
+
+END PHASE 2 CI #207 UPDATE
+================================================================
