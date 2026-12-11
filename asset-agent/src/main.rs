@@ -689,6 +689,12 @@ fn api(client: &Client, config: &Config, path: &str) -> reqwest::RequestBuilder 
         .header("x-crai-agent-token", &config.token)
 }
 
+fn api_post(client: &Client, config: &Config, path: &str) -> reqwest::RequestBuilder {
+    client
+        .post(format!("{}{path}", config.backend_url))
+        .header("x-crai-agent-token", &config.token)
+}
+
 fn is_authentication_failure(status: reqwest::StatusCode) -> bool {
     matches!(
         status,
@@ -711,9 +717,7 @@ async fn post_json(
     path: &str,
     payload: Value,
 ) -> Result<Value, String> {
-    let response = client
-        .post(format!("{}{path}", config.backend_url))
-        .header("x-crai-agent-token", &config.token)
+    let response = api_post(client, config, path)
         .json(&payload)
         .send()
         .await
@@ -4329,7 +4333,7 @@ async fn run() -> Result<(), String> {
         AGENT_VERSION, config.device_id
     );
     loop {
-        match api(&control_client, &config, "/api/asset-agent/heartbeat")
+        match api_post(&control_client, &config, "/api/asset-agent/heartbeat")
             .send()
             .await
         {
@@ -4376,14 +4380,17 @@ async fn run() -> Result<(), String> {
                         // window. Keep the lease alive independently of the worker future.
                         let heartbeat_client = control_client.clone();
                         let heartbeat_config = config.clone();
-                        let heartbeat = tokio::spawn(async move {
+                        let heartbeat_job_id = job_id.clone();
+                        let mut heartbeat = tokio::spawn(async move {
                             let mut consecutive_failures = 0;
+                            let heartbeat_path =
+                                format!("/api/asset-agent/jobs/{heartbeat_job_id}/heartbeat");
                             loop {
                                 sleep(Duration::from_secs(60)).await;
-                                match api(
+                                match api_post(
                                     &heartbeat_client,
                                     &heartbeat_config,
-                                    "/api/asset-agent/heartbeat",
+                                    &heartbeat_path,
                                 )
                                 .send()
                                 .await
@@ -4554,6 +4561,33 @@ mod agent_authentication_tests {
             Some(StatusCode::SERVICE_UNAVAILABLE),
             3
         ));
+    }
+
+    #[test]
+    fn agent_heartbeat_requests_use_the_backend_post_contract() {
+        use reqwest::Method;
+        use std::collections::HashMap;
+
+        let config = super::Config {
+            backend_url: "http://127.0.0.1:8000".into(),
+            device_id: "device".into(),
+            asset_project_id: "project".into(),
+            token: "secret-token".into(),
+            blender_exe: None,
+            directories: HashMap::new(),
+        };
+        let request = super::api_post(
+            &reqwest::Client::new(),
+            &config,
+            "/api/asset-agent/heartbeat",
+        )
+        .build()
+        .unwrap();
+        assert_eq!(request.method(), Method::POST);
+        assert_eq!(
+            request.headers().get("x-crai-agent-token").unwrap(),
+            "secret-token"
+        );
     }
 
     #[test]
