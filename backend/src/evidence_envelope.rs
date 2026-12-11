@@ -30,6 +30,14 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
             return Err(format!("Evidence Envelope {field} is missing or invalid"));
         }
     }
+    // Parent correlation is additive so historical 1.0.0 envelopes remain
+    // readable, while newly written envelopes validate the shared identity.
+    if let Some(parent_execution_id) = envelope.get("parent_execution_id") {
+        let value = parent_execution_id.as_str().unwrap_or_default();
+        if value.trim().is_empty() || value.len() > 128 || value.contains('\0') {
+            return Err("Evidence Envelope parent_execution_id is invalid".into());
+        }
+    }
 
     let evidence = envelope
         .get("evidence_ids")
