@@ -35,6 +35,7 @@ mod engineering_intelligence;
 mod evaluation;
 mod evidence_envelope;
 mod execution_risk;
+mod execution_trace;
 mod extractor;
 mod hook_system;
 mod intent_evaluation;
@@ -516,6 +517,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{project_id}/fault-injection/plans/{plan_id}/run",
             post(engineering_intelligence::run_fault_injection_plan),
+        )
+        .route(
+            "/api/executions/{parent_execution_id}",
+            get(execution_trace::get_execution_trace),
         )
         .route("/health", get(health))
         .route("/ready", get(knowledge_ready))
