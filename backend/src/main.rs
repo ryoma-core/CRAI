@@ -7955,6 +7955,7 @@ async fn chat(
         .unwrap_or_else(|| {
             hook_system::plan_request("general_conversation", 0, false, false, has_project_context)
         });
+    // Every downstream hook event must use this same canonical request identity.
     let lifecycle_dispatch = hook_system::dispatch_request_lifecycle(
         &parent_execution_id,
         cognitive_plan
