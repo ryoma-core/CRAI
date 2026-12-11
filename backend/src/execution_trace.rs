@@ -493,10 +493,10 @@ mod tests {
             .unwrap();
         sqlx::query("INSERT INTO agent_run_repair_attempts (id,parent_execution_id) VALUES (?,?)")
             .bind("repair-child-1")
-        .bind(parent_id)
-        .execute(&agent_db)
-        .await
-        .unwrap();
+            .bind(parent_id)
+            .execute(&agent_db)
+            .await
+            .unwrap();
 
         // A second execution proves the trace query does not mix unrelated work.
         sqlx::query(
@@ -518,9 +518,9 @@ mod tests {
         // attributed to a newly-created Parent Execution ID.
         sqlx::query("INSERT INTO query_executions (id,parent_execution_id) VALUES (?,NULL)")
             .bind("query-child-legacy")
-        .execute(&user_db)
-        .await
-        .unwrap();
+            .execute(&user_db)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO agent_runs (id,parent_execution_id) VALUES (?,NULL)")
             .bind("agent-child-legacy")
             .execute(&agent_db)
