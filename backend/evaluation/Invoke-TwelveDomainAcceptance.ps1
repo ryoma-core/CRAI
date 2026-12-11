@@ -36,6 +36,7 @@ param(
     [ValidateRange(1,10)][int]$KnowledgeEvaluationRepeatCount = 3,
     [switch]$RunCognitiveMemorySnapshotEvaluation,
     [string]$CognitiveMemoryBaselineSnapshot,
+    [switch]$RunAgentArbitrationEvaluation,
     [ValidateRange(0.0,1.0)][double]$CognitiveMemoryMinimumRetentionRatio = 0.95,
     [ValidateRange(0,1048576)][int]$RuntimeExpectedContextTokens = 0,
     [ValidateRange(-1,1000)][int]$RuntimeExpectedGpuLayers = -1,
@@ -118,6 +119,10 @@ if ($RunCognitiveMemorySnapshotEvaluation) {
     if (-not (Test-Path -LiteralPath $CognitiveMemoryBaselineSnapshot -PathType Leaf)) {
         throw "Cognitive Memory baseline snapshot not found: $CognitiveMemoryBaselineSnapshot"
     }
+}
+if ($RunAgentArbitrationEvaluation) {
+    if (-not $ControlToken) { throw '-RunAgentArbitrationEvaluation requires CRAI_CONTROL_TOKEN.' }
+    if (-not $WorkspaceProjectId) { throw '-RunAgentArbitrationEvaluation requires -WorkspaceProjectId.' }
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
@@ -283,6 +288,7 @@ try {
     $crossSystemLedgerE2EStatus = 'NOT_REQUESTED'
     $knowledgeRetrievalEvaluationStatus = 'NOT_REQUESTED'
     $cognitiveMemorySnapshotStatus = 'NOT_REQUESTED'
+    $agentArbitrationEvaluationStatus = 'NOT_REQUESTED'
 
     $appContainerProbeStatus = 'NOT_REQUESTED'
     if ($RunAppContainerProbe) {
@@ -403,6 +409,30 @@ try {
                 $env:CRAI_CONTROL_TOKEN = $ControlToken
                 $memorySnapshotRun = Invoke-CraiCommand 'Cognitive Memory longitudinal snapshot evaluation' $powerShell.Source $memorySnapshotArgs $RepositoryRoot
                 $cognitiveMemorySnapshotStatus = $memorySnapshotRun.status
+            } finally {
+                $env:CRAI_CONTROL_TOKEN = $previousControlToken
+            }
+        }
+    }
+
+    if ($RunAgentArbitrationEvaluation) {
+        if (-not $powerShell) {
+            Add-SkippedCommand 'Human-adjudicated Agent arbitration evaluation' 'PowerShell executable was not found.'
+            $agentArbitrationEvaluationStatus = 'SKIPPED'
+        } else {
+            $arbitrationScript = Join-Path $RepositoryRoot 'backend\evaluation\Invoke-AgentArbitrationEvaluation.ps1'
+            if (-not (Test-Path -LiteralPath $arbitrationScript -PathType Leaf)) { throw "Agent arbitration evaluation script missing: $arbitrationScript" }
+            $arbitrationOutput = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))) 'agent-arbitration-evaluation.json'
+            $arbitrationArgs = @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',$arbitrationScript,
+                '-ProjectId',$WorkspaceProjectId,'-BackendBaseUrl',$BackendBaseUrl,
+                '-MinimumLabelCount','10','-OutputPath',$arbitrationOutput
+            )
+            $previousControlToken = $env:CRAI_CONTROL_TOKEN
+            try {
+                $env:CRAI_CONTROL_TOKEN = $ControlToken
+                $arbitrationRun = Invoke-CraiCommand 'Human-adjudicated Agent arbitration evaluation' $powerShell.Source $arbitrationArgs $RepositoryRoot
+                $agentArbitrationEvaluationStatus = $arbitrationRun.status
             } finally {
                 $env:CRAI_CONTROL_TOKEN = $previousControlToken
             }
@@ -558,7 +588,7 @@ try {
         'Game E2E SDK Rust format','Game E2E SDK cargo check','Game E2E SDK Clippy diagnostics','Game E2E SDK conformance tests','Game E2E SDK release build'
     )
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
-    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E','Knowledge retrieval repeatability evaluation','Cognitive Memory longitudinal snapshot evaluation')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
+    $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E','Knowledge retrieval repeatability evaluation','Cognitive Memory longitudinal snapshot evaluation','Human-adjudicated Agent arbitration evaluation')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
     $anyFailure = $requiredFailures.Count -gt 0 -or $optionalFailures.Count -gt 0 -or $gameFailure
     $hasSkipped = @($results | Where-Object { $_.status -eq 'SKIPPED' }).Count -gt 0
@@ -598,6 +628,9 @@ try {
     if ($cognitiveMemorySnapshotStatus -ne 'PASS') {
         $fullAcceptanceGaps.Add('Cognitive Memory snapshot retention/projection comparison has not passed against an earlier operator baseline.')
     }
+    if ($agentArbitrationEvaluationStatus -ne 'PASS') {
+        $fullAcceptanceGaps.Add('Multi-Agent human-adjudicated disagreement report has not passed with at least ten persisted labels.')
+    }
     $fullAcceptanceGaps.Add('Cognitive Memory still requires controlled Sync interruption/resume, contradiction-safe merge, deletion/rebuild, and repeated-session longitudinal evaluation.')
     $fullAcceptanceComplete = ($fullAcceptanceGaps.Count -eq 0)
     $overall = if ($anyFailure) {'FAIL'} elseif ($hasSkipped -or -not $fullAcceptanceComplete) {'PARTIAL'} else {'PASS'}
@@ -616,6 +649,7 @@ try {
         knowledge_evaluation_cases_file=$KnowledgeEvaluationCasesFile
         cognitive_memory_snapshot_status=$cognitiveMemorySnapshotStatus
         cognitive_memory_baseline_snapshot=$CognitiveMemoryBaselineSnapshot
+        agent_arbitration_evaluation_status=$agentArbitrationEvaluationStatus
         runtime_soak_status=$runtimeSoakStatus;runtime_telemetry_status=$runtimeTelemetryStatus
         runtime_failover_continuity_status=$runtimeFailoverContinuityStatus;runtime_memory_pressure_status=$runtimeMemoryPressureStatus
         domain_status=[ordered]@{
@@ -623,7 +657,7 @@ try {
             query_reasoning=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             project_engineering=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             dag_scheduler=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
-            multi_agent=if ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
+            multi_agent=if ($backendPass -and $agentArbitrationEvaluationStatus -eq 'PASS') {'BACKEND_SUITE_OS_PROCESS_CAPACITY_RECOVERY_AND_HUMAN_ADJUDICATION_REPORT_PASS'} elseif ($backendPass) {'BACKEND_SUITE_AND_OS_PROCESS_CAPACITY_RECOVERY_TEST_PASS_HUMAN_ADJUDICATION_PENDING'} else {'NOT_VERIFIED'}
             cognitive_memory=if ($backendPass -and $knowledgeRetrievalEvaluationStatus -eq 'PASS' -and $cognitiveMemorySnapshotStatus -eq 'PASS') {'RETRIEVAL_QUALITY_AND_SNAPSHOT_RETENTION_PASS_SYNC_RESUME_CONTRADICTION_EVALUATION_PENDING'} elseif ($backendPass -and $cognitiveMemorySnapshotStatus -eq 'PASS') {'SNAPSHOT_RETENTION_PASS_RETRIEVAL_QUALITY_AND_SYNC_RESUME_EVALUATION_PENDING'} elseif ($backendPass -and $knowledgeRetrievalEvaluationStatus -eq 'PASS') {'RETRIEVAL_QUALITY_REPEATABILITY_PASS_LONGITUDINAL_MEMORY_RETENTION_PENDING'} elseif ($backendPass) {'BACKEND_SUITE_PASS_NOT_INDEPENDENTLY_CERTIFIED'} else {'NOT_VERIFIED'}
             asset_mcp=if ($assetAgentLifecycleStatus -eq 'PASS' -and $assetPass) {'PAIRING_HEARTBEAT_REPLAY_DENIAL_AND_REVOCATION_API_PASS_LOCAL_AGENT_RECONNECT_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_PAIRING_LIFECYCLE_PENDING'} else {'NOT_VERIFIED'}
             asset_production=if ($appContainerSupervisorLifecycleStatus -eq 'PASS' -and $assetPipelineE2EStatus -eq 'PASS') {'APPCONTAINER_TOKEN_NETWORK_CAPABILITIES_AND_PRIVATE_INTERFACE_LOOPBACK_PROBES_PLUS_LIVE_BLENDER_GLB_BEVY_E2E_PASS'} elseif ($appContainerSupervisorLifecycleStatus -eq 'PASS') {'APPCONTAINER_SUPERVISOR_TOKEN_JOB_AND_ACL_RECOVERY_ACCEPTANCE_PASS_LIVE_BLENDER_E2E_PENDING'} elseif ($appContainerProbeStatus -eq 'PASS') {'APP_CONTAINER_TOKEN_AND_PRIVATE_FILE_PROBE_PASS_PRODUCTION_WORKER_INTEGRATION_PENDING'} elseif ($assetPass) {'AGENT_SUITE_PASS_OS_SANDBOX_AND_REIMPORT_E2E_PENDING'} else {'NOT_VERIFIED'}
