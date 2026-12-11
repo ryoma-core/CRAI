@@ -977,6 +977,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/asset-agent/jobs/next", get(asset::next_job))
         .route(
+            "/api/asset-agent/jobs/{job_id}/heartbeat",
+            post(asset::heartbeat_job),
+        )
+        .route(
             "/api/asset-agent/jobs/{job_id}/cancel-status",
             get(asset::job_cancel_status),
         )
