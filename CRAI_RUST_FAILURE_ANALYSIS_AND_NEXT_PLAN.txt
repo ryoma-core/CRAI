@@ -6215,3 +6215,63 @@ Next implementation work after the CI gate:
 7) Domain 10-12: run Windows host-runner process lifecycle and real Bevy conformance fixture; full browser write/replay routes; Windows producer ledger E2E and producer-specific cross-domain causal reconciliation.
 8) Keep Runtime and Knowledge Sync stopped. Do not start either during repository implementation; target-machine acceptance remains under the user's control.
 
+
+
+====================================================================
+SOURCE AUDIT: COGNITIVE MEMORY SEMANTIC SIMILARITY GAP
+====================================================================
+
+Inspected:
+- backend/src/cognitive_memory.rs
+- backend/src/embedding.rs
+- backend/src/main.rs
+
+Confirmed current behavior:
+- Memory projection similarity is computed by memory_similarity using
+  token-set Jaccard overlap across the representation.
+- Contradiction candidates use lexical context/action Jaccard thresholds
+  (>= 0.75) plus a verified-success versus failure/unresolved outcome pair.
+- The consolidation response explicitly reports same-category lexical
+  Jaccard >= 0.82.
+- Category summary JSON explicitly sets semantic_embedding_merge=false.
+- The Backend already owns an optional EmbeddingProvider in AppState and
+  exposes a model-independent asynchronous embed interface. The provider is
+  configured through CRAI_EMBEDDING_URL and CRAI_EMBEDDING_MODEL.
+- The current memory consolidation function does not call that provider.
+
+Implication:
+- The current implementation creates deterministic navigational links; it
+  does not perform semantic embedding merge or model-based similarity.
+- Lexical overlap can miss semantically equivalent wording and can overvalue
+  shared generic tokens. This is a bounded capability gap, not evidence that
+  existing source experiences are being destructively merged.
+- Do not add a provider HTTP call while holding the SQLite BEGIN IMMEDIATE
+  writer transaction. That would serialize unrelated memory writes behind
+  model latency and make lock contention depend on the embedding service.
+
+Implementation design to evaluate:
+1) Add a read-only, operator-labeled embedding similarity evaluation using
+   the configured provider, with strict pair/text/count/dimension/finiteness
+   bounds and a deterministic report fingerprint.
+2) For production memory relations, compute embeddings outside the SQLite
+   write transaction, then re-open a short write transaction and revalidate
+   source experience lifecycle/version before persisting model-scoped vectors
+   and relation candidates.
+3) Key cached vectors by source node identity and exact provider model
+   identity. Reject dimension/model mismatches; never compare vectors from
+   different models without an explicit compatibility evaluation.
+4) Keep contradiction detection conservative: embedding similarity alone
+   must never imply contradiction. Preserve explicit outcome provenance and
+   require strong context/action alignment plus human/operator review where
+   ambiguity remains.
+5) Keep source experiences immutable. Semantic consolidation may add
+   derived links or projections only; no automatic source deletion or
+   unverified promotion.
+6) Add deterministic fake-provider tests for reordered responses, missing
+   vectors, duplicate IDs, dimension mismatch, non-finite values, provider
+   failure, cancellation, and model-version changes. Add Windows acceptance
+   for persistence/restart and controlled Sync interruption/resume.
+
+This is a confirmed implementation gap from source inspection. No code fix or
+embedding E2E result is claimed yet.
+
