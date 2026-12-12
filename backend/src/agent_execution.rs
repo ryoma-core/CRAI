@@ -17978,29 +17978,32 @@ mod tests {
         .unwrap();
         assert_eq!(current_finalize.rows_affected(), 1);
         db.close().await;
-        let mut cleanup_result = std::fs::remove_dir_all(&directory);
         #[cfg(windows)]
-        for attempt in 0..10 {
-            match cleanup_result {
-                Ok(()) => break,
-                Err(error)
-                    if attempt < 9
-                        && (error.kind() == std::io::ErrorKind::PermissionDenied
-                            || error.raw_os_error() == Some(32)) =>
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    cleanup_result = std::fs::remove_dir_all(&directory);
+        {
+            let mut cleanup_result = std::fs::remove_dir_all(&directory);
+            for attempt in 0..10 {
+                match &cleanup_result {
+                    Ok(()) => break,
+                    Err(error)
+                        if attempt < 9
+                            && (error.kind() == std::io::ErrorKind::PermissionDenied
+                                || error.raw_os_error() == Some(32)) =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        cleanup_result = std::fs::remove_dir_all(&directory);
+                    }
+                    Err(error) => {
+                        panic!("failed to remove dispatch race test directory: {error}")
+                    }
                 }
-                Err(error) => panic!("failed to remove dispatch race test directory: {error}"),
+            }
+            if let Err(error) = cleanup_result {
+                panic!("failed to remove dispatch race test directory after retries: {error}");
             }
         }
         #[cfg(not(windows))]
-        if let Err(error) = cleanup_result {
+        if let Err(error) = std::fs::remove_dir_all(&directory) {
             panic!("failed to remove dispatch race test directory: {error}");
-        }
-        #[cfg(windows)]
-        if let Err(error) = cleanup_result {
-            panic!("failed to remove dispatch race test directory after retries: {error}");
         }
     }
 
