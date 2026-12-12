@@ -6169,3 +6169,49 @@ CI #261 formatting failure and correction:
   a85c4f9b54b4df5caf1dd4cda4e94edcd0faae93
   style(trace): apply CI 261 rustfmt corrections
 - This correction has not yet received a confirmed full CI result. Run #261 was still active in Windows Backend and Asset Agent when this checkpoint was recorded; its final result must not be inferred.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-12 - CI #262 WINDOWS SQLITE FIXTURE CLEANUP
+====================================================================
+
+CI #262:
+https://github.com/ryoma-core/CRAI/actions/runs/48850040441
+
+Final observed result:
+- Frontend lint and production build: PASS.
+- Asset Agent Windows format/check/Clippy/tests/release: PASS.
+- Game E2E SDK format/check/Clippy/tests/release: PASS.
+- Backend Linux format/check/Clippy/tests/release: PASS.
+- Backend Windows format/check/Clippy: PASS.
+- Backend Windows tests: FAIL, 1,029 passed, 1 failed, 3 ignored.
+- Windows Backend release build was skipped because its test step failed.
+
+Exact failure:
+- Test: agent_execution::tests::concurrent_dispatch_claims_have_exactly_one_epoch_winner
+- Failure location: backend/src/agent_execution.rs:17981
+- The failure occurred during std::fs::remove_dir_all(&directory), after db.close().await.
+- Windows returned OS error 32 (sharing violation: the directory/file was still in use).
+- The SQL claim assertions completed; the observed failure was test-fixture cleanup, not a failed single-winner lease assertion.
+- This is a Windows filesystem-handle timing/cleanup failure. It does not establish an application dispatch correctness failure.
+
+Correction committed to master:
+- Commit cdf9cef9d9282a589c489bbc108980cbb9b07a8b introduced bounded retry for transient Windows cleanup sharing violations.
+- Follow-up commit 41285f8d9d98cb5f50e2f038054dbf3b7fe9bf5d adjusted the retry block to borrow the Result and compile without a moved-value error; non-Windows cleanup remains a single direct removal.
+- The retry is bounded to ten attempts with 50 ms delay and only retries PermissionDenied or Windows sharing-violation error 32. Other errors fail immediately; exhaustion still fails the test.
+- This does not ignore cleanup errors or convert them into a pass.
+
+Verification:
+- A fresh CI run for 41285f8d9d98cb5f50e2f038054dbf3b7fe9bf5d is required. The fix is not verified until Windows Backend tests and release build pass.
+- Re-run all Linux/Windows Backend, Asset Agent, Game E2E SDK, and Frontend gates.
+
+Next implementation work after the CI gate:
+1) Domain 4 DAG Scheduler: add real Windows multi-process contention, lease-expiry, forced worker termination, restart/idempotency, and fairness evidence. Existing independent-pool tests are not a substitute for OS-process tests.
+2) Domain 5 Multi-Agent: run Windows process-level capacity recovery and collect ten operator-adjudicated disagreement labels; verify identity governance and cross-run calibration.
+3) Domain 6 Cognitive Memory: implement/evaluate contradiction-safe merge and embedding similarity; run longitudinal snapshots around controlled Sync interruption/resume and verify export/deletion/rebuild across sessions.
+4) Domain 1-3: run operator-labeled retrieval/confidence/temporal datasets and language-specific precision/recall plus Windows compiler cross-checks.
+5) Domain 7-8: execute Windows Agent lifecycle, reconnect/session recovery, Blender AppContainer boundary, ACL/profile/Job Object fault injection, and actual Blender -> GLB -> linked Bevy reload E2E.
+6) Domain 9: execute live telemetry attribution, controlled resource-pressure diagnosis, two-Backend admission contention/recovery, failover, soak, and memory-pressure acceptance.
+7) Domain 10-12: run Windows host-runner process lifecycle and real Bevy conformance fixture; full browser write/replay routes; Windows producer ledger E2E and producer-specific cross-domain causal reconciliation.
+8) Keep Runtime and Knowledge Sync stopped. Do not start either during repository implementation; target-machine acceptance remains under the user's control.
+
