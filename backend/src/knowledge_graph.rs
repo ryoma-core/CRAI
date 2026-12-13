@@ -2132,13 +2132,14 @@ mod counterfactual_impact_tests {
             edge("r4", "c", "Gamma", "supports", "e", "Epsilon", "claim-q"),
             edge("r5", "d", "Delta", "supports", "e", "Epsilon", "claim-r"),
         ];
-        let (paths, reasons) =
-            build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 20);
+        let (paths, reasons) = build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 20);
         let alternate_paths = paths
             .iter()
-            .filter(|path| path["path_nodes"].as_array().is_some_and(|nodes| {
-                nodes.last().and_then(Value::as_str) == Some("Epsilon")
-            }))
+            .filter(|path| {
+                path["path_nodes"]
+                    .as_array()
+                    .is_some_and(|nodes| nodes.last().and_then(Value::as_str) == Some("Epsilon"))
+            })
             .count();
         assert_eq!(alternate_paths, 2);
         assert!(reasons.is_empty());
