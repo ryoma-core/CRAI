@@ -6543,3 +6543,110 @@ CI #270 verification for Parent Execution ID boundary fix:
 - Asset Agent Windows format/check/Clippy/tests/release PASS.
 - Game E2E SDK format/check/Clippy/tests/release PASS.
 - The new centralized Parent Execution ID validator and its NUL/empty/oversize tests are CI-verified on both Linux and Windows.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-13 - EXECUTION TRACE INTEGRITY AND RESUME CLAIM SERIALIZATION
+====================================================================
+
+SOURCE REVISION
+---------------
+Repository: ryoma-core/CRAI
+Branch: master
+Current implementation commit: 2d2106a10bc2e09b40d8e3559571c171e6276b76
+
+1. PARENT EXECUTION TRACE INTEGRITY
+-----------------------------------
+- Added a deterministic integrity report to GET /api/executions/{parent_execution_id}.
+- The report validates RetrievalRun -> QueryExecution parent consistency.
+- It validates DAG Dispatch -> Agent Run parent consistency when a dispatch has
+  an assigned Agent Run. An unassigned claimed dispatch is not treated as an
+  integrity violation.
+- It validates Self-Repair Attempt -> Agent Run parent consistency.
+- It validates Semantic Repair Lineage parent consistency.
+- A completed QueryExecution that has RetrievalRun evidence but no matching
+  Evidence Envelope is reported as inconsistent.
+- The response now includes integrity.status, checked_links, violation_count,
+  and bounded structured violations. Existing record collections remain
+  visible; integrity diagnostics do not silently discard mismatched records.
+
+2. PERSISTED CROSS-STORE CORRELATION TEST
+----------------------------------------
+- Expanded the Execution Trace test fixture to persist QueryExecution and
+  RetrievalRun rows in the user database, and Agent Run, DAG Dispatch,
+  Self-Repair Attempt, and Repair Lineage rows in the independent Agent DB.
+- The test reads the rows back from both databases and evaluates the same
+  integrity contract used by the API.
+- A RetrievalRun deliberately linked to a QueryExecution owned by another
+  Parent Execution is retained and reported as
+  retrieval_query_parent_mismatch.
+- This verifies the shared Parent Execution ID as a cross-store correlation
+  key and confirms that a mismatched child cannot be mistaken for a valid
+  execution chain.
+
+3. CONCURRENT AGENT RUN RESUME CLAIM
+------------------------------------
+- claim_agent_run_resume now starts with BEGIN IMMEDIATE so competing resume
+  requests serialize before mutating Agent Run state, Repair Run state, and
+  the resume audit event.
+- Added a regression test using two independent SQLite pools against the same
+  Agent database file.
+- The test requires exactly one resume claimant to win and exactly one
+  agent_run.resumed audit event to be persisted.
+- The test uses SqliteConnectOptions::filename for cross-platform path safety.
+
+4. CI FINDINGS
+--------------
+- CI #275 (run 49067525397) reached Rust formatting and failed only because
+  rustfmt layout differed in the newly added test code. Backend compile,
+  Clippy, and test stages were not reached on Linux; Windows formatting also
+  failed before later stages.
+- The rustfmt differences were corrected in commits
+  7030b8ddcd5fe02a7f59707fad48cf999e4d2a23 and
+  2d2106a10bc2e09b40d8e3559571c171e6276b76.
+- CI #277 (run 49067651599) is the current verification run for the corrected
+  master revision. Do not report the new code as CI-verified until every
+  Backend Linux/Windows, Asset Agent Windows, Game E2E SDK, and Frontend job
+  completes successfully.
+
+5. NEXT IMPLEMENTATION AND VERIFICATION QUEUE
+---------------------------------------------
+A. Knowledge Intelligence:
+   - Add read-only Knowledge Gap Analysis over caller-supplied entities and
+     required predicates. Distinguish absent assertions from negative facts.
+   - Add bounded claim-dependency counterfactual impact analysis. It must
+     report which graph paths lose support if a source claim is invalidated;
+     it must not claim causal certainty or mutate claim state.
+   - Continue temporal conflict and confidence calibration evaluation using
+     operator-labelled cases.
+
+B. DAG Scheduler:
+   - Add/execute a lease-loss versus recovery race regression using independent
+     pools and explicit fencing epochs.
+   - Verify worker-kill recovery, restart recovery, retry/backoff persistence,
+     and Project Task/Event Ledger transaction boundaries.
+   - Run destructive fault injection only in isolated staging with the
+     documented acknowledgement and disposable dispatch.
+
+C. Multi-Agent and Self-Repair:
+   - Preserve distinct runtime/model identity and source-backed findings.
+   - Continue adversarial conflict and partial-failure tests.
+   - Ensure final completion remains gated by Reviewer/Tester evidence and
+     post-change verification, not by a successful patch command.
+
+D. Cancellation, Memory, Asset, Evaluation, Game E2E:
+   - Audit end-to-end deadline propagation and child-worker cancellation.
+   - Evaluate experience reuse and contradiction-safe memory lifecycle.
+   - Keep live Blender -> GLB -> Bevy, Windows browser, Runtime soak/failover,
+     and actual Bevy adapter evidence pending until operator workstation runs.
+   - Expand quality reports with repeatable before/after metrics and exact
+     dataset/model/runtime fingerprints.
+
+Safety:
+- CRAI Runtime and Knowledge Sync were not started.
+- No destructive staging fault injection was run.
+- All source edits were committed directly to master; no force push or branch
+  rewrite was performed.
+
+END OF SESSION UPDATE
+====================================================================
