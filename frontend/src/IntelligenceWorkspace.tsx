@@ -127,6 +127,13 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [error, setError] = useState('')
   const [auditCheck, setAuditCheck] = useState<{ valid: boolean; checked_events: number; first_invalid_event_id: string | null } | null>(null)
   const [controlTokenDraft, setControlTokenDraft] = useState(() => window.sessionStorage.getItem('crai-control-token') || '')
+  const [controlTokenActive, setControlTokenActive] = useState(() => Boolean(window.sessionStorage.getItem('crai-control-token')))
+
+  useEffect(() => {
+    const syncControlToken = () => setControlTokenActive(Boolean(window.sessionStorage.getItem('crai-control-token')))
+    window.addEventListener('crai-control-token-updated', syncControlToken)
+    return () => window.removeEventListener('crai-control-token-updated', syncControlToken)
+  }, [])
 
   const loadProfile = useCallback(async () => {
     const data = await request<{ profile: Profile }>('/cognitive/profile')
@@ -649,6 +656,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <div className="intelligence-actions">
             <button className="secondary-button" onClick={async () => {
               window.sessionStorage.setItem('crai-control-token', controlTokenDraft.trim())
+              setControlTokenActive(Boolean(controlTokenDraft.trim()))
               window.dispatchEvent(new Event('crai-control-token-updated'))
               setNotice('관리자 인증 토큰을 현재 세션에 적용했어.')
               setError('')
@@ -659,7 +667,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
                 } catch (err) { setError(err instanceof Error ? err.message : 'Security data load failed') }
               }
             }}>세션에 적용</button>
-            <button className="secondary-button" onClick={() => { window.sessionStorage.removeItem('crai-control-token'); window.dispatchEvent(new Event('crai-control-token-updated')); setControlTokenDraft(''); setGrants([]); setAudit([]); setNotice('관리자 인증 토큰을 세션에서 제거했어.') }}>토큰 제거</button>
+            <button className="secondary-button" onClick={() => { window.sessionStorage.removeItem('crai-control-token'); setControlTokenActive(false); window.dispatchEvent(new Event('crai-control-token-updated')); setControlTokenDraft(''); setGrants([]); setAudit([]); setNotice('관리자 인증 토큰을 세션에서 제거했어.') }}>토큰 제거</button>
           </div>
           <div className="project-management-heading">프로젝트 권한</div>
           <label className="intelligence-field"><span>Project</span><select value={selectedProject} disabled={busy} onChange={(event) => { setSelectedProject(event.target.value); setCodeExecutionAcknowledged(false) }}>
@@ -694,12 +702,12 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
                 <p className="intelligence-help">workspace.read는 화면 초기화 중 여러 API에서 사용되므로 재사용 Grant로 발급해. workspace.write는 필요하면 일회성으로 제한할 수 있어.</p>
                 <p className="intelligence-help">경로 범위 Grant는 직접 단일 파일 Read/Patch API에 적용돼. ProjectEngineeringPanel의 Patch Batch(파일 1개여도 Batch)는 project 범위 Read/Write가 필요해. Scan, Graph, Task, Audit와 Snapshot Restore도 project 범위 Grant가 필요해.</p>
               </>}
-              <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy || (grantPermission === 'process.execute' && !codeExecutionAcknowledged)}>권한 발급</button>
+              <button className="new-chat-button" onClick={() => void createGrant()} disabled={busy || !controlTokenActive || !selectedProject || (grantPermission === 'process.execute' && !codeExecutionAcknowledged)}>권한 발급</button>
             </div>
             <div className="intelligence-record-list">{grants.map((grant) => <article key={grant.id}>
               <strong>{grant.capability}</strong><span>Scope: {grant.resource_scope} · {grant.one_time ? 'one-time' : 'reusable'}</span>
               <small>{grant.revoked_at_unix ? '권한 폐기됨' : grant.consumed_at_unix ? 'Consumed' : grant.expires_at_unix && now > 0 && grant.expires_at_unix * 1000 < now ? 'Expired' : 'Active'}</small>
-              {!grant.revoked_at_unix && <button className="danger-action" onClick={() => void revokeGrant(grant.id)} disabled={busy}>권한 폐기</button>}
+              {!grant.revoked_at_unix && <button className="danger-action" onClick={() => void revokeGrant(grant.id)} disabled={busy || !controlTokenActive}>권한 폐기</button>}
             </article>)}{!grants.length && <p className="intelligence-help">발급된 권한이 없습니다. 기본 정책은 Deny입니다.</p>}</div>
           </> : <p className="intelligence-help">권한을 관리할 프로젝트를 선택해 줘.</p>}
         </article>
@@ -707,7 +715,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <div className="project-management-heading">실행 감사 로그 · {audit.length}</div>
           {auditLoadError && <div className="intelligence-help">Audit is unavailable: {auditLoadError}. Issue a project-scope workspace.read grant to inspect it.</div>}
           <p className="intelligence-help">프로젝트 권한 소비와 Patch 변경 이벤트를 확인해. SHA-256 체인을 재계산해 무결성을 검증할 수 있어.</p>
-          <button className="secondary-button" onClick={() => void verifyAudit()} disabled={busy || !selectedProject}>감사 체인 검증</button>
+          <button className="secondary-button" onClick={() => void verifyAudit()} disabled={busy || !selectedProject || !controlTokenActive}>감사 체인 검증</button>
           {auditCheck && <div className={auditCheck.valid ? 'audit-status valid' : 'audit-status invalid'}>{auditCheck.valid ? 'Valid · ' + auditCheck.checked_events + ' events' : 'Invalid · ' + auditCheck.first_invalid_event_id}</div>}
           <div className="intelligence-record-list">{audit.map((event) => <article key={event.id}>
             <strong>{event.event_type}</strong><span>{event.resource_id || 'Project'} · {event.actor}</span>
