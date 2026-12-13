@@ -6979,3 +6979,55 @@ CI #293 / run 49070318151
 
 END OF FOLLOW-UP
 ====================================================================
+
+
+====================================================================
+FOLLOW-UP: 2026-12-13 - CI #293 SELF-REPAIR TEST EXPECTATION
+====================================================================
+
+CI #293 / run 49070318151
+-------------------------
+- Backend Linux and Windows both passed Rust formatting, cargo check, and
+  Clippy. Both failed in the same backend unit test:
+  agent_execution::tests::repair_evidence_records_only_post_failure_success_artifacts_with_hashes
+- Linux result: 1041 passed, 1 failed, 3 ignored.
+- Windows result: 1042 passed, 1 failed, 3 ignored.
+- Exact assertion at backend/src/agent_execution.rs:16620:
+  actual repair outcome = "unverified"; expected = "verified_success".
+
+ROOT CAUSE
+----------
+- The test fixture supplied a stale controlled_verification before the
+  toolchain failure, followed by a successful toolchain execution.
+- The repair policy was intentionally tightened in the preceding change:
+  successful compilation/build is supporting evidence only and cannot
+  independently prove the repaired behavior's postcondition.
+- Therefore the implementation correctly returned "unverified"; the
+  regression test still encoded the old, weaker policy.
+- This was a test expectation/coverage defect, not a compiler or runtime
+  defect in repair_outcome.
+
+FIX
+---
+- Updated the regression test to assert that post-failure toolchain success
+  alone remains "unverified".
+- Added a fresh successful controlled_verification after the successful
+  toolchain execution and asserted that this complete evidence chain becomes
+  "verified_success".
+- Preserved the existing artifact hash and result-index assertions.
+
+FIX COMMIT
+----------
+- fe2c58bacefad962c617daa45a6fc9c6024ab69f
+  test(repair): require postcondition evidence in repair outcome
+
+NEXT VALIDATION
+---------------
+- CI for fe2c58b must complete on Linux and Windows.
+- If another failure appears, inspect the exact failing job log and address
+  the next root cause. Do not weaken the postcondition gate to satisfy tests.
+- CRAI Runtime and Knowledge Sync remain stopped pending code and test
+  validation.
+
+END OF FOLLOW-UP
+====================================================================
