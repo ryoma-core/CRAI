@@ -759,6 +759,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(knowledge_graph::analyze_knowledge_gaps),
         )
         .route(
+            "/api/knowledge/graph/counterfactual-impact",
+            post(knowledge_graph::analyze_counterfactual_impact),
+        )
+        .route(
             "/api/knowledge/graph/confidence/evaluate",
             post(knowledge_graph::evaluate_confidence_calibration),
         )
