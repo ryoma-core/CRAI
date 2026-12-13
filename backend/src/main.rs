@@ -8277,7 +8277,7 @@ async fn chat(
                             .expect("QueryExecution ID was initialized"),
                         retrieval_run_id
                             .clone()
-                            .expect("RetrievalRun ID was initialized")
+                            .expect("RetrievalRun ID was initialized"),
                     ],
                 },
                 unix_timestamp()?,
@@ -8627,7 +8627,7 @@ async fn chat(
                             .expect("QueryExecution ID was initialized"),
                         retrieval_run_id
                             .clone()
-                            .expect("RetrievalRun ID was initialized")
+                            .expect("RetrievalRun ID was initialized"),
                     ],
                 },
                 unix_timestamp()?,
