@@ -654,7 +654,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <p className="intelligence-help">Grant 발급·폐기와 감사 로그 조회는 CRAI_CONTROL_TOKEN으로 보호돼. 토큰은 현재 브라우저 탭 세션에만 저장되며 서버나 영구 저장소로 보내지 않아.</p>
           <label className="intelligence-field"><span>Control Token</span><input type="password" autoComplete="off" value={controlTokenDraft} onChange={(event) => setControlTokenDraft(event.target.value)} placeholder="CRAI_CONTROL_TOKEN" /></label>
           <div className="intelligence-actions">
-            <button className="secondary-button" onClick={async () => {
+            <button className="secondary-button" disabled={!controlTokenDraft.trim()} onClick={async () => {
               window.sessionStorage.setItem('crai-control-token', controlTokenDraft.trim())
               setControlTokenActive(Boolean(controlTokenDraft.trim()))
               window.dispatchEvent(new Event('crai-control-token-updated'))
