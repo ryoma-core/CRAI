@@ -121,6 +121,14 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [grantScope, setGrantScope] = useState('project')
   const [grantTtl, setGrantTtl] = useState('3600')
   const [oneTime, setOneTime] = useState(false)
+  const hasActiveProjectGrant = (capability: string) => now > 0 && grants.some((grant) =>
+    grant.capability === capability &&
+    grant.resource_scope === 'project' &&
+    grant.revoked_at_unix == null &&
+    (grant.expires_at_unix == null || grant.expires_at_unix * 1000 > now) &&
+    (!grant.one_time || grant.consumed_at_unix == null),
+  )
+  const hasWorkspaceReadGrant = hasActiveProjectGrant('workspace.read')
   const [experience, setExperience] = useState({ category: 'engineering/general', situation: '', decision: '', rationale: '', outcome: '', tags: '', confidence: '0.5' })
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -520,7 +528,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         <article className="intelligence-panel">
           <div className="project-management-heading">계층형 Cognitive Memory</div>
           <p className="intelligence-help">검증된 경험은 Semantic/Procedural로 승격하고, 관련 경험은 원본 증거를 합치지 않은 관계 링크로 연결해. Retention 점수는 우선순위 메타데이터이며 검증 상태를 바꾸지 않아.</p>
-          <div className="intelligence-action-row"><button className="new-chat-button" onClick={() => void consolidateMemory()} disabled={busy}>메모리 통합 실행</button><button className="secondary-button" onClick={() => void exportMemory()} disabled={busy}>메모리 Export</button></div>
+          <div className="intelligence-action-row"><button className="new-chat-button" onClick={() => void consolidateMemory()} disabled={busy}>메모리 통합 실행</button><button className="secondary-button" onClick={() => void exportMemory()} disabled={busy || !controlTokenActive}>메모리 Export</button></div>
           <div className="intelligence-record-list">
             {(memoryHierarchy?.tiers ?? []).map((tier) => <article key={tier.tier}>
               <strong>{tier.tier} · {tier.node_count}</strong>
@@ -717,7 +725,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
           <div className="project-management-heading">실행 감사 로그 · {audit.length}</div>
           {auditLoadError && <div className="intelligence-help">Audit is unavailable: {auditLoadError}. Issue a project-scope workspace.read grant to inspect it.</div>}
           <p className="intelligence-help">프로젝트 권한 소비와 Patch 변경 이벤트를 확인해. SHA-256 체인을 재계산해 무결성을 검증할 수 있어.</p>
-          <button className="secondary-button" onClick={() => void verifyAudit()} disabled={busy || !selectedProject || !controlTokenActive}>감사 체인 검증</button>
+          <button className="secondary-button" onClick={() => void verifyAudit()} disabled={busy || !selectedProject || !controlTokenActive || !hasWorkspaceReadGrant}>감사 체인 검증</button>
           {auditCheck && <div className={auditCheck.valid ? 'audit-status valid' : 'audit-status invalid'}>{auditCheck.valid ? 'Valid · ' + auditCheck.checked_events + ' events' : 'Invalid · ' + auditCheck.first_invalid_event_id}</div>}
           <div className="intelligence-record-list">{audit.map((event) => <article key={event.id}>
             <strong>{event.event_type}</strong><span>{event.resource_id || 'Project'} · {event.actor}</span>
