@@ -990,7 +990,7 @@ pub async fn evaluate_graph_conflicts(
     Ok(Json(json!({
         "format": "crai-graph-conflict-evaluation-v1",
         "status": if truncated { "partial" } else { "complete" },
-        "as_of_unix": as_of,
+        "as_of_unix": request.as_of_unix,
         "exclusive_predicates": predicates,
         "scanned_assertion_count": assertions.len(),
         "candidate_conflict_count": conflicts.len(),
