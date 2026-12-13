@@ -21,7 +21,7 @@ const mutationHandlers = [
   'pair', 'registerDirectory', 'registerGameProjectDirectory', 'revokeAgent',
   'linkTargetProject', 'createJob', 'sendConversationMessage',
   'createBlenderInteractiveReview', 'createBevyReloadCheck', 'promoteAsset',
-  'createAssetRevision', 'updatePriority', 'approve', 'cancelJob',
+  'createAssetRevision', 'updatePriority', 'approve', 'cancelJob', 'createGrant', 'revokeGrant', 'verifyAudit',
 ]
 
 function getAttribute(opening, sourceFile, name) {
@@ -48,7 +48,7 @@ for (const file of files) {
           failures.push(path.relative(process.cwd(), file) + ':' + line + ': button has no onClick handler and is not a submit button')
         } else if (path.basename(file) === 'AssetWorkspace.tsx') {
           const disabledExpression = disabled?.initializer?.getText(sourceFile) ?? ''
-          if (!disabledExpression.includes('hasControlToken')) {
+          if (!disabledExpression.includes('hasControlToken') && !disabledExpression.includes('controlTokenActive')) {
             const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
             failures.push(path.relative(process.cwd(), file) + ':' + line + ': Asset Project creation must be disabled without CRAI_CONTROL_TOKEN')
           }
