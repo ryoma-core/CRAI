@@ -19875,9 +19875,28 @@ mod agent_runtime_pool_lease_tests {
 
         owner.kill().unwrap();
         let _ = owner.wait().unwrap();
-        // The owner lease uses a ten-second TTL so the pre-kill contention
-        // assertion is deterministic; wait beyond that TTL before recovery.
-        tokio::time::sleep(Duration::from_millis(10_100)).await;
+
+        // Advance the persisted lease deadline instead of sleeping for the full
+        // ten-second TTL. This keeps the test deterministic while still exercising
+        // the same expired-lease recovery path after the real owner process dies.
+        let expiry_pool = open_shared_pool(&database_path).await;
+        let expired = sqlx::query(
+            "UPDATE agent_runtime_pool_leases
+             SET lease_expires_at_unix=?
+             WHERE runtime_url=? AND lease_expires_at_unix>?",
+        )
+        .bind(super::unix_now_seconds().saturating_sub(1))
+        .bind("http://127.0.0.1:8082")
+        .bind(super::unix_now_seconds())
+        .execute(&expiry_pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            expired.rows_affected(),
+            1,
+            "the killed owner must leave exactly one lease to expire"
+        );
+        expiry_pool.close().await;
 
         let mut recovery = spawn_agent_pool_child("recover", &database_path, &recovery_acquired);
         wait_for_child_file(&recovery_acquired).await;
