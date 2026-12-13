@@ -16657,7 +16657,7 @@ mod tests {
             }}}),
         ];
         assert_eq!(repair_outcome(&results, "completed"), "unverified");
-        assert!(repair_verification_evidence(&results).is_empty());
+        assert_eq!(repair_verification_evidence(&results).len(), 1);
     }
 
     #[test]
