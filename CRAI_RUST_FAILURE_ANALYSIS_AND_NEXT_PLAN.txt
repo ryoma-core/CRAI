@@ -6495,3 +6495,40 @@ Next:
 - Do not treat CI #267 as green; Windows Backend validation was cancelled.
 - Continue the Parent Execution ID boundary audit only after this regression is green.
 - Runtime and Knowledge Sync remain prohibited until operator local validation.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-13 - CI #268 PASS AND PARENT-ID BOUNDARY AUDIT
+====================================================================
+
+CI #268:
+- Workflow run: 49062288668
+- Tested commit: f1ec62b4a18818fe63b293ea261a51ec7e1bc29a
+- Result: ALL JOBS PASS.
+- Backend Linux: format, cargo check, Clippy, tests, release build PASS.
+- Backend Windows: format, cargo check, Clippy, tests, release build PASS.
+- Frontend: lint and production build PASS.
+- Asset Agent Windows: format, check, Clippy, tests, release build PASS.
+- Game E2E SDK: format, check, Clippy, tests, release build PASS.
+- The two previous malformed-parent-ID tests now exercise an actual embedded NUL byte using Rust's `\\0` string escape. CI #267's 1,029-pass/2-fail result is superseded by this complete green run.
+
+Additional source audit:
+- The Chat handler strips externally supplied parent IDs.
+- Internal DAG dispatch restores the ID only after checking the claimed dispatch and live lease.
+- The same canonical ID is passed to Cognitive Core, Hook lifecycle, QueryExecution, RetrievalRun, Agent request payload, and final Evidence Envelope.
+- Execution Trace has a cross-store fixture covering QueryExecution, RetrievalRun, Agent Run, Asset Job, and Repair Lineage records under one Parent Execution ID.
+- DAG Dispatch has its own independent ID and stores Parent Execution ID as its correlation key; Self-Repair Attempt/Lineage has its own identity and carries the same parent ID through lineage metadata.
+- This is meaningful source/test coverage, but it is not yet a real end-to-end chat request with all stages executing against live runtime and persistent stores.
+
+New boundary fix:
+- Commit fe4ca76cb7b008bd6e0c0cb59c450c735ce7a18f
+- backend/src/main.rs now centralizes Parent Execution ID validation and rejects embedded NUL at both trusted DAG dispatch restoration and canonical request-ID selection.
+- Added unit coverage for valid, trimmed, empty, whitespace-only, oversized, and NUL-containing IDs.
+- CI run for this commit has not yet been observed. Do not claim this patch is CI-verified until its exact commit workflow completes.
+
+Next work:
+1. Verify CI for fe4ca76cb7b008bd6e0c0cb59c450c735ce7a18f.
+2. Add a true persisted correlation integration test that creates and reads the full execution chain, including DAG Dispatch, Agent Run, Self-Repair Attempt/Lineage, and Evidence Envelope; reject cross-parent mismatches.
+3. Continue DAG lease-loss/recovery fault injection and Windows process-level validation.
+4. Keep live Blender/GLB/Bevy, Windows browser E2E, and local runtime acceptance marked pending until operator workstation execution.
+5. Keep Runtime and Knowledge Sync stopped until operator validation.
