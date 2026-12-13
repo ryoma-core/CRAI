@@ -168,7 +168,8 @@ try {
       (initialRuntimeProfile === null || finalRuntimeProfile === initialRuntimeProfile)
   };
 })()
-'@ -replace '__ALLOW_RUNTIME_PROFILE_SWITCH__', $allowRuntimeProfileSwitchLiteral
+'@
+    $navigationExpression = $navigationExpression -replace '__ALLOW_RUNTIME_PROFILE_SWITCH__', $allowRuntimeProfileSwitchLiteral
     $navigationEvaluation = Send-CdpCommand 'Runtime.evaluate' @{ expression=$navigationExpression; returnByValue=$true; awaitPromise=$true }
     if ($navigationEvaluation.exceptionDetails) { throw "Browser navigation workflow failed: $($navigationEvaluation.exceptionDetails.text)" }
     $navigationWorkflow = $navigationEvaluation.result.value
