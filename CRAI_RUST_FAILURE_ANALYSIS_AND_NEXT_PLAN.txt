@@ -6532,3 +6532,14 @@ Next work:
 3. Continue DAG lease-loss/recovery fault injection and Windows process-level validation.
 4. Keep live Blender/GLB/Bevy, Windows browser E2E, and local runtime acceptance marked pending until operator workstation execution.
 5. Keep Runtime and Knowledge Sync stopped until operator validation.
+
+
+CI #270 verification for Parent Execution ID boundary fix:
+- Workflow run: 49063785625
+- Tested code commit: fe4ca76cb7b008bd6e0c0cb59c450c735ce7a18f
+- Result: ALL JOBS PASS.
+- Backend Linux and Windows: format, cargo check, Clippy, tests, release build PASS.
+- Frontend lint/build PASS.
+- Asset Agent Windows format/check/Clippy/tests/release PASS.
+- Game E2E SDK format/check/Clippy/tests/release PASS.
+- The new centralized Parent Execution ID validator and its NUL/empty/oversize tests are CI-verified on both Linux and Windows.
