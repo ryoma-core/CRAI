@@ -22,7 +22,7 @@ const mutationHandlers = [
   'linkTargetProject', 'createJob', 'sendConversationMessage',
   'createBlenderInteractiveReview', 'createBevyReloadCheck', 'promoteAsset',
   'createAssetRevision', 'updatePriority', 'approve', 'cancelJob',
-  'createGrant', 'revokeGrant', 'verifyAudit',
+  'createGrant', 'revokeGrant', 'verifyAudit', 'exportMemory',
   'dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun',
   'recoverStaleAgentRuns', 'attachCheckToRun', 'createTask', 'createPlan',
   'updateTask', 'scheduleTask', 'createSingleFileBatch', 'createBatch',
@@ -82,12 +82,15 @@ for (const file of files) {
           if (assetControlHandlers.has(handler)) requiredGate = 'hasControlToken'
           else if (workspaceWriteHandlers.has(handler)) requiredGate = 'hasWorkspaceWriteGrant'
           else if (handler === 'runCargoCheck') requiredGate = 'hasProcessExecuteGrant'
-          else if (handler === 'createGrant' || handler === 'revokeGrant' || handler === 'verifyAudit') requiredGate = 'controlTokenActive'
+          else if (handler === 'createGrant' || handler === 'revokeGrant' || handler === 'verifyAudit' || handler === 'exportMemory') requiredGate = 'controlTokenActive'
           else if (handler === 'rebuildProjection') requiredGate = 'canRebuildProjection'
           else if (handler === 'reconcileProducerEvents') requiredGate = 'canReconcileProducerEvents'
 
           if (requiredGate && !disabledExpression.includes(requiredGate)) {
             addFailure(file, sourceFile, node, handler + ' must be disabled unless ' + requiredGate + ' is available')
+          }
+          if (handler === 'verifyAudit' && !disabledExpression.includes('hasWorkspaceReadGrant')) {
+            addFailure(file, sourceFile, node, 'verifyAudit must also require an active workspace.read Grant')
           }
           if ((handler === 'rebuildProjection' || handler === 'reconcileProducerEvents') &&
               !disabledExpression.includes('crai-control-token')) {
