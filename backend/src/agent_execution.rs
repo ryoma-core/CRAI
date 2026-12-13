@@ -20407,7 +20407,7 @@ mod resume_failure_transaction_tests {
 mod concurrent_resume_claim_tests {
     use super::claim_agent_run_resume;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-    use std::{str::FromStr, time::Duration};
+    use std::time::Duration;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -20437,8 +20437,8 @@ mod concurrent_resume_claim_tests {
         .await
         .unwrap();
 
-        let options = SqliteConnectOptions::from_str(&format!("sqlite:{}", agent_path.display()))
-            .unwrap()
+        let options = SqliteConnectOptions::new()
+            .filename(&agent_path)
             .create_if_missing(false)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .busy_timeout(Duration::from_secs(10));
