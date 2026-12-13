@@ -6907,3 +6907,39 @@ SAFETY
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+FOLLOW-UP: 2026-12-13 - FINAL SELF-REPAIR / ASSET E2E GATE AND CI #292
+====================================================================
+
+ADDITIONAL CONSISTENCY FIX
+--------------------------
+- Self-Repair asset success now also requires a non-empty Bevy runtime
+  version in the post-failure asset execution evidence.
+- Added a regression test proving that quality + GLB + generic verification
+  without Bevy runtime identity remains unverified.
+- This aligns the repair outcome gate with the asset_pipeline_e2e gate.
+
+SOURCE COMMITS
+--------------
+- 73286cab7ef7cd82704c6a7a90c31bbeb6e8f5f9
+  fix(repair): require Bevy runtime evidence for asset repair
+- 7d90cb6274a75f6be3da353c6b2c0114d863b231
+  style(knowledge): align alternate path test formatting
+
+CI HISTORY
+----------
+- CI #291 / run 49070066342 stopped at Backend Linux Rust formatting.
+- Exact rustfmt diff was limited to the alternate-path regression test in
+  knowledge_graph.rs: line wrapping around the helper call and filter closure.
+- Corrected in 7d90cb6.
+- CI #292 / run 49070176944 was triggered for 7d90cb6.
+- Game E2E SDK formatting, cargo check, Clippy, tests, and release build have
+  completed successfully in the latest observed status.
+- Backend Linux/Windows, Asset Agent Windows, and Frontend jobs were still
+  running or queued at the time this note was appended. Final result remains
+  unverified until every job has a terminal conclusion.
+
+END OF FOLLOW-UP
+====================================================================
