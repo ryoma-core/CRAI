@@ -153,9 +153,13 @@ type TraceResponse = {
 export default function ProjectTracePanel({
   projectId,
   onOpenAssetProject,
+  canReconcileProducerEvents = false,
+  canRebuildProjection = false,
 }: {
   projectId: string
   onOpenAssetProject?: (assetProjectId: string, jobId: string) => void
+  canReconcileProducerEvents?: boolean
+  canRebuildProjection?: boolean
 }) {
   // A project switch is a new panel session. Keying the stateful body resets
   // timeline expansion and playback without cascading setState calls in an effect.
@@ -164,6 +168,8 @@ export default function ProjectTracePanel({
       key={projectId}
       projectId={projectId}
       onOpenAssetProject={onOpenAssetProject}
+      canReconcileProducerEvents={canReconcileProducerEvents}
+      canRebuildProjection={canRebuildProjection}
     />
   )
 }
@@ -171,9 +177,13 @@ export default function ProjectTracePanel({
 function ProjectTracePanelContent({
   projectId,
   onOpenAssetProject,
+  canReconcileProducerEvents,
+  canRebuildProjection,
 }: {
   projectId: string
   onOpenAssetProject?: (assetProjectId: string, jobId: string) => void
+  canReconcileProducerEvents: boolean
+  canRebuildProjection: boolean
 }) {
   const [trace, setTrace] = useState<TraceResponse | null>(null)
   const [causalTrace, setCausalTrace] = useState<CausalTraceResponse | null>(null)
@@ -524,7 +534,7 @@ function ProjectTracePanelContent({
             <div className="project-trace-reconciliation-controls">
               <span>{projection?.status === 'ready' && projection.valid ? `VALID · rowid ${projection.last_rowid ?? 0}` : projection?.status ?? 'UNKNOWN'}{projection?.mode ? ` · ${projection.mode}` : ''}{projection?.processed_events !== undefined ? ` · +${projection.processed_events} events` : ''}</span>
               <button type="button" onClick={() => void refreshProjection().catch((cause) => setProjectionError(cause instanceof Error ? cause.message : 'Projection load failed'))} disabled={projectionBusy}>상태 조회</button>
-              <button type="button" onClick={() => void rebuildProjection()} disabled={projectionBusy || !window.sessionStorage.getItem('crai-control-token')}>{projectionBusy ? '재구축 중…' : '증분 재구축'}</button>
+              <button type="button" onClick={() => void rebuildProjection()} disabled={projectionBusy || !canRebuildProjection || !window.sessionStorage.getItem('crai-control-token')}>{projectionBusy ? '재구축 중…' : '증분 재구축'}</button>
             </div>
             {projectionError && <div className="project-engineering-error" role="alert">Projection: {projectionError}</div>}
             {projection?.checkpoint_hash && <div className="project-trace-reconciliation-result">
@@ -557,7 +567,7 @@ function ProjectTracePanelContent({
                 rows={3}
               />
               <small>JSON을 입력하면 ID 목록 대신 event_type 및 payload_sha256까지 검증합니다. SHA-256은 Ledger의 payload + evidence_refs fingerprint와 일치해야 합니다.</small>
-              <button type="button" onClick={() => void reconcileProducerEvents()} disabled={reconcileBusy || (!reconcileIdsText.trim() && !reconcileEventsText.trim())}>
+              <button type="button" onClick={() => void reconcileProducerEvents()} disabled={reconcileBusy || !canReconcileProducerEvents || !window.sessionStorage.getItem('crai-control-token') || (!reconcileIdsText.trim() && !reconcileEventsText.trim())}>
                 {reconcileBusy ? '대조 중…' : 'Ledger 대조'}
               </button>
             </div>
