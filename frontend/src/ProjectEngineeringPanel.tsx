@@ -5,6 +5,8 @@ import ProjectTracePanel from './ProjectTracePanel'
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   headers.set('Accept', 'application/json')
+  const controlToken = window.sessionStorage.getItem('crai-control-token') || ''
+  if (controlToken) headers.set('x-crai-control-token', controlToken)
   if (init?.body && !(typeof FormData !== 'undefined' && init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
@@ -31,9 +33,11 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(typeof message === 'string' ? message : typeof data === 'string' ? data.slice(0, 500) : `HTTP ${response.status} ${response.statusText}`.trim())
   }
   if (raw.trim() && typeof data === 'string') throw new Error(`Backend가 유효하지 않은 JSON 응답을 반환했습니다 (HTTP ${response.status}).`)
+  if (init?.method && init.method.toUpperCase() !== 'GET') window.dispatchEvent(new Event('crai-permissions-updated'))
   return data as T
 }
 
+type ProjectPermissionGrant = { capability: string; resource_scope: string; expires_at_unix: number | null; one_time: boolean; consumed_at_unix: number | null; revoked_at_unix: number | null }
 type BatchSummary = { batch_id: string; title: string; status: string; rollback_status: string | null; file_count: number; total_bytes: number; created_at: string }
 type ProjectTask = { id: string; title: string; status: string; allowed_transitions: string[]; details?: Record<string, unknown> | null; updated_at: string }
 type AgentRunSummary = { run_id: string; status: string; request: string; started_at_unix: number; updated_at_unix: number; finished_at_unix: number | null; checkpoint_count?: number; round_count?: number; execution_stage?: string | null; execution_round?: number | null; execution_action_index?: number | null; resume_available?: boolean; repair_attempted?: boolean; repair_attempt_count?: number; cancel_requested?: boolean }
