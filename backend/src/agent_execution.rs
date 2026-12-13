@@ -19760,11 +19760,16 @@ mod agent_runtime_pool_lease_tests {
         let acquired_path =
             std::path::PathBuf::from(std::env::var("CRAI_AGENT_POOL_PROCESS_ACQUIRED").unwrap());
         let pool = open_shared_pool(&database_path).await;
+        // The hold fixture crosses an OS-process boundary. A one-second TTL
+        // can expire while the parent process is scheduled between the child
+        // writing its readiness marker and the contender acquiring SQLite.
+        // Keep the live-lease assertion comfortably outside that scheduling race.
+        let lease_ttl_secs = if mode == "hold" { 10 } else { 1 };
         let lease = claim_agent_runtime_pool_lease_with_capacity_and_ttl(
             pool.clone(),
             "http://127.0.0.1:8082".to_owned(),
             1,
-            1,
+            lease_ttl_secs,
         )
         .await
         .unwrap();
@@ -19841,6 +19846,19 @@ mod agent_runtime_pool_lease_tests {
         wait_for_child_file(&owner_acquired).await;
 
         let contender_pool = open_shared_pool(&database_path).await;
+        let active_owner_leases: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_runtime_pool_leases
+             WHERE runtime_url=? AND lease_expires_at_unix>?",
+        )
+        .bind("http://127.0.0.1:8082")
+        .bind(super::unix_now_seconds())
+        .fetch_one(&contender_pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            active_owner_leases, 1,
+            "owner child must still hold one unexpired endpoint lease before contention is tested"
+        );
         let blocked = claim_agent_runtime_pool_lease_with_capacity_and_ttl(
             contender_pool.clone(),
             "http://127.0.0.1:8082".to_owned(),
@@ -19857,7 +19875,9 @@ mod agent_runtime_pool_lease_tests {
 
         owner.kill().unwrap();
         let _ = owner.wait().unwrap();
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        // The owner lease uses a ten-second TTL so the pre-kill contention
+        // assertion is deterministic; wait beyond that TTL before recovery.
+        tokio::time::sleep(Duration::from_millis(10_100)).await;
 
         let mut recovery = spawn_agent_pool_child("recover", &database_path, &recovery_acquired);
         wait_for_child_file(&recovery_acquired).await;
