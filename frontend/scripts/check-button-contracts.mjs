@@ -27,7 +27,7 @@ const mutationHandlers = [
   'recoverStaleAgentRuns', 'attachCheckToRun', 'createTask', 'createPlan',
   'updateTask', 'scheduleTask', 'createSingleFileBatch', 'createBatch',
   'approveBatch', 'applyBatch', 'rollbackBatch', 'runCargoCheck',
-  'rebuildProjection', 'reconcileProducerEvents',
+  'rebuildProjection', 'reconcileProducerEvents', 'inspectAgentRun', 'loadAgentRuns', 'inspect', 'inspectImpact', 'loadPatchFile', 'loadBatch',
 ]
 const assetControlHandlers = new Set([
   'pair', 'registerDirectory', 'registerGameProjectDirectory', 'revokeAgent',
@@ -88,6 +88,9 @@ for (const file of files) {
 
           if (requiredGate && !disabledExpression.includes(requiredGate)) {
             addFailure(file, sourceFile, node, handler + ' must be disabled unless ' + requiredGate + ' is available')
+          }
+          if (['inspectAgentRun', 'loadAgentRuns', 'inspect', 'inspectImpact', 'loadPatchFile', 'loadBatch'].includes(handler) && !disabledExpression.includes('hasWorkspaceReadGrant')) {
+            addFailure(file, sourceFile, node, handler + ' must be disabled unless a workspace.read Grant is available')
           }
           if (handler === 'verifyAudit' && !disabledExpression.includes('hasWorkspaceReadGrant')) {
             addFailure(file, sourceFile, node, 'verifyAudit must also require an active workspace.read Grant')
