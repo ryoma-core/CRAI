@@ -4,7 +4,8 @@ param(
     [string]$ExpectedUrlPattern = 'localhost|127\.0\.0\.1',
     [string]$ExpectedText = 'CRAI',
     [string]$ProjectId,
-    [ValidateRange(5,120)][int]$TimeoutSeconds = 30,
+    [switch]$AllowRuntimeProfileSwitch,
+    [ValidateRange(5,120)][int]$TimeoutSeconds = 30
     [string]$OutputPath = '.\artifacts\browser-e2e.json'
 )
 
@@ -63,8 +64,39 @@ try {
     if ([int]$pageState.root_child_count -lt 1) { throw 'React root is empty; the CRAI application did not mount.' }
     if ($ExpectedText -and $pageState.body_text -notmatch [regex]::Escape($ExpectedText)) { throw "Expected page text '$ExpectedText' was not found." }
 
+    $allowRuntimeProfileSwitchLiteral = ConvertTo-Json -InputObject ([bool]$AllowRuntimeProfileSwitch) -Compress
     $navigationExpression = @'
 (async function(){
+  const allowRuntimeProfileSwitch = __ALLOW_RUNTIME_PROFILE_SWITCH__;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const initialActiveButton = document.querySelector('button.nav-item.active');
+  const initialActiveText = initialActiveButton ? initialActiveButton.textContent.trim() : '';
+  let initialRuntimeProfile = null;
+  try {
+    const profileResponse = await fetch('/api/runtime/profile', { cache: 'no-store' });
+    if (profileResponse.ok) {
+      const profile = await profileResponse.json();
+      if (profile && profile.switching_supported && ['general','asset'].includes(profile.active_profile)) {
+        initialRuntimeProfile = profile.active_profile;
+      }
+    }
+  } catch { /* Runtime profile support is optional for shell-only navigation. */ }
+
+  async function waitForRuntimeProfile(expected) {
+    if (!expected || initialRuntimeProfile === null) return true;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      try {
+        const response = await fetch('/api/runtime/profile', { cache: 'no-store' });
+        if (response.ok) {
+          const profile = await response.json();
+          if (profile && profile.switching_supported && profile.active_profile === expected) return true;
+        }
+      } catch { /* Retry until the bounded wait expires. */ }
+      await wait(250);
+    }
+    return false;
+  }
+
   const targets = [
     {name:'general',label:'새 대화',view:()=>!!document.querySelector('.chat-area:not(.workspace-hidden)')},
     {name:'archives',label:'대화 보관함',view:()=>!!Array.from(document.querySelectorAll('.workspace-page h1')).find(node=>node.textContent.includes('대화 보관함'))},
@@ -74,9 +106,12 @@ try {
     {name:'assets',label:'Asset Studio',view:()=>!!document.querySelector('.asset-workspace')},
     {name:'evaluation',label:'평가',view:()=>!!document.querySelector('.evaluation-page')}
   ];
-  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const checks = [];
   for (const target of targets) {
+    if (target.name === 'assets' && !allowRuntimeProfileSwitch) {
+      checks.push({name:'navigation_'+target.name,ok:true,skipped:true,reason:'Asset Studio changes the active Runtime profile; pass -AllowRuntimeProfileSwitch to test it.'});
+      continue;
+    }
     const button = Array.from(document.querySelectorAll('button.nav-item'))
       .find(item => item.textContent.includes(target.label));
     if (!button) {
@@ -85,40 +120,63 @@ try {
     }
     button.click();
     await wait(300);
+    const expectedProfile = target.name === 'assets' ? 'asset' : 'general';
+    const profileOk = await waitForRuntimeProfile(expectedProfile);
     const active = document.querySelector('button.nav-item.active');
     const activeText = active ? active.textContent.trim() : '';
     const activeOk = !!active && activeText.includes(target.label);
     const viewOk = target.view();
     checks.push({
       name:'navigation_'+target.name,
-      ok:activeOk && viewOk,
+      ok:activeOk && viewOk && profileOk,
       active_ok:activeOk,
       view_ok:viewOk,
+      runtime_profile_ok:profileOk,
       active_text:activeText,
-      reason:!activeOk?'navigation state did not update':(!viewOk?'expected workspace content did not mount':null)
+      reason:!activeOk?'navigation state did not update':(!viewOk?'expected workspace content did not mount':(!profileOk?'Runtime profile did not reach the expected state':null))
     });
   }
-  const projects = Array.from(document.querySelectorAll('button.nav-item'))
-    .find(item => item.textContent.includes('프로젝트'));
-  if (projects) {
-    projects.click();
-    await wait(400);
+
+  const restoreButton = Array.from(document.querySelectorAll('button.nav-item'))
+    .find(item => initialActiveText && item.textContent.trim() === initialActiveText)
+    || Array.from(document.querySelectorAll('button.nav-item')).find(item => item.textContent.includes('프로젝트'));
+  if (restoreButton) {
+    restoreButton.click();
+    await wait(300);
   }
-  const active = document.querySelector('button.nav-item.active');
+  const restoredViewButton = document.querySelector('button.nav-item.active');
+  const restoredViewText = restoredViewButton ? restoredViewButton.textContent.trim() : '';
+  const restoredView = !!restoredViewButton &&
+    (initialActiveText ? restoredViewText === initialActiveText : restoredViewText.includes('프로젝트'));
+  const runtimeProfileRestored = await waitForRuntimeProfile(initialRuntimeProfile);
+  let finalRuntimeProfile = null;
+  try {
+    const profileResponse = await fetch('/api/runtime/profile', { cache: 'no-store' });
+    if (profileResponse.ok) {
+      const profile = await profileResponse.json();
+      if (profile && profile.switching_supported) finalRuntimeProfile = profile.active_profile;
+    }
+  } catch { /* The restoration result above remains authoritative. */ }
   return {
     checks,
-    restored_projects:!!active && active.textContent.includes('프로젝트') &&
-      !!Array.from(document.querySelectorAll('.workspace-page h1')).find(node=>node.textContent.trim()==='프로젝트'),
-    active_text:active ? active.textContent.trim() : ''
+    initial_active_text:initialActiveText,
+    restored_active_text:restoredViewText,
+    restored_view:restoredView,
+    runtime_profile_before:initialRuntimeProfile,
+    runtime_profile_after:finalRuntimeProfile,
+    runtime_profile_restored:runtimeProfileRestored &&
+      (initialRuntimeProfile === null || finalRuntimeProfile === initialRuntimeProfile)
   };
 })()
-'@
+'@ -replace '__ALLOW_RUNTIME_PROFILE_SWITCH__', $allowRuntimeProfileSwitchLiteral
     $navigationEvaluation = Send-CdpCommand 'Runtime.evaluate' @{ expression=$navigationExpression; returnByValue=$true; awaitPromise=$true }
     if ($navigationEvaluation.exceptionDetails) { throw "Browser navigation workflow failed: $($navigationEvaluation.exceptionDetails.text)" }
     $navigationWorkflow = $navigationEvaluation.result.value
     if (-not $navigationWorkflow) { throw 'Browser navigation workflow returned no result.' }
     $failedNavigationChecks = @($navigationWorkflow.checks | Where-Object { -not $_.ok })
-    $apiFailed = $failedNavigationChecks.Count -gt 0 -or -not $navigationWorkflow.restored_projects
+    $navigationSkippedChecks = @($navigationWorkflow.checks | Where-Object { $_.skipped -eq $true })
+    $navigationRestorationFailed = -not $navigationWorkflow.restored_view -or -not $navigationWorkflow.runtime_profile_restored
+    $apiFailed = $failedNavigationChecks.Count -gt 0 -or $navigationRestorationFailed
 
     $apiWorkflow = $null
     $uiWorkflow = $null
@@ -159,8 +217,9 @@ try {
     }
 
     $uiInconclusive = $ProjectId -and (($uiSkippedChecks.Count -gt 0) -or ($apiWorkflow.causal.skipped -eq $true))
+    $navigationInconclusive = $navigationSkippedChecks.Count -gt 0
     $screenshotMissing = -not $screenshot
-    $result = if ($events.Count -gt 0) { 'FAIL_BROWSER_ERRORS' } elseif ($apiFailed) { 'FAIL_API_WORKFLOW' } elseif ($ProjectId -and ($uiInconclusive -or $screenshotMissing)) { 'PARTIAL_INSUFFICIENT_EVIDENCE' } elseif ($ProjectId) { 'PASS_API_WORKFLOW' } elseif ($screenshotMissing) { 'PARTIAL_SCREENSHOT_UNAVAILABLE' } else { 'PASS_SHELL_ONLY' }
+    $result = if ($events.Count -gt 0) { 'FAIL_BROWSER_ERRORS' } elseif ($apiFailed) { 'FAIL_API_WORKFLOW' } elseif ($navigationInconclusive -or ($ProjectId -and ($uiInconclusive -or $screenshotMissing))) { 'PARTIAL_INSUFFICIENT_EVIDENCE' } elseif ($ProjectId) { 'PASS_API_WORKFLOW' } elseif ($screenshotMissing) { 'PARTIAL_SCREENSHOT_UNAVAILABLE' } else { 'PASS_SHELL_ONLY' }
     $report = [ordered]@{
         schema_version=2
         test='crai_browser_e2e'
@@ -178,15 +237,15 @@ try {
         browser_errors=$events.ToArray()
         warnings=$warnings.ToArray()
         limitations=@(
-            'The browser clicks General, Archives, Projects, Intelligence, Knowledge, and Evaluation navigation buttons and verifies active-view state before restoring Projects.',
-            'Asset Studio navigation is excluded from this read-only navigation pass because entering it intentionally switches the active Runtime profile.',
+            'The browser validates General, Archives, Projects, Intelligence, Knowledge, Asset Studio, and Evaluation content mounts. Asset Studio is skipped unless -AllowRuntimeProfileSwitch is explicitly supplied.',
+            'With -AllowRuntimeProfileSwitch, the browser waits for each Runtime profile transition and restores the original active workspace and Runtime profile; failed restoration is a hard failure. Without the switch, the report is PARTIAL because Asset Studio was not exercised.',
             'Without ProjectId this is a shell-only React mount smoke test.',
             'With ProjectId the browser executes trace, ledger integrity, projection checkpoint read, lock status and available causal trace requests using the current CRAI session token.',
             'The UI workflow verifies the projection checkpoint panel and read control, correlation filtering by expected-versus-rendered event counts, producer filtering by actual rendered event kinds/counts, detail JSON identity, playback event identity, read-only producer reconciliation, and navigation from an asset-job trace event to the exact Asset Studio project/job card. When the trace exposes event_type, the browser submits the structured expected_events JSON contract instead of falling back to ID-only reconciliation.',
             'Data-dependent UI checks that cannot run are reported as skipped and force PARTIAL rather than PASS.',
             'A missing ledger event causes causal trace to be reported as skipped, not passed.',
             'Screenshot capture is required for a complete browser workflow PASS.',
-            'Projection rebuild remains a write operation and is not triggered by this read-only browser suite. This does not test write approvals, mutation replay, or every UI route.'
+            'Projection rebuild remains a write operation and is not triggered by this browser suite. Workspace write approvals, mutation replay, and every component-specific action still require their dedicated disposable-target acceptance scripts.'
         )
     }
     $fullPath=[IO.Path]::GetFullPath($OutputPath)
