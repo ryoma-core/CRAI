@@ -428,7 +428,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
       }
       setMemoryHierarchy((current) => {
         if (!current) return nextPage
-        const mergeById = <T extends { id: string }>(left: T[], right: T[]) => {
+        const mergeById = <T extends { id: string },>(left: T[], right: T[]) => {
           const seen = new Set(left.map((item) => item.id))
           return [...left, ...right.filter((item) => !seen.has(item.id))]
         }
