@@ -9162,6 +9162,10 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
                 .pointer("/result/asset_execution/verification_report/success")
                 .and_then(Value::as_bool)
                 == Some(true)
+            && item
+                .pointer("/result/asset_execution/bevy_version")
+                .and_then(Value::as_str)
+                .is_some_and(|version| !version.trim().is_empty())
     });
     if controlled_success || asset_success {
         return "verified_success";
@@ -16577,6 +16581,7 @@ mod tests {
                 "status":"succeeded",
                 "quality_report":{"passed":true},
                 "glb_validation":{"valid":true,"sha256":"d".repeat(64)},
+                "bevy_version":"0.16.1",
                 "verification_report":{"success":true}
             }}}),
         ];
@@ -16584,6 +16589,20 @@ mod tests {
             repair_outcome(&complete_asset_evidence, "completed"),
             "verified_success"
         );
+    }
+
+    #[test]
+    fn asset_repair_without_bevy_runtime_identity_remains_unverified() {
+        let results = vec![
+            json!({"type":"request_asset_job","status":"failed","error":"initial asset validation failed"}),
+            json!({"result":{"asset_execution":{
+                "status":"succeeded",
+                "quality_report":{"passed":true},
+                "glb_validation":{"valid":true,"sha256":"d".repeat(64)},
+                "verification_report":{"success":true}
+            }}}),
+        ];
+        assert_eq!(repair_outcome(&results, "completed"), "unverified");
     }
 
     #[test]
