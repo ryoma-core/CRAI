@@ -6650,3 +6650,93 @@ Safety:
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-13 - KNOWLEDGE GAP AND COUNTERFACTUAL IMPACT IMPLEMENTATION
+====================================================================
+
+BASELINE CI
+-----------
+- CI #278, workflow run 49067749115, tested the prior execution-trace /
+  concurrent-resume implementation.
+- All five jobs completed successfully:
+  Backend Linux, Backend Windows, Asset Agent Windows, Game E2E SDK,
+  and Frontend.
+- Backend Linux and Windows completed format, cargo check, Clippy, tests,
+  and release build successfully.
+- This green result does NOT validate the new Knowledge Graph changes below.
+
+IMPLEMENTATION
+--------------
+1. Knowledge Gap Analysis
+- Added POST /api/knowledge/graph/gaps.
+- Accepts 1..=100 entity IDs and 1..=32 required predicates.
+- Uses bound SQL parameters and caps scanned assertions at 5,000.
+- Evaluates only currently valid-time assertions whose source claim status is
+  verified, unverified, or conflicted.
+- Distinguishes supported, unverified, conflicted, missing, and unknown_entity.
+- A response becomes partial when the assertion scan is truncated; it does
+  not silently report a truncated result as a complete absence.
+- "missing" explicitly means no eligible assertion is stored. It does not
+  mean the proposition is false in reality.
+- Added classification unit tests for all four assertion states.
+
+2. Counterfactual Claim-Dependency Impact
+- Added POST /api/knowledge/graph/counterfactual-impact.
+- Identifies active relations backed by a selected source claim, then follows
+  bounded directed downstream paths through remaining eligible relations.
+- Limits source/remaining relation scans to 5,000, depth to 1..=4, nodes per
+  removed edge to 200, and returned paths to 500.
+- Response semantics explicitly state this is dependency-impact analysis,
+  not causal inference. It does not assert downstream claims are false and
+  does not mutate graph or claim state.
+- Added unit tests for directionality, depth bounds, and result bounds.
+
+SOURCE COMMITS
+--------------
+- 65dd8d5d3e9d5803c27f91c0681fe88dc8679bea
+  feat(knowledge): add bounded knowledge gap analysis
+- e0dea6cf4a4061f8e893eff19650e077a5693840
+  feat(api): expose knowledge gap analysis
+- ce9e7ff34d6d90f0a125bcece8d66e4c0f7767d1
+  test(knowledge): cover knowledge gap classifications
+- c3a9111350b046bd7d6446a2c9f3bee58583afe4
+  feat(knowledge): add bounded counterfactual dependency impact
+- b53d350a5fd86f442d4c95a26dc7da6b2aef17c0
+  feat(api): expose counterfactual dependency impact
+- a3724f9b926c3818b8ff5c9e88137931381416b3
+  test(knowledge): cover counterfactual dependency paths
+- 1cfc31e77b0c654c5c10ef4317da1dcb4c3e1578
+  fix(knowledge): report resolved gap analysis time
+
+VALIDATION STATUS
+-----------------
+- The above Knowledge Graph commits have been written to master.
+- No workflow run has yet been returned for the latest Knowledge Graph commit.
+- Therefore formatting, compile, Clippy, unit tests, and Windows/Linux
+  compatibility for these new endpoints remain UNVERIFIED.
+- Do not treat CI #278 as validation of these later commits.
+
+NEXT WORK
+---------
+1. Obtain CI validation for the latest master revision and fix any formatting,
+   compiler, Clippy, or test failures before expanding the surface further.
+2. Add handler-level database tests for gap analysis, including temporal
+   filtering, unknown IDs, truncation, and mixed assertion states.
+3. Strengthen counterfactual reporting so node/path truncation is explicit
+   and alternate support paths can be distinguished from invalidated paths.
+4. Continue DAG lease-loss/recovery race tests and transaction-boundary audit.
+5. Continue Multi-Agent adversarial conflict, Self-Repair postcondition,
+   cancellation/deadline, and Experience Memory reuse evaluation.
+6. Continue Asset Blender/GLB/Bevy and Game E2E integration work.
+7. Keep live Runtime, Knowledge Sync, Blender/Bevy workstation validation,
+   and destructive fault injection pending operator approval/environment.
+
+Safety:
+- CRAI Runtime and Knowledge Sync were not started.
+- No destructive operations were executed.
+- Changes were committed directly to master without force-pushing.
+
+END OF SESSION UPDATE
+====================================================================
