@@ -596,7 +596,8 @@ mod tests {
             "CREATE TABLE query_executions (
                 id TEXT PRIMARY KEY,
                 parent_execution_id TEXT,
-                project_id TEXT
+                project_id TEXT,
+                status TEXT NOT NULL DEFAULT 'retrieved'
             )",
         )
         .execute(&user_db)
@@ -615,7 +616,8 @@ mod tests {
         sqlx::query(
             "CREATE TABLE agent_runs (
                 id TEXT PRIMARY KEY,
-                parent_execution_id TEXT NOT NULL
+                parent_execution_id TEXT NOT NULL,
+                project_id TEXT NOT NULL DEFAULT 'project-main'
             )",
         )
         .execute(&agent_db)
@@ -624,7 +626,8 @@ mod tests {
         sqlx::query(
             "CREATE TABLE agent_task_dispatches (
                 id TEXT PRIMARY KEY,
-                parent_execution_id TEXT NOT NULL
+                parent_execution_id TEXT NOT NULL,
+                agent_run_id TEXT
             )",
         )
         .execute(&agent_db)
@@ -632,6 +635,16 @@ mod tests {
         .unwrap();
         sqlx::query(
             "CREATE TABLE agent_run_repair_attempts (
+                id TEXT PRIMARY KEY,
+                parent_execution_id TEXT NOT NULL,
+                run_id TEXT NOT NULL
+            )",
+        )
+        .execute(&agent_db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE semantic_repair_lineage (
                 id TEXT PRIMARY KEY,
                 parent_execution_id TEXT NOT NULL
             )",
@@ -686,14 +699,22 @@ mod tests {
             .execute(&agent_db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO agent_task_dispatches (id,parent_execution_id) VALUES (?,?)")
+        sqlx::query("INSERT INTO agent_task_dispatches (id,parent_execution_id,agent_run_id) VALUES (?,?,?)")
             .bind("dispatch-child-1")
             .bind(parent_id)
+            .bind("agent-child-1")
             .execute(&agent_db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO agent_run_repair_attempts (id,parent_execution_id) VALUES (?,?)")
+        sqlx::query("INSERT INTO agent_run_repair_attempts (id,parent_execution_id,run_id) VALUES (?,?,?)")
             .bind("repair-child-1")
+            .bind(parent_id)
+            .bind("agent-child-1")
+            .execute(&agent_db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO semantic_repair_lineage (id,parent_execution_id) VALUES (?,?)")
+            .bind("lineage-child-1")
             .bind(parent_id)
             .execute(&agent_db)
             .await
@@ -804,6 +825,110 @@ mod tests {
             user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
             6
         );
+
+        // Read the persisted rows back from both independent databases and
+        // evaluate their cross-stage joins using the same integrity contract
+        // exposed by the Execution Trace API.
+        let query_records = sqlx::query(
+            "SELECT id,parent_execution_id,status FROM query_executions WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_all(&user_db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| json!({
+            "query_execution_id": row.get::<String,_>("id"),
+            "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id"),
+            "status": row.get::<String,_>("status")
+        }))
+        .collect::<Vec<_>>();
+        let retrieval_records = sqlx::query(
+            "SELECT id,parent_execution_id,query_execution_id FROM retrieval_runs WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_all(&user_db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| json!({
+            "retrieval_run_id": row.get::<String,_>("id"),
+            "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id"),
+            "query_execution_id": row.get::<String,_>("query_execution_id")
+        }))
+        .collect::<Vec<_>>();
+        let agent_records = sqlx::query(
+            "SELECT id,parent_execution_id FROM agent_runs WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_all(&agent_db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| json!({
+            "agent_run_id": row.get::<String,_>("id"),
+            "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id")
+        }))
+        .collect::<Vec<_>>();
+        let dispatch_records = sqlx::query(
+            "SELECT id,parent_execution_id,agent_run_id FROM agent_task_dispatches WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_all(&agent_db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| json!({
+            "dispatch_id": row.get::<String,_>("id"),
+            "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id"),
+            "agent_run_id": row.get::<Option<String>,_>("agent_run_id")
+        }))
+        .collect::<Vec<_>>();
+        let repair_records = sqlx::query(
+            "SELECT id,parent_execution_id,run_id FROM agent_run_repair_attempts WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_all(&agent_db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| json!({
+            "repair_attempt_id": row.get::<String,_>("id"),
+            "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id"),
+            "agent_run_id": row.get::<String,_>("run_id")
+        }))
+        .collect::<Vec<_>>();
+        let lineage_records = sqlx::query(
+            "SELECT id,parent_execution_id FROM semantic_repair_lineage WHERE parent_execution_id=?",
+        )
+        .bind(parent_id)
+        .fetch_all(&agent_db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| json!({
+            "lineage_event_id": row.get::<String,_>("id"),
+            "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id")
+        }))
+        .collect::<Vec<_>>();
+
+        let integrity = trace_integrity_report(
+            parent_id,
+            &query_records,
+            &retrieval_records,
+            &agent_records,
+            &dispatch_records,
+            &repair_records,
+            &lineage_records,
+        );
+        assert_eq!(integrity["status"], "inconsistent");
+        assert_eq!(integrity["violation_count"], 1);
+        assert_eq!(
+            integrity["violations"][0]["code"],
+            "retrieval_query_parent_mismatch"
+        );
+        user_db.close().await;
+        agent_db.close().await;
     }
 
     #[test]
