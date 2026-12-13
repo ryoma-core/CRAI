@@ -758,10 +758,10 @@ export default function ProjectEngineeringPanel({
                   <strong>Agent Task DAG · parallel execution</strong>
                   <small>Ready independent tasks start separate Agent Runs. When enabled, the persistent worker automatically dispatches later DAG waves after dependencies become verified. Patch Batch, Toolchain and Asset Jobs still require their existing approvals.</small>
                     <small>Scheduler: {schedulerStatus?.enabled === true ? 'Enabled' : 'Disabled'} · Active: {String(schedulerStatus?.active_dispatches ?? 0)} · Planned: {String(schedulerStatus?.planned_tasks ?? dagReadyTasks.length)}</small>
-                    <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || !dagHasWork}>
+                    <button className="new-chat-button" onClick={() => void dispatchReadyTasks()} disabled={busy || !hasWorkspaceWriteGrant || !dagHasWork}>
                       {busy ? 'Agent 실행 중...' : 'Start / Continue DAG Scheduler'}
                     </button>
-                    <button className="new-chat-button" onClick={() => void stopDagScheduler()} disabled={busy || schedulerStatus?.enabled !== true}>
+                    <button className="new-chat-button" onClick={() => void stopDagScheduler()} disabled={busy || !hasWorkspaceWriteGrant || schedulerStatus?.enabled !== true}>
                       Stop DAG Scheduler
                     </button>
                     {schedulerResult && (
@@ -819,18 +819,18 @@ export default function ProjectEngineeringPanel({
         </div>
         {selectedAgentRun && <>
           {selectedAgentRun.status === 'running' && selectedAgentRun.cancel_requested !== true &&
-            <button onClick={() => void cancelAgentRun()} disabled={busy}>실행 중단 요청</button>}
+            <button onClick={() => void cancelAgentRun()} disabled={busy || !hasWorkspaceWriteGrant}>실행 중단 요청</button>}
           {(selectedAgentRun.status === 'failed' || selectedAgentRun.status === 'awaiting_approval') && selectedAgentRun.resume_available === true && selectedAgentRun.cancel_requested !== true &&
-            <button onClick={() => void resumeAgentRun()} disabled={busy}>{selectedAgentRun.status === 'awaiting_approval' ? '승인된 Patch/Toolchain Job 이후 Agent Run 이어서 실행' : '중단된 Agent Run 이어서 실행'}</button>}
+            <button onClick={() => void resumeAgentRun()} disabled={busy || !hasWorkspaceWriteGrant}>{selectedAgentRun.status === 'awaiting_approval' ? '승인된 Patch/Toolchain Job 이후 Agent Run 이어서 실행' : '중단된 Agent Run 이어서 실행'}</button>}
           <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>
         </>}
         <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
-        <button onClick={() => void recoverStaleAgentRuns()} disabled={busy}>65분 이상 멈춘 Agent Run 복구</button>
+        <button onClick={() => void recoverStaleAgentRuns()} disabled={busy || !hasWorkspaceWriteGrant}>65분 이상 멈춘 Agent Run 복구</button>
         <small>명시적으로 복구를 요청해. 완료된 Checkpoint는 보존하고 미완료 Action은 자동 재실행하지 않아. workspace.write 권한이 필요해.</small>
         <div className="project-engineering-actions">
-          <button onClick={() => void runCargoCheck()} disabled={busy}>허용된 cargo check 실행</button>
+          <button onClick={() => void runCargoCheck()} disabled={busy || !hasProcessExecuteGrant}>허용된 cargo check 실행</button>
           <small>주의: cargo check는 Cargo build.rs와 proc-macro를 실행할 수 있어. 별도의 process.execute 권한이 필요하며 현재 허용 명령은 cargo check 하나야.</small>
-          <button onClick={() => void attachCheckToRun()} disabled={busy || !selectedAgentRun || !checkResult?.check_id}>검증 결과를 선택한 Run에 연결</button>
+          <button onClick={() => void attachCheckToRun()} disabled={busy || !hasWorkspaceWriteGrant || !selectedAgentRun || !checkResult?.check_id}>검증 결과를 선택한 Run에 연결</button>
         </div>
         {checkResult && <pre className="project-engineering-result">{JSON.stringify(checkResult, null, 2)}</pre>}
       </details>
@@ -840,22 +840,22 @@ export default function ProjectEngineeringPanel({
           <label>새 작업 제목<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={200} /></label>
           <label>설명<textarea value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} rows={2} maxLength={4096} /></label>
           <label>담당 Agent<select value={taskAgentRole} onChange={(event) => setTaskAgentRole(event.target.value as typeof taskAgentRole)}><option value="Architect">Architect</option><option value="Developer">Developer</option><option value="Reviewer">Reviewer</option><option value="Tester">Tester</option></select></label>
-          <button onClick={() => void createTask()} disabled={busy || !taskTitle.trim()}>작업 만들기</button>
+          <button onClick={() => void createTask()} disabled={busy || !hasWorkspaceWriteGrant || !taskTitle.trim()}>작업 만들기</button>
         </div>
         <div className="project-engineering-task-create">
           <label>계획 목표<input value={planGoal} onChange={(event) => setPlanGoal(event.target.value)} maxLength={4096} /></label>
           <label>계획 단계 · 한 줄에 하나씩<textarea value={planSteps} onChange={(event) => setPlanSteps(event.target.value)} rows={4} /></label>
-          <button onClick={() => void createPlan()} disabled={busy || !planGoal.trim() || !planSteps.trim()}>작업 계획 생성</button>
+          <button onClick={() => void createPlan()} disabled={busy || !hasWorkspaceWriteGrant || !planGoal.trim() || !planSteps.trim()}>작업 계획 생성</button>
         </div>
         <div className="project-engineering-task-list">{tasks.map((task) => <article key={task.id}>
           <strong>{task.title}</strong><small>{task.status} · Agent {String(task.details?.agent_role ?? 'Developer')} · {task.id}</small>
           {typeof task.details?.description === 'string' && <p>{task.details.description}</p>}
           <div className="project-engineering-task-controls">
-            <select value="" onChange={(event) => { if (event.target.value) void updateTask(task, event.target.value) }} disabled={busy}>
+            <select value="" onChange={(event) => { if (event.target.value) void updateTask(task, event.target.value) }} disabled={busy || !hasWorkspaceWriteGrant}>
               <option value="">상태 변경</option>
               {(task.allowed_transitions || []).map((status) => <option key={status} value={status}>{status}</option>)}
             </select>
-            <select value={Number(task.details?.priority || 3)} onChange={(event) => void scheduleTask(task, Number(event.target.value))} disabled={busy}>
+            <select value={Number(task.details?.priority || 3)} onChange={(event) => void scheduleTask(task, Number(event.target.value))} disabled={busy || !hasWorkspaceWriteGrant}>
               <option value={1}>우선순위 1 · 가장 높음</option><option value={2}>우선순위 2</option><option value={3}>우선순위 3</option><option value={4}>우선순위 4</option><option value={5}>우선순위 5 · 가장 낮음</option>
             </select>
             <button onClick={() => setSelectedTaskId(task.id)} className={selectedTaskId === task.id ? 'selected' : ''}>패치 묶음 연결</button>
@@ -891,15 +891,15 @@ export default function ProjectEngineeringPanel({
           <label>프로젝트 기준 파일 경로<input value={patchPath} onChange={(event) => { setPatchPath(event.target.value); setPatchFileLoaded(false) }} placeholder="src/main.rs" /></label>
           <button onClick={() => void loadPatchFile()} disabled={busy || !patchPath.trim()}>현재 파일 불러오기</button>
           <label>변경할 전체 파일 내용<textarea value={proposedContent} onChange={(event) => setProposedContent(event.target.value)} rows={12} spellCheck={false} /></label>
-          <button onClick={() => void createSingleFileBatch()} disabled={busy || !patchPath.trim() || !patchFileLoaded}>단일 파일 변경안 만들기</button>
+          <button onClick={() => void createSingleFileBatch()} disabled={busy || !hasWorkspaceWriteGrant || !patchPath.trim() || !patchFileLoaded}>단일 파일 변경안 만들기</button>
         </div>
         <label>고급 설정 · 다중 파일 JSON<textarea value={filesJson} onChange={(event) => setFilesJson(event.target.value)} rows={10} spellCheck={false} /></label>
         <div className="project-engineering-actions">
-          <button onClick={() => void createBatch()} disabled={busy}>변경안 만들기</button>
+          <button onClick={() => void createBatch()} disabled={busy || !hasWorkspaceWriteGrant}>변경안 만들기</button>
           <button onClick={() => void loadBatch()} disabled={busy || !batchId}>상태 새로고침</button>
-          <button onClick={() => void approveBatch()} disabled={busy || !batchId || batchStatus !== 'proposed'}>승인</button>
-          <button className="project-engineering-apply" onClick={() => void applyBatch()} disabled={busy || !batchId || batchStatus !== 'approved'}>변경 적용</button>
-          <button onClick={() => void rollbackBatch()} disabled={busy || !batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back'}>변경 되돌리기</button>
+          <button onClick={() => void approveBatch()} disabled={busy || !hasWorkspaceWriteGrant || !batchId || batchStatus !== 'proposed'}>승인</button>
+          <button className="project-engineering-apply" onClick={() => void applyBatch()} disabled={busy || !hasWorkspaceWriteGrant || !batchId || batchStatus !== 'approved'}>변경 적용</button>
+          <button onClick={() => void rollbackBatch()} disabled={busy || !hasWorkspaceWriteGrant || !batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back'}>변경 되돌리기</button>
         </div>
         {batchId && <div className="project-engineering-batch-state"><span>Batch</span><code>{batchId}</code><strong>{batchStatus || 'unknown'}</strong></div>}
       </details>
