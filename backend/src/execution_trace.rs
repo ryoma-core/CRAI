@@ -182,8 +182,7 @@ fn trace_integrity_report(
         };
         checked_links += 1;
         let linked_run = agent_by_id.get(agent_run_id).copied();
-        if record.get("parent_execution_id").and_then(Value::as_str)
-            != Some(parent_execution_id)
+        if record.get("parent_execution_id").and_then(Value::as_str) != Some(parent_execution_id)
             || linked_run
                 .and_then(|run| run.get("parent_execution_id"))
                 .and_then(Value::as_str)
@@ -206,8 +205,7 @@ fn trace_integrity_report(
             .and_then(Value::as_str)
             .unwrap_or("unknown");
         let linked_run = agent_by_id.get(agent_run_id).copied();
-        if record.get("parent_execution_id").and_then(Value::as_str)
-            != Some(parent_execution_id)
+        if record.get("parent_execution_id").and_then(Value::as_str) != Some(parent_execution_id)
             || linked_run
                 .and_then(|run| run.get("parent_execution_id"))
                 .and_then(Value::as_str)
@@ -1020,7 +1018,13 @@ mod tests {
         let lineage = vec![json!({"lineage_event_id":"lineage-1","parent_execution_id":parent})];
 
         let report = trace_integrity_report(
-            parent, &queries, &retrievals, &agents, &dispatches, &repairs, &lineage,
+            parent,
+            &queries,
+            &retrievals,
+            &agents,
+            &dispatches,
+            &repairs,
+            &lineage,
         );
         assert_eq!(report["status"], "consistent");
         assert_eq!(report["violation_count"], 0);
