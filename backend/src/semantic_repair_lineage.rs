@@ -24,6 +24,23 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// Parse optional execution correlation without silently discarding malformed IDs.
+/// Absence remains valid for legacy/non-correlated repair events; an explicitly
+/// supplied value must be a usable identifier or the transaction is rejected.
+fn parse_parent_execution_id(metadata: &Value) -> Result<Option<String>, String> {
+    let Some(value) = metadata.get("parent_execution_id") else {
+        return Ok(None);
+    };
+    let value = value
+        .as_str()
+        .ok_or_else(|| "Repair lineage parent_execution_id must be a string".to_owned())?
+        .trim();
+    if value.is_empty() || value.len() > 128 || value.contains('\0') {
+        return Err("Repair lineage parent_execution_id is invalid".into());
+    }
+    Ok(Some(value.to_owned()))
+}
+
 pub async fn record_in_transaction(
     tx: &mut SqliteConnection,
     project_id: &str,
@@ -61,12 +78,7 @@ pub async fn record_in_transaction(
         );
     }
     let effective_task_id = batch_task_id;
-    let parent_execution_id = metadata
-        .get("parent_execution_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
-        .map(str::to_owned);
+    let parent_execution_id = parse_parent_execution_id(&metadata)?;
     // Task-scoped lineage connects successive Patch Batches for the same repair task.
     // Batches without a task remain independent repair lineages.
     let repair_id = effective_task_id.as_deref().unwrap_or(batch_id);
@@ -137,6 +149,32 @@ pub async fn list_lineage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_execution_id_rejects_malformed_explicit_values() {
+        assert_eq!(
+            parse_parent_execution_id(&json!({})).unwrap(),
+            None,
+            "legacy events may omit execution correlation"
+        );
+        assert_eq!(
+            parse_parent_execution_id(&json!({"parent_execution_id":"  exec-1  "})).unwrap(),
+            Some("exec-1".to_owned())
+        );
+        for invalid in [
+            json!(null),
+            json!(42),
+            json!(""),
+            json!("   "),
+            json!("x".repeat(129)),
+            json!("bad\\0id"),
+        ] {
+            assert!(
+                parse_parent_execution_id(&json!({"parent_execution_id":invalid})).is_err(),
+                "explicit malformed parent execution IDs must not be silently dropped"
+            );
+        }
+    }
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
