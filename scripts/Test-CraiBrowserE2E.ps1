@@ -63,9 +63,54 @@ try {
     if ([int]$pageState.root_child_count -lt 1) { throw 'React root is empty; the CRAI application did not mount.' }
     if ($ExpectedText -and $pageState.body_text -notmatch [regex]::Escape($ExpectedText)) { throw "Expected page text '$ExpectedText' was not found." }
 
+    $navigationExpression = @'
+(async function(){
+  const targets = [
+    {name:'general',label:'새 대화'},
+    {name:'archives',label:'대화 보관함'},
+    {name:'projects',label:'프로젝트'},
+    {name:'intelligence',label:'시스템 인텔리전스'},
+    {name:'knowledge',label:'지식 베이스'},
+    {name:'evaluation',label:'평가'}
+  ];
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const checks = [];
+  for (const target of targets) {
+    const button = Array.from(document.querySelectorAll('button.nav-item'))
+      .find(item => item.textContent.includes(target.label));
+    if (!button) {
+      checks.push({name:'navigation_'+target.name,ok:false,reason:'navigation button not found'});
+      continue;
+    }
+    button.click();
+    await wait(250);
+    const active = document.querySelector('button.nav-item.active');
+    const activeText = active ? active.textContent.trim() : '';
+    checks.push({name:'navigation_'+target.name,ok:!!active && activeText.includes(target.label),active_text:activeText});
+  }
+  const projects = Array.from(document.querySelectorAll('button.nav-item'))
+    .find(item => item.textContent.includes('프로젝트'));
+  if (projects) {
+    projects.click();
+    await wait(400);
+  }
+  const active = document.querySelector('button.nav-item.active');
+  return {
+    checks,
+    restored_projects:!!active && active.textContent.includes('프로젝트'),
+    active_text:active ? active.textContent.trim() : ''
+  };
+})()
+'@
+    $navigationEvaluation = Send-CdpCommand 'Runtime.evaluate' @{ expression=$navigationExpression; returnByValue=$true; awaitPromise=$true }
+    if ($navigationEvaluation.exceptionDetails) { throw "Browser navigation workflow failed: $($navigationEvaluation.exceptionDetails.text)" }
+    $navigationWorkflow = $navigationEvaluation.result.value
+    if (-not $navigationWorkflow) { throw 'Browser navigation workflow returned no result.' }
+    $failedNavigationChecks = @($navigationWorkflow.checks | Where-Object { -not $_.ok })
+    $apiFailed = $failedNavigationChecks.Count -gt 0 -or -not $navigationWorkflow.restored_projects
+
     $apiWorkflow = $null
     $uiWorkflow = $null
-    $apiFailed = $false
     if ($ProjectId) {
         $projectLiteral = ConvertTo-Json -InputObject $ProjectId -Compress
         $apiExpression = "(async function(){const projectId=$projectLiteral;const token=sessionStorage.getItem('crai-control-token')||'';const headers={Accept:'application/json'};if(token)headers['x-crai-control-token']=token;const get=async(url)=>{try{const response=await fetch(url,{headers:headers,cache:'no-store'});const raw=await response.text();let body=null;try{body=raw?JSON.parse(raw):null}catch{}return {status:response.status,ok:response.ok,body:body}}catch(error){return {status:0,ok:false,error:String(error)}}};const trace=await get('/api/projects/'+encodeURIComponent(projectId)+'/trace');const integrity=await get('/api/projects/'+encodeURIComponent(projectId)+'/events/verify');const projection=await get('/api/projects/'+encodeURIComponent(projectId)+'/events/projection');const locks=await get('/api/runtime/locks/status');let causal={ok:false,skipped:true,status:0,event_count:0};if(trace.ok&&trace.body&&trace.body.project_id===projectId){const events=Array.isArray(trace.body.events)?trace.body.events:[];const event=events.find(item=>item&&item.kind==='cross_system_event'&&typeof item.id==='string');if(event){const result=await get('/api/projects/'+encodeURIComponent(projectId)+'/events/'+encodeURIComponent(event.id)+'/trace');causal={ok:result.ok,skipped:false,status:result.status,event_count:result.body&&result.body.event_count,target_event_id:event.id}}}return {project_id:projectId,checks:[{name:'project_trace',ok:trace.ok&&trace.body&&trace.body.project_id===projectId,status:trace.status,event_count:trace.body&&trace.body.event_count},{name:'ledger_integrity',ok:integrity.ok&&integrity.body&&integrity.body.verified===true,status:integrity.status,verified:integrity.body&&integrity.body.verified},{name:'projection_checkpoint_read',ok:projection.ok&&projection.body&&projection.body.project_id===projectId&&['ready','not_built','checkpoint_invalid'].includes(projection.body.status),status:projection.status,projection_status:projection.body&&projection.body.status,valid:projection.body&&projection.body.valid},{name:'runtime_lock_status',ok:locks.ok,status:locks.status,lock_count:locks.body&&locks.body.lock_count},{name:'causal_trace',ok:causal.ok,skipped:causal.skipped,status:causal.status,event_count:causal.event_count}],causal:causal}})()"
@@ -113,6 +158,7 @@ try {
         browser_target_url=$page.url
         project_id=$ProjectId
         page_state=$pageState
+        navigation_workflow=$navigationWorkflow
         api_workflow=$apiWorkflow
         ui_workflow=$uiWorkflow
         ui_skipped_check_count=if($ProjectId){$uiSkippedChecks.Count}else{0}
@@ -121,6 +167,8 @@ try {
         browser_errors=$events.ToArray()
         warnings=$warnings.ToArray()
         limitations=@(
+            'The browser clicks General, Archives, Projects, Intelligence, Knowledge, and Evaluation navigation buttons and verifies active-view state before restoring Projects.',
+            'Asset Studio navigation is excluded from this read-only navigation pass because entering it intentionally switches the active Runtime profile.',
             'Without ProjectId this is a shell-only React mount smoke test.',
             'With ProjectId the browser executes trace, ledger integrity, projection checkpoint read, lock status and available causal trace requests using the current CRAI session token.',
             'The UI workflow verifies the projection checkpoint panel and read control, correlation filtering by expected-versus-rendered event counts, producer filtering by actual rendered event kinds/counts, detail JSON identity, playback event identity, read-only producer reconciliation, and navigation from an asset-job trace event to the exact Asset Studio project/job card. When the trace exposes event_type, the browser submits the structured expected_events JSON contract instead of falling back to ID-only reconciliation.',
