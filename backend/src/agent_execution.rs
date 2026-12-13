@@ -20400,7 +20400,6 @@ mod resume_failure_transaction_tests {
     }
 }
 
-
 #[cfg(test)]
 mod parent_execution_id_validation_tests {
     use super::*;
@@ -20410,7 +20409,8 @@ mod parent_execution_id_validation_tests {
     fn agent_run_parent_execution_id_rejects_explicit_malformed_values() {
         assert_eq!(parse_agent_parent_execution_id(&json!({})).unwrap(), None);
         assert_eq!(
-            parse_agent_parent_execution_id(&json!({"crai_parent_execution_id":" exec-1 "})).unwrap(),
+            parse_agent_parent_execution_id(&json!({"crai_parent_execution_id":" exec-1 "}))
+                .unwrap(),
             Some("exec-1".to_owned())
         );
         for invalid in [
@@ -20422,7 +20422,8 @@ mod parent_execution_id_validation_tests {
             json!("bad\\0id"),
         ] {
             assert!(
-                parse_agent_parent_execution_id(&json!({"crai_parent_execution_id":invalid})).is_err(),
+                parse_agent_parent_execution_id(&json!({"crai_parent_execution_id":invalid}))
+                    .is_err(),
                 "explicit malformed parent IDs must not silently become None"
             );
         }
