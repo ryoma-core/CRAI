@@ -198,7 +198,8 @@ function Invoke-CraiCommand {
             if (-not $terminationConfirmed) {
                 try { Stop-Process -Id $process.Id -Force -ErrorAction Stop } catch { }
                 $terminationConfirmed = $process.WaitForExit(5000)
-            }            if (-not $terminationConfirmed) {
+            }
+            if (-not $terminationConfirmed) {
                 $errorText = 'Timed-out process did not exit after taskkill and Stop-Process fallback.'
             }
         } else { $exitCode = $process.ExitCode }
@@ -397,7 +398,8 @@ try {
     if ($RunCognitiveMemorySnapshotEvaluation) {
         if (-not $powerShell) {
             Add-SkippedCommand 'Cognitive Memory longitudinal snapshot evaluation' 'PowerShell executable was not found.'
-            $cognitiveMemorySnapshotStatus = 'SKIPPED'        } else {
+            $cognitiveMemorySnapshotStatus = 'SKIPPED'
+        } else {
             $memorySnapshotScript = Join-Path $RepositoryRoot 'backend\evaluation\Invoke-CognitiveMemorySnapshotEvaluation.ps1'
             if (-not (Test-Path -LiteralPath $memorySnapshotScript -PathType Leaf)) { throw "Cognitive Memory snapshot script missing: $memorySnapshotScript" }
             $acceptanceOutputDirectory = Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))
@@ -596,7 +598,8 @@ try {
         'PowerShell syntax validation',
         'Backend Rust format','Backend cargo check','Backend Clippy diagnostics','Backend workspace tests','Backend release build',
         'Asset Agent Rust format','Asset Agent cargo check','Asset Agent Clippy diagnostics','Asset Agent workspace tests','Asset Agent release build',
-        'Game E2E SDK Rust format','Game E2E SDK cargo check','Game E2E SDK Clippy diagnostics','Game E2E SDK conformance tests','Game E2E SDK release build'    )
+        'Game E2E SDK Rust format','Game E2E SDK cargo check','Game E2E SDK Clippy diagnostics','Game E2E SDK conformance tests','Game E2E SDK release build'
+    )
     $requiredFailures = @($results | Where-Object { $_.name -in $requiredNames -and $_.status -ne 'PASS' })
     $optionalFailures = @($results | Where-Object { ($_.name -like 'Frontend *' -or $_.name -in @('AppContainer boundary probe','AppContainer supervisor lifecycle acceptance','Asset Agent pairing lifecycle','Asset Pipeline Blender GLB Bevy E2E','CRAI browser E2E','Workspace write browser E2E','Asset Studio browser E2E','Runtime concurrent soak','Runtime telemetry verification','Runtime failover continuity','Runtime bounded memory pressure','Cross-System Ledger producer reconciliation E2E','Knowledge retrieval repeatability evaluation','Cognitive Memory longitudinal snapshot evaluation','Human-adjudicated Agent arbitration evaluation')) -and $_.status -in @('FAIL','ERROR','TIMEOUT') })
     $gameFailure = $GameProjectPath -and $game.status -ne 'PASS'
