@@ -21,16 +21,36 @@ const mutationHandlers = [
   'pair', 'registerDirectory', 'registerGameProjectDirectory', 'revokeAgent',
   'linkTargetProject', 'createJob', 'sendConversationMessage',
   'createBlenderInteractiveReview', 'createBevyReloadCheck', 'promoteAsset',
-  'createAssetRevision', 'updatePriority', 'approve', 'cancelJob', 'createGrant', 'revokeGrant', 'verifyAudit',
-  'dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun', 'recoverStaleAgentRuns',
-  'attachCheckToRun', 'createTask', 'createPlan', 'updateTask', 'scheduleTask',
-  'createSingleFileBatch', 'createBatch', 'approveBatch', 'applyBatch', 'rollbackBatch', 'runCargoCheck', 'rebuildProjection', 'reconcileProducerEvents',
+  'createAssetRevision', 'updatePriority', 'approve', 'cancelJob',
+  'createGrant', 'revokeGrant', 'verifyAudit',
+  'dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun',
+  'recoverStaleAgentRuns', 'attachCheckToRun', 'createTask', 'createPlan',
+  'updateTask', 'scheduleTask', 'createSingleFileBatch', 'createBatch',
+  'approveBatch', 'applyBatch', 'rollbackBatch', 'runCargoCheck',
+  'rebuildProjection', 'reconcileProducerEvents',
 ]
+const assetControlHandlers = new Set([
+  'pair', 'registerDirectory', 'registerGameProjectDirectory', 'revokeAgent',
+  'linkTargetProject', 'createJob', 'sendConversationMessage',
+  'createBlenderInteractiveReview', 'createBevyReloadCheck', 'promoteAsset',
+  'createAssetRevision', 'updatePriority', 'approve', 'cancelJob',
+])
+const workspaceWriteHandlers = new Set([
+  'dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun',
+  'recoverStaleAgentRuns', 'attachCheckToRun', 'createTask', 'createPlan',
+  'updateTask', 'scheduleTask', 'createSingleFileBatch', 'createBatch',
+  'approveBatch', 'applyBatch', 'rollbackBatch',
+])
 
 function getAttribute(opening, sourceFile, name) {
   return opening.attributes.properties.find((attribute) =>
     ts.isJsxAttribute(attribute) && attribute.name.getText(sourceFile) === name,
   )
+}
+
+function addFailure(file, sourceFile, node, message) {
+  const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
+  failures.push(path.relative(process.cwd(), file) + ':' + line + ': ' + message)
 }
 
 for (const file of files) {
@@ -40,34 +60,38 @@ for (const file of files) {
   function visit(node) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tagName = node.tagName.getText(sourceFile)
-      const click = getAttribute(node, sourceFile, tagName === 'select' ? 'onChange' : 'onClick')
+      const action = getAttribute(node, sourceFile, tagName === 'select' ? 'onChange' : 'onClick')
       const type = getAttribute(node, sourceFile, 'type')
       const disabled = getAttribute(node, sourceFile, 'disabled')
+      const disabledExpression = disabled?.initializer?.getText(sourceFile) ?? ''
 
-      if (tagName === 'button' && !click) {
+      if (tagName === 'button' && !action) {
         const typeValue = type?.initializer && ts.isStringLiteral(type.initializer) ? type.initializer.text : ''
         if (typeValue !== 'submit') {
-          const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
-          failures.push(path.relative(process.cwd(), file) + ':' + line + ': button has no onClick handler and is not a submit button')
-        } else if (path.basename(file) === 'AssetWorkspace.tsx') {
-          const disabledExpression = disabled?.initializer?.getText(sourceFile) ?? ''
-          const requiredGrant = mutatingHandler === 'runCargoCheck' ? 'hasProcessExecuteGrant' : mutatingHandler === 'rebuildProjection' ? 'canRebuildProjection' : mutatingHandler === 'reconcileProducerEvents' ? 'canReconcileProducerEvents' : ['dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun', 'recoverStaleAgentRuns', 'attachCheckToRun', 'createTask', 'createPlan', 'updateTask', 'scheduleTask', 'createSingleFileBatch', 'createBatch', 'approveBatch', 'applyBatch', 'rollbackBatch'].includes(mutatingHandler) ? 'hasWorkspaceWriteGrant' : null
-          const hasRequiredGate = requiredGrant ? disabledExpression.includes(requiredGrant) : disabledExpression.includes('hasControlToken') || disabledExpression.includes('controlTokenActive')
-          if (!hasRequiredGate) {
-            const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
-            failures.push(path.relative(process.cwd(), file) + ':' + line + ': Asset Project creation must be disabled without CRAI_CONTROL_TOKEN')
-          }
+          addFailure(file, sourceFile, node, 'button has no onClick handler and is not a submit button')
+        } else if (path.basename(file) === 'AssetWorkspace.tsx' && !disabledExpression.includes('hasControlToken')) {
+          addFailure(file, sourceFile, node, 'Asset Project creation must be disabled without CRAI_CONTROL_TOKEN')
         }
       }
 
-      if ((tagName === 'button' || tagName === 'select') && click) {
-        const expression = click.initializer?.getText(sourceFile) ?? ''
-        const mutatingHandler = mutationHandlers.find((handler) => new RegExp('\\b' + handler + '\\s*\\(').test(expression))
-        if (mutatingHandler) {
-          const disabledExpression = disabled?.initializer?.getText(sourceFile) ?? ''
-          if (!disabledExpression.includes('hasControlToken')) {
-            const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
-            failures.push(path.relative(process.cwd(), file) + ':' + line + ': ' + mutatingHandler + ' control is not disabled without CRAI_CONTROL_TOKEN')
+      if ((tagName === 'button' || tagName === 'select') && action) {
+        const expression = action.initializer?.getText(sourceFile) ?? ''
+        const handler = mutationHandlers.find((name) => new RegExp('\\b' + name + '\\s*\\(').test(expression))
+        if (handler) {
+          let requiredGate = null
+          if (assetControlHandlers.has(handler)) requiredGate = 'hasControlToken'
+          else if (workspaceWriteHandlers.has(handler)) requiredGate = 'hasWorkspaceWriteGrant'
+          else if (handler === 'runCargoCheck') requiredGate = 'hasProcessExecuteGrant'
+          else if (handler === 'createGrant' || handler === 'revokeGrant' || handler === 'verifyAudit') requiredGate = 'controlTokenActive'
+          else if (handler === 'rebuildProjection') requiredGate = 'canRebuildProjection'
+          else if (handler === 'reconcileProducerEvents') requiredGate = 'canReconcileProducerEvents'
+
+          if (requiredGate && !disabledExpression.includes(requiredGate)) {
+            addFailure(file, sourceFile, node, handler + ' must be disabled unless ' + requiredGate + ' is available')
+          }
+          if ((handler === 'rebuildProjection' || handler === 'reconcileProducerEvents') &&
+              !disabledExpression.includes('crai-control-token')) {
+            addFailure(file, sourceFile, node, handler + ' must also require the CRAI control token')
           }
         }
       }
@@ -82,5 +106,5 @@ if (failures.length > 0) {
   process.stderr.write('Frontend button contract checks failed (' + failures.length + '):\n' + failures.map((failure) => '- ' + failure).join('\n') + '\n')
   process.exitCode = 1
 } else {
-  process.stdout.write('PASS: checked ' + files.length + ' TSX/JSX files for button handlers and Asset Studio authorization gating.\n')
+  process.stdout.write('PASS: checked ' + files.length + ' TSX/JSX files for button handlers and project authorization gates.\n')
 }
