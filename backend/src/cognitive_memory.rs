@@ -646,12 +646,7 @@ fn memory_hierarchy_page_bounds(
     Ok((limit, offset))
 }
 
-fn memory_hierarchy_page_metadata(
-    total: i64,
-    limit: i64,
-    offset: i64,
-    returned: usize,
-) -> Value {
+fn memory_hierarchy_page_metadata(total: i64, limit: i64, offset: i64, returned: usize) -> Value {
     let expected = total.saturating_sub(offset).min(limit) as usize;
     let next_offset = offset.saturating_add(limit);
     let has_more = next_offset < total;
@@ -670,9 +665,8 @@ pub async fn memory_hierarchy(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MemoryHierarchyQuery>,
 ) -> ApiResult {
-    let (page_limit, page_offset) =
-        memory_hierarchy_page_bounds(query.limit, query.offset)
-            .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let (page_limit, page_offset) = memory_hierarchy_page_bounds(query.limit, query.offset)
+        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let rows = sqlx::query(
         "SELECT memory.tier,COUNT(*) AS node_count,AVG(memory.confidence) AS mean_confidence,
                 MAX(memory.updated_at_unix) AS latest_update
@@ -859,12 +853,8 @@ pub async fn memory_hierarchy(
             })
         })
         .collect();
-    let relation_pagination = memory_hierarchy_page_metadata(
-        relation_total,
-        page_limit,
-        page_offset,
-        relations.len(),
-    );
+    let relation_pagination =
+        memory_hierarchy_page_metadata(relation_total, page_limit, page_offset, relations.len());
     let rows = sqlx::query(
         "SELECT memory.id,memory.parent_id,memory.source_experience_id,memory.tier,memory.category,
                 memory.confidence,memory.outcome_class,memory.content_json,memory.updated_at_unix,
@@ -898,12 +888,8 @@ pub async fn memory_hierarchy(
         "content":serde_json::from_str::<Value>(&row.get::<String,_>("content_json")).unwrap_or(json!({})),
         "updated_at_unix":row.get::<i64,_>("updated_at_unix")
     })).collect();
-    let memory_pagination = memory_hierarchy_page_metadata(
-        memory_total,
-        page_limit,
-        page_offset,
-        memories.len(),
-    );
+    let memory_pagination =
+        memory_hierarchy_page_metadata(memory_total, page_limit, page_offset, memories.len());
     Ok(Json(json!({
         "tiers":tiers,
         "tier_roots":tier_roots,
@@ -3681,8 +3667,14 @@ mod memory_hierarchy_pagination_tests {
             memory_hierarchy_page_bounds(None, None),
             Ok((DEFAULT_MEMORY_HIERARCHY_PAGE_SIZE, 0))
         );
-        assert_eq!(memory_hierarchy_page_bounds(Some(50), Some(100)), Ok((50, 100)));
-        assert_eq!(memory_hierarchy_page_bounds(Some(500), Some(0)), Ok((500, 0)));
+        assert_eq!(
+            memory_hierarchy_page_bounds(Some(50), Some(100)),
+            Ok((50, 100))
+        );
+        assert_eq!(
+            memory_hierarchy_page_bounds(Some(500), Some(0)),
+            Ok((500, 0))
+        );
     }
 
     #[test]
