@@ -398,6 +398,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         one_time: grantPermission === 'process.execute' || (grantPermission === 'workspace.write' && oneTime),
         code_execution_acknowledged: grantPermission === 'process.execute' ? codeExecutionAcknowledged : undefined,
       }) })
+      window.dispatchEvent(new Event('crai-permissions-updated'))
       const refreshed = await loadProjectSecurity(selectedProject)
       setGrants(refreshed.grants)
       setAudit(refreshed.audit)
@@ -414,6 +415,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     setBusy(true); setError('')
     try {
       await request('/projects/' + selectedProject + '/permission-grants/' + grantId, { method: 'DELETE' })
+      window.dispatchEvent(new Event('crai-permissions-updated'))
       const refreshed = await loadProjectSecurity(selectedProject)
       setGrants(refreshed.grants)
       setAudit(refreshed.audit)
