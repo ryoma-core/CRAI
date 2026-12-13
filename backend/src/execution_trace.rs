@@ -96,6 +96,133 @@ fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Va
 
 /// Return the persisted child records associated with one Parent Execution ID.
 /// User DB and Agent DB remain independent; correlation is performed by the
+fn trace_integrity_report(
+    parent_execution_id: &str,
+    query_executions: &[Value],
+    retrieval_runs: &[Value],
+    agent_runs: &[Value],
+    dispatches: &[Value],
+    repair_attempts: &[Value],
+    repair_lineage: &[Value],
+) -> Value {
+    let query_by_id: HashMap<&str, &Value> = query_executions
+        .iter()
+        .filter_map(|record| {
+            record
+                .get("query_execution_id")
+                .and_then(Value::as_str)
+                .map(|id| (id, record))
+        })
+        .collect();
+    let agent_by_id: HashMap<&str, &Value> = agent_runs
+        .iter()
+        .filter_map(|record| {
+            record
+                .get("agent_run_id")
+                .and_then(Value::as_str)
+                .map(|id| (id, record))
+        })
+        .collect();
+    let mut violations = Vec::<Value>::new();
+    let mut checked_links = 0usize;
+
+    for record in retrieval_runs {
+        checked_links += 1;
+        let id = record
+            .get("retrieval_run_id")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let linked_query = record
+            .get("query_execution_id")
+            .and_then(Value::as_str)
+            .and_then(|query_id| query_by_id.get(query_id).copied());
+        if record.get("parent_execution_id").and_then(Value::as_str)
+            != Some(parent_execution_id)
+            || linked_query.is_none()
+            || linked_query
+                .and_then(|query| query.get("parent_execution_id"))
+                .and_then(Value::as_str)
+                != Some(parent_execution_id)
+        {
+            violations.push(json!({
+                "code": "retrieval_query_parent_mismatch",
+                "record_type": "retrieval_run",
+                "record_id": id,
+                "message": "RetrievalRun must reference a QueryExecution belonging to the same Parent Execution."
+            }));
+        }
+    }
+
+    for record in dispatches {
+        let Some(agent_run_id) = record.get("agent_run_id").and_then(Value::as_str) else {
+            continue;
+        };
+        checked_links += 1;
+        let linked_run = agent_by_id.get(agent_run_id).copied();
+        if record.get("parent_execution_id").and_then(Value::as_str)
+            != Some(parent_execution_id)
+            || linked_run
+                .and_then(|run| run.get("parent_execution_id"))
+                .and_then(Value::as_str)
+                != Some(parent_execution_id)
+        {
+            violations.push(json!({
+                "code": "dispatch_agent_parent_mismatch",
+                "record_type": "dag_dispatch",
+                "record_id": record.get("dispatch_id").and_then(Value::as_str).unwrap_or("unknown"),
+                "linked_agent_run_id": agent_run_id,
+                "message": "A DAG Dispatch and its Agent Run must share the same Parent Execution."
+            }));
+        }
+    }
+
+    for record in repair_attempts {
+        checked_links += 1;
+        let agent_run_id = record
+            .get("agent_run_id")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let linked_run = agent_by_id.get(agent_run_id).copied();
+        if record.get("parent_execution_id").and_then(Value::as_str)
+            != Some(parent_execution_id)
+            || linked_run
+                .and_then(|run| run.get("parent_execution_id"))
+                .and_then(Value::as_str)
+                != Some(parent_execution_id)
+        {
+            violations.push(json!({
+                "code": "repair_agent_parent_mismatch",
+                "record_type": "repair_attempt",
+                "record_id": record.get("repair_attempt_id").and_then(Value::as_str).unwrap_or("unknown"),
+                "linked_agent_run_id": agent_run_id,
+                "message": "A Self-Repair Attempt must reference an Agent Run in the same Parent Execution."
+            }));
+        }
+    }
+
+    for record in repair_lineage {
+        checked_links += 1;
+        if record.get("parent_execution_id").and_then(Value::as_str)
+            != Some(parent_execution_id)
+        {
+            violations.push(json!({
+                "code": "repair_lineage_parent_mismatch",
+                "record_type": "repair_lineage",
+                "record_id": record.get("lineage_event_id").and_then(Value::as_str).unwrap_or("unknown"),
+                "message": "Repair lineage must retain the owning Parent Execution."
+            }));
+        }
+    }
+
+    json!({
+        "status": if violations.is_empty() { "consistent" } else { "inconsistent" },
+        "parent_execution_id": parent_execution_id,
+        "checked_links": checked_links,
+        "violation_count": violations.len(),
+        "violations": violations
+    })
+}
+
 /// opaque ID and every project is permission-checked before any records return.
 pub async fn get_execution_trace(
     State(state): State<Arc<AppState>>,
@@ -374,6 +501,16 @@ pub async fn get_execution_trace(
         })
         .collect();
 
+    let integrity = trace_integrity_report(
+        &parent_execution_id,
+        &query_executions,
+        &retrieval_runs,
+        &agent_runs,
+        &dispatches,
+        &repair_attempts,
+        &repair_lineage,
+    );
+
     let total_records = query_executions.len()
         + retrieval_rows.len()
         + agent_runs.len()
@@ -391,6 +528,7 @@ pub async fn get_execution_trace(
     Ok(Json(json!({
         "schema": "cr-execution-trace/1.0.0",
         "parent_execution_id": parent_execution_id,
+        "integrity": integrity,
         "project_ids": project_ids,
         "counts": {
             "query_executions": query_executions.len(),
@@ -643,6 +781,70 @@ mod tests {
             user_query_count + retrieval_count + agent_run_count + dispatch_count + repair_count,
             6
         );
+    }
+
+    #[test]
+    fn trace_integrity_detects_cross_parent_retrieval_dispatch_and_repair_links() {
+        let parent = "parent-expected";
+        let queries = vec![
+            json!({"query_execution_id":"query-1","parent_execution_id":parent}),
+        ];
+        let retrievals = vec![
+            json!({"retrieval_run_id":"retrieval-good","query_execution_id":"query-1","parent_execution_id":parent}),
+            json!({"retrieval_run_id":"retrieval-wrong","query_execution_id":"query-missing","parent_execution_id":parent}),
+        ];
+        let agents = vec![
+            json!({"agent_run_id":"agent-1","parent_execution_id":parent}),
+            json!({"agent_run_id":"agent-other","parent_execution_id":"parent-other"}),
+        ];
+        let dispatches = vec![
+            json!({"dispatch_id":"dispatch-good","parent_execution_id":parent,"agent_run_id":"agent-1"}),
+            json!({"dispatch_id":"dispatch-wrong","parent_execution_id":parent,"agent_run_id":"agent-other"}),
+            json!({"dispatch_id":"dispatch-pending","parent_execution_id":parent,"agent_run_id":null}),
+        ];
+        let repairs = vec![
+            json!({"repair_attempt_id":"repair-wrong","parent_execution_id":parent,"agent_run_id":"agent-other"}),
+        ];
+        let lineage = vec![
+            json!({"lineage_event_id":"lineage-wrong","parent_execution_id":"parent-other"}),
+        ];
+
+        let report = trace_integrity_report(
+            parent, &queries, &retrievals, &agents, &dispatches, &repairs, &lineage,
+        );
+        assert_eq!(report["status"], "inconsistent");
+        assert_eq!(report["violation_count"], 4);
+        let codes = report["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["code"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(codes.contains("retrieval_query_parent_mismatch"));
+        assert!(codes.contains("dispatch_agent_parent_mismatch"));
+        assert!(codes.contains("repair_agent_parent_mismatch"));
+        assert!(codes.contains("repair_lineage_parent_mismatch"));
+    }
+
+    #[test]
+    fn trace_integrity_accepts_consistent_parent_chain_and_unassigned_dispatch() {
+        let parent = "parent-1";
+        let queries = vec![json!({"query_execution_id":"query-1","parent_execution_id":parent})];
+        let retrievals = vec![json!({"retrieval_run_id":"retrieval-1","query_execution_id":"query-1","parent_execution_id":parent})];
+        let agents = vec![json!({"agent_run_id":"agent-1","parent_execution_id":parent})];
+        let dispatches = vec![
+            json!({"dispatch_id":"dispatch-1","parent_execution_id":parent,"agent_run_id":"agent-1"}),
+            json!({"dispatch_id":"dispatch-2","parent_execution_id":parent,"agent_run_id":null}),
+        ];
+        let repairs = vec![json!({"repair_attempt_id":"repair-1","parent_execution_id":parent,"agent_run_id":"agent-1"})];
+        let lineage = vec![json!({"lineage_event_id":"lineage-1","parent_execution_id":parent})];
+
+        let report = trace_integrity_report(
+            parent, &queries, &retrievals, &agents, &dispatches, &repairs, &lineage,
+        );
+        assert_eq!(report["status"], "consistent");
+        assert_eq!(report["violation_count"], 0);
+        assert_eq!(report["checked_links"], 4);
     }
 
     #[test]
