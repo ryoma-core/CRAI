@@ -12019,8 +12019,11 @@ async fn claim_agent_run_resume(
     repair_budget_exhausted: bool,
 ) -> Result<bool, String> {
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    // Serialize competing resume claims before reading/updating related repair
+    // state and writing the audit event. A deferred transaction can let two
+    // callers both begin optimistically and surface SQLITE_BUSY during upgrade.
     let mut tx = (&mut *tx_connection)
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| error.to_string())?;
     let now = now_unix();
@@ -20397,6 +20400,91 @@ mod resume_failure_transaction_tests {
         assert_eq!(dispatch_status, "running");
         assert_eq!(task_status, "in_progress");
         db.close().await;
+    }
+}
+
+#[cfg(test)]
+mod concurrent_resume_claim_tests {
+    use super::claim_agent_run_resume;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::{str::FromStr, time::Duration};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn concurrent_resume_requests_across_independent_pools_have_one_winner() {
+        let directory = std::env::temp_dir().join(format!("crai-resume-race-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let agent_path = directory.join("agent.db");
+        let databases = crate::database::initialize_split(
+            directory.join("user.db").to_str().unwrap(),
+            agent_path.to_str().unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects(id,name) VALUES('resume-race-project','Resume race')")
+            .execute(&databases.agent)
+            .await
+            .unwrap();
+        let now = super::now_unix();
+        sqlx::query(
+            "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
+             VALUES('resume-race-run','resume-race-project','failed','resume race',?,?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&databases.agent)
+        .await
+        .unwrap();
+
+        let options = SqliteConnectOptions::from_str(&format!("sqlite:{}", agent_path.display()))
+            .unwrap()
+            .create_if_missing(false)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(10));
+        let second_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+
+        let (left, right) = tokio::join!(
+            claim_agent_run_resume(
+                databases.agent.clone(),
+                "resume-race-project".to_owned(),
+                "resume-race-run".to_owned(),
+                false,
+            ),
+            claim_agent_run_resume(
+                second_pool.clone(),
+                "resume-race-project".to_owned(),
+                "resume-race-run".to_owned(),
+                false,
+            )
+        );
+        let left = left.unwrap();
+        let right = right.unwrap();
+        assert_ne!(left, right, "exactly one concurrent resume request must claim the run");
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='resume-race-run'")
+                .fetch_one(&databases.agent)
+                .await
+                .unwrap();
+        assert_eq!(status, "running");
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit
+             WHERE project_id='resume-race-project' AND event_type='agent_run.resumed'",
+        )
+        .fetch_one(&databases.agent)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 1, "the winning claim must write one audit event");
+
+        second_pool.close().await;
+        databases.user.close().await;
+        databases.agent.close().await;
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }
 
