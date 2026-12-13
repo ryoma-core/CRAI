@@ -16617,7 +16617,21 @@ mod tests {
         assert_eq!(evidence[0]["result_index"], 2);
         assert_eq!(evidence[0]["kind"], "toolchain_execution");
         assert_eq!(evidence[0]["evidence_sha256"].as_str().unwrap().len(), 64);
-        assert_eq!(repair_outcome(&results, "completed"), "verified_success");
+        // A successful toolchain run is supporting evidence, not the
+        // controlled postcondition required to mark a code repair verified.
+        assert_eq!(repair_outcome(&results, "completed"), "unverified");
+
+        let mut verified_results = results.clone();
+        verified_results.push(json!({
+            "type":"controlled_verification",
+            "status":"succeeded",
+            "passed":true,
+            "report":"post-repair regression suite passed"
+        }));
+        assert_eq!(
+            repair_outcome(&verified_results, "completed"),
+            "verified_success"
+        );
     }
 
     #[test]
