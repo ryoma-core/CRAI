@@ -7138,3 +7138,33 @@ Recommended local browser command
 The target browser must be Chromium-based, expose DevTools on port 9222, and
 already be logged into the local CRAI Web UI. Use a disposable Project for
 write-oriented E2E tests.
+
+2026-12-13 FOLLOW-UP: READ-PERMISSION BUTTON GATES
+-------------------------------------------------
+
+Additional UI audit found that Project Engineering read controls could still be
+clicked without a project-scope workspace.read grant, even though their
+backend endpoints reject unauthorized reads.
+
+Changes:
+- Agent Run selection and refresh now require workspace.read.
+- Project manifest, semantic analysis, symbol graph, call graph, dependency
+  inspection, impact analysis, workspace file loading, and Patch Batch status
+  refresh now require workspace.read.
+- The UI displays a specific workspace.read warning.
+- The button contract checker now enforces these read gates.
+
+The first checker run reported one false positive because AssetVisionInspection
+also has a local image-inspection handler named "inspect". The checker was
+narrowed to enforce the generic inspect read gate only in ProjectEngineeringPanel.
+The subsequent frontend CI run passed.
+
+Latest verification snapshot:
+- CI #325 / run ID 49076684431.
+- Frontend lint: PASS.
+- Frontend button contracts: PASS.
+- Frontend production build: PASS.
+- Game E2E SDK: PASS.
+- Backend Linux, Backend Windows, and Asset Agent jobs were still running when
+  this note was appended. The full workflow must not be described as PASS until
+  all jobs complete successfully.
