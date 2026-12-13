@@ -5,7 +5,7 @@ param(
     [string]$ExpectedText = 'CRAI',
     [string]$ProjectId,
     [switch]$AllowRuntimeProfileSwitch,
-    [ValidateRange(5,120)][int]$TimeoutSeconds = 30
+    [ValidateRange(5,120)][int]$TimeoutSeconds = 30,
     [string]$OutputPath = '.\artifacts\browser-e2e.json'
 )
 
