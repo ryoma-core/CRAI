@@ -1182,6 +1182,213 @@ pub async fn analyze_knowledge_gaps(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct CounterfactualImpactRequest {
+    pub source_claim_id: String,
+    pub as_of_unix: Option<i64>,
+    pub max_depth: Option<usize>,
+}
+
+#[derive(Clone)]
+struct CounterfactualEdge {
+    id: String,
+    subject_id: String,
+    subject_name: String,
+    predicate: String,
+    object_id: String,
+    object_name: String,
+    source_claim_id: String,
+}
+
+fn build_counterfactual_impact_paths(
+    removed_edges: &[CounterfactualEdge],
+    remaining_edges: &[CounterfactualEdge],
+    max_depth: usize,
+    max_nodes: usize,
+    max_paths: usize,
+) -> Vec<Value> {
+    let mut adjacency = BTreeMap::<String, Vec<usize>>::new();
+    for (index, edge) in remaining_edges.iter().enumerate() {
+        adjacency.entry(edge.subject_id.clone()).or_default().push(index);
+    }
+
+    let mut results = Vec::new();
+    let mut visited_total = BTreeSet::new();
+    for removed in removed_edges {
+        let mut visited = BTreeSet::from([removed.subject_id.clone(), removed.object_id.clone()]);
+        let mut queue = VecDeque::from([(
+            removed.object_id.clone(),
+            vec![removed.subject_name.clone(), removed.object_name.clone()],
+            Vec::<Value>::new(),
+            1usize,
+        )]);
+        while let Some((current_id, node_names, downstream_edges, depth)) = queue.pop_front() {
+            if depth > max_depth || results.len() >= max_paths {
+                continue;
+            }
+            let Some(outgoing) = adjacency.get(&current_id) else {
+                continue;
+            };
+            for edge_index in outgoing {
+                if results.len() >= max_paths || visited.len() >= max_nodes {
+                    break;
+                }
+                let edge = &remaining_edges[*edge_index];
+                if !visited.insert(edge.object_id.clone()) {
+                    continue;
+                }
+                visited_total.insert(edge.object_id.clone());
+                let mut next_nodes = node_names.clone();
+                next_nodes.push(edge.object_name.clone());
+                let mut next_edges = downstream_edges.clone();
+                next_edges.push(json!({
+                    "relation_id": edge.id,
+                    "subject": edge.subject_name,
+                    "predicate": edge.predicate,
+                    "object": edge.object_name,
+                    "source_claim_id": edge.source_claim_id
+                }));
+                results.push(json!({
+                    "invalidated_relation": {
+                        "relation_id": removed.id,
+                        "subject": removed.subject_name,
+                        "predicate": removed.predicate,
+                        "object": removed.object_name,
+                        "source_claim_id": removed.source_claim_id
+                    },
+                    "path_nodes": next_nodes,
+                    "remaining_path_edges": next_edges,
+                    "downstream_depth": depth
+                }));
+                queue.push_back((edge.object_id.clone(), next_nodes, next_edges, depth + 1));
+            }
+        }
+    }
+    results
+}
+
+/// Reports graph paths whose evidence chain begins with relations backed by a
+/// selected claim. This is dependency-impact analysis, not causal inference.
+pub async fn analyze_counterfactual_impact(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<CounterfactualImpactRequest>,
+) -> ApiResult {
+    const MAX_EDGE_SCAN: i64 = 5_000;
+    const MAX_NODES: usize = 200;
+    const MAX_PATHS: usize = 500;
+    let source_claim_id = request.source_claim_id.trim();
+    if !bounded_graph_text(source_claim_id, 128) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "source_claim_id must be non-empty and at most 128 bytes",
+        ));
+    }
+    let max_depth = request.max_depth.unwrap_or(3);
+    if !(1..=4).contains(&max_depth) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "max_depth must be between 1 and 4",
+        ));
+    }
+    let as_of = request.as_of_unix.unwrap_or_else(now_unix);
+    let removed_rows = sqlx::query(
+        "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
+                r.predicate,r.object_entity_id,object.canonical_name AS object_name,
+                r.source_claim_id
+         FROM knowledge_graph_relations r
+         JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+         JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
+         WHERE r.source_claim_id=? AND r.valid_from_unix<=?
+           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
+         ORDER BY r.id LIMIT ?",
+    )
+    .bind(source_claim_id)
+    .bind(as_of)
+    .bind(as_of)
+    .bind(MAX_EDGE_SCAN + 1)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if removed_rows.is_empty() {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "No active graph relations were found for source_claim_id",
+        ));
+    }
+    let removed_truncated = removed_rows.len() as i64 > MAX_EDGE_SCAN;
+    let removed_edges = removed_rows
+        .into_iter()
+        .take(MAX_EDGE_SCAN as usize)
+        .map(|row| CounterfactualEdge {
+            id: row.get("id"),
+            subject_id: row.get("subject_entity_id"),
+            subject_name: row.get("subject_name"),
+            predicate: row.get("predicate"),
+            object_id: row.get("object_entity_id"),
+            object_name: row.get("object_name"),
+            source_claim_id: row.get("source_claim_id"),
+        })
+        .collect::<Vec<_>>();
+
+    let remaining_rows = sqlx::query(
+        "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
+                r.predicate,r.object_entity_id,object.canonical_name AS object_name,
+                r.source_claim_id
+         FROM knowledge_graph_relations r
+         JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+         JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
+         JOIN knowledge_claims c ON c.id=r.source_claim_id
+         WHERE r.source_claim_id<>? AND r.valid_from_unix<=?
+           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
+           AND c.validation_status IN ('verified','unverified','conflicted')
+         ORDER BY r.id LIMIT ?",
+    )
+    .bind(source_claim_id)
+    .bind(as_of)
+    .bind(as_of)
+    .bind(MAX_EDGE_SCAN + 1)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let remaining_truncated = remaining_rows.len() as i64 > MAX_EDGE_SCAN;
+    let remaining_edges = remaining_rows
+        .into_iter()
+        .take(MAX_EDGE_SCAN as usize)
+        .map(|row| CounterfactualEdge {
+            id: row.get("id"),
+            subject_id: row.get("subject_entity_id"),
+            subject_name: row.get("subject_name"),
+            predicate: row.get("predicate"),
+            object_id: row.get("object_entity_id"),
+            object_name: row.get("object_name"),
+            source_claim_id: row.get("source_claim_id"),
+        })
+        .collect::<Vec<_>>();
+    let paths = build_counterfactual_impact_paths(
+        &removed_edges,
+        &remaining_edges,
+        max_depth,
+        MAX_NODES,
+        MAX_PATHS,
+    );
+    let truncated = removed_truncated || remaining_truncated || paths.len() >= MAX_PATHS;
+    Ok(Json(json!({
+        "format": "crai-counterfactual-dependency-impact-v1",
+        "status": if truncated { "partial" } else { "complete" },
+        "source_claim_id": source_claim_id,
+        "as_of_unix": as_of,
+        "removed_relation_count": removed_edges.len(),
+        "remaining_relation_scan_count": remaining_edges.len(),
+        "max_depth": max_depth,
+        "max_nodes_per_removed_edge": MAX_NODES,
+        "max_paths": MAX_PATHS,
+        "impact_path_count": paths.len(),
+        "impact_paths": paths,
+        "truncated": truncated,
+        "semantics": "Each path starts with a relation backed by the selected source claim and continues through currently eligible directed relations. The result identifies dependency paths that would lose this evidence link if the selected claim were invalidated. It does not establish that downstream claims are false, nor does it prove causal dependence; alternate evidence paths may exist."
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct GraphSearchQuery {
     pub q: String,
     pub as_of_unix: Option<i64>,
