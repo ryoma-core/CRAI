@@ -990,7 +990,7 @@ pub async fn evaluate_graph_conflicts(
     Ok(Json(json!({
         "format": "crai-graph-conflict-evaluation-v1",
         "status": if truncated { "partial" } else { "complete" },
-        "as_of_unix": request.as_of_unix,
+        "as_of_unix": as_of,
         "exclusive_predicates": predicates,
         "scanned_assertion_count": assertions.len(),
         "candidate_conflict_count": conflicts.len(),
@@ -1046,6 +1046,7 @@ pub async fn analyze_knowledge_gaps(
         ));
     }
 
+    let as_of = request.as_of_unix.unwrap_or_else(now_unix);
     let mut entity_ids = BTreeSet::new();
     for id in request.entity_ids {
         let id = id.trim().to_string();
@@ -1109,16 +1110,12 @@ pub async fn analyze_knowledge_gaps(
     assertion_builder
         .push(") AND c.validation_status IN ('verified','unverified','conflicted')")
         .push(" AND (");
-    if let Some(as_of) = request.as_of_unix {
-        assertion_builder
-            .push("(r.valid_from_unix <= ")
-            .push_bind(as_of)
-            .push(" AND (r.valid_to_unix IS NULL OR r.valid_to_unix >= ")
-            .push_bind(as_of)
-            .push("))");
-    } else {
-        assertion_builder.push("1=1");
-    }
+    assertion_builder
+        .push("(r.valid_from_unix <= ")
+        .push_bind(as_of)
+        .push(" AND (r.valid_to_unix IS NULL OR r.valid_to_unix >= ")
+        .push_bind(as_of)
+        .push("))");
     assertion_builder
         .push(") ORDER BY r.subject_entity_id,r.predicate,r.id LIMIT ")
         .push_bind(MAX_ASSERTIONS + 1);
@@ -1831,6 +1828,38 @@ pub async fn list_graph(
         "node_count":node_count,"edge_count":edge_count,
         "semantics":"Only relations supported by non-rejected claims are admitted; confidence is evidence-adjusted."
     })))
+}
+
+#[cfg(test)]
+mod knowledge_gap_classification_tests {
+    use super::*;
+
+    #[test]
+    fn gap_classification_distinguishes_missing_unverified_supported_and_conflicted() {
+        assert_eq!(classify_knowledge_gap(&[]), "missing");
+        assert_eq!(
+            classify_knowledge_gap(&[("object-a".into(), "unverified".into())]),
+            "unverified"
+        );
+        assert_eq!(
+            classify_knowledge_gap(&[
+                ("object-a".into(), "unverified".into()),
+                ("object-a".into(), "verified".into())
+            ]),
+            "supported"
+        );
+        assert_eq!(
+            classify_knowledge_gap(&[
+                ("object-a".into(), "verified".into()),
+                ("object-b".into(), "verified".into())
+            ]),
+            "conflicted"
+        );
+        assert_eq!(
+            classify_knowledge_gap(&[("object-a".into(), "conflicted".into())]),
+            "conflicted"
+        );
+    }
 }
 
 #[cfg(test)]
