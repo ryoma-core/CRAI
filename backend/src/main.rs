@@ -8272,8 +8272,12 @@ async fn chat(
                         "retrieval_top_k": retrieval_top_k
                     }),
                     evidence_refs: vec![
-                        query_execution_id.clone().expect("QueryExecution ID was initialized"),
-                        retrieval_run_id.clone().expect("RetrievalRun ID was initialized")
+                        query_execution_id
+                            .clone()
+                            .expect("QueryExecution ID was initialized"),
+                        retrieval_run_id
+                            .clone()
+                            .expect("RetrievalRun ID was initialized")
                     ],
                 },
                 unix_timestamp()?,
@@ -8618,8 +8622,12 @@ async fn chat(
                         "fallback_reasons": retrieval_trace.fallback_reasons
                     }),
                     evidence_refs: vec![
-                        query_execution_id.clone().expect("QueryExecution ID was initialized"),
-                        retrieval_run_id.clone().expect("RetrievalRun ID was initialized")
+                        query_execution_id
+                            .clone()
+                            .expect("QueryExecution ID was initialized"),
+                        retrieval_run_id
+                            .clone()
+                            .expect("RetrievalRun ID was initialized")
                     ],
                 },
                 unix_timestamp()?,
