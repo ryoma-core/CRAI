@@ -9141,21 +9141,9 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
             && item.get("passed").and_then(Value::as_bool) == Some(true)
             && item.get("status").and_then(Value::as_str) != Some("failed")
     });
-    let toolchain_success = results.iter().enumerate().rev().any(|(index, item)| {
-        evidence_is_after_failure(index)
-            && item
-                .pointer("/result/toolchain_execution/status")
-                .and_then(Value::as_str)
-                == Some("succeeded")
-            && item
-                .pointer("/result/toolchain_execution/exit_code")
-                .and_then(Value::as_i64)
-                == Some(0)
-            && item
-                .pointer("/result/toolchain_execution/timed_out")
-                .and_then(Value::as_bool)
-                != Some(true)
-    });
+    // A successful compile/build is supporting evidence, not a repair
+    // postcondition. Code repairs require an explicit controlled verification
+    // result; asset repairs use the stronger Blender/GLB/Bevy evidence below.
     let asset_success = results.iter().enumerate().rev().any(|(index, item)| {
         evidence_is_after_failure(index)
             && item
@@ -9175,7 +9163,7 @@ fn repair_outcome(results: &[Value], run_status: &str) -> &'static str {
                 .and_then(Value::as_bool)
                 == Some(true)
     });
-    if controlled_success || toolchain_success || asset_success {
+    if controlled_success || asset_success {
         return "verified_success";
     }
     "unverified"
@@ -16658,6 +16646,18 @@ mod tests {
         );
         assert_eq!(repair_outcome(&[], "completed"), "unverified");
         assert_eq!(repair_outcome(&[], "failed"), "unresolved");
+    }
+
+    #[test]
+    fn successful_toolchain_build_without_postcondition_does_not_verify_repair() {
+        let results = vec![
+            json!({"type":"request_toolchain_job","status":"failed","error":"initial build failed"}),
+            json!({"result":{"toolchain_execution":{
+                "status":"succeeded","exit_code":0,"timed_out":false
+            }}}),
+        ];
+        assert_eq!(repair_outcome(&results, "completed"), "unverified");
+        assert!(repair_verification_evidence(&results).is_empty());
     }
 
     #[test]
