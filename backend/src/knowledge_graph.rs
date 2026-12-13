@@ -1001,6 +1001,190 @@ pub async fn evaluate_graph_conflicts(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct KnowledgeGapRequest {
+    pub entity_ids: Vec<String>,
+    pub required_predicates: Vec<String>,
+    pub as_of_unix: Option<i64>,
+}
+
+fn classify_knowledge_gap(assertions: &[(String, String)]) -> &'static str {
+    if assertions.is_empty() {
+        return "missing";
+    }
+    let distinct_objects = assertions
+        .iter()
+        .map(|(object_id, _)| object_id)
+        .collect::<BTreeSet<_>>();
+    if distinct_objects.len() > 1 || assertions.iter().any(|(_, status)| status == "conflicted") {
+        return "conflicted";
+    }
+    if assertions.iter().any(|(_, status)| status == "verified") {
+        "supported"
+    } else {
+        "unverified"
+    }
+}
+
+/// Read-only coverage analysis for explicitly requested entity/predicate pairs.
+/// "missing" means no eligible assertion is stored, not that the proposition is false.
+pub async fn analyze_knowledge_gaps(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<KnowledgeGapRequest>,
+) -> ApiResult {
+    const MAX_ENTITIES: usize = 100;
+    const MAX_PREDICATES: usize = 32;
+    const MAX_ASSERTIONS: i64 = 5_000;
+
+    if request.entity_ids.is_empty()
+        || request.entity_ids.len() > MAX_ENTITIES
+        || request.required_predicates.is_empty()
+        || request.required_predicates.len() > MAX_PREDICATES
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Supply 1..=100 entity_ids and 1..=32 required_predicates",
+        ));
+    }
+
+    let mut entity_ids = BTreeSet::new();
+    for id in request.entity_ids {
+        let id = id.trim().to_string();
+        if !bounded_graph_text(&id, 128) || !entity_ids.insert(id) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "entity_ids must be unique, non-empty, and at most 128 bytes",
+            ));
+        }
+    }
+    let mut predicates = BTreeSet::new();
+    for predicate in request.required_predicates {
+        let predicate = predicate.trim().to_string();
+        if !bounded_graph_text(&predicate, 128) || !predicates.insert(predicate) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "required_predicates must be unique, non-empty, and at most 128 bytes",
+            ));
+        }
+    }
+
+    let mut known_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id FROM knowledge_graph_entities WHERE id IN (",
+    );
+    {
+        let mut separated = known_builder.separated(",");
+        for id in &entity_ids {
+            separated.push_bind(id);
+        }
+    }
+    known_builder.push(")");
+    let known_rows = known_builder
+        .build()
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let known_entities = known_rows
+        .into_iter()
+        .map(|row| row.get::<String, _>("id"))
+        .collect::<BTreeSet<_>>();
+
+    let mut assertion_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT r.subject_entity_id,r.predicate,r.object_entity_id,c.validation_status
+         FROM knowledge_graph_relations r
+         JOIN knowledge_claims c ON c.id=r.source_claim_id
+         WHERE r.subject_entity_id IN (",
+    );
+    {
+        let mut separated = assertion_builder.separated(",");
+        for id in &known_entities {
+            separated.push_bind(id);
+        }
+    }
+    assertion_builder.push(") AND r.predicate IN (");
+    {
+        let mut separated = assertion_builder.separated(",");
+        for predicate in &predicates {
+            separated.push_bind(predicate);
+        }
+    }
+    assertion_builder
+        .push(") AND c.validation_status IN ('verified','unverified','conflicted')")
+        .push(" AND (");
+    if let Some(as_of) = request.as_of_unix {
+        assertion_builder
+            .push("(r.valid_from_unix <= ")
+            .push_bind(as_of)
+            .push(" AND (r.valid_to_unix IS NULL OR r.valid_to_unix >= ")
+            .push_bind(as_of)
+            .push("))");
+    } else {
+        assertion_builder.push("1=1");
+    }
+    assertion_builder
+        .push(") ORDER BY r.subject_entity_id,r.predicate,r.id LIMIT ")
+        .push_bind(MAX_ASSERTIONS + 1);
+
+    let rows = if known_entities.is_empty() {
+        Vec::new()
+    } else {
+        assertion_builder
+            .build()
+            .fetch_all(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    };
+    let truncated = rows.len() as i64 > MAX_ASSERTIONS;
+    let mut grouped = BTreeMap::<(String, String), Vec<(String, String)>>::new();
+    for row in rows.into_iter().take(MAX_ASSERTIONS as usize) {
+        let key = (
+            row.get::<String, _>("subject_entity_id"),
+            row.get::<String, _>("predicate"),
+        );
+        grouped.entry(key).or_default().push((
+            row.get::<String, _>("object_entity_id"),
+            row.get::<String, _>("validation_status"),
+        ));
+    }
+
+    let mut results = Vec::with_capacity(entity_ids.len() * predicates.len());
+    for entity_id in &entity_ids {
+        for predicate in &predicates {
+            let known = known_entities.contains(entity_id);
+            let assertions = grouped
+                .get(&(entity_id.clone(), predicate.clone()))
+                .cloned()
+                .unwrap_or_default();
+            let observed_status = if known {
+                Some(classify_knowledge_gap(&assertions))
+            } else {
+                None
+            };
+            results.push(json!({
+                "entity_id": entity_id,
+                "predicate": predicate,
+                "status": if !known { "unknown_entity" } else if truncated { "partial" } else { observed_status.unwrap_or("missing") },
+                "observed_status": observed_status,
+                "assertion_count": assertions.len(),
+                "distinct_object_count": assertions.iter().map(|(object, _)| object).collect::<BTreeSet<_>>().len()
+            }));
+        }
+    }
+
+    Ok(Json(json!({
+        "format": "crai-knowledge-gap-analysis-v1",
+        "status": if truncated { "partial" } else { "complete" },
+        "as_of_unix": request.as_of_unix,
+        "entity_count": entity_ids.len(),
+        "known_entity_count": known_entities.len(),
+        "predicate_count": predicates.len(),
+        "scanned_assertion_count": grouped.values().map(Vec::len).sum::<usize>(),
+        "assertion_limit": MAX_ASSERTIONS,
+        "truncated": truncated,
+        "results": results,
+        "semantics": "supported means at least one verified assertion and no detected conflict; unverified means eligible assertions exist but none are verified; conflicted means competing object values or a conflicted source claim; missing means no eligible stored assertion exists and does not mean false in reality; unknown_entity means the entity ID is not stored. A partial response must not be interpreted as a complete absence or conflict assessment."
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct GraphSearchQuery {
     pub q: String,
     pub as_of_unix: Option<i64>,
