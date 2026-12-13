@@ -20464,7 +20464,10 @@ mod concurrent_resume_claim_tests {
         );
         let left = left.unwrap();
         let right = right.unwrap();
-        assert_ne!(left, right, "exactly one concurrent resume request must claim the run");
+        assert_ne!(
+            left, right,
+            "exactly one concurrent resume request must claim the run"
+        );
 
         let status: String =
             sqlx::query_scalar("SELECT status FROM agent_runs WHERE id='resume-race-run'")
@@ -20479,7 +20482,10 @@ mod concurrent_resume_claim_tests {
         .fetch_one(&databases.agent)
         .await
         .unwrap();
-        assert_eq!(audit_count, 1, "the winning claim must write one audit event");
+        assert_eq!(
+            audit_count, 1,
+            "the winning claim must write one audit event"
+        );
 
         second_pool.close().await;
         databases.user.close().await;
