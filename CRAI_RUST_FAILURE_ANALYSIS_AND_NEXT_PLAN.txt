@@ -6943,3 +6943,39 @@ CI HISTORY
 
 END OF FOLLOW-UP
 ====================================================================
+
+
+====================================================================
+FOLLOW-UP: 2026-12-13 - CI #292 COMPILE FINDING AND CI #293
+====================================================================
+
+CI #292 / run 49070176944
+-------------------------
+- Backend Linux cargo check failed after Rust formatting passed.
+- Compiler evidence:
+  error[E0425]: cannot find value 'as_of' in this scope
+  backend/src/knowledge_graph.rs:993
+- Root cause: the prior response timestamp correction was applied to the
+  graph-conflict evaluation response as well as the Knowledge Gap response.
+  The conflict handler does not define a local as_of variable; it intentionally
+  reports the optional request.as_of_unix value.
+- Corrected only the graph-conflict response field to request.as_of_unix.
+- No other as_of_unix response occurrences were changed.
+
+FIX COMMIT
+----------
+- 63a7eaaf37513ba417ddf0dd83a6787260052b0c
+  fix(knowledge): preserve conflict evaluation request timestamp
+
+CI #293 / run 49070318151
+-------------------------
+- Triggered for the corrected source commit above.
+- Latest observed status: running.
+- Frontend lint and production build passed.
+- Game E2E SDK formatting, cargo check, and Clippy passed; its tests were
+  also reported successful in the latest observed job summary.
+- Backend Linux/Windows and Asset Agent Windows jobs were still in progress.
+- Do not claim the consolidated CI passed until every job reaches success.
+
+END OF FOLLOW-UP
+====================================================================
