@@ -6418,3 +6418,39 @@ through QueryExecution, RetrievalRun, Agent Run, DAG, repair attempts, and the
 final Evidence Envelope. Continue the call-graph audit with persisted
 integration tests; do not claim end-to-end lineage completion from these
 boundary tests alone.
+
+
+13. CI FAILURE ANALYSIS AND FORMAT CORRECTION (2026-12-13)
+---------------------------------------------------------
+Failed validation:
+  Workflow run: 49061510517 (CI #266)
+  Tested commit: 34879acc067702253fe262df7d270e2ffe9affd3
+
+Observed failure:
+- Backend Linux and Backend Windows jobs both stopped at
+  `cargo fmt --manifest-path backend/Cargo.toml --all -- --check`.
+- The only reported diffs were in the newly appended
+  `parent_execution_id_validation_tests` module in
+  backend/src/agent_execution.rs:
+  (1) one extra blank line before #[cfg(test)];
+  (2) two long assert expressions needed rustfmt line wrapping.
+- Backend cargo check, Clippy, tests, and release build were skipped because
+  the format step failed first. Therefore this run provides no new evidence
+  about compilation or test correctness.
+- Frontend and Asset Agent Windows jobs passed. Game E2E SDK job passed.
+
+Correction:
+- Commit: 4ee248b44468edc60143a6c0c0669d43d836445a
+- File: backend/src/agent_execution.rs
+- Removed the extra blank line and applied the exact rustfmt wrapping shown
+  by both Linux and Windows runner diffs.
+- This is a formatting-only correction; no behavior or test assertions were
+  changed.
+
+Next validation:
+- Require the complete CI run for commit 4ee248b44468edc60143a6c0c0669d43d836445a.
+- If formatting passes, inspect cargo check, Clippy, unit tests, and release
+  build on both Linux and Windows before continuing feature work.
+- Then resume the requested 10-domain work, starting with the full execution
+  lineage integration graph and DAG lease-loss/recovery race tests.
+- No Runtime or Knowledge Sync was started.
