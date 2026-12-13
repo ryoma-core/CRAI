@@ -1205,7 +1205,7 @@ fn build_counterfactual_impact_paths(
     max_depth: usize,
     max_nodes: usize,
     max_paths: usize,
-) -> Vec<Value> {
+) -> (Vec<Value>, Vec<&'static str>) {
     let mut adjacency = BTreeMap::<String, Vec<usize>>::new();
     for (index, edge) in remaining_edges.iter().enumerate() {
         adjacency
@@ -1215,29 +1215,42 @@ fn build_counterfactual_impact_paths(
     }
 
     let mut results = Vec::new();
+    let mut truncation_reasons = BTreeSet::new();
     for removed in removed_edges {
-        let mut visited = BTreeSet::from([removed.subject_id.clone(), removed.object_id.clone()]);
+        let initial_visited =
+            BTreeSet::from([removed.subject_id.clone(), removed.object_id.clone()]);
         let mut queue = VecDeque::from([(
             removed.object_id.clone(),
             vec![removed.subject_name.clone(), removed.object_name.clone()],
             Vec::<Value>::new(),
             1usize,
+            initial_visited,
         )]);
-        while let Some((current_id, node_names, downstream_edges, depth)) = queue.pop_front() {
-            if depth > max_depth || results.len() >= max_paths {
+        while let Some((current_id, node_names, downstream_edges, depth, visited_path)) =
+            queue.pop_front()
+        {
+            if depth > max_depth {
                 continue;
             }
             let Some(outgoing) = adjacency.get(&current_id) else {
                 continue;
             };
             for edge_index in outgoing {
-                if results.len() >= max_paths || visited.len() >= max_nodes {
-                    break;
-                }
                 let edge = &remaining_edges[*edge_index];
-                if !visited.insert(edge.object_id.clone()) {
+                if visited_path.contains(&edge.object_id) {
                     continue;
                 }
+                if visited_path.len() >= max_nodes {
+                    truncation_reasons.insert("max_nodes_per_path");
+                    continue;
+                }
+                if results.len() >= max_paths {
+                    truncation_reasons.insert("max_paths");
+                    break;
+                }
+
+                let mut next_visited = visited_path.clone();
+                next_visited.insert(edge.object_id.clone());
                 let mut next_nodes = node_names.clone();
                 next_nodes.push(edge.object_name.clone());
                 let mut next_edges = downstream_edges.clone();
@@ -1260,11 +1273,17 @@ fn build_counterfactual_impact_paths(
                     "remaining_path_edges": next_edges,
                     "downstream_depth": depth
                 }));
-                queue.push_back((edge.object_id.clone(), next_nodes, next_edges, depth + 1));
+                queue.push_back((
+                    edge.object_id.clone(),
+                    next_nodes,
+                    next_edges,
+                    depth + 1,
+                    next_visited,
+                ));
             }
         }
     }
-    results
+    (results, truncation_reasons.into_iter().collect())
 }
 
 /// Reports graph paths whose evidence chain begins with relations backed by a
@@ -1364,14 +1383,22 @@ pub async fn analyze_counterfactual_impact(
             source_claim_id: row.get("source_claim_id"),
         })
         .collect::<Vec<_>>();
-    let paths = build_counterfactual_impact_paths(
+    let (paths, traversal_truncation_reasons) = build_counterfactual_impact_paths(
         &removed_edges,
         &remaining_edges,
         max_depth,
         MAX_NODES,
         MAX_PATHS,
     );
-    let truncated = removed_truncated || remaining_truncated || paths.len() >= MAX_PATHS;
+    let mut truncation_reasons = Vec::new();
+    if removed_truncated {
+        truncation_reasons.push("removed_relation_scan_limit");
+    }
+    if remaining_truncated {
+        truncation_reasons.push("remaining_relation_scan_limit");
+    }
+    truncation_reasons.extend(traversal_truncation_reasons);
+    let truncated = !truncation_reasons.is_empty();
     Ok(Json(json!({
         "format": "crai-counterfactual-dependency-impact-v1",
         "status": if truncated { "partial" } else { "complete" },
@@ -1385,6 +1412,7 @@ pub async fn analyze_counterfactual_impact(
         "impact_path_count": paths.len(),
         "impact_paths": paths,
         "truncated": truncated,
+        "truncation_reasons": truncation_reasons,
         "semantics": "Each path starts with a relation backed by the selected source claim and continues through currently eligible directed relations. The result identifies dependency paths that would lose this evidence link if the selected claim were invalidated. It does not establish that downstream claims are false, nor does it prove causal dependence; alternate evidence paths may exist."
     })))
 }
@@ -2080,8 +2108,10 @@ mod counterfactual_impact_tests {
                 "claim-q",
             ),
         ];
-        let paths = build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 20);
+        let (paths, truncation_reasons) =
+            build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 20);
         assert_eq!(paths.len(), 2);
+        assert!(truncation_reasons.is_empty());
         assert_eq!(paths[0]["invalidated_relation"]["relation_id"], "removed");
         assert_eq!(paths[0]["path_nodes"], json!(["Alpha", "Beta", "Gamma"]));
         assert_eq!(
@@ -2089,6 +2119,29 @@ mod counterfactual_impact_tests {
             json!(["Alpha", "Beta", "Gamma", "Delta"])
         );
         assert_eq!(paths[1]["remaining_path_edges"][1]["relation_id"], "r3");
+    }
+
+    #[test]
+    fn impact_analysis_preserves_alternate_paths_to_the_same_downstream_node() {
+        let removed = vec![edge(
+            "removed", "a", "Alpha", "owns", "b", "Beta", "claim-x",
+        )];
+        let remaining = vec![
+            edge("r2", "b", "Beta", "links", "c", "Gamma", "claim-y"),
+            edge("r3", "b", "Beta", "links", "d", "Delta", "claim-z"),
+            edge("r4", "c", "Gamma", "supports", "e", "Epsilon", "claim-q"),
+            edge("r5", "d", "Delta", "supports", "e", "Epsilon", "claim-r"),
+        ];
+        let (paths, reasons) =
+            build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 20);
+        let alternate_paths = paths
+            .iter()
+            .filter(|path| path["path_nodes"].as_array().is_some_and(|nodes| {
+                nodes.last().and_then(Value::as_str) == Some("Epsilon")
+            }))
+            .count();
+        assert_eq!(alternate_paths, 2);
+        assert!(reasons.is_empty());
     }
 
     #[test]
@@ -2100,14 +2153,18 @@ mod counterfactual_impact_tests {
             edge("r2", "b", "Beta", "hosts", "c", "Gamma", "claim-y"),
             edge("r3", "c", "Gamma", "uses", "d", "Delta", "claim-z"),
         ];
-        assert_eq!(
-            build_counterfactual_impact_paths(&removed, &remaining, 1, 20, 20).len(),
-            1
-        );
-        assert_eq!(
-            build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 1).len(),
-            1
-        );
+        let (depth_limited, depth_reasons) =
+            build_counterfactual_impact_paths(&removed, &remaining, 1, 20, 20);
+        assert_eq!(depth_limited.len(), 1);
+        assert!(depth_reasons.is_empty());
+        let (path_limited, path_reasons) =
+            build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 1);
+        assert_eq!(path_limited.len(), 1);
+        assert!(path_reasons.contains(&"max_paths"));
+        let (node_limited, node_reasons) =
+            build_counterfactual_impact_paths(&removed, &remaining, 3, 2, 20);
+        assert_eq!(node_limited.len(), 0);
+        assert!(node_reasons.contains(&"max_nodes_per_path"));
     }
 }
 
