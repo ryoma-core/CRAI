@@ -3139,11 +3139,15 @@ fn effective_job_result_success(job_type: &str, result: &JobResult) -> bool {
         return false;
     }
     if job_type == "asset_pipeline_e2e" {
+        let bevy_runtime_version_present = result
+            .bevy_version
+            .as_deref()
+            .is_some_and(|version| !version.trim().is_empty());
         let verified = result.verification_report.as_ref().is_some_and(|report| {
             report.get("success").and_then(Value::as_bool) == Some(true)
                 || report.get("passed").and_then(Value::as_bool) == Some(true)
         });
-        if !verified {
+        if !bevy_runtime_version_present || !verified {
             return false;
         }
     }
@@ -4250,6 +4254,7 @@ mod job_result_tests {
     fn asset_success_requires_positive_qa_evidence() {
         let valid: JobResult = serde_json::from_value(json!({
             "success":true,"output_files":["asset.glb"],
+            "bevy_version":"0.16.1",
             "quality_report":{"passed":true},
             "glb_validation":{"valid":true},
             "verification_report":{"success":true}
@@ -4301,6 +4306,18 @@ mod job_result_tests {
         assert!(!effective_job_result_success(
             "asset_pipeline_e2e",
             &missing_bevy
+        ));
+
+        let missing_bevy_version: JobResult = serde_json::from_value(json!({
+            "success":true,"output_files":["asset.glb"],
+            "quality_report":{"passed":true},
+            "glb_validation":{"valid":true},
+            "verification_report":{"success":true}
+        }))
+        .unwrap();
+        assert!(!effective_job_result_success(
+            "asset_pipeline_e2e",
+            &missing_bevy_version
         ));
     }
 
