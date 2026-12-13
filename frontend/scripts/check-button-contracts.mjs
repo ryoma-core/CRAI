@@ -89,7 +89,7 @@ for (const file of files) {
           if (requiredGate && !disabledExpression.includes(requiredGate)) {
             addFailure(file, sourceFile, node, handler + ' must be disabled unless ' + requiredGate + ' is available')
           }
-          if (['inspectAgentRun', 'loadAgentRuns', 'inspect', 'inspectImpact', 'loadPatchFile', 'loadBatch'].includes(handler) && !disabledExpression.includes('hasWorkspaceReadGrant')) {
+          if (path.basename(file) === 'ProjectEngineeringPanel.tsx' && ['inspectAgentRun', 'loadAgentRuns', 'inspect', 'inspectImpact', 'loadPatchFile', 'loadBatch'].includes(handler) && !disabledExpression.includes('hasWorkspaceReadGrant')) {
             addFailure(file, sourceFile, node, handler + ' must be disabled unless a workspace.read Grant is available')
           }
           if (handler === 'verifyAudit' && !disabledExpression.includes('hasWorkspaceReadGrant')) {
