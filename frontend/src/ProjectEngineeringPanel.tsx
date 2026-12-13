@@ -817,7 +817,7 @@ export default function ProjectEngineeringPanel({
       <details className="project-engineering-patch">
         <summary>Agent 실행 기록 · {agentRuns.length}</summary>
         <div className="project-engineering-batch-list">
-          {agentRuns.map((run) => <button key={run.run_id} onClick={() => void inspectAgentRun(run.run_id)}>
+          {agentRuns.map((run) => <button key={run.run_id} onClick={() => void inspectAgentRun(run.run_id)} disabled={!hasWorkspaceReadGrant}>
             <span>{run.request.slice(0, 120)}</span><b>{run.status}</b><small>{new Date(run.started_at_unix * 1000).toLocaleString()} · stage {run.execution_stage ?? 'unknown'} · round {run.execution_round ?? 0} / action {run.execution_action_index ?? 0} · rounds {run.round_count ?? 0} / checkpoints {run.checkpoint_count ?? 0} · {run.status === 'failed' && run.resume_available && !run.cancel_requested ? 'resume ready' : run.status === 'awaiting_approval' && run.resume_available ? 'waiting for approved job completion' : run.resume_available ? 'context saved' : 'resume unavailable'} · repair {agentRunRepairLabel(run)} · {run.run_id}</small>
           </button>)}
           {!agentRuns.length && <small>아직 저장된 Agent 실행 기록이 없습니다.</small>}
@@ -829,7 +829,7 @@ export default function ProjectEngineeringPanel({
             <button onClick={() => void resumeAgentRun()} disabled={busy || !hasWorkspaceWriteGrant}>{selectedAgentRun.status === 'awaiting_approval' ? '승인된 Patch/Toolchain Job 이후 Agent Run 이어서 실행' : '중단된 Agent Run 이어서 실행'}</button>}
           <pre className="project-engineering-result">{JSON.stringify(selectedAgentRun, null, 2)}</pre>
         </>}
-        <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))}>실행 기록 새로고침</button>
+        <button onClick={() => void loadAgentRuns().then(setAgentRuns).catch((err) => setError(err instanceof Error ? err.message : 'Agent Run 목록을 불러오지 못했습니다.'))} disabled={busy || !hasWorkspaceReadGrant}>실행 기록 새로고침</button>
         <button onClick={() => void recoverStaleAgentRuns()} disabled={busy || !hasWorkspaceWriteGrant}>65분 이상 멈춘 Agent Run 복구</button>
         <small>명시적으로 복구를 요청해. 완료된 Checkpoint는 보존하고 미완료 Action은 자동 재실행하지 않아. workspace.write 권한이 필요해.</small>
         <div className="project-engineering-actions">
@@ -868,15 +868,15 @@ export default function ProjectEngineeringPanel({
         </article>)}{!tasks.length && <small>등록된 작업이 없습니다.</small>}</div>
       </details>
       <div className="project-engineering-actions">
-        <button onClick={() => void inspect('Project manifest', '/manifest')} disabled={busy}>프로젝트 구성 정보</button>
-        <button onClick={() => void inspect('Semantic analysis', '/semantic')} disabled={busy}>의미 분석</button>
-        <button onClick={() => void inspect('Symbol graph', '/symbol-graph')} disabled={busy}>심볼 그래프</button>
-        <button onClick={() => void inspect('Call graph', '/call-graph?depth=2&limit=500')} disabled={busy}>호출 그래프</button>
-        <button onClick={() => void inspect('의존성', '/dependencies')} disabled={busy}>의존성</button>
+        <button onClick={() => void inspect('Project manifest', '/manifest')} disabled={busy || !hasWorkspaceReadGrant}>프로젝트 구성 정보</button>
+        <button onClick={() => void inspect('Semantic analysis', '/semantic')} disabled={busy || !hasWorkspaceReadGrant}>의미 분석</button>
+        <button onClick={() => void inspect('Symbol graph', '/symbol-graph')} disabled={busy || !hasWorkspaceReadGrant}>심볼 그래프</button>
+        <button onClick={() => void inspect('Call graph', '/call-graph?depth=2&limit=500')} disabled={busy || !hasWorkspaceReadGrant}>호출 그래프</button>
+        <button onClick={() => void inspect('의존성', '/dependencies')} disabled={busy || !hasWorkspaceReadGrant}>의존성</button>
       </div>
       <div className="project-engineering-impact">
         <input value={symbol} onChange={(event) => setSymbol(event.target.value)} placeholder="영향을 분석할 심볼 이름" />
-        <button onClick={() => void inspectImpact()} disabled={busy || !symbol.trim()}>영향 분석</button>
+        <button onClick={() => void inspectImpact()} disabled={busy || !hasWorkspaceReadGrant || !symbol.trim()}>영향 분석</button>
       </div>
       <div className="project-engineering-batch-list">
         <strong>최근 패치 묶음 · {batches.length}</strong>
@@ -894,14 +894,14 @@ export default function ProjectEngineeringPanel({
         </select></label>
         <div className="project-engineering-single-file">
           <label>프로젝트 기준 파일 경로<input value={patchPath} onChange={(event) => { setPatchPath(event.target.value); setPatchFileLoaded(false) }} placeholder="src/main.rs" /></label>
-          <button onClick={() => void loadPatchFile()} disabled={busy || !patchPath.trim()}>현재 파일 불러오기</button>
+          <button onClick={() => void loadPatchFile()} disabled={busy || !hasWorkspaceReadGrant || !patchPath.trim()}>현재 파일 불러오기</button>
           <label>변경할 전체 파일 내용<textarea value={proposedContent} onChange={(event) => setProposedContent(event.target.value)} rows={12} spellCheck={false} /></label>
           <button onClick={() => void createSingleFileBatch()} disabled={busy || !hasWorkspaceWriteGrant || !patchPath.trim() || !patchFileLoaded}>단일 파일 변경안 만들기</button>
         </div>
         <label>고급 설정 · 다중 파일 JSON<textarea value={filesJson} onChange={(event) => setFilesJson(event.target.value)} rows={10} spellCheck={false} /></label>
         <div className="project-engineering-actions">
           <button onClick={() => void createBatch()} disabled={busy || !hasWorkspaceWriteGrant}>변경안 만들기</button>
-          <button onClick={() => void loadBatch()} disabled={busy || !batchId}>상태 새로고침</button>
+          <button onClick={() => void loadBatch()} disabled={busy || !hasWorkspaceReadGrant || !batchId}>상태 새로고침</button>
           <button onClick={() => void approveBatch()} disabled={busy || !hasWorkspaceWriteGrant || !batchId || batchStatus !== 'proposed'}>승인</button>
           <button className="project-engineering-apply" onClick={() => void applyBatch()} disabled={busy || !hasWorkspaceWriteGrant || !batchId || batchStatus !== 'approved'}>변경 적용</button>
           <button onClick={() => void rollbackBatch()} disabled={busy || !hasWorkspaceWriteGrant || !batchId || batchStatus !== 'applied' || rollbackStatus === 'rolled_back'}>변경 되돌리기</button>
