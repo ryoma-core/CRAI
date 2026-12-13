@@ -6740,3 +6740,170 @@ Safety:
 
 END OF SESSION UPDATE
 ====================================================================
+
+
+====================================================================
+SESSION UPDATE: 2026-12-13 - TEN-AREA RELIABILITY CONSOLIDATION
+====================================================================
+
+SCOPE
+-----
+The ten requested areas were audited together against the current master
+source. Existing implementations were preserved; this pass focused on
+closing concrete correctness gaps rather than duplicating already-present
+subsystems.
+
+TEN-AREA AUDIT
+--------------
+1. DAG Scheduler Lease Loss / Recovery Race
+- Existing scheduler code uses lease owner + monotonically increasing epoch,
+  expiry checks, compare-and-swap recovery claims, atomic capacity checks,
+  and cancellation of in-flight operations on lease loss.
+- Existing tests cover stale-worker rejection after reclaim, one-winner
+  recovery across independent SQLite pools, write-failure rollback, live
+  lease capacity, and expiry/retry behavior.
+- No scheduler runtime was started in this pass.
+
+2. Multi-Agent Conflict / Reviewer Quality
+- Existing role-message flow binds dispatch lease epoch and task/run identity.
+- Existing arbitration validates bounded evidence references, evidence
+  provenance, distinct specialist artifacts, conflicting findings, and
+  Reviewer/Tester tool-feedback linkage.
+- Completion judgement requires an independent evidence-consistent review
+  and rejects sequential/unfenced review.
+- Existing tests cover cross-specialist evidence borrowing, unsupported
+  findings, self-review, and unresolved conflicts.
+
+3. Self-Repair Postcondition / Rollback
+- Existing repair attempts are fingerprint-deduplicated, transactionally
+  claimed, capped at three, and linked to Parent Execution ID.
+- Existing verification evidence is accepted only after the latest failure.
+- Concrete correctness gap fixed in this pass: a successful toolchain build
+  alone no longer promotes a repair to verified_success. Code repair now
+  requires explicit controlled post-change verification; asset repair still
+  requires its positive QA, GLB, and runtime verification evidence.
+- Added regression test for build-success-without-postcondition.
+- Existing SQL rollback and workspace compensation paths remain in place;
+  destructive filesystem rollback was not exercised.
+
+4. Cancellation / Deadline / Resource Budget
+- Existing model follow-up future is dropped when cancellation is observed.
+- Existing stage budgets, total run cap, action-round budget, and cancellation
+  checks are present.
+- Existing resource telemetry distinguishes CPU, RAM, VRAM, queue pressure,
+  hysteresis, and dispatch throttling.
+- Remaining external validation: child process termination and end-to-end
+  deadline propagation under real model/asset workers.
+
+5. Experience Memory Reuse / Evaluation
+- Existing memory ranking includes lexical relevance, recency, confidence,
+  provenance, outcome class, and verified-success weighting.
+- Verified promotion requires distinct source and verification runs,
+  artifact path/hash, and verifier identity.
+- Failure outcomes are retained as anti-patterns; unverified success is
+  quarantined. Existing tests cover conflict and lifecycle handling.
+- Remaining validation: measured reuse uplift on a held-out repeat-problem
+  dataset, not just retrieval ranking unit tests.
+
+6. Asset Intelligence Production Pipeline
+- Existing asset project research, claim review, production handoff, job
+  revisions, QA rework policy, artifact upload, worker heartbeat, and
+  cancellation flows are present.
+- Asset success is gated by positive QA evidence and valid GLB evidence.
+
+7. Blender -> GLB -> Bevy
+- Existing structured worker result includes Blender/Bevy versions, quality
+  report, GLB validation, and runtime verification report.
+- Concrete correctness gap fixed: asset_pipeline_e2e now requires a non-empty
+  Bevy runtime version as well as a successful runtime verification report.
+- Added regression test for a passing generic verification report with a
+  missing Bevy version.
+- Actual Blender execution, GLB loading, Bevy scene/animation playback, and
+  Windows worker integration still require workstation E2E evidence.
+
+8. Evaluation Harness
+- Existing retrieval metrics include Recall@K, Precision@K, MRR, and NDCG@K.
+- Existing answer evaluation includes independent claim review, unsupported
+  claim/hallucination signals, reasoning-step review, completeness coverage,
+  reviewer calibration, and blind human gold labels.
+- Existing report comparison rejects incompatible dataset fingerprints,
+  versions, top-K values, case counts, and Knowledge generations.
+- Remaining validation: end-to-end metric coverage and repeatable before/after
+  reports across all agent, repair, memory, and asset workflows.
+
+9. Game Development E2E
+- Existing Game E2E SDK has its own CI format/check/Clippy/test/release job.
+- Existing Studio workflow profiles define discovery, acceptance criteria,
+  architecture, code review, automated tests, regression evidence, and
+  runtime evidence as required gates for full workflows.
+- Actual generated game project build, launch, gameplay smoke, and asset
+  integration still require a real project runner and workstation verification.
+
+10. Execution Trace Integration
+- Existing Parent Execution ID integrity report checks query/retrieval,
+  dispatch/Agent Run, repair attempt, repair lineage, and evidence envelope
+  relationships across User DB and Agent DB.
+- Existing tests include persisted cross-store mismatch detection and valid
+  chain acceptance.
+- Knowledge Gap Analysis and bounded Counterfactual Dependency Impact APIs
+  are also present from the preceding implementation pass.
+
+ADDITIONAL FIXES IN THIS PASS
+-----------------------------
+- Counterfactual dependency traversal now uses path-local visited sets,
+  preserving alternate paths that converge on the same downstream entity.
+- Node/path/scan truncation is reported explicitly through truncation_reasons;
+  bounded results are no longer silently presented as complete.
+- Added alternate-path and node/path-bound regression tests.
+- Self-Repair build-only false-positive promotion removed; explicit controlled
+  postcondition verification is required for code repair.
+- Asset E2E now requires Bevy runtime identity, not only a generic success bit.
+
+SOURCE COMMITS
+--------------
+- 2de9a6c3114dd947a28866b8f4b114bfe1163421
+  style(knowledge): fix rustfmt in graph impact analysis
+- bd22ec197cf6ad6221f735eaed4bff9f2dd0b95a
+  fix(knowledge): preserve alternate impact paths and report truncation
+- a14b5269d399e36f9b9deb2c02cfc6ec07f04e59
+  fix(repair): require explicit postcondition verification
+- 850304bf4fbe5a4f2183a2fd774b3c0496819ab5
+  test(repair): distinguish build evidence from postcondition
+- 59589fe86299deb6769ff62a53617a0b7fefdcb6
+  fix(asset): require Bevy runtime identity for pipeline E2E
+
+CI FAILURE EVIDENCE AND CURRENT VALIDATION
+------------------------------------------
+- CI #285 / run 49069544584 failed on Backend Linux and Windows at
+  cargo fmt --check only.
+- The exact diff was in knowledge_graph.rs counterfactual helper formatting
+  and its long test fixture expressions. No compile, Clippy, or test stage
+  ran for those two backend jobs because formatting stopped the job.
+- Rustfmt changes were committed in 2de9a6c.
+- Final consolidated code commit 59589fe triggered CI #290 / run
+  49070008353. At the time of this record the run is pending/in progress.
+- CI #290 must be checked to completion. Do not claim the ten-area batch
+  passes until Backend Linux/Windows, Asset Agent Windows, Game E2E SDK,
+  and Frontend all finish successfully.
+
+OPERATOR-ONLY VALIDATION STILL REQUIRED
+---------------------------------------
+- Real Blender worker producing a GLB from an approved asset job.
+- GLB import and scene/animation verification in the target Bevy runtime.
+- Game project generation/build/launch/playable smoke test.
+- Model server cancellation and child process termination under live load.
+- GPU/RAM/VRAM admission-control soak and recovery after worker termination.
+- Held-out benchmark demonstrating memory reuse uplift and cross-domain
+  evaluation metrics.
+- Any destructive rollback/fault-injection test must use an isolated test
+  workspace and explicit operator approval.
+
+SAFETY
+------
+- CRAI Runtime and Knowledge Sync were not started.
+- No destructive operations were executed.
+- Source changes were committed directly to master; no force push or branch
+  rewrite was performed.
+
+END OF SESSION UPDATE
+====================================================================
