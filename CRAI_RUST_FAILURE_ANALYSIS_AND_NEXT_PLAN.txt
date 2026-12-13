@@ -6454,3 +6454,44 @@ Next validation:
 - Then resume the requested 10-domain work, starting with the full execution
   lineage integration graph and DAG lease-loss/recovery race tests.
 - No Runtime or Knowledge Sync was started.
+
+
+====================================================================
+SESSION UPDATE: 2026-12-13 - CI #267 TEST FIX
+====================================================================
+
+CI run: 49061954272
+Tested code commit: 4ee248b44468edc60143a6c0c0669d43d836445a
+Workflow URL: https://github.com/ryoma-core/CRAI/actions/runs/49061954272
+
+Observed results:
+- Frontend lint and production build: PASS.
+- Game E2E SDK format/check/Clippy/tests/release build: PASS.
+- Asset Agent Windows format/check/Clippy/tests/release build: PASS.
+- Backend format and cargo check: PASS.
+- Backend Clippy: completed before Backend tests; no failure reported.
+- Backend tests: FAIL, 1,029 passed, 2 failed, 3 ignored.
+- Backend Windows job was cancelled after the Linux Backend failure; Windows test result is therefore NOT VERIFIED.
+
+Exact failing tests:
+1. agent_execution::parent_execution_id_validation_tests::agent_run_parent_execution_id_rejects_explicit_malformed_values
+   - backend/src/agent_execution.rs test fixture used json!("bad\\0id"), which represents a literal backslash followed by zero, not an embedded NUL byte.
+   - The parser correctly rejects an actual NUL byte; the fixture did not exercise that branch.
+2. semantic_repair_lineage::tests::parent_execution_id_rejects_malformed_explicit_values
+   - Same malformed fixture issue: json!("bad\\0id") encoded backslash + '0', not NUL.
+
+Root cause status: CONFIRMED TEST FIXTURE DEFECT, not a production parser defect.
+Evidence: both production parsers explicitly test value.contains('\\0'); CI failure occurred only in assertions expecting the escaped two-character sequence to be rejected.
+
+Corrective commits:
+- 62b0b63220e765794f03cfc50513f8050be1d863
+  backend/src/agent_execution.rs: fixture now uses Rust "\\0" escape to construct an actual NUL character at runtime.
+- f1ec62b4a18818fe63b293ea261a51ec7e1bc29a
+  backend/src/semantic_repair_lineage.rs: same correction.
+
+Next:
+- Verify the exact committed source literals are Rust "\\0" escapes (two source characters, interpreted as one NUL at runtime).
+- Run full CI on the latest master commit; require Linux AND Windows Backend tests, Clippy, and release builds to pass.
+- Do not treat CI #267 as green; Windows Backend validation was cancelled.
+- Continue the Parent Execution ID boundary audit only after this regression is green.
+- Runtime and Knowledge Sync remain prohibited until operator local validation.
