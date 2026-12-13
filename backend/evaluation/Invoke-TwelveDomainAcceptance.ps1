@@ -124,7 +124,6 @@ if ($RunCognitiveMemorySnapshotEvaluation) {
 if ($RunAgentArbitrationEvaluation) {
     if (-not $ControlToken) { throw '-RunAgentArbitrationEvaluation requires CRAI_CONTROL_TOKEN.' }
     if (-not $ArbitrationProjectId) { throw '-RunAgentArbitrationEvaluation requires -ArbitrationProjectId with existing Developer arbitration runs.' }
-    if (-not $ArbitrationProjectId) { throw '-RunAgentArbitrationEvaluation requires -ArbitrationProjectId with existing Developer arbitration runs.' }
 }
 if ($RunAssetPipelineE2E -and $CommandTimeoutSeconds -lt 180) {
     throw '-RunAssetPipelineE2E requires -CommandTimeoutSeconds of at least 180 so the child script can cancel its job before the runner timeout.'
