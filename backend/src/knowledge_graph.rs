@@ -1212,7 +1212,6 @@ fn build_counterfactual_impact_paths(
     }
 
     let mut results = Vec::new();
-    let mut visited_total = BTreeSet::new();
     for removed in removed_edges {
         let mut visited = BTreeSet::from([removed.subject_id.clone(), removed.object_id.clone()]);
         let mut queue = VecDeque::from([(
@@ -1236,7 +1235,6 @@ fn build_counterfactual_impact_paths(
                 if !visited.insert(edge.object_id.clone()) {
                     continue;
                 }
-                visited_total.insert(edge.object_id.clone());
                 let mut next_nodes = node_names.clone();
                 next_nodes.push(edge.object_name.clone());
                 let mut next_edges = downstream_edges.clone();
@@ -2035,6 +2033,64 @@ pub async fn list_graph(
         "node_count":node_count,"edge_count":edge_count,
         "semantics":"Only relations supported by non-rejected claims are admitted; confidence is evidence-adjusted."
     })))
+}
+
+#[cfg(test)]
+mod counterfactual_impact_tests {
+    use super::*;
+
+    fn edge(
+        id: &str,
+        subject_id: &str,
+        subject_name: &str,
+        predicate: &str,
+        object_id: &str,
+        object_name: &str,
+        claim_id: &str,
+    ) -> CounterfactualEdge {
+        CounterfactualEdge {
+            id: id.into(),
+            subject_id: subject_id.into(),
+            subject_name: subject_name.into(),
+            predicate: predicate.into(),
+            object_id: object_id.into(),
+            object_name: object_name.into(),
+            source_claim_id: claim_id.into(),
+        }
+    }
+
+    #[test]
+    fn impact_paths_start_at_invalidated_relation_and_follow_directed_edges() {
+        let removed = vec![edge("removed", "a", "Alpha", "owns", "b", "Beta", "claim-x")];
+        let remaining = vec![
+            edge("r2", "b", "Beta", "hosts", "c", "Gamma", "claim-y"),
+            edge("r3", "c", "Gamma", "uses", "d", "Delta", "claim-z"),
+            edge("reverse", "d", "Delta", "points_to", "a", "Alpha", "claim-q"),
+        ];
+        let paths = build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 20);
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0]["invalidated_relation"]["relation_id"], "removed");
+        assert_eq!(paths[0]["path_nodes"], json!(["Alpha", "Beta", "Gamma"]));
+        assert_eq!(paths[1]["path_nodes"], json!(["Alpha", "Beta", "Gamma", "Delta"]));
+        assert_eq!(paths[1]["remaining_path_edges"][1]["relation_id"], "r3");
+    }
+
+    #[test]
+    fn impact_paths_respect_depth_and_result_bounds() {
+        let removed = vec![edge("removed", "a", "Alpha", "owns", "b", "Beta", "claim-x")];
+        let remaining = vec![
+            edge("r2", "b", "Beta", "hosts", "c", "Gamma", "claim-y"),
+            edge("r3", "c", "Gamma", "uses", "d", "Delta", "claim-z"),
+        ];
+        assert_eq!(
+            build_counterfactual_impact_paths(&removed, &remaining, 1, 20, 20).len(),
+            1
+        );
+        assert_eq!(
+            build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 1).len(),
+            1
+        );
+    }
 }
 
 #[cfg(test)]
