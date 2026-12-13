@@ -4739,6 +4739,22 @@ fn lexical_score(haystack: &str, terms: &[String]) -> usize {
 /// Builds bounded source evidence from the latest semantic scan. AST symbols and
 /// dependencies rank candidate files; source excerpts are then read from the
 /// canonical project root and remain explicitly untrusted input.
+/// Validate optional parent execution correlation at the Agent Run boundary.
+/// Explicit malformed values must not silently degrade into an uncorrelated run.
+fn parse_agent_parent_execution_id(payload: &Value) -> Result<Option<String>, &'static str> {
+    let Some(value) = payload.get("crai_parent_execution_id") else {
+        return Ok(None);
+    };
+    let value = value
+        .as_str()
+        .ok_or("crai_parent_execution_id must be a string")?
+        .trim();
+    if value.is_empty() || value.len() > 128 || value.contains('\0') {
+        return Err("crai_parent_execution_id is invalid");
+    }
+    Ok(Some(value.to_owned()))
+}
+
 pub async fn build_project_code_context(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -10428,12 +10444,8 @@ pub async fn process_chat_response(
     }
 
     let run_id = Uuid::new_v4().to_string();
-    let parent_execution_id = request_payload
-        .get("crai_parent_execution_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
-        .map(str::to_owned);
+    let parent_execution_id = parse_agent_parent_execution_id(&request_payload)
+        .map_err(|message| api_error(StatusCode::BAD_REQUEST, message))?;
     let now = now_unix();
     let resumable_payload = build_resumable_request_payload(&request_payload);
     let resume_available = resumable_payload.is_some();
@@ -20385,5 +20397,34 @@ mod resume_failure_transaction_tests {
         assert_eq!(dispatch_status, "running");
         assert_eq!(task_status, "in_progress");
         db.close().await;
+    }
+}
+
+
+#[cfg(test)]
+mod parent_execution_id_validation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn agent_run_parent_execution_id_rejects_explicit_malformed_values() {
+        assert_eq!(parse_agent_parent_execution_id(&json!({})).unwrap(), None);
+        assert_eq!(
+            parse_agent_parent_execution_id(&json!({"crai_parent_execution_id":" exec-1 "})).unwrap(),
+            Some("exec-1".to_owned())
+        );
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(""),
+            json!("  "),
+            json!("x".repeat(129)),
+            json!("bad\\0id"),
+        ] {
+            assert!(
+                parse_agent_parent_execution_id(&json!({"crai_parent_execution_id":invalid})).is_err(),
+                "explicit malformed parent IDs must not silently become None"
+            );
+        }
     }
 }
