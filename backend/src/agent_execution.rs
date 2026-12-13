@@ -20419,7 +20419,7 @@ mod parent_execution_id_validation_tests {
             json!(""),
             json!("  "),
             json!("x".repeat(129)),
-            json!("bad\\0id"),
+            json!("bad\0id"),
         ] {
             assert!(
                 parse_agent_parent_execution_id(&json!({"crai_parent_execution_id":invalid}))
