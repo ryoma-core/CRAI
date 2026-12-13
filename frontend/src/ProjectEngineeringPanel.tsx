@@ -151,6 +151,7 @@ export default function ProjectEngineeringPanel({
       (!grant.one_time || grant.consumed_at_unix == null),
     )
   }
+  const hasWorkspaceReadGrant = hasActiveGrant('workspace.read')
   const hasWorkspaceWriteGrant = hasActiveGrant('workspace.write')
   const hasProcessExecuteGrant = hasActiveGrant('process.execute')
 
@@ -677,7 +678,7 @@ export default function ProjectEngineeringPanel({
       {permissionGrantStatus === 'error' && <div className="project-engineering-error" role="alert">프로젝트 Permission Grant를 조회하지 못했어. CRAI_CONTROL_TOKEN과 Backend 상태를 확인해 줘.</div>}
       {permissionGrantStatus === 'ready' && !hasWorkspaceWriteGrant && <div className="project-engineering-error" role="status">활성 workspace.write Grant가 없어. Intelligence Workspace에서 프로젝트 범위 권한을 발급하면 쓰기 버튼이 활성화돼.</div>}
       {permissionGrantStatus === 'ready' && !hasProcessExecuteGrant && <div className="project-engineering-error" role="status">cargo check 버튼은 별도의 유효한 process.execute Grant가 있어야 활성화돼.</div>}
-      <ProjectTracePanel projectId={projectId} onOpenAssetProject={onOpenAssetProject} />
+      <ProjectTracePanel projectId={projectId} onOpenAssetProject={onOpenAssetProject} canReconcileProducerEvents={hasWorkspaceReadGrant} canRebuildProjection={hasWorkspaceWriteGrant} />
       <section className="studio-workflow-card" aria-label="Game Studio workflow">
         <div className="studio-workflow-heading">
           <strong>STUDIO WORKFLOW</strong>
