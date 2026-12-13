@@ -7031,3 +7031,110 @@ NEXT VALIDATION
 
 END OF FOLLOW-UP
 ====================================================================
+
+================================================================================
+2026-12-13 FRONTEND BUTTON / AUTHORIZATION AUDIT
+================================================================================
+
+Repository: ryoma-core/CRAI
+Branch: master
+Implementation head: 933f3f426924ad909dc08405bfd36f29252266c1
+
+Findings and changes
+--------------------
+
+1. Project Engineering API authorization header
+- ProjectEngineeringPanel's shared API helper did not forward
+  x-crai-control-token.
+- Compiler-check creation and other control-authenticated calls could therefore
+  fail with HTTP 401 even when the operator had applied a valid token in the
+  Intelligence Workspace.
+- The shared helper now forwards the session token and emits a
+  crai-permissions-updated event after successful mutating requests.
+
+2. Project-scoped permission awareness
+- ProjectEngineeringPanel now queries the project's Permission Grants using the
+  active control token and refreshes the result on token/grant events and every
+  five seconds.
+- workspace.write controls are disabled unless a valid project-scope grant is
+  available.
+- cargo check is disabled unless a valid project-scope process.execute grant is
+  available.
+- Project Trace producer reconciliation requires workspace.read plus the
+  control token.
+- Project Trace projection rebuild requires workspace.write plus the control
+  token.
+- Missing read/write/execute permissions are surfaced in the UI instead of
+  leaving controls apparently available and relying on a failed API response.
+
+3. Asset Studio authorization controls
+- Asset Project creation, Agent pairing/registration/revocation, job creation,
+  conversation writes, priority changes, approval, cancellation, revision,
+  Blender review, Bevy reload verification, and promotion controls are disabled
+  when CRAI_CONTROL_TOKEN is absent.
+- Read-only artifact downloads and Vision inspection remain separate from
+  write authorization.
+
+4. Intelligence Workspace authorization controls
+- Grant creation/revocation and audit verification require an active session
+  token.
+- Audit verification additionally requires a valid project-scope workspace.read
+  grant.
+- Memory export is disabled without an active session token.
+- Token application/removal updates shared UI authorization state.
+
+5. Frontend regression checks
+- Added frontend/scripts/check-button-contracts.mjs.
+- Added npm script: npm run test:ui-contracts.
+- CI now checks all TSX/JSX source files for buttons without an action handler
+  or submit behavior, and checks sensitive actions for their required
+  authorization gate.
+- Latest frontend CI job passed:
+  - Frontend lint: PASS
+  - Frontend button contracts: PASS
+  - Frontend production build: PASS
+  - Contract checker covered 11 TSX/JSX files.
+- npm ci reported 2 dependency advisories (1 low, 1 critical). No automatic
+  npm audit fix was applied because dependency/lockfile changes need an
+  advisory-level impact review.
+
+6. Browser navigation smoke
+- scripts/Test-CraiBrowserE2E.ps1 now clicks and validates the active state of
+  General, Archives, Projects, Intelligence, Knowledge, and Evaluation
+  navigation buttons, then restores Projects before the existing trace checks.
+- Asset Studio navigation is intentionally excluded from this read-only pass
+  because entering Asset Studio switches the active Runtime profile.
+- Windows PowerShell syntax validation passed in the latest CI run.
+- This is source/CI validation only. The real browser click-through has not yet
+  been executed on the operator's Windows workstation.
+
+CI status at documentation time
+-------------------------------
+- Latest run: CI #322 / run ID 49076306941.
+- Frontend: PASS (lint, button contracts, production build).
+- Game E2E SDK: PASS.
+- Asset Agent: PowerShell syntax, format, check, Clippy and tests passed;
+  release build was still running.
+- Backend Linux and Windows jobs were still running; do not report the overall
+  run as PASS until all jobs reach completed/success.
+
+Remaining workstation-owned acceptance
+---------------------------------------
+- Run Test-CraiBrowserE2E.ps1 against the actual local CRAI Web UI and an
+  existing Project ID. Preserve browser-e2e.json and screenshot evidence.
+- Run the disposable Workspace Write, Asset Studio, Cross-System Ledger, and
+  full Asset Pipeline acceptance paths.
+- Complete the existing Windows Runtime/model, Knowledge/Embedding, Blender
+  -> GLB -> Bevy, DAG/Multi-Agent/Self-Repair, Resource Telemetry/Soak, Memory
+  Evaluation, and Game E2E checks.
+- Do not run Knowledge Sync, Runtime profile switching, fault injection, or
+  destructive acceptance against live user data without the required explicit
+  disposable-target confirmation.
+
+Recommended local browser command
+---------------------------------
+.\scripts\Test-CraiBrowserE2E.ps1 -DevToolsPort 9222 -ProjectId '<existing project id>' -OutputPath '.\artifacts\browser-e2e.json'
+
+The target browser must be Chromium-based, expose DevTools on port 9222, and
+already be logged into the local CRAI Web UI. Use a disposable Project for
+write-oriented E2E tests.
