@@ -51,11 +51,29 @@ type MemoryExportPage = {
   deletion_audit: Record<string, unknown>[]
   deletion_audit_truncated: boolean
 }
+type MemoryHierarchyPage = {
+  total: number
+  limit: number
+  offset: number
+  returned: number
+  complete: boolean
+  has_more: boolean
+  next_offset: number | null
+}
 type MemoryHierarchy = {
   tiers: { tier: string; node_count: number; mean_confidence: number | null; latest_update_unix: number | null }[]
+  tier_roots: { id: string; tier: string }[]
+  category_clusters: { id: string; parent_id: string | null; tier: string; category: string; confidence: number; summary: Record<string, unknown> }[]
   memories: { id: string; tier: string; category: string; confidence: number; outcome_class: string; content: { retention?: { score?: number } } }[]
   relations: { id: string; relation_kind: string; similarity: number; source_category: string; target_category: string; algorithm_version: string }[]
   relation_summary: { relation_kind: string; relation_count: number; mean_similarity: number | null }[]
+  pagination: {
+    limit: number
+    offset: number
+    memories: MemoryHierarchyPage
+    category_clusters: MemoryHierarchyPage
+    relations: MemoryHierarchyPage
+  }
 }
 type GraphTraversal = {
   path_count: number
@@ -101,6 +119,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
   const [profileDraft, setProfileDraft] = useState<Record<keyof Profile, string>>({ personality: '{}', philosophy: '{}', communication: '{}', boundaries: '{}' })
   const [experiences, setExperiences] = useState<Experience[]>([])
   const [memoryHierarchy, setMemoryHierarchy] = useState<MemoryHierarchy | null>(null)
+  const [memoryHierarchyOffset, setMemoryHierarchyOffset] = useState(0)
   const [graphQuery, setGraphQuery] = useState('')
   const [graphDepth, setGraphDepth] = useState('2')
   const [graphTraversal, setGraphTraversal] = useState<GraphTraversal | null>(null)
@@ -151,8 +170,9 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
     const data = await request<{ items: Experience[] }>('/cognitive/experiences?limit=100')
     return data.items || []
   }, [])
-  const loadMemoryHierarchy = useCallback(async () => {
-    return request<MemoryHierarchy>('/cognitive/memory/hierarchy')
+  const loadMemoryHierarchy = useCallback(async (offset = 0) => {
+    const query = new URLSearchParams({ limit: '200', offset: String(offset) })
+    return request<MemoryHierarchy>('/cognitive/memory/hierarchy?' + query.toString())
   }, [])
 
   const traverseKnowledgeGraph = async () => {
@@ -378,11 +398,56 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         '/cognitive/memory/consolidate',
         { method: 'POST', body: JSON.stringify({ limit: 500 }) },
       )
-      setMemoryHierarchy(await loadMemoryHierarchy())
+      const hierarchy = await loadMemoryHierarchy(0)
+      setMemoryHierarchy(hierarchy)
+      setMemoryHierarchyOffset(0)
       setNotice(`메모리 ${result.consolidated}개 통합, 유사 경험 쌍 ${result.similarity_pairs_created}개 생성`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Memory consolidation failed')
     } finally { setBusy(false) }
+  }
+
+  const loadMoreMemoryHierarchy = async () => {
+    if (!memoryHierarchy || busy) return
+    const pages = [
+      memoryHierarchy.pagination.memories,
+      memoryHierarchy.pagination.category_clusters,
+      memoryHierarchy.pagination.relations,
+    ]
+    if (!pages.some((page) => page.has_more)) return
+    const nextOffset = memoryHierarchyOffset + memoryHierarchy.pagination.limit
+    setBusy(true)
+    setError('')
+    try {
+      const nextPage = await loadMemoryHierarchy(nextOffset)
+      if (nextPage.pagination.offset !== nextOffset ||
+          !nextPage.pagination.memories.complete ||
+          !nextPage.pagination.category_clusters.complete ||
+          !nextPage.pagination.relations.complete) {
+        throw new Error('Memory hierarchy returned an incomplete or inconsistent page.')
+      }
+      setMemoryHierarchy((current) => {
+        if (!current) return nextPage
+        const mergeById = <T extends { id: string }>(left: T[], right: T[]) => {
+          const seen = new Set(left.map((item) => item.id))
+          return [...left, ...right.filter((item) => !seen.has(item.id))]
+        }
+        return {
+          ...nextPage,
+          tier_roots: current.tier_roots,
+          tiers: nextPage.tiers,
+          relation_summary: nextPage.relation_summary,
+          memories: mergeById(current.memories, nextPage.memories),
+          category_clusters: mergeById(current.category_clusters, nextPage.category_clusters),
+          relations: mergeById(current.relations, nextPage.relations),
+        }
+      })
+      setMemoryHierarchyOffset(nextOffset)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Memory hierarchy pagination failed')
+    } finally {
+      setBusy(false)
+    }
   }
 
   const createGrant = async () => {
@@ -547,6 +612,20 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
               <small>{relation.algorithm_version}</small>
             </article>)}
           </div>
+          {memoryHierarchy && <div className="intelligence-action-row">
+            <span className="intelligence-help">
+              Memory {memoryHierarchy.memories.length}/{memoryHierarchy.pagination.memories.total} ·
+              Relations {memoryHierarchy.relations.length}/{memoryHierarchy.pagination.relations.total} ·
+              Categories {memoryHierarchy.category_clusters.length}/{memoryHierarchy.pagination.category_clusters.total}
+            </span>
+            {([
+              memoryHierarchy.pagination.memories,
+              memoryHierarchy.pagination.category_clusters,
+              memoryHierarchy.pagination.relations,
+            ].some((page) => page.has_more)) && <button className="secondary-button" onClick={() => void loadMoreMemoryHierarchy()} disabled={busy}>
+              메모리 계층 더 불러오기
+            </button>}
+          </div>}
         </article>
       </div>}
 
