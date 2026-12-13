@@ -6353,3 +6353,34 @@ Execution rule:
   tests, mark that evidence BLOCKED/awaiting workstation execution rather than
   fabricating a pass.
 
+
+
+11. IMPLEMENTATION LOG - REPAIR EXECUTION CORRELATION (2026-12-13)
+------------------------------------------------------------------
+Code commit: c52f9f113d3e674b8eb6dc9f425583d9890d8778
+File: backend/src/semantic_repair_lineage.rs
+
+Change:
+- Added strict parsing for metadata.parent_execution_id.
+- Omitted correlation remains valid for legacy/non-correlated repair events.
+- If the field is explicitly present, it must be a string, non-empty after
+  trimming, at most 128 bytes, and contain no NUL.
+- Previously malformed explicit values were silently converted to None,
+  creating a lineage event that looked valid but had lost its execution
+  correlation. The new behavior rejects the event before advancing its
+  lineage cursor or inserting the lineage row.
+- Added focused tests for absent, whitespace-trimmed, null, non-string, empty,
+  oversized, and NUL-containing values.
+
+Validation:
+- GitHub Actions CI #265, run 49061315392, was queued and then started.
+- At the time of this log entry, the workflow had not completed. Do not treat
+  this patch as validated until all required jobs finish successfully.
+- No local Windows workstation test was run from this GitHub editing session.
+
+Next:
+- Inspect CI #265 final jobs and fix any formatting, compile, Clippy, or test
+  regression before starting another implementation slice.
+- Then continue the full Parent Execution ID call-graph audit. This patch
+  validates the repair-lineage boundary only; it does not prove end-to-end
+  propagation from the original query through the final Evidence Envelope.
