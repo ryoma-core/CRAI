@@ -10,7 +10,7 @@ async function collect(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name)
     if (entry.isDirectory()) await collect(fullPath)
-    else if (/\\.(?:tsx|jsx)$/.test(entry.name)) files.push(fullPath)
+    else if (/\.(?:tsx|jsx)$/.test(entry.name)) files.push(fullPath)
   }
 }
 
@@ -51,7 +51,7 @@ for (const file of files) {
 
       if ((tagName === 'button' || tagName === 'select') && click) {
         const expression = click.initializer?.getText(sourceFile) ?? ''
-        const mutatingHandler = mutationHandlers.find((handler) => new RegExp('\\\\b' + handler + '\\\\s*\\\\(').test(expression))
+        const mutatingHandler = mutationHandlers.find((handler) => new RegExp('\\b' + handler + '\\s*\\(').test(expression))
         if (mutatingHandler) {
           const disabledExpression = disabled?.initializer?.getText(sourceFile) ?? ''
           if (!disabledExpression.includes('hasControlToken')) {
@@ -68,8 +68,8 @@ for (const file of files) {
 }
 
 if (failures.length > 0) {
-  process.stderr.write('Frontend button contract checks failed (' + failures.length + '):\\n' + failures.map((failure) => '- ' + failure).join('\\n') + '\\n')
+  process.stderr.write('Frontend button contract checks failed (' + failures.length + '):\n' + failures.map((failure) => '- ' + failure).join('\n') + '\n')
   process.exitCode = 1
 } else {
-  process.stdout.write('PASS: checked ' + files.length + ' TSX/JSX files for button handlers and Asset Studio authorization gating.\\n')
+  process.stdout.write('PASS: checked ' + files.length + ' TSX/JSX files for button handlers and Asset Studio authorization gating.\n')
 }
