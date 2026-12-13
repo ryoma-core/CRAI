@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   backend:
-    name: Backend format, check, tests, and release build
-    runs-on: ubuntu-latest
+    name: Backend Windows format, check, tests, and release build
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -51,45 +51,13 @@ jobs:
 
       - name: Dump Rust long-type diagnostics
         if: failure()
-        shell: bash
+        shell: pwsh
         run: |
-          if [ -d backend/target/debug/deps ]; then
-            find backend/target/debug/deps -maxdepth 1 -type f -name '*.long-type-*.txt' -print -exec cat {} \;
-          fi
-
-  backend-windows:
-    name: Backend Windows format, check, tests, and release build
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            backend -> target
-
-      - name: Backend Rust formatting
-        run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
-
-      - name: Backend Windows cargo check
-        run: cargo check --manifest-path backend/Cargo.toml --locked
-
-      - name: Backend Windows Clippy diagnostics
-        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked --message-format=short -- -W clippy::all
-
-      - name: Backend Windows tests
-        run: cargo test --manifest-path backend/Cargo.toml --all-targets --locked
-
-      - name: Backend Windows release build
-        run: cargo build --manifest-path backend/Cargo.toml --release --locked
+          $diagnostics = Get-ChildItem -Path backend/target/debug/deps -Filter '*.long-type-*.txt' -File -ErrorAction SilentlyContinue
+          foreach ($diagnostic in $diagnostics) {
+            Write-Host "===== $($diagnostic.FullName) ====="
+            Get-Content -LiteralPath $diagnostic.FullName
+          }
 
   frontend:
     name: Frontend install and production build
