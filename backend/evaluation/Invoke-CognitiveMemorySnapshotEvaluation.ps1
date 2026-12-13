@@ -159,7 +159,57 @@ try {
         }
     } while ($hasMore)
 
-    $hierarchy = Invoke-CognitiveMemoryGet -Path '/api/cognitive/memory/hierarchy'
+    $hierarchyPageCount = 0
+    $hierarchyOffset = 0
+    $memoryNodeList = [System.Collections.Generic.List[object]]::new()
+    $categoryClusterList = [System.Collections.Generic.List[object]]::new()
+    $relationList = [System.Collections.Generic.List[object]]::new()
+    $hierarchy = $null
+    do {
+        $hierarchyPageCount++
+        if ($hierarchyPageCount -gt 1000) { throw 'Cognitive Memory hierarchy exceeded 1,000 pages.' }
+        $hierarchyPage = Invoke-CognitiveMemoryGet -Path ("/api/cognitive/memory/hierarchy?limit=$PageSize&offset=$hierarchyOffset")
+        if (-not $hierarchy) { $hierarchy = $hierarchyPage }
+        $pagination = $hierarchyPage.pagination
+        if ($null -eq $pagination -or
+            $null -eq $pagination.memories -or
+            $null -eq $pagination.category_clusters -or
+            $null -eq $pagination.relations) {
+            throw 'Cognitive Memory hierarchy did not return complete pagination metadata.'
+        }
+        foreach ($pageContract in @($pagination.memories,$pagination.category_clusters,$pagination.relations)) {
+            if ($pageContract.complete -ne $true) {
+                throw 'Cognitive Memory hierarchy returned an incomplete page; refusing a partial projection verdict.'
+            }
+        }
+        foreach ($item in @($hierarchyPage.memories)) { $memoryNodeList.Add($item) }
+        foreach ($item in @($hierarchyPage.category_clusters)) { $categoryClusterList.Add($item) }
+        foreach ($item in @($hierarchyPage.relations)) { $relationList.Add($item) }
+        $hasMore = [bool](
+            $pagination.memories.has_more -or
+            $pagination.category_clusters.has_more -or
+            $pagination.relations.has_more
+        )
+        if ($hasMore) {
+            $nextOffsets = @(
+                $pagination.memories.next_offset,
+                $pagination.category_clusters.next_offset,
+                $pagination.relations.next_offset
+            ) | Where-Object { $null -ne $_ } | Select-Object -Unique
+            if ($nextOffsets.Count -ne 1) {
+                throw 'Cognitive Memory hierarchy page cursors disagree; refusing an inconsistent projection snapshot.'
+            }
+            $nextOffset = [int64]$nextOffsets[0]
+            if ($nextOffset -le $hierarchyOffset) {
+                throw 'Cognitive Memory hierarchy pagination did not advance.'
+            }
+            $hierarchyOffset = $nextOffset
+        }
+    } while ($hasMore)
+
+    $memoryNodes = $memoryNodeList.ToArray()
+    $categoryClusters = $categoryClusterList.ToArray()
+    $relations = $relationList.ToArray()
     $tierSummary = @($hierarchy.tiers | ForEach-Object {
         [pscustomobject]@{
             tier = [string]$_.tier
@@ -174,8 +224,6 @@ try {
             mean_similarity = $_.mean_similarity
         }
     })
-    $memoryNodes = @($hierarchy.memories)
-    $relations = @($hierarchy.relations)
     $experienceIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($item in $experiences) { [void]$experienceIds.Add($item.id) }
     $activeExperienceIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -202,8 +250,13 @@ try {
     }).Count
     $lifecycleTruncatedCount = @($experiences | Where-Object { $_.lifecycle_events_truncated }).Count
     $activeExperienceCount = $activeExperienceIds.Count
-    $memoryLimit = [int]$hierarchy.memory_limit
-    $projectionCoverageComplete = $activeExperienceCount -le $memoryLimit
+    $memoryLimit = [int]$hierarchy.pagination.memories.limit
+    $memoryTotal = [int64]$hierarchy.pagination.memories.total
+    $categoryClusterTotal = [int64]$hierarchy.pagination.category_clusters.total
+    $relationTotal = [int64]$hierarchy.pagination.relations.total
+    $projectionCoverageComplete = $memoryNodes.Count -eq $memoryTotal -and
+        $categoryClusters.Count -eq $categoryClusterTotal -and
+        $relations.Count -eq $relationTotal
 
     $snapshot = [ordered]@{
         schema_version = 1
@@ -224,8 +277,14 @@ try {
         deletion_audit = @($deletionAudit)
         projection = @{
             memory_limit = $memoryLimit
+            memory_total = $memoryTotal
             active_experience_count = $activeExperienceCount
             returned_memory_node_count = $memoryNodes.Count
+            category_cluster_total = $categoryClusterTotal
+            returned_category_cluster_count = $categoryClusters.Count
+            relation_total = $relationTotal
+            returned_relation_count = $relations.Count
+            hierarchy_page_count = $hierarchyPageCount
             coverage_complete = $projectionCoverageComplete
             missing_active_experience_projection_count = $missingProjection.Count
             orphan_projection_count = $orphanProjectionCount
@@ -321,7 +380,7 @@ $report = [ordered]@{
     limitations = @(
         'This evaluation compares two operator-created snapshots. It does not mutate, consolidate, promote, or delete Cognitive Memory.',
         'A snapshot must be captured after a known Sync/resume cycle to evaluate that cycle. Record the associated operator run ID separately.',
-        'Projection API returns at most 200 memory nodes and 200 relations; the evaluation fails closed when the active experience count exceeds that projection window.'
+        'The hierarchy API is offset-paginated. This evaluator collects every memory node, category cluster, and relation page and fails closed on incomplete pages, cursor disagreement, or a missing total.'
     )
 }
 $report | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $snapshotPath -Encoding UTF8

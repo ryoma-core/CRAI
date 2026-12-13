@@ -358,6 +358,13 @@ repository work.
 
 ## Trace-to-Asset-Studio navigation
 
+- The read-only browser E2E exercises the Asset Studio route only when
+  -AllowBrowserRuntimeProfileSwitch is explicitly passed through the unified
+  runner as -AllowBrowserRuntimeProfileSwitch. The test waits for profile
+  transitions and restores the original workspace/profile; without the opt-in
+  the Asset Studio route is reported as skipped and the browser result remains
+  PARTIAL.
+
 - Project Trace asset_job events now include asset_project_id from the
   authoritative asset_jobs row.
 - Each asset_job trace card exposes an explicit Asset Studio navigation
@@ -411,9 +418,11 @@ repository work.
   does not start Sync, consolidate, promote, or delete memories.
 - It fails closed for unexpected missing experiences, invalid projection
   coverage, orphan nodes/relations, truncated lifecycle history, or
-  truncated deletion audit. The current hierarchy API exposes at most 200
-  memory nodes/relations; more than 200 active/archived experiences require
-  a paginated hierarchy API before a complete projection verdict is possible.
+  truncated deletion audit. The hierarchy API now supports bounded offset
+  pagination for memory nodes, category clusters, and relations; the snapshot
+  evaluator collects all pages and verifies completeness against server totals.
+  This remains source-level coverage until the Windows operator runs the
+  evaluator across controlled Sync/resume snapshots.
 - This is one longitudinal evidence primitive, not a full Cognitive Memory
   certificate. Contradiction-safe merge and repeated-session semantic quality
   still require controlled operator scenarios.

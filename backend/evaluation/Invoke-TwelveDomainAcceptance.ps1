@@ -12,6 +12,7 @@ param(
     [switch]$RunAssetPipelineE2E,
     [switch]$ConfirmAssetPipelineExecution,
     [switch]$RunBrowserE2E,
+    [switch]$AllowBrowserRuntimeProfileSwitch,
     [switch]$RunWorkspaceWriteBrowserE2E,
     [switch]$ConfirmDisposableWorkspace,
     [string]$WorkspaceProjectId,
@@ -461,6 +462,7 @@ try {
             if (-not (Test-Path -LiteralPath $browserScript -PathType Leaf)) { throw "Browser E2E script missing: $browserScript" }
             $browserOutput = Join-Path $temp 'browser-e2e.json'
             $browserArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$browserScript,'-DevToolsPort',[string]$BrowserDevToolsPort,'-ProjectId',$TraceProjectId,'-OutputPath',$browserOutput)
+            if ($AllowBrowserRuntimeProfileSwitch) { $browserArgs += '-AllowRuntimeProfileSwitch' }
             $browserRun = Invoke-CraiCommand 'CRAI browser E2E' $powerShell.Source $browserArgs $RepositoryRoot
             $browserE2EStatus = $browserRun.status
         }

@@ -622,7 +622,57 @@ pub async fn consolidate_memories(
     })))
 }
 
-pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
+#[derive(Debug, Deserialize)]
+pub struct MemoryHierarchyQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+const DEFAULT_MEMORY_HIERARCHY_PAGE_SIZE: i64 = 200;
+const MAX_MEMORY_HIERARCHY_PAGE_SIZE: i64 = 500;
+
+fn memory_hierarchy_page_bounds(
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<(i64, i64), &'static str> {
+    let limit = limit.unwrap_or(DEFAULT_MEMORY_HIERARCHY_PAGE_SIZE);
+    let offset = offset.unwrap_or(0);
+    if !(1..=MAX_MEMORY_HIERARCHY_PAGE_SIZE).contains(&limit) {
+        return Err("limit must be between 1 and 500");
+    }
+    if offset < 0 || offset.checked_add(limit).is_none() {
+        return Err("offset must be a non-negative integer within the supported range");
+    }
+    Ok((limit, offset))
+}
+
+fn memory_hierarchy_page_metadata(
+    total: i64,
+    limit: i64,
+    offset: i64,
+    returned: usize,
+) -> Value {
+    let expected = total.saturating_sub(offset).min(limit) as usize;
+    let next_offset = offset.saturating_add(limit);
+    let has_more = next_offset < total;
+    json!({
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "returned": returned,
+        "complete": returned == expected,
+        "has_more": has_more,
+        "next_offset": if has_more { json!(next_offset) } else { Value::Null }
+    })
+}
+
+pub async fn memory_hierarchy(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<MemoryHierarchyQuery>,
+) -> ApiResult {
+    let (page_limit, page_offset) =
+        memory_hierarchy_page_bounds(query.limit, query.offset)
+            .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let rows = sqlx::query(
         "SELECT memory.tier,COUNT(*) AS node_count,AVG(memory.confidence) AS mean_confidence,
                 MAX(memory.updated_at_unix) AS latest_update
@@ -650,6 +700,10 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
             })
         })
         .collect();
+    let memory_total = tiers
+        .iter()
+        .map(|tier| tier["node_count"].as_i64().unwrap_or(0))
+        .sum::<i64>();
     let roots = sqlx::query(
         "SELECT id,tier FROM cognitive_memory_nodes root
          WHERE node_kind='tier_root' AND parent_id IS NULL
@@ -692,8 +746,10 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
                  ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
                ),'quarantined') IN ('active','archived')
            )
-         ORDER BY tier,category LIMIT 500",
+         ORDER BY tier,category,id LIMIT ? OFFSET ?",
     )
+    .bind(page_limit)
+    .bind(page_offset)
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -709,6 +765,29 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
             "updated_at_unix": row.get::<i64,_>("updated_at_unix")
         }))
         .collect();
+    let category_cluster_total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cognitive_memory_nodes category
+         WHERE node_kind='tier_root' AND parent_id IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM cognitive_memory_nodes memory
+             JOIN cognitive_experiences experience ON experience.id=memory.source_experience_id
+             WHERE memory.parent_id=category.id AND memory.node_kind='experience'
+               AND COALESCE((
+                 SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=experience.id
+                 ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
+               ),'quarantined') IN ('active','archived')
+           )",
+    )
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let category_cluster_pagination = memory_hierarchy_page_metadata(
+        category_cluster_total,
+        page_limit,
+        page_offset,
+        category_clusters.len(),
+    );
     let relation_rows = sqlx::query(
         "SELECT relation.relation_kind,COUNT(*) AS relation_count,AVG(relation.similarity) AS mean_similarity
          FROM cognitive_memory_relations relation
@@ -738,6 +817,10 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
             })
         })
         .collect();
+    let relation_total = relation_summary
+        .iter()
+        .map(|relation| relation["relation_count"].as_i64().unwrap_or(0))
+        .sum::<i64>();
     let recent_relations = sqlx::query(
         "SELECT r.id,r.source_node_id,r.target_node_id,r.relation_kind,r.similarity,r.algorithm_version,r.created_at_unix,
                 source.category AS source_category,target.category AS target_category
@@ -753,8 +836,10 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
            AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
                          WHERE lifecycle.experience_id=target_experience.id
                          ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined') IN ('active','archived')
-         ORDER BY r.created_at_unix DESC,r.similarity DESC LIMIT 200",
+         ORDER BY r.created_at_unix DESC,r.similarity DESC,r.id DESC LIMIT ? OFFSET ?",
     )
+    .bind(page_limit)
+    .bind(page_offset)
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -774,6 +859,12 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
             })
         })
         .collect();
+    let relation_pagination = memory_hierarchy_page_metadata(
+        relation_total,
+        page_limit,
+        page_offset,
+        relations.len(),
+    );
     let rows = sqlx::query(
         "SELECT memory.id,memory.parent_id,memory.source_experience_id,memory.tier,memory.category,
                 memory.confidence,memory.outcome_class,memory.content_json,memory.updated_at_unix,
@@ -788,8 +879,12 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
              WHERE lifecycle.experience_id=experience.id
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
            ),'quarantined') IN ('active','archived')
-         ORDER BY memory.updated_at_unix DESC,memory.id LIMIT 200",
-    ).fetch_all(&state.agent_db).await
+         ORDER BY memory.updated_at_unix DESC,memory.id LIMIT ? OFFSET ?",
+    )
+    .bind(page_limit)
+    .bind(page_offset)
+    .fetch_all(&state.agent_db)
+    .await
       .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let memories: Vec<Value> = rows.into_iter().map(|row| json!({
         "id":row.get::<String,_>("id"),
@@ -803,6 +898,12 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         "content":serde_json::from_str::<Value>(&row.get::<String,_>("content_json")).unwrap_or(json!({})),
         "updated_at_unix":row.get::<i64,_>("updated_at_unix")
     })).collect();
+    let memory_pagination = memory_hierarchy_page_metadata(
+        memory_total,
+        page_limit,
+        page_offset,
+        memories.len(),
+    );
     Ok(Json(json!({
         "tiers":tiers,
         "tier_roots":tier_roots,
@@ -810,7 +911,16 @@ pub async fn memory_hierarchy(State(state): State<Arc<AppState>>) -> ApiResult {
         "memories":memories,
         "relations":relations,
         "relation_summary":relation_summary,
-        "memory_limit":200,
+        "memory_limit":page_limit,
+        "memory_offset":page_offset,
+        "memory_total":memory_total,
+        "pagination": {
+            "limit":page_limit,
+            "offset":page_offset,
+            "memories":memory_pagination,
+            "category_clusters":category_cluster_pagination,
+            "relations":relation_pagination
+        },
         "hierarchy":["working","episodic","semantic","procedural","archival_candidate"],
         "source_of_truth":"cognitive_experiences",
         "projection":"rebuildable cognitive_memory_nodes"
@@ -3560,3 +3670,43 @@ mod projection_pruning_tests {
         pool.close().await;
     }
 }
+
+#[cfg(test)]
+mod memory_hierarchy_pagination_tests {
+    use super::*;
+
+    #[test]
+    fn memory_hierarchy_page_bounds_apply_defaults_and_accept_valid_ranges() {
+        assert_eq!(
+            memory_hierarchy_page_bounds(None, None),
+            Ok((DEFAULT_MEMORY_HIERARCHY_PAGE_SIZE, 0))
+        );
+        assert_eq!(memory_hierarchy_page_bounds(Some(50), Some(100)), Ok((50, 100)));
+        assert_eq!(memory_hierarchy_page_bounds(Some(500), Some(0)), Ok((500, 0)));
+    }
+
+    #[test]
+    fn memory_hierarchy_page_bounds_reject_invalid_or_overflowing_ranges() {
+        assert!(memory_hierarchy_page_bounds(Some(0), Some(0)).is_err());
+        assert!(memory_hierarchy_page_bounds(Some(501), Some(0)).is_err());
+        assert!(memory_hierarchy_page_bounds(Some(50), Some(-1)).is_err());
+        assert!(memory_hierarchy_page_bounds(Some(50), Some(i64::MAX)).is_err());
+    }
+
+    #[test]
+    fn memory_hierarchy_page_metadata_reports_completeness_and_next_offset() {
+        let first = memory_hierarchy_page_metadata(450, 200, 0, 200);
+        assert_eq!(first["complete"], true);
+        assert_eq!(first["has_more"], true);
+        assert_eq!(first["next_offset"], 200);
+
+        let last = memory_hierarchy_page_metadata(450, 200, 400, 50);
+        assert_eq!(last["complete"], true);
+        assert_eq!(last["has_more"], false);
+        assert!(last["next_offset"].is_null());
+
+        let incomplete = memory_hierarchy_page_metadata(450, 200, 0, 199);
+        assert_eq!(incomplete["complete"], false);
+    }
+}
+
