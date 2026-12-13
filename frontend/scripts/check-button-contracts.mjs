@@ -24,7 +24,7 @@ const mutationHandlers = [
   'createAssetRevision', 'updatePriority', 'approve', 'cancelJob', 'createGrant', 'revokeGrant', 'verifyAudit',
   'dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun', 'recoverStaleAgentRuns',
   'attachCheckToRun', 'createTask', 'createPlan', 'updateTask', 'scheduleTask',
-  'createSingleFileBatch', 'createBatch', 'approveBatch', 'applyBatch', 'rollbackBatch', 'runCargoCheck',
+  'createSingleFileBatch', 'createBatch', 'approveBatch', 'applyBatch', 'rollbackBatch', 'runCargoCheck', 'rebuildProjection', 'reconcileProducerEvents',
 ]
 
 function getAttribute(opening, sourceFile, name) {
@@ -51,7 +51,7 @@ for (const file of files) {
           failures.push(path.relative(process.cwd(), file) + ':' + line + ': button has no onClick handler and is not a submit button')
         } else if (path.basename(file) === 'AssetWorkspace.tsx') {
           const disabledExpression = disabled?.initializer?.getText(sourceFile) ?? ''
-          const requiredGrant = mutatingHandler === 'runCargoCheck' ? 'hasProcessExecuteGrant' : ['dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun', 'recoverStaleAgentRuns', 'attachCheckToRun', 'createTask', 'createPlan', 'updateTask', 'scheduleTask', 'createSingleFileBatch', 'createBatch', 'approveBatch', 'applyBatch', 'rollbackBatch'].includes(mutatingHandler) ? 'hasWorkspaceWriteGrant' : null
+          const requiredGrant = mutatingHandler === 'runCargoCheck' ? 'hasProcessExecuteGrant' : mutatingHandler === 'rebuildProjection' ? 'canRebuildProjection' : mutatingHandler === 'reconcileProducerEvents' ? 'canReconcileProducerEvents' : ['dispatchReadyTasks', 'stopDagScheduler', 'cancelAgentRun', 'resumeAgentRun', 'recoverStaleAgentRuns', 'attachCheckToRun', 'createTask', 'createPlan', 'updateTask', 'scheduleTask', 'createSingleFileBatch', 'createBatch', 'approveBatch', 'applyBatch', 'rollbackBatch'].includes(mutatingHandler) ? 'hasWorkspaceWriteGrant' : null
           const hasRequiredGate = requiredGrant ? disabledExpression.includes(requiredGrant) : disabledExpression.includes('hasControlToken') || disabledExpression.includes('controlTokenActive')
           if (!hasRequiredGate) {
             const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
