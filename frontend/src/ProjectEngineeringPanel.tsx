@@ -679,6 +679,7 @@ export default function ProjectEngineeringPanel({
       <div className="project-management-heading">엔지니어링 에이전트 · 코드 분석</div>
       {permissionGrantStatus === 'missing_token' && <div className="project-engineering-error" role="status">Intelligence Workspace의 Security에서 CRAI_CONTROL_TOKEN을 적용해야 프로젝트 권한을 조회할 수 있어. 쓰기 작업은 workspace.write Grant가 필요해.</div>}
       {permissionGrantStatus === 'error' && <div className="project-engineering-error" role="alert">프로젝트 Permission Grant를 조회하지 못했어. CRAI_CONTROL_TOKEN과 Backend 상태를 확인해 줘.</div>}
+      {permissionGrantStatus === 'ready' && !hasWorkspaceReadGrant && <div className="project-engineering-error" role="status">활성 workspace.read Grant가 없어. Intelligence Workspace에서 프로젝트 범위 읽기 권한을 발급해야 Agent Run, Task, Trace 데이터를 조회할 수 있어.</div>}
       {permissionGrantStatus === 'ready' && !hasWorkspaceWriteGrant && <div className="project-engineering-error" role="status">활성 workspace.write Grant가 없어. Intelligence Workspace에서 프로젝트 범위 권한을 발급하면 쓰기 버튼이 활성화돼.</div>}
       {permissionGrantStatus === 'ready' && !hasProcessExecuteGrant && <div className="project-engineering-error" role="status">cargo check 버튼은 별도의 유효한 process.execute Grant가 있어야 활성화돼.</div>}
       <ProjectTracePanel projectId={projectId} onOpenAssetProject={onOpenAssetProject} canReconcileProducerEvents={hasWorkspaceReadGrant} canRebuildProjection={hasWorkspaceWriteGrant} />
