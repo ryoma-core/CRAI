@@ -66,12 +66,13 @@ try {
     $navigationExpression = @'
 (async function(){
   const targets = [
-    {name:'general',label:'새 대화'},
-    {name:'archives',label:'대화 보관함'},
-    {name:'projects',label:'프로젝트'},
-    {name:'intelligence',label:'시스템 인텔리전스'},
-    {name:'knowledge',label:'지식 베이스'},
-    {name:'evaluation',label:'평가'}
+    {name:'general',label:'새 대화',view:()=>!!document.querySelector('.chat-area:not(.workspace-hidden)')},
+    {name:'archives',label:'대화 보관함',view:()=>!!Array.from(document.querySelectorAll('.workspace-page h1')).find(node=>node.textContent.includes('대화 보관함'))},
+    {name:'projects',label:'프로젝트',view:()=>!!Array.from(document.querySelectorAll('.workspace-page h1')).find(node=>node.textContent.trim()==='프로젝트')},
+    {name:'intelligence',label:'시스템 인텔리전스',view:()=>!!document.querySelector('.intelligence-page')},
+    {name:'knowledge',label:'지식 베이스',view:()=>!!document.querySelector('.knowledge-page h1')},
+    {name:'assets',label:'Asset Studio',view:()=>!!document.querySelector('.asset-workspace')},
+    {name:'evaluation',label:'평가',view:()=>!!document.querySelector('.evaluation-page')}
   ];
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const checks = [];
@@ -83,10 +84,19 @@ try {
       continue;
     }
     button.click();
-    await wait(250);
+    await wait(300);
     const active = document.querySelector('button.nav-item.active');
     const activeText = active ? active.textContent.trim() : '';
-    checks.push({name:'navigation_'+target.name,ok:!!active && activeText.includes(target.label),active_text:activeText});
+    const activeOk = !!active && activeText.includes(target.label);
+    const viewOk = target.view();
+    checks.push({
+      name:'navigation_'+target.name,
+      ok:activeOk && viewOk,
+      active_ok:activeOk,
+      view_ok:viewOk,
+      active_text:activeText,
+      reason:!activeOk?'navigation state did not update':(!viewOk?'expected workspace content did not mount':null)
+    });
   }
   const projects = Array.from(document.querySelectorAll('button.nav-item'))
     .find(item => item.textContent.includes('프로젝트'));
@@ -97,7 +107,8 @@ try {
   const active = document.querySelector('button.nav-item.active');
   return {
     checks,
-    restored_projects:!!active && active.textContent.includes('프로젝트'),
+    restored_projects:!!active && active.textContent.includes('프로젝트') &&
+      !!Array.from(document.querySelectorAll('.workspace-page h1')).find(node=>node.textContent.trim()==='프로젝트'),
     active_text:active ? active.textContent.trim() : ''
   };
 })()
