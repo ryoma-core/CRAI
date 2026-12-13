@@ -1169,7 +1169,7 @@ pub async fn analyze_knowledge_gaps(
     Ok(Json(json!({
         "format": "crai-knowledge-gap-analysis-v1",
         "status": if truncated { "partial" } else { "complete" },
-        "as_of_unix": request.as_of_unix,
+        "as_of_unix": as_of,
         "entity_count": entity_ids.len(),
         "known_entity_count": known_entities.len(),
         "predicate_count": predicates.len(),
