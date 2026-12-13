@@ -126,6 +126,29 @@ fn trace_integrity_report(
     let mut violations = Vec::<Value>::new();
     let mut checked_links = 0usize;
 
+    for record in query_executions {
+        let has_retrieval = record
+            .get("query_execution_id")
+            .and_then(Value::as_str)
+            .is_some_and(|query_id| {
+                retrieval_runs.iter().any(|retrieval| {
+                    retrieval.get("query_execution_id").and_then(Value::as_str) == Some(query_id)
+                        && retrieval.get("parent_execution_id").and_then(Value::as_str)
+                            == Some(parent_execution_id)
+                })
+            });
+        let completed = record.get("status").and_then(Value::as_str) == Some("completed");
+        if completed && has_retrieval && record.get("evidence_envelope").is_none_or(Value::is_null) {
+            checked_links += 1;
+            violations.push(json!({
+                "code": "completed_query_missing_evidence_envelope",
+                "record_type": "query_execution",
+                "record_id": record.get("query_execution_id").and_then(Value::as_str).unwrap_or("unknown"),
+                "message": "A completed QueryExecution with retrieval evidence must persist a matching Evidence Envelope."
+            }));
+        }
+    }
+
     for record in retrieval_runs {
         checked_links += 1;
         let id = record
@@ -824,6 +847,31 @@ mod tests {
         assert!(codes.contains("dispatch_agent_parent_mismatch"));
         assert!(codes.contains("repair_agent_parent_mismatch"));
         assert!(codes.contains("repair_lineage_parent_mismatch"));
+    }
+
+    #[test]
+    fn trace_integrity_requires_evidence_envelope_for_completed_retrieved_query() {
+        let parent = "parent-evidence";
+        let queries = vec![json!({
+            "query_execution_id":"query-complete",
+            "parent_execution_id":parent,
+            "status":"completed",
+            "evidence_envelope":null
+        })];
+        let retrievals = vec![json!({
+            "retrieval_run_id":"retrieval-complete",
+            "query_execution_id":"query-complete",
+            "parent_execution_id":parent
+        })];
+        let report = trace_integrity_report(
+            parent, &queries, &retrievals, &[], &[], &[], &[],
+        );
+        assert_eq!(report["status"], "inconsistent");
+        assert_eq!(report["violation_count"], 1);
+        assert_eq!(
+            report["violations"][0]["code"],
+            "completed_query_missing_evidence_envelope"
+        );
     }
 
     #[test]
