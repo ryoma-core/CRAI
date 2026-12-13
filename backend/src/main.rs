@@ -8132,6 +8132,7 @@ async fn chat(
     let mut retrieval_run_id: Option<String> = None;
     let mut retrieval_run_metadata: Option<Value> = None;
     let mut query_execution_guard: Option<database::QueryExecutionGuard> = None;
+    let mut query_ledger_event_id: Option<String> = None;
 
     if let Some(query) = user_query.clone() {
         query_execution_id = Some(Uuid::new_v4().to_string());
@@ -8240,6 +8241,66 @@ async fn chat(
                 }),
             )
             .await?;
+
+            let mut ledger_tx = agent_db.begin().await.map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Query execution ledger transaction could not start",
+                        "details": error.to_string()
+                    })),
+                )
+            })?;
+            let ledger_event = cross_system_ledger::append_trusted_event_in_transaction(
+                &mut *ledger_tx,
+                &project_id,
+                cross_system_ledger::EventIngestRequest {
+                    source: "knowledge".into(),
+                    event_type: "knowledge.query_execution.planned".into(),
+                    external_event_id: query_execution_id
+                        .clone()
+                        .expect("QueryExecution ID was initialized"),
+                    correlation_id: Some(parent_execution_id.clone()),
+                    actor: Some("system:query-planner".into()),
+                    occurred_at_unix: Some(unix_timestamp()?),
+                    payload: json!({
+                        "query_execution_id": query_execution_id,
+                        "retrieval_run_id": retrieval_run_id,
+                        "parent_execution_id": parent_execution_id,
+                        "planner_version": "query-planner/1.0.0",
+                        "planned_query_count": query_count,
+                        "retrieval_top_k": retrieval_top_k
+                    }),
+                    evidence_refs: vec![
+                        query_execution_id.clone().expect("QueryExecution ID was initialized"),
+                        retrieval_run_id.clone().expect("RetrievalRun ID was initialized")
+                    ],
+                },
+                unix_timestamp()?,
+            )
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Query execution ledger append failed",
+                        "details": error
+                    })),
+                )
+            })?;
+            query_ledger_event_id = ledger_event
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            ledger_tx.commit().await.map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Query execution ledger commit failed",
+                        "details": error.to_string()
+                    })),
+                )
+            })?;
         }
 
         // Each planned query gets hybrid retrieval; RRF then combines the
@@ -8517,6 +8578,71 @@ async fn chat(
                 }),
             )
             .await?;
+
+            let causation_id = query_ledger_event_id.clone().ok_or_else(|| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Query execution ledger event ID was not persisted" })),
+                )
+            })?;
+            let mut ledger_tx = agent_db.begin().await.map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Retrieval ledger transaction could not start",
+                        "details": error.to_string()
+                    })),
+                )
+            })?;
+            cross_system_ledger::append_trusted_event_in_transaction(
+                &mut *ledger_tx,
+                &project_id,
+                cross_system_ledger::EventIngestRequest {
+                    source: "knowledge".into(),
+                    event_type: "knowledge.retrieval.completed".into(),
+                    external_event_id: retrieval_run_id
+                        .clone()
+                        .expect("RetrievalRun ID was initialized"),
+                    correlation_id: Some(parent_execution_id.clone()),
+                    actor: Some("system:retrieval-engine".into()),
+                    occurred_at_unix: Some(unix_timestamp()?),
+                    payload: json!({
+                        "causation_id": causation_id,
+                        "query_execution_id": query_execution_id,
+                        "retrieval_run_id": retrieval_run_id,
+                        "parent_execution_id": parent_execution_id,
+                        "candidate_count": chunks.len(),
+                        "retrieval_top_k": retrieval_top_k,
+                        "strategy": "multi_query_hybrid_rrf",
+                        "vector_channel_available": vector_usable,
+                        "fallback_reasons": retrieval_trace.fallback_reasons
+                    }),
+                    evidence_refs: vec![
+                        query_execution_id.clone().expect("QueryExecution ID was initialized"),
+                        retrieval_run_id.clone().expect("RetrievalRun ID was initialized")
+                    ],
+                },
+                unix_timestamp()?,
+            )
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Retrieval ledger append failed",
+                        "details": error
+                    })),
+                )
+            })?;
+            ledger_tx.commit().await.map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "Retrieval ledger commit failed",
+                        "details": error.to_string()
+                    })),
+                )
+            })?;
         }
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
