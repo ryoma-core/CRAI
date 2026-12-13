@@ -63,6 +63,9 @@ export default function ProjectEngineeringPanel({
   onOpenAssetProject?: (assetProjectId: string, jobId: string) => void
 }) {
   const [busy, setBusy] = useState(false)
+  const [permissionGrants, setPermissionGrants] = useState<ProjectPermissionGrant[]>([])
+  const [permissionGrantStatus, setPermissionGrantStatus] = useState<'loading' | 'ready' | 'missing_token' | 'error'>('loading')
+  const permissionRequestSequenceRef = useRef(0)
   const [error, setError] = useState('')
   const [result, setResult] = useState('')
   const [symbol, setSymbol] = useState('')
@@ -101,6 +104,55 @@ export default function ProjectEngineeringPanel({
   useLayoutEffect(() => { activeProjectId.current = projectId }, [projectId])
 
   const projectPath = encodeURIComponent(projectId)
+
+  const refreshPermissionGrants = useCallback(async () => {
+    const sequence = ++permissionRequestSequenceRef.current
+    const token = window.sessionStorage.getItem('crai-control-token') || ''
+    if (!token) {
+      if (sequence === permissionRequestSequenceRef.current) {
+        setPermissionGrants([])
+        setPermissionGrantStatus('missing_token')
+      }
+      return
+    }
+    try {
+      const data = await api<{ grants: ProjectPermissionGrant[] }>('/api/projects/' + encodeURIComponent(projectId) + '/permission-grants')
+      if (sequence !== permissionRequestSequenceRef.current) return
+      if (!Array.isArray(data.grants)) throw new Error('Permission Grant response shape is invalid')
+      setPermissionGrants(data.grants)
+      setPermissionGrantStatus('ready')
+    } catch {
+      if (sequence !== permissionRequestSequenceRef.current) return
+      setPermissionGrants([])
+      setPermissionGrantStatus('error')
+    }
+  }, [projectId])
+
+  useEffect(() => {
+    void refreshPermissionGrants()
+    const timer = window.setInterval(() => void refreshPermissionGrants(), 5000)
+    window.addEventListener('crai-control-token-updated', refreshPermissionGrants)
+    window.addEventListener('crai-permissions-updated', refreshPermissionGrants)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('crai-control-token-updated', refreshPermissionGrants)
+      window.removeEventListener('crai-permissions-updated', refreshPermissionGrants)
+      permissionRequestSequenceRef.current += 1
+    }
+  }, [refreshPermissionGrants])
+
+  const hasActiveGrant = (capability: string) => {
+    const now = Math.floor(Date.now() / 1000)
+    return permissionGrantStatus === 'ready' && permissionGrants.some((grant) =>
+      grant.capability === capability &&
+      grant.resource_scope === 'project' &&
+      grant.revoked_at_unix == null &&
+      (grant.expires_at_unix == null || grant.expires_at_unix > now) &&
+      (!grant.one_time || grant.consumed_at_unix == null),
+    )
+  }
+  const hasWorkspaceWriteGrant = hasActiveGrant('workspace.write')
+  const hasProcessExecuteGrant = hasActiveGrant('process.execute')
 
   const isCurrentProject = (requestProjectId: string) => activeProjectId.current === requestProjectId
   const isAmbiguousMutationFailure = (error: unknown) => {
