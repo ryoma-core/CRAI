@@ -7482,6 +7482,10 @@ fn agent_dispatch_lease_expired(expires_at_unix: i64, now_unix: i64) -> bool {
     expires_at_unix <= now_unix
 }
 
+fn is_valid_parent_execution_id(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= 128 && !value.contains('\0')
+}
+
 fn strip_untrusted_parent_execution_id(payload: &mut Value) {
     if let Some(object) = payload.as_object_mut() {
         object.remove("crai_parent_execution_id");
@@ -7497,6 +7501,16 @@ mod parent_execution_id_input_tests {
         assert!(!agent_dispatch_lease_expired(101, 100));
         assert!(agent_dispatch_lease_expired(100, 100));
         assert!(agent_dispatch_lease_expired(99, 100));
+    }
+
+    #[test]
+    fn parent_execution_id_validation_rejects_empty_oversized_and_nul_values() {
+        assert!(is_valid_parent_execution_id("exec-1"));
+        assert!(is_valid_parent_execution_id(" exec-1 "));
+        assert!(!is_valid_parent_execution_id(""));
+        assert!(!is_valid_parent_execution_id("  "));
+        assert!(!is_valid_parent_execution_id(&"x".repeat(129)));
+        assert!(!is_valid_parent_execution_id("bad\0id"));
     }
 
     #[test]
@@ -7666,7 +7680,7 @@ async fn chat(
                 ));
             }
             let dispatch_parent_execution_id = dispatch_parent_execution_id
-                .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+                .filter(|value| is_valid_parent_execution_id(value))
                 .ok_or_else(|| {
                     (
                         StatusCode::CONFLICT,
@@ -7929,7 +7943,7 @@ async fn chat(
         .get("crai_parent_execution_id")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .filter(|value| is_valid_parent_execution_id(value))
         .map(str::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     payload["crai_parent_execution_id"] = json!(parent_execution_id);
