@@ -1,31 +1,38 @@
 CRAI RUST FAILURE ANALYSIS, REFACTORING LESSONS AND NEXT PLAN
 ====================================================================
 Repository: ryoma-core/CRAI
-Branch inspected: ChatGPT (repository default branch at inspection time)
+Branch inspected for the latest continuation: master
 Document purpose: Preserve the investigation history and prevent future sessions
 from repeating narrow, incomplete Rust fixes.
 
 IMPORTANT STATUS AND EVIDENCE BOUNDARIES
 ----------------------------------------
-This document combines:
-1) Findings and failure history explicitly reported in the ChatGPT debugging
-   conversation through 2026-12-10.
-2) A read-only inspection of the GitHub repository's ChatGPT branch performed
-   while preparing this document.
+Historical notes below preserve the earlier ChatGPT-branch inspection and the
+December debugging reports. They are not current master-branch evidence.
 
-The GitHub branch inspected currently resolves to commit:
-dbc36405a46900bd3eb08ac80e40baa84622a947
-The latest commit returned by repository history is dated 2026-11-17.
-The visible repository tree is much smaller than the codebase described in the
-December debugging conversation. In particular, the current tree listing did
-not show agent_execution.rs, agent_control.rs, asset.rs, or knowledge_graph.rs.
-Therefore, the December file/function findings below are historical investigation
-context and MUST NOT be treated as verified against this GitHub snapshot.
+Current source-of-truth verification (2026-12-13):
+- The active repository is ryoma-core/CRAI, branch master.
+- backend/src/main.rs on master declares the current application modules,
+  including agent_execution, agent_control, asset, knowledge_graph,
+  cognitive_memory, semantic_repair_lineage, studio_workflow, and
+  cross_system_ledger.
+- The current 12-domain acceptance contract is
+  docs/engineering/TWELVE_DOMAIN_COMPLETION_MATRIX.md.
+- The earlier stale ChatGPT-branch snapshot SHA dbc36405a46900bd3eb08ac80e40baa84622a947
+  must not be used as the current source revision.
+- Commit 41285f8d9d98cb5f50e2f038054dbf3b7fe9bf5d passed GitHub Actions run
+  48926607786 (CI #264): Backend Linux and Windows format/check/Clippy/tests/
+  release, Asset Agent Windows gates, Game E2E SDK gates, and Frontend
+  install/lint/build all completed successfully.
+- CI #264 is a core CI result, not proof that all twelve domains or their
+  external Windows/Blender/Bevy/browser acceptance gates are complete.
 
-Before editing application code, verify that this is the intended/current source
-branch and that the current GitHub branch contains the same code revision as the
-OCI/working tree that produced the December compiler and test failures.
-Do not silently assume that ChatGPT branch == latest production/master source.
+Do not infer that all historical Rust failures are fixed solely from CI #264.
+For every new change, inspect master, run the narrowest available tests, then
+verify the exact resulting commit's full workflow before reporting success.
+Do not start CRAI Runtime or Knowledge Sync during this work; the operator
+must perform the later local validation.
+
 
 1. EXECUTIVE SUMMARY
 --------------------
@@ -6274,4 +6281,75 @@ Implementation design to evaluate:
 
 This is a confirmed implementation gap from source inspection. No code fix or
 embedding E2E result is claimed yet.
+
+
+
+10. CONTINUATION LOG - 2026-12-13
+---------------------------------
+Source branch: master
+Latest confirmed core CI baseline:
+  Commit: 41285f8d9d98cb5f50e2f038054dbf3b7fe9bf5d
+  Workflow run: 48926607786
+  Result: all reported CI jobs completed successfully (CI #264).
+
+Fresh source inspection:
+- backend/src/main.rs confirms the current master module graph and AppState
+  wiring. The embedding provider is optional and configured at startup.
+- backend/src/cognitive_memory.rs confirms that consolidation currently uses
+  lexical token-set Jaccard similarity for navigational relations. Its
+  category summary explicitly reports semantic_embedding_merge=false.
+- The existing embedding provider interface and vector validation/cache
+  primitives are present in backend/src/embedding.rs, but cognitive-memory
+  consolidation does not currently consume provider embeddings.
+- Consolidation uses BEGIN IMMEDIATE while it reads source experiences and
+  writes the derived memory projection. Any embedding integration must not
+  hold that SQLite writer transaction while awaiting network/model inference.
+- Memory similarity relations are navigational links; they do not merge or
+  delete source experiences. Contradiction classification is outcome/context
+  policy and must not be replaced by embedding similarity alone.
+
+Confirmed remaining work, ordered by risk and dependency:
+1. Cognitive Memory semantic similarity:
+   precompute bounded embeddings outside the SQLite write transaction; bind
+   each vector to exact provider/model identity and dimension; revalidate
+   source lifecycle/version after acquiring the writer transaction; persist
+   only derived vectors/relations; retain lexical fallback when the provider
+   is unavailable. Add fake-provider tests for ordering, missing/duplicate
+   responses, dimension mismatch, non-finite values, provider error,
+   cancellation, and model identity changes. Never auto-merge source records.
+2. Execution lineage:
+   audit Parent Execution ID propagation across QueryExecution, RetrievalRun,
+   Agent Run, DAG dispatch/recovery, Self-Repair Attempt, and final Evidence
+   Envelope. Add one full graph integration test plus cross-parent rejection.
+3. Self-Repair:
+   trace precondition, patch diff, attempt identity, postcondition, rollback,
+   regression result, and terminal completion gate. Ensure failed or
+   cancelled verification cannot be represented as successful repair.
+4. Cancellation/deadline/resource budget:
+   audit propagation from HTTP request through retrieval, agents, DAG worker,
+   child process, repair, and runtime admission. Verify timeout/cancellation
+   releases leases, process trees, and admission capacity.
+5. DAG process recovery and Multi-Agent:
+   add Windows OS-process kill/restart, lease expiry, stale-owner fencing,
+   duplicate-resume, capacity-owner termination, fairness, and idempotency
+   acceptance. Unit tests must not be described as process-level E2E.
+6. Evaluation:
+   create operator-labeled golden cases and stable fingerprints; report
+   retrieval/answer quality, abstention/evidence completeness, arbitration,
+   memory similarity, calibration, and before/after comparisons.
+7. Asset/Game/UI/Cross-System:
+   run the existing disposable Windows acceptance harnesses for real Blender
+   generation, independent GLB validation, linked Bevy reload, process-tree
+   cleanup, browser write/rollback workflows, producer reconciliation, and
+   projection recovery. Add missing producer adapters only with contract tests.
+
+Execution rule:
+- Work directly on master and keep changes narrowly scoped.
+- Do not claim a domain complete from compilation or unit tests alone.
+- Do not start Runtime/Knowledge Sync or modify a real game project.
+- For each implementation change, record exact paths, invariants, tests,
+  commit SHA, workflow run, and any blocked operator-only evidence.
+- If the available GitHub interface cannot run local Windows/Blender/Bevy
+  tests, mark that evidence BLOCKED/awaiting workstation execution rather than
+  fabricating a pass.
 
