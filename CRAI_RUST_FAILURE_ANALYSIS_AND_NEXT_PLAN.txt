@@ -6384,3 +6384,37 @@ Next:
 - Then continue the full Parent Execution ID call-graph audit. This patch
   validates the repair-lineage boundary only; it does not prove end-to-end
   propagation from the original query through the final Evidence Envelope.
+
+
+12. IMPLEMENTATION LOG - AGENT RUN CORRELATION BOUNDARY (2026-12-13)
+---------------------------------------------------------------------
+Code commit: 34879acc067702253fe262df7d270e2ffe9affd3
+File: backend/src/agent_execution.rs
+
+Change:
+- Added strict validation for the optional crai_parent_execution_id request
+  field at Agent Run creation.
+- Missing field remains valid for standalone/legacy Agent Runs.
+- An explicitly supplied value must be a string, non-empty after trimming,
+  no longer than 128 bytes, and contain no NUL.
+- Invalid explicit correlation now returns HTTP 400 instead of silently
+  persisting an Agent Run with parent_execution_id=NULL.
+- Added unit coverage for missing, normalized, null, non-string, empty,
+  oversized, and NUL-containing values.
+
+CI sequencing:
+- CI #265 (run 49061315392) was superseded/cancelled after the next master
+  commit was pushed. Its Backend Linux cargo check/Clippy and formatting
+  completed successfully; Backend tests were still running, while Windows
+  checks and Asset Agent release were cancelled. It is NOT a full pass.
+- CI #266 (run 49061510517) is the validation run for commit
+  34879acc067702253fe262df7d270e2ffe9affd3. It was pending at log time.
+- Wait for #266 to complete before making another code push, so its complete
+  validation is not needlessly cancelled.
+
+The two strict parsers now protect the Repair Lineage and Agent Run boundaries.
+They do not yet prove full propagation from the original chat/query request
+through QueryExecution, RetrievalRun, Agent Run, DAG, repair attempts, and the
+final Evidence Envelope. Continue the call-graph audit with persisted
+integration tests; do not claim end-to-end lineage completion from these
+boundary tests alone.
