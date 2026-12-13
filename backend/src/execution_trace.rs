@@ -138,7 +138,8 @@ fn trace_integrity_report(
                 })
             });
         let completed = record.get("status").and_then(Value::as_str) == Some("completed");
-        if completed && has_retrieval && record.get("evidence_envelope").is_none_or(Value::is_null) {
+        if completed && has_retrieval && record.get("evidence_envelope").is_none_or(Value::is_null)
+        {
             checked_links += 1;
             violations.push(json!({
                 "code": "completed_query_missing_evidence_envelope",
@@ -159,8 +160,7 @@ fn trace_integrity_report(
             .get("query_execution_id")
             .and_then(Value::as_str)
             .and_then(|query_id| query_by_id.get(query_id).copied());
-        if record.get("parent_execution_id").and_then(Value::as_str)
-            != Some(parent_execution_id)
+        if record.get("parent_execution_id").and_then(Value::as_str) != Some(parent_execution_id)
             || linked_query.is_none()
             || linked_query
                 .and_then(|query| query.get("parent_execution_id"))
@@ -225,9 +225,7 @@ fn trace_integrity_report(
 
     for record in repair_lineage {
         checked_links += 1;
-        if record.get("parent_execution_id").and_then(Value::as_str)
-            != Some(parent_execution_id)
-        {
+        if record.get("parent_execution_id").and_then(Value::as_str) != Some(parent_execution_id) {
             violations.push(json!({
                 "code": "repair_lineage_parent_mismatch",
                 "record_type": "repair_lineage",
@@ -706,13 +704,15 @@ mod tests {
             .execute(&agent_db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO agent_run_repair_attempts (id,parent_execution_id,run_id) VALUES (?,?,?)")
-            .bind("repair-child-1")
-            .bind(parent_id)
-            .bind("agent-child-1")
-            .execute(&agent_db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_run_repair_attempts (id,parent_execution_id,run_id) VALUES (?,?,?)",
+        )
+        .bind("repair-child-1")
+        .bind(parent_id)
+        .bind("agent-child-1")
+        .execute(&agent_db)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO semantic_repair_lineage (id,parent_execution_id) VALUES (?,?)")
             .bind("lineage-child-1")
             .bind(parent_id)
@@ -865,10 +865,12 @@ mod tests {
         .await
         .unwrap()
         .iter()
-        .map(|row| json!({
-            "agent_run_id": row.get::<String,_>("id"),
-            "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id")
-        }))
+        .map(|row| {
+            json!({
+                "agent_run_id": row.get::<String,_>("id"),
+                "parent_execution_id": row.get::<Option<String>,_>("parent_execution_id")
+            })
+        })
         .collect::<Vec<_>>();
         let dispatch_records = sqlx::query(
             "SELECT id,parent_execution_id,agent_run_id FROM agent_task_dispatches WHERE parent_execution_id=?",
@@ -934,9 +936,7 @@ mod tests {
     #[test]
     fn trace_integrity_detects_cross_parent_retrieval_dispatch_and_repair_links() {
         let parent = "parent-expected";
-        let queries = vec![
-            json!({"query_execution_id":"query-1","parent_execution_id":parent}),
-        ];
+        let queries = vec![json!({"query_execution_id":"query-1","parent_execution_id":parent})];
         let retrievals = vec![
             json!({"retrieval_run_id":"retrieval-good","query_execution_id":"query-1","parent_execution_id":parent}),
             json!({"retrieval_run_id":"retrieval-wrong","query_execution_id":"query-missing","parent_execution_id":parent}),
@@ -953,12 +953,17 @@ mod tests {
         let repairs = vec![
             json!({"repair_attempt_id":"repair-wrong","parent_execution_id":parent,"agent_run_id":"agent-other"}),
         ];
-        let lineage = vec![
-            json!({"lineage_event_id":"lineage-wrong","parent_execution_id":"parent-other"}),
-        ];
+        let lineage =
+            vec![json!({"lineage_event_id":"lineage-wrong","parent_execution_id":"parent-other"})];
 
         let report = trace_integrity_report(
-            parent, &queries, &retrievals, &agents, &dispatches, &repairs, &lineage,
+            parent,
+            &queries,
+            &retrievals,
+            &agents,
+            &dispatches,
+            &repairs,
+            &lineage,
         );
         assert_eq!(report["status"], "inconsistent");
         assert_eq!(report["violation_count"], 4);
@@ -988,9 +993,7 @@ mod tests {
             "query_execution_id":"query-complete",
             "parent_execution_id":parent
         })];
-        let report = trace_integrity_report(
-            parent, &queries, &retrievals, &[], &[], &[], &[],
-        );
+        let report = trace_integrity_report(parent, &queries, &retrievals, &[], &[], &[], &[]);
         assert_eq!(report["status"], "inconsistent");
         assert_eq!(report["violation_count"], 1);
         assert_eq!(
@@ -1003,13 +1006,17 @@ mod tests {
     fn trace_integrity_accepts_consistent_parent_chain_and_unassigned_dispatch() {
         let parent = "parent-1";
         let queries = vec![json!({"query_execution_id":"query-1","parent_execution_id":parent})];
-        let retrievals = vec![json!({"retrieval_run_id":"retrieval-1","query_execution_id":"query-1","parent_execution_id":parent})];
+        let retrievals = vec![
+            json!({"retrieval_run_id":"retrieval-1","query_execution_id":"query-1","parent_execution_id":parent}),
+        ];
         let agents = vec![json!({"agent_run_id":"agent-1","parent_execution_id":parent})];
         let dispatches = vec![
             json!({"dispatch_id":"dispatch-1","parent_execution_id":parent,"agent_run_id":"agent-1"}),
             json!({"dispatch_id":"dispatch-2","parent_execution_id":parent,"agent_run_id":null}),
         ];
-        let repairs = vec![json!({"repair_attempt_id":"repair-1","parent_execution_id":parent,"agent_run_id":"agent-1"})];
+        let repairs = vec![
+            json!({"repair_attempt_id":"repair-1","parent_execution_id":parent,"agent_run_id":"agent-1"}),
+        ];
         let lineage = vec![json!({"lineage_event_id":"lineage-1","parent_execution_id":parent})];
 
         let report = trace_integrity_report(
