@@ -167,7 +167,7 @@ mod tests {
             json!(""),
             json!("   "),
             json!("x".repeat(129)),
-            json!("bad\\0id"),
+            json!("bad\0id"),
         ] {
             assert!(
                 parse_parent_execution_id(&json!({"parent_execution_id":invalid})).is_err(),
