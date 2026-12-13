@@ -65,6 +65,7 @@ export default function ProjectEngineeringPanel({
   const [busy, setBusy] = useState(false)
   const [permissionGrants, setPermissionGrants] = useState<ProjectPermissionGrant[]>([])
   const [permissionGrantStatus, setPermissionGrantStatus] = useState<'loading' | 'ready' | 'missing_token' | 'error'>('loading')
+  const [permissionNowUnix, setPermissionNowUnix] = useState(0)
   const permissionRequestSequenceRef = useRef(0)
   const [error, setError] = useState('')
   const [result, setResult] = useState('')
@@ -120,6 +121,7 @@ export default function ProjectEngineeringPanel({
       if (sequence !== permissionRequestSequenceRef.current) return
       if (!Array.isArray(data.grants)) throw new Error('Permission Grant response shape is invalid')
       setPermissionGrants(data.grants)
+      setPermissionNowUnix(Math.floor(Date.now() / 1000))
       setPermissionGrantStatus('ready')
     } catch {
       if (sequence !== permissionRequestSequenceRef.current) return
@@ -129,11 +131,12 @@ export default function ProjectEngineeringPanel({
   }, [projectId])
 
   useEffect(() => {
-    void refreshPermissionGrants()
+    const initialRefresh = window.setTimeout(() => void refreshPermissionGrants(), 0)
     const timer = window.setInterval(() => void refreshPermissionGrants(), 5000)
     window.addEventListener('crai-control-token-updated', refreshPermissionGrants)
     window.addEventListener('crai-permissions-updated', refreshPermissionGrants)
     return () => {
+      window.clearTimeout(initialRefresh)
       window.clearInterval(timer)
       window.removeEventListener('crai-control-token-updated', refreshPermissionGrants)
       window.removeEventListener('crai-permissions-updated', refreshPermissionGrants)
@@ -142,7 +145,7 @@ export default function ProjectEngineeringPanel({
   }, [refreshPermissionGrants])
 
   const hasActiveGrant = (capability: string) => {
-    const now = Math.floor(Date.now() / 1000)
+    const now = permissionNowUnix
     return permissionGrantStatus === 'ready' && permissionGrants.some((grant) =>
       grant.capability === capability &&
       grant.resource_scope === 'project' &&
