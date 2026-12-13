@@ -1208,7 +1208,10 @@ fn build_counterfactual_impact_paths(
 ) -> Vec<Value> {
     let mut adjacency = BTreeMap::<String, Vec<usize>>::new();
     for (index, edge) in remaining_edges.iter().enumerate() {
-        adjacency.entry(edge.subject_id.clone()).or_default().push(index);
+        adjacency
+            .entry(edge.subject_id.clone())
+            .or_default()
+            .push(index);
     }
 
     let mut results = Vec::new();
@@ -2061,23 +2064,38 @@ mod counterfactual_impact_tests {
 
     #[test]
     fn impact_paths_start_at_invalidated_relation_and_follow_directed_edges() {
-        let removed = vec![edge("removed", "a", "Alpha", "owns", "b", "Beta", "claim-x")];
+        let removed = vec![edge(
+            "removed", "a", "Alpha", "owns", "b", "Beta", "claim-x",
+        )];
         let remaining = vec![
             edge("r2", "b", "Beta", "hosts", "c", "Gamma", "claim-y"),
             edge("r3", "c", "Gamma", "uses", "d", "Delta", "claim-z"),
-            edge("reverse", "d", "Delta", "points_to", "a", "Alpha", "claim-q"),
+            edge(
+                "reverse",
+                "d",
+                "Delta",
+                "points_to",
+                "a",
+                "Alpha",
+                "claim-q",
+            ),
         ];
         let paths = build_counterfactual_impact_paths(&removed, &remaining, 3, 20, 20);
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0]["invalidated_relation"]["relation_id"], "removed");
         assert_eq!(paths[0]["path_nodes"], json!(["Alpha", "Beta", "Gamma"]));
-        assert_eq!(paths[1]["path_nodes"], json!(["Alpha", "Beta", "Gamma", "Delta"]));
+        assert_eq!(
+            paths[1]["path_nodes"],
+            json!(["Alpha", "Beta", "Gamma", "Delta"])
+        );
         assert_eq!(paths[1]["remaining_path_edges"][1]["relation_id"], "r3");
     }
 
     #[test]
     fn impact_paths_respect_depth_and_result_bounds() {
-        let removed = vec![edge("removed", "a", "Alpha", "owns", "b", "Beta", "claim-x")];
+        let removed = vec![edge(
+            "removed", "a", "Alpha", "owns", "b", "Beta", "claim-x",
+        )];
         let remaining = vec![
             edge("r2", "b", "Beta", "hosts", "c", "Gamma", "claim-y"),
             edge("r3", "c", "Gamma", "uses", "d", "Delta", "claim-z"),
