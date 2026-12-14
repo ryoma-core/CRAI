@@ -377,3 +377,14 @@ CI evidence:
 - Rustfmt reported formatting-only diffs in backend/src/agent_execution.rs and backend/src/execution_trace.rs; Backend cargo check, Clippy, tests, and release build were skipped because formatting failed.
 - Applied only the exact rustfmt layout changes reported by the runner. No behavior or logic changes intended.
 - Pending validation: rerun Backend formatting, then cargo check, Clippy, tests, and release build on master.
+
+
+--------------------------------------------
+2026-12-14 Backend Clippy compile failure
+--------------------------------------------
+- Workflow #366 (run ID 49207243683) passed Frontend, Asset Agent Windows, and Game E2E SDK jobs.
+- Backend Rust formatting and cargo check passed; Clippy failed while compiling the backend test target.
+- Compiler diagnostic: E0308 at backend/src/agent_execution.rs:16907, arguments to agent_run_has_pending_patch were incorrect.
+- Root cause confirmed from the function signature: project_id and run_id are String, but the final test assertion passed string slices.
+- Corrected the test call to pass owned String values using to_owned(); no production behavior changed.
+- Fix committed directly to master as 569808e1596cae8fba4a7f09c752947a2965e5a1. Awaiting CI validation.
