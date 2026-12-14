@@ -2473,7 +2473,10 @@ mod tests {
         tokio::fs::write(&outside, b"outside").await.unwrap();
         symlink(&outside, root.join("escape.txt")).unwrap();
         let result = project_patch_file(root.to_str().unwrap(), "escape.txt").await;
-        assert!(result.is_err(), "a symlink resolving outside the project must be rejected");
+        assert!(
+            result.is_err(),
+            "a symlink resolving outside the project must be rejected"
+        );
         assert_eq!(tokio::fs::read(&outside).await.unwrap(), b"outside");
         tokio::fs::remove_dir_all(&directory).await.unwrap();
     }
