@@ -1,0 +1,165 @@
+CRAI CI RUNNER ALLOCATION INCIDENT
+Date: 2026-12-14 (UTC)
+Repository: ryoma-core/CRAI
+Affected branch: master
+
+1. INCIDENT SUMMARY
+-------------------
+CI run #345 failed before any job obtained a GitHub-hosted runner.
+This is an infrastructure/job-start failure signature, not evidence that
+Rust, frontend, Asset Agent, or Game E2E tests failed.
+
+Run #345:
+- Run ID: 49191365843
+- Attempt: 1
+- Commit: a76ad61f304628c957a20960fa2454400394c3ed
+- Created: 2026-12-14T01:23:19Z
+- Completed: 2026-12-14T01:23:22Z
+- Conclusion: failure
+
+All four jobs requested the label windows-latest:
+- Backend Windows format, check, tests, and release build
+- Frontend install and production build
+- Asset Agent Windows format, check, tests, and release build
+- Game E2E SDK format, check, tests, and release build
+
+For every job:
+- runner_id = 0
+- runner_name = empty
+- steps = 0
+- duration = approximately 1-2 seconds
+- conclusion = failure
+
+No checkout, toolchain installation, formatting, compilation, lint, test,
+or release-build step started. Consequently, there are no compiler/test
+logs to diagnose for this run.
+
+2. COMPARISON / REPRODUCTION PATTERN
+------------------------------------
+Known-good control:
+- CI #340, run ID 49092983106
+- Commit: c50489f95067d5c7eaca6ec00c50b1da50c0fc6c
+- All four jobs received non-zero runner IDs.
+- Backend: 13 steps, success.
+- Frontend: 10 steps, success.
+- Asset Agent: 13 steps, success.
+- Game E2E SDK: 12 steps, success.
+
+Repeated no-runner failures observed:
+- CI #342, run ID 49187235130, attempt 2: all jobs failed before steps.
+- CI #343, run ID 49191134741, attempt 1: all jobs failed before steps.
+- CI #344, run ID 49191225791, attempt 2: all jobs failed before steps.
+- CI #345, run ID 49191365843, attempt 1: all jobs failed before steps.
+
+The repeated pattern across unrelated jobs using the same hosted-runner
+label makes a shared job-assignment / hosted-runner startup problem more
+plausible than four independent code failures.
+
+3. WHAT IS KNOWN VS. NOT YET PROVEN
+-----------------------------------
+Known:
+- GitHub Actions accepted the workflow and created four job records.
+- GitHub did not assign a runner to any of the four jobs (runner_id 0).
+- No job step ran.
+- The same workflow had previously completed successfully on hosted runners.
+
+Direct failure boundary:
+- Failure occurred before runner registration/assignment and before job steps.
+
+Underlying root cause:
+- NOT DETERMINED from the available run/job metadata.
+- Possible causes include transient GitHub-hosted runner capacity or
+  assignment-service degradation, repository/account Actions policy,
+  billing/usage restrictions, or a runner provisioning/registration issue.
+- These are hypotheses, not confirmed causes.
+- Do not write "GitHub outage confirmed" unless a matching official
+  status incident or GitHub Support response confirms it.
+- A zero runner ID alone cannot distinguish service capacity from
+  account/policy/billing rejection.
+
+4. WHY THIS HAPPENED (EVIDENCE-BASED EXPLANATION)
+-------------------------------------------------
+The workflow declares runs-on: windows-latest for all four jobs.
+GitHub created the jobs, but none acquired a hosted runner. Since the
+runner never started, the workflow could not execute checkout or any
+repository command. Therefore, changing Rust source, test assertions,
+frontend code, or package versions cannot repair this particular failure
+signature.
+
+The correct diagnosis is "runner allocation/startup failure; underlying
+platform/account cause unresolved", not "application tests failed".
+
+5. REQUIRED DIAGNOSTIC / RECOVERY PLAN
+--------------------------------------
+A. Preserve evidence before changing code:
+   1. Record run ID, attempt, commit SHA, job labels, runner_id,
+      runner_name, started_at/completed_at, and step count.
+   2. Compare with the most recent successful run.
+   3. Inspect run/job annotations in GitHub UI for startup or policy
+      messages. A missing runner log is expected when no runner started.
+   4. Check the official GitHub Status history for a matching timestamp
+      and the Actions / Hosted Runners component.
+   5. Check repository/account Actions settings and billing/usage limits,
+      hosted-runner availability, allowed actions, and runner-group policy.
+      The current API inspection did not expose these account settings.
+
+B. Isolate runner-label vs. repository-wide failure:
+   1. Trigger a minimal workflow_dispatch diagnostic job using
+      ubuntu-latest with one harmless echo step.
+   2. Trigger the same minimal diagnostic using windows-latest.
+   3. Interpret results:
+      - Both labels fail with runner_id 0 / zero steps:
+        investigate repository/account policy, billing, or GitHub Actions
+        hosted-runner assignment service; escalate to GitHub Support.
+      - ubuntu-latest succeeds but windows-latest fails:
+        investigate Windows hosted-runner capacity/availability or
+        Windows-specific policy/runner provisioning.
+      - Both probes start but CRAI CI does not:
+        compare workflow-specific concurrency, permissions, job labels,
+        and workflow configuration.
+   4. Do not replace Windows CI with Linux CI as a "fix". CRAI requires
+      Windows validation and the successful #340 run proves this workflow
+      has previously worked on Windows hosted runners.
+
+C. Recovery:
+   1. After the cause is cleared or a probe successfully obtains a runner,
+      re-run the failed workflow.
+   2. Confirm non-zero runner IDs and non-zero step counts.
+   3. Only then diagnose actual cargo fmt/check/clippy/test/build or
+      frontend failures from their logs.
+   4. If runner_id remains zero, do not repeatedly change application code.
+      Capture run IDs and timestamps and escalate with GitHub Support.
+
+6. ENGINEERING GUARDRAILS FOR FUTURE CRAI WORK
+----------------------------------------------
+- NEVER classify a workflow as a code/test failure when every affected job
+  has runner_id=0 and steps=0.
+- NEVER modify application code merely to address a job that never started.
+- Before each retry, inspect the latest attempt and preserve its metadata.
+- A rerun is a diagnostic/recovery action, not proof that code is correct.
+- Separate CI infrastructure status from code validation status in reports.
+- Do not mark a commit validated until required jobs actually execute and
+  pass on their intended operating systems.
+- Keep the Windows runner requirement; do not silently weaken platform
+  coverage to make CI green.
+- If an execution attempt produces no logs, state that no step executed;
+  never invent a compiler error or claim tests ran.
+
+7. CURRENT ACTION / STATUS
+--------------------------
+- No application-code change was made to "fix" CI #345 because no code
+  executed and no code-level failure was observed.
+- This incident record is added so future CRAI work follows the same
+  evidence-first diagnosis and does not repeat blind code edits/retries.
+- Next action: run the two-label minimal runner probe and inspect Actions
+  account/billing/policy status; then rerun the full CRAI workflow.
+- CRAI code validation remains BLOCKED / NOT VERIFIED for commits whose
+  required CI jobs have not actually started and passed.
+
+References:
+- CI #345: https://github.com/ryoma-core/CRAI/actions/runs/49191365843
+- CI #344: https://github.com/ryoma-core/CRAI/actions/runs/49191225791
+- CI #343: https://github.com/ryoma-core/CRAI/actions/runs/49191134741
+- CI #342: https://github.com/ryoma-core/CRAI/actions/runs/49187235130
+- Known-good CI #340: https://github.com/ryoma-core/CRAI/actions/runs/49092983106
+- GitHub Status: https://www.githubstatus.com/
