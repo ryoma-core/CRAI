@@ -286,3 +286,67 @@ CI validation at reconciliation:
 - A new non-skip work-log commit will trigger another CI run. The resulting
   run must be inspected, and any inaccessible logs must be diagnosed before
   claiming validation success.
+
+
+--------------------------------------------
+2026-12-14 refreshed GitHub branch integration audit
+--------------------------------------------
+Repository: ryoma-core/CRAI
+Master HEAD before this log update: 161199d2c263e8abce4e9938d972e55b6663ab62
+
+Fresh inventory:
+- Branches: master plus ChatGPT, codex/fix-rust-async-contracts,
+  fix/embedding-checkpoint-path-migration, fix/embedding-legacy-runtime,
+  fix/runtime-model-metadata, fix/workspace-engineering-hardening.
+- Open pull requests: none.
+- Current branch comparisons (master...branch):
+  * ChatGPT: ahead 37 / behind 5285; one added file, CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt.
+  * codex/fix-rust-async-contracts: ahead 15 / behind 428; three Rust files changed plus two historical log removals.
+  * fix/embedding-checkpoint-path-migration: ahead 3 / behind 4380; embedding.rs and embedding_pipeline.rs.
+  * fix/embedding-legacy-runtime: ahead 2 / behind 5280; main.rs and retriever.rs.
+  * fix/runtime-model-metadata: ahead 6 / behind 4434; README.md, main.rs, ASSET_GENERATION_ENGINE.md, App.tsx.
+  * fix/workspace-engineering-hardening: ahead 17 / behind 4915; Cargo manifests, workspace backend, main.rs, and ProjectEngineeringPanel.tsx.
+
+File-level verification:
+- codex/fix-rust-async-contracts: checked agent_control.rs, agent_execution.rs,
+  and cross_system_ledger.rs. The owned async audit helper (including
+  record_event_in_transaction_as), Send-compatible contracts, and newer ledger
+  implementation are present in master. No branch-only executable behavior
+  suitable for porting was identified.
+- fix/embedding-checkpoint-path-migration: master contains the branch's
+  checkpoint load/save/cleanup and model-alias behavior, plus newer durable
+  save_records, HashMap-backed storage, RAM/VRAM batch governors, and expanded
+  validation. The branch is an older snapshot, not a missing feature patch.
+- fix/embedding-legacy-runtime: its runtime configuration and retriever
+  foundations are present in master; master retriever includes newer
+  generation-aware behavior. No safe branch-only code was identified.
+- fix/runtime-model-metadata: runtime model metadata and frontend runtime
+  integration are present in the newer master implementation. No safe
+  branch-only behavior was identified.
+- fix/workspace-engineering-hardening: the master backend/frontend contain
+  newer workspace patch, rollback, permission-grant, task, DAG, and UI flows.
+  The branch is an older snapshot and must not overwrite master.
+- ChatGPT: only the historical 2770-line analysis TXT is unique. It is not
+  executable code and is not imported, preserving CRAI-WORK-LOG.txt as the
+  single work log.
+
+Integration outcome:
+- No outstanding branch has a verified executable source change missing from
+  master. No branch merge or cherry-pick is appropriate; all candidate source
+  changes are already represented by newer master implementations.
+- No branches were deleted. Branch deletion is not exposed by the available
+  GitHub connector actions. Do not report branch cleanup as complete.
+- No source files were modified during this audit. This result is a branch
+  reconciliation finding, not a claim that CRAI implementation is complete.
+
+CI evidence:
+- Master HEAD 161199d2c263e8abce4e9938d972e55b6663ab62 has push workflow
+  run 49200989509 (run #365), completed FAILURE.
+- All four jobs report FAILURE: Asset Agent Windows, Backend Windows,
+  Game E2E SDK, and Frontend production build.
+- Both job-step retrieval and job-log retrieval are unavailable; GitHub returns
+  BlobNotFound (404) for each job and the job payload has no step summaries.
+  Exact failing commands and root causes cannot be established from this run.
+- CI is NOT green. The next engineering task is to restore accessible workflow
+  diagnostics or reproduce each job locally/through another authorized runner,
+  then fix evidenced failures and rerun the full matrix.
