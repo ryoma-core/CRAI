@@ -1,0 +1,133 @@
+schema_version: 1
+catalog_id: crai.graphics
+status: foundation
+description: >
+  CRAI-native graphics skill catalog. Entries describe bounded procedures and
+  contracts; they are not executable until an implementation and approval-gated
+  adapter are registered.
+
+principles:
+  - skills_are_versioned_and_composable
+  - every_skill_declares_inputs_preconditions_and_outputs
+  - every_skill_has_structural_validation
+  - visual_claims_require_a_vision_provider_or_human_review
+  - generated_scripts_are_untrusted
+  - provenance_and_license_are_required_for_external_material
+
+skills:
+  - id: graphics.brief.normalize
+    version: 1
+    domain: planning
+    intent: Normalize a natural-language graphics request into a bounded brief.
+    inputs: [user_request, project_constraints, optional_visual_references]
+    outputs: [graphics_brief]
+    requires_approval: false
+    validation: [required_fields_present, budgets_explicit, target_version_known_or_marked_unknown]
+
+  - id: blender.scene.inspect
+    version: 1
+    domain: scene-analysis
+    intent: Produce a structured inventory of the current Blender scene.
+    inputs: [blend_file_or_open_scene, blender_version]
+    outputs: [scene_manifest, inspection_log]
+    tools: [blender_python_api]
+    requires_approval: true
+    validation: [scene_manifest_schema_valid, paths_confined_to_job_directory]
+    implementation_status: planned
+
+  - id: blender.scene.blockout
+    version: 1
+    domain: environment
+    intent: Create a non-destructive greybox/blockout from a bounded room specification.
+    inputs: [graphics_brief, dimensions, object_layout]
+    outputs: [blend_revision, scene_manifest]
+    tools: [blender_python_api]
+    requires_approval: true
+    validation: [dimensions_within_tolerance, object_names_unique, transforms_finite]
+    implementation_status: planned
+
+  - id: blender.mesh.static_prop
+    version: 1
+    domain: modeling
+    intent: Generate a deterministic low-complexity static prop.
+    inputs: [graphics_brief, primitive_parameters]
+    outputs: [blend_file, glb_file, preview_image]
+    tools: [existing_asset_agent, blender_python_api]
+    requires_approval: true
+    validation: [export_exists, export_nonempty, object_bounds_valid]
+    implementation_status: partial
+    implementation_reference: asset-agent/scripts/create_static_prop.py
+
+  - id: blender.material.pbr
+    version: 1
+    domain: materials
+    intent: Create or assign PBR materials using explicit texture and color-space rules.
+    inputs: [material_brief, texture_references, target_renderer]
+    outputs: [material_manifest, blend_revision]
+    tools: [blender_python_api]
+    requires_approval: true
+    validation: [material_slots_resolve, texture_paths_resolve, color_spaces_declared]
+    implementation_status: planned
+
+  - id: blender.uv.validate
+    version: 1
+    domain: mesh-qa
+    intent: Inspect UV layers and report missing or invalid UV data.
+    inputs: [blend_file_or_open_scene, target_asset_profile]
+    outputs: [uv_report]
+    tools: [blender_python_api]
+    requires_approval: true
+    validation: [uv_report_schema_valid, missing_uvs_reported]
+    implementation_status: planned
+
+  - id: blender.lighting.camera
+    version: 1
+    domain: presentation
+    intent: Set up a reproducible camera and lighting rig for preview rendering.
+    inputs: [graphics_brief, scene_manifest]
+    outputs: [preview_image, camera_light_manifest]
+    tools: [blender_python_api]
+    requires_approval: true
+    validation: [active_camera_exists, render_completed, output_dimensions_valid]
+    implementation_status: planned
+
+  - id: blender.character.mpfb_base
+    version: 1
+    domain: character
+    intent: Create an MPFB2 base humanoid and configured game-engine rig.
+    inputs: [character_brief, phenotype_parameters, mpfb_version]
+    outputs: [blend_file, glb_file, preview_image]
+    tools: [existing_asset_agent, blender_python_api, mpfb2]
+    requires_approval: true
+    validation: [armature_exists, mesh_bound_to_armature, export_exists]
+    implementation_status: partial
+    implementation_reference: asset-agent/scripts/create_humanoid_character.py
+
+  - id: blender.export.gltf
+    version: 1
+    domain: export
+    intent: Export a validated Blender scene to glTF/GLB with explicit export settings.
+    inputs: [blend_revision, export_profile]
+    outputs: [glb_file, export_manifest]
+    tools: [blender_python_api]
+    requires_approval: true
+    validation: [glb_nonempty, export_manifest_complete]
+    implementation_status: partial
+    implementation_reference: docs/ASSET_GENERATION_ENGINE.md
+
+  - id: bevy.gltf.import_validate
+    version: 1
+    domain: engine-integration
+    intent: Re-import an exported GLB in the project's pinned Bevy version.
+    inputs: [glb_file, game_project, pinned_bevy_version]
+    outputs: [bevy_import_report]
+    tools: [bevy_asset_pipeline]
+    requires_approval: true
+    validation: [scene_loads, materials_resolve, animations_resolve_when_present]
+    implementation_status: planned
+
+metadata_requirements:
+  external_source:
+    required: [source_url, retrieval_date, upstream_revision_or_version, license, attribution, sha256]
+  generated_artifact:
+    required: [job_id, skill_id, skill_version, tool_versions, input_hashes, output_hashes, evaluation_report]
