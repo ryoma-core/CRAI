@@ -1,0 +1,76 @@
+CRAI WORK LOG
+=============
+
+Purpose
+-------
+This file is the single chronological record of repository maintenance and
+engineering work performed by the assistant. New entries should be appended
+here rather than creating separate assistant progress TXT files.
+
+Repository: ryoma-core/CRAI
+Primary branch: master
+
+2026-12-14 - Repository privacy cleanup
+---------------------------------------
+Completed on master:
+- Removed WINDOWS-TEST-LATEST.log because it contained workstation identifiers,
+  local user information, and local filesystem paths.
+- Removed OCI-TEST-LATEST.log because it exposed server and environment details.
+- Generalized README.md development-environment guidance.
+- Removed personal workstation paths and hardware configuration details from
+  the README.
+- Replaced stale workstation-specific wording with repository-focused guidance.
+
+Commits:
+- 27c54287df123a632f6600a3c79730d1f92e5f9d
+  chore(security): remove local workstation details and diagnostic logs
+- 1e13aa187e0415802f6d950035a44254adaab07b
+  docs: remove stale workstation-specific README wording
+
+Additional branch cleanup already performed:
+- On codex/fix-rust-async-contracts, removed WINDOWS-TEST-LATEST.log and
+  OCI-TEST-LATEST.log.
+- Commits:
+  62334aac530fdce075926fc5ac5ce8f123ba22f0
+  bb730f8bc05b6382f4fb74d6638611188803e727
+
+Branch inventory observed on 2026-12-14
+---------------------------------------
+The repository currently has these branches:
+- ChatGPT
+- backup/master-before-chatgpt-merge-20261117
+- codex/fix-rust-async-contracts
+- feat/dual-database-project-memory
+- feature/graphics-harness-foundation
+- feature/knowledge-benchmark-harness
+- feature/phase-1-evaluation-harness
+- fix/embedding-checkpoint-path-migration
+- fix/embedding-legacy-runtime
+- fix/project-workspace-creation-form
+- fix/runtime-model-metadata
+- fix/workspace-engineering-hardening
+- master
+
+master is the designated primary branch.
+The other branches have NOT been deleted in this session. The available
+GitHub connection exposed branch search and ref-update operations but did not
+expose a branch-delete operation. Do not claim that branch cleanup is complete.
+
+Outstanding privacy caveat
+--------------------------
+Deleting files from the current tree does not remove their contents from
+historical commits. Full Git history review and, if required, history
+rewriting/force-push have not been performed. Public commit metadata may also
+retain author email addresses.
+
+Logging convention
+------------------
+Append future work as a dated entry. Record:
+- scope and files changed
+- reason for the change
+- tests/checks actually run and their exact outcomes
+- commit SHA(s)
+- known failures, limitations, and follow-up work
+
+Never mark work complete unless the corresponding repository state or test
+result has been verified.
