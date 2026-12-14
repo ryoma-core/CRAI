@@ -2462,7 +2462,7 @@ mod tests {
         tokio::fs::remove_dir_all(&directory).await.unwrap();
     }
 
-#[cfg(unix)]
+    #[cfg(unix)]
     #[tokio::test]
     async fn project_patch_rejects_symlink_escape() {
         use std::os::unix::fs::symlink;
