@@ -280,6 +280,7 @@ body {
 .raven-beak, .raven-foot { fill: var(--sv-yellow); stroke: var(--sv-yellow) !important; }
 .raven-beak { stroke: none !important; }
 .raven-foot { fill: none !important; }
+img.raven-art { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%; user-select: none; }
 .raven-orbit { border-color: rgba(229, 36, 42, 0.35) !important; }
 .raven-orbit-two { border-color: rgba(255, 213, 0, 0.25) !important; }
 .raven-status-dot { border-color: var(--sv-black) !important; background: var(--sv-yellow) !important; }
