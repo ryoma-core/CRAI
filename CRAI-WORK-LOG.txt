@@ -224,3 +224,20 @@ Verified GitHub Actions runs against exact commit SHAs:
 - PR #2 head 061425710cd52048136a28cb8d15cd05de489e03 had pull_request run #352 FAILURE; PR #3 head 261be8f28939f433c35974ed410a0ea3097c067a had pull_request run #353 FAILURE. Their later squash merges are already on master, but the post-merge validation is not green.
 - PR #1 head bb730f8bc05b6382f4fb74d6638611188803e727 and PR #4-#7 head commits have no workflow run returned for push or pull_request events. Do not label those branch snapshots CI-validated.
 - Integration policy: treat #218/#219 as known-good validation baselines, then inspect every subsequent delta against those commits and current master. A branch's absence of a CI run is not evidence of success. Preserve current-master implementations when they supersede older branch snapshots; selectively port only missing behavior and re-run all four jobs.
+
+
+--------------------------------------------
+2026-12-14 full branch integration audit
+--------------------------------------------
+- Re-compared all 12 non-master branches against current master. The seven previously identified ahead/diverged branches were reviewed by current path and PR patch evidence.
+- PR #1 codex/fix-rust-async-contracts: the meaningful owned-input conversions in agent_execution.rs are already present in current master (Arc<AppState>/String signatures for semantic inspection and project-root/file helpers; owned verification helper inputs). The cancellation helper has the owned Send + 'static future contract in current master. agent_control.rs already exposes the Send + 'static permission future and owned audit append helpers. cross_system_ledger.rs has a newer current-master implementation; the PR's remaining diff is predominantly reformatting/ownership cleanup, not a missing behavior. The PR's diagnostic log deletions are already reflected. No additional PR #1 source hunk was found that can safely be applied as a net-new change.
+- PR #2 graphics harness and PR #3 knowledge benchmark were previously squash-merged. Their current master content is retained; no duplicate merge attempted.
+- PR #4 checkpoint migration: current master has load_with_model_alias and SHA-256-verified cross-model checkpoint restore. Old branch snapshot is superseded.
+- PR #5 legacy embedding runtime: current master has provider-aware runtime configuration and retriever provider support. Old branch snapshot is superseded.
+- PR #6 runtime model metadata: current master has runtime /props metadata and frontend display. Old branch snapshot is superseded.
+- PR #7 workspace hardening: current master contains batch preflight/rollback checks, DB patch locks, task transition API data, and frontend project-switch/mutation reconciliation. Old branch snapshot is superseded; its own branch test plan was unverified.
+- Four behind-only branches have no unique file diff: backup/master-before-chatgpt-merge-20261117, feat/dual-database-project-memory, feature/phase-1-evaluation-harness, fix/project-workspace-creation-form. No content to port.
+- ChatGPT branch contains only a separate 2,770-line analysis/plan TXT. It was not imported because the project work-log policy is to maintain CRAI-WORK-LOG.txt as the single work log; no executable source behavior was identified in that branch diff.
+- Result: no additional safe code integration was identified from the outstanding branch diffs. This is a source-diff audit, not a claim that the whole product is complete or CI-green.
+- Validation remains outstanding: current master is 247 commits ahead of successful baseline c13259510ac5199c3e8f1baa5ec722cbc3613954. Prior run #362 failed all four jobs but exposed no step records. The current owned-future changes were made with [skip ci], so a complete successful Actions run on the current master is still required.
+- Branch deletion remains unavailable through the connected GitHub action set. No branch was deleted, and no PR was closed as part of this audit.
