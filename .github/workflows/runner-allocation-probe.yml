@@ -1,0 +1,32 @@
+name: CRAI Hosted Runner Allocation Probe
+
+on:
+  workflow_dispatch:
+
+# The probe only reports whether a hosted runner starts. It does not need
+# repository contents, secrets, write permissions, or external actions.
+permissions: {}
+
+jobs:
+  ubuntu-runner:
+    name: Ubuntu hosted-runner allocation probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm runner assignment
+        run: |
+          echo "runner-allocation-probe=started"
+          echo "runner_os=${RUNNER_OS}"
+          echo "runner_name=${RUNNER_NAME}"
+
+  windows-runner:
+    name: Windows hosted-runner allocation probe
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm runner assignment
+        shell: pwsh
+        run: |
+          Write-Output "runner-allocation-probe=started"
+          Write-Output "runner_os=$env:RUNNER_OS"
+          Write-Output "runner_name=$env:RUNNER_NAME"

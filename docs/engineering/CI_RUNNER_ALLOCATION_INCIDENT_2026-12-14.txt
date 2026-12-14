@@ -151,8 +151,12 @@ C. Recovery:
   executed and no code-level failure was observed.
 - This incident record is added so future CRAI work follows the same
   evidence-first diagnosis and does not repeat blind code edits/retries.
-- Next action: run the two-label minimal runner probe and inspect Actions
-  account/billing/policy status; then rerun the full CRAI workflow.
+- A manual two-label probe workflow is available at
+  .github/workflows/runner-allocation-probe.yml. Trigger it from the GitHub
+  Actions tab using 'CRAI Hosted Runner Allocation Probe'.
+- Compare the ubuntu-latest and windows-latest job results, runner IDs,
+  and step counts; inspect Actions account/billing/policy status; then rerun
+  the full CRAI workflow.
 - CRAI code validation remains BLOCKED / NOT VERIFIED for commits whose
   required CI jobs have not actually started and passed.
 
