@@ -327,8 +327,6 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue ON asset_jobs(status, created_at_unix);
         CREATE INDEX IF NOT EXISTS idx_asset_jobs_project_queue
             ON asset_jobs(asset_project_id,status,created_at_unix,id);
-        CREATE INDEX IF NOT EXISTS idx_asset_jobs_parent_revision
-            ON asset_jobs(asset_project_id,parent_job_id,revision_number DESC);
         CREATE TABLE IF NOT EXISTS asset_conversation_messages (
             id TEXT PRIMARY KEY,
             asset_project_id TEXT NOT NULL,
@@ -1588,6 +1586,14 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             sqlx::query(&statement).execute(pool).await?;
         }
     }
+    // Create this index only after additive migrations have ensured that legacy
+    // asset_jobs tables contain parent_job_id and revision_number.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_asset_jobs_parent_revision
+         ON asset_jobs(asset_project_id,parent_job_id,revision_number DESC)",
+    )
+    .execute(pool)
+    .await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue_priority
          ON asset_jobs(status,priority DESC,created_at_unix ASC)",
