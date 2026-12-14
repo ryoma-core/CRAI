@@ -350,3 +350,20 @@ CI evidence:
 - CI is NOT green. The next engineering task is to restore accessible workflow
   diagnostics or reproduce each job locally/through another authorized runner,
   then fix evidenced failures and rerun the full matrix.
+
+
+--------------------------------------------
+2026-12-14 master Actions retry
+--------------------------------------------
+- Requested rerun of failed jobs for workflow run #365 (run ID 49200989509)
+  on master source commit 161199d2c263e8abce4e9938d972e55b6663ab62.
+- GitHub accepted the rerun request (success=true). The retry is now in progress.
+- Retry attempt has exposed step summaries again. At the latest observation:
+  * Frontend: setup, checkout, Node install, and dependency install succeeded;
+    Frontend lint was running.
+  * Backend Windows, Asset Agent Windows, Game E2E SDK: setup, checkout,
+    and stable Rust installation succeeded; Cargo cache steps were running.
+- No conclusion is available yet. Wait for all four jobs to complete, then
+  inspect failed step summaries and retrieve logs from the new attempt.
+- This retry validates the source commit above; the only later master commit
+  is a work-log-only [skip ci] update, with no source changes.
