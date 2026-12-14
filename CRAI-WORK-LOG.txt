@@ -74,3 +74,53 @@ Append future work as a dated entry. Record:
 
 Never mark work complete unless the corresponding repository state or test
 result has been verified.
+
+
+2026-12-14 - Branch reconciliation inventory
+--------------------------------------------
+Rechecked master against the remaining branches using GitHub compare data.
+
+Branches with no commits ahead of master (already fully behind):
+- backup/master-before-chatgpt-merge-20261117
+- feat/dual-database-project-memory
+- feature/phase-1-evaluation-harness
+- fix/project-workspace-creation-form
+
+Branches with unique commits or file changes still requiring review:
+- ChatGPT: one net-added large diagnostic/planning TXT file; not merged because
+  the repository now uses CRAI-WORK-LOG.txt as the single assistant work log.
+- codex/fix-rust-async-contracts: Rust ownership/Send/SQLx changes plus removal
+  of two diagnostic logs. Existing PR #1 is open and draft.
+- feature/graphics-harness-foundation: graphics harness docs/catalog. PR #2 opened.
+- feature/knowledge-benchmark-harness: knowledge benchmark docs and script. PR #3 opened.
+- fix/embedding-checkpoint-path-migration: embedding checkpoint migration code
+  and regression test. PR #4 opened.
+- fix/embedding-legacy-runtime: legacy embedding runtime code. PR #5 opened.
+- fix/runtime-model-metadata: backend/frontend runtime model metadata. PR #6 opened.
+- fix/workspace-engineering-hardening: workspace patch batch and frontend hardening,
+  tests/docs. PR #7 opened.
+
+All PRs #1-#7 remain unmerged and must not be treated as integrated.
+GitHub reported mergeable=false at PR creation time. No merge was attempted.
+Workspace branch's own test plan explicitly records that its tests were NOT RUN.
+
+Shell script review on master:
+- test.sh: keep; main validation pipeline.
+- check-backend.sh: backend check/test convenience entry point; redundant in part,
+  but deletion deferred until script usage is conclusively checked.
+- scripts/collect-crai-resource-telemetry.sh: keep; telemetry collector wrapper.
+- start-ui-oci.sh: keep; OCI frontend preview launcher.
+- update.sh: keep for now; it performs a hard reset to origin/master and may be
+  used for OCI deployment updates. It is destructive and should be replaced or
+  guarded before removal.
+No shell scripts were deleted in this pass because usage and deployment impact
+have not yet been proven safe.
+
+PR links:
+- #1 https://github.com/ryoma-core/CRAI/pull/1
+- #2 https://github.com/ryoma-core/CRAI/pull/2
+- #3 https://github.com/ryoma-core/CRAI/pull/3
+- #4 https://github.com/ryoma-core/CRAI/pull/4
+- #5 https://github.com/ryoma-core/CRAI/pull/5
+- #6 https://github.com/ryoma-core/CRAI/pull/6
+- #7 https://github.com/ryoma-core/CRAI/pull/7
