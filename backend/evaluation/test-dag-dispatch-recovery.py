@@ -95,8 +95,8 @@ if initial["status"] != "running" or not initial["agent_run_id"]:
     raise SystemExit("Select a dispatch with status=running and a persisted agent_run_id.")
 run_id = initial["agent_run_id"]
 run_before = fetch_run(run_id)
-if not run_before:
-    raise SystemExit("Selected dispatch points to a missing Agent Run.")
+if not run_before or run_before["status"] != "running":
+    raise SystemExit("Selected dispatch must point to an existing running Agent Run.")
 initial_counts = checkpoint_counts(run_id)
 initial_dispatch_count = task_dispatch_count(initial["task_id"])
 if sum(initial_counts) < 1:
@@ -172,7 +172,7 @@ try:
             and row["lease_epoch"] > initial["lease_epoch"]
             and row["lease_owner"] != initial["lease_owner"]
             and row["agent_run_id"] == run_id
-            and row["status"] in ("claimed", "running", "completed", "failed")
+            and row["status"] in ("claimed", "running", "completed")
             else None
         ),
         wait_seconds,
@@ -196,6 +196,11 @@ try:
         "recovered_lease_owner": recovered["lease_owner"],
         "same_agent_run_id": recovered["agent_run_id"] == run_id,
         "agent_run_status_after_recovery": run_after["status"] if run_after else None,
+        "agent_run_resumed": bool(
+            run_after
+            and run_after["status"] in ("running", "completed", "awaiting_approval", "awaiting_user_verification")
+            and run_after["updated_at_unix"] > run_before["updated_at_unix"]
+        ),
         "agent_run_updated_at_after_recovery": run_after["updated_at_unix"] if run_after else None,
         "final_role_checkpoint_count": final_counts[0],
         "final_task_checkpoint_count": final_counts[1],
@@ -210,8 +215,7 @@ try:
         and report["checkpoint_counts_preserved"]
         and report["single_active_owner"]
         and report["no_duplicate_dispatch_created"]
-        and run_after is not None
-        and run_after["updated_at_unix"] >= run_before["updated_at_unix"]
+        and report["agent_run_resumed"]
         and recovered["lease_epoch"] > initial["lease_epoch"]
         and recovered["lease_owner"] != initial["lease_owner"]
     )
