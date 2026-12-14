@@ -150,3 +150,28 @@ Retained:
 Deletion commit: c02b3e63c174a4ff6a3286d9aecb01187ff97d26
 No other PowerShell files were deleted. A full usage audit is still needed before
 removing specialized evaluation and operational scripts.
+
+
+2026-12-14 - Outstanding branch integration pass
+-----------------------------------------------
+Repository default branch was confirmed as master by the user.
+
+Successfully squash-merged:
+- PR #2 feature/graphics-harness-foundation
+  Merge commit: af3ab240adcb6cc2ac6e27b5fb472171e1400d6a
+- PR #3 feature/knowledge-benchmark-harness
+  Merge commit: dce0f474f0782322240cbaa9fc6ea3ad030c96ba
+
+The two PRs were draft PRs; they were explicitly marked ready before merge.
+Both merges were accepted by GitHub.
+
+Remaining PR/branch review:
+- PR #1 codex/fix-rust-async-contracts: 15 commits ahead, 417 behind current master; patch includes two diagnostic-log deletions and three Rust source changes. It is heavily diverged and must be ported selectively, not merged wholesale.
+- PR #4 fix/embedding-checkpoint-path-migration: 3 commits ahead, 4369 behind; branch versions of embedding.rs and embedding_pipeline.rs are substantially older than current master. Port the checkpoint model-alias behavior selectively after compatibility review and tests.
+- PR #5 fix/embedding-legacy-runtime: 2 commits ahead, 5269 behind; branch main.rs/retriever.rs are old snapshots (1205/476 lines vs current master 11600/1872 lines). Do not replace current files.
+- PR #6 fix/runtime-model-metadata: 6 commits ahead, 4423 behind; branch main.rs and App.tsx are older snapshots. Port only the live runtime metadata behavior if current APIs still lack it.
+- PR #7 fix/workspace-engineering-hardening: 17 commits ahead, 4904 behind; branch workspace.rs and ProjectEngineeringPanel.tsx are older snapshots. Its own test plan explicitly states tests/build were NOT RUN / NOT VERIFIED due CI quota. Do not merge wholesale; reimplement or cherry-pick reviewed hunks into current code and run tests.
+
+The previous mergeability flags were not proof of integration. Current comparison confirms major historical divergence for PRs #1 and #4-#7. No wholesale merge was attempted for these branches to avoid replacing current code with older snapshots or importing unverified code.
+
+At this point PRs #1, #4, #5, #6, #7 remain open and unmerged. No branches were deleted. The four behind-only branches remain deletion candidates after verification. ChatGPT branch remains separately unreviewed.
