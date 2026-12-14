@@ -2013,23 +2013,6 @@ ${fileContext}`
             <span className="nav-count">{projects.length}</span>
           </button>
 
-          <button
-            className={`nav-item ${activeView === 'intelligence' ? 'active' : ''}`}
-            onClick={() => setActiveView('intelligence')}
-          >
-            <span>⌘</span> 시스템 인텔리전스
-          </button>
-
-          <button
-            className={`nav-item ${activeView === 'knowledge' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveView('knowledge')
-              void loadKnowledgeSources().catch((err) => setKnowledgeNotice(err instanceof Error ? err.message : '지식 베이스 목록을 불러오지 못했습니다.'))
-            }}
-          >
-            <span>⌕</span> 지식 베이스
-            <span className="nav-count">{knowledgeSources.length}</span>
-          </button>
         </div>
 
         <div className="nav-section">
@@ -2041,12 +2024,6 @@ ${fileContext}`
             <span>◇</span> Asset Studio
           </button>
 
-          <button
-            className={`nav-item ${activeView === 'evaluation' ? 'active' : ''}`}
-            onClick={() => setActiveView('evaluation')}
-          >
-            <span>◎</span> 평가
-          </button>
         </div>
 
         <div className="sidebar-bottom">
@@ -2098,14 +2075,6 @@ ${fileContext}`
             initialProjectId={assetWorkspaceNavigation?.projectId}
             initialJobId={assetWorkspaceNavigation?.jobId}
           />
-        )}
-
-        {activeView === 'evaluation' && (
-          <EvaluationWorkspace />
-        )}
-
-        {activeView === 'intelligence' && (
-          <IntelligenceWorkspace key={selectedProjectId} projects={projects.map(({ id, name }) => ({ id, name }))} initialProjectId={selectedProjectId} />
         )}
 
                 {activeView === 'knowledge' && (
@@ -2448,9 +2417,6 @@ ${fileContext}`
                         <button onClick={() => void connectProject(project)} disabled={projectBusy}>
                           {project.rootPath ? '작업 폴더 변경' : '작업 폴더 연결'}
                         </button>
-                        <button onClick={() => { selectedProjectIdRef.current = project.id; setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>
-                          권한 관리
-                        </button>
                         {project.rootPath && (
                           <button onClick={() => void selectProject(project)} disabled={projectBusy}>
                             {selected ? '정보 새로고침' : '관리'}
@@ -2465,7 +2431,6 @@ ${fileContext}`
                           <div className="project-management-heading">WORKSPACE OPERATIONS</div>
                           <div className="project-card-actions">
                             <button onClick={() => void scanProject(project)} disabled={projectBusy}>프로젝트 검색</button>
-                            <button onClick={() => { selectedProjectIdRef.current = project.id; setSelectedProjectId(project.id); setActiveView('intelligence') }} disabled={projectBusy}>관리 및 권한</button>
                             <button onClick={() => void createProjectSnapshot(project)} disabled={projectBusy}>스냅샷 생성</button>
                             <button onClick={() => void compareProjectScans(project.id)} disabled={projectBusy || scans.length < 2}>검색 결과 비교</button>
                           </div>
@@ -2653,7 +2618,6 @@ ${fileContext}`
               {chatKnowledgeGapNotice && (
                 <div className="chat-knowledge-gap-notice">
                   <span>{chatKnowledgeGapNotice}</span>
-                  <button onClick={() => setActiveView('knowledge')}>Review sources</button>
                   <button onClick={() => setChatKnowledgeGapNotice('')} aria-label="Dismiss knowledge notice">×</button>
                 </div>
               )}
