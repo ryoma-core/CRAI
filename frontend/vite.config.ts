@@ -2,6 +2,8 @@
 import { defineConfig } from 'vite'
 
 export default defineConfig({
+  // GitHub Pages project site: https://<owner>.github.io/CRAI/
+  base: '/CRAI/',
   plugins: [react()],
   server: {
     host: '127.0.0.1',
