@@ -2,7 +2,7 @@
 
 CRAI는 로컬 우선(local-first) 개인 엔지니어링 어시스턴트입니다. 이 저장소에는 Rust Backend, React/Vite Frontend, Windows Asset Agent가 포함되어 있습니다. 로컬 모델 Runtime과 통합 PowerShell Launcher는 `CRAI_HOME` 아래에 별도로 설치됩니다.
 
-이 README는 현재까지 확인된 Windows 개발 워크스테이션 환경과 현재 체크아웃을 빌드, 테스트, 실행하는 데 사용하는 명령어를 기록합니다. **검증되지 않음(not verified)** 으로 표시된 값은 추측하지 말고 대상 컴퓨터에서 직접 확인해야 합니다.
+이 README는 저장소를 빌드, 테스트, 실행하는 일반적인 절차를 설명합니다. 환경별 설정값은 대상 컴퓨터에서 직접 확인하세요.
 
 ## 개발 환경 준비
 
