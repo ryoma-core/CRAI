@@ -45,11 +45,13 @@ Known-good control:
 - Asset Agent: 13 steps, success.
 - Game E2E SDK: 12 steps, success.
 
-Repeated no-runner failures observed:
+Repeated no-runner failures observed (the pattern continued after adding this incident record and a manual diagnostic workflow):
 - CI #342, run ID 49187235130, attempt 2: all jobs failed before steps.
 - CI #343, run ID 49191134741, attempt 1: all jobs failed before steps.
 - CI #344, run ID 49191225791, attempt 2: all jobs failed before steps.
 - CI #345, run ID 49191365843, attempt 1: all jobs failed before steps.
+- CI #346, run ID 49191614748, attempt 1: all jobs failed before steps.
+- CI #347, run ID 49191648105, attempt 1: all jobs failed before steps.
 
 The repeated pattern across unrelated jobs using the same hosted-runner
 label makes a shared job-assignment / hosted-runner startup problem more
@@ -149,6 +151,11 @@ C. Recovery:
 --------------------------
 - No application-code change was made to "fix" CI #345 because no code
   executed and no code-level failure was observed.
+- The incident note and manual probe workflow were committed. The normal CI
+  push workflow also failed as #346 and #347 with the identical zero-runner,
+  zero-step signature. This further confirms that the push itself and the
+  additional YAML file did not reach any job step; it still does not identify
+  whether the underlying cause is GitHub capacity, account policy, or billing.
 - This incident record is added so future CRAI work follows the same
   evidence-first diagnosis and does not repeat blind code edits/retries.
 - A manual two-label probe workflow is available at
@@ -161,6 +168,8 @@ C. Recovery:
   required CI jobs have not actually started and passed.
 
 References:
+- CI #347: https://github.com/ryoma-core/CRAI/actions/runs/49191648105
+- CI #346: https://github.com/ryoma-core/CRAI/actions/runs/49191614748
 - CI #345: https://github.com/ryoma-core/CRAI/actions/runs/49191365843
 - CI #344: https://github.com/ryoma-core/CRAI/actions/runs/49191225791
 - CI #343: https://github.com/ryoma-core/CRAI/actions/runs/49191134741
