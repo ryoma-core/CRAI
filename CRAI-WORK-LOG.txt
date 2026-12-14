@@ -241,3 +241,48 @@ Verified GitHub Actions runs against exact commit SHAs:
 - Result: no additional safe code integration was identified from the outstanding branch diffs. This is a source-diff audit, not a claim that the whole product is complete or CI-green.
 - Validation remains outstanding: current master is 247 commits ahead of successful baseline c13259510ac5199c3e8f1baa5ec722cbc3613954. Prior run #362 failed all four jobs but exposed no step records. The current owned-future changes were made with [skip ci], so a complete successful Actions run on the current master is still required.
 - Branch deletion remains unavailable through the connected GitHub action set. No branch was deleted, and no PR was closed as part of this audit.
+
+
+
+--------------------------------------------
+2026-12-14 final outstanding branch reconciliation
+--------------------------------------------
+Fresh GitHub inventory at master HEAD 83319cf67583eab20c0aa66d8d9658fce2d765d3:
+- Remaining branches: ChatGPT, codex/fix-rust-async-contracts,
+  fix/embedding-checkpoint-path-migration, fix/embedding-legacy-runtime,
+  fix/runtime-model-metadata, fix/workspace-engineering-hardening, master.
+- The four previously behind-only branches and the two merged PR #2/#3 branches
+  are no longer present in the branch inventory.
+- PR #1 was re-reviewed against current master and closed as superseded.
+  Current master contains the useful owned-input and Send + 'static contracts
+  in agent_execution.rs and agent_control.rs; cross_system_ledger.rs on master
+  is newer. The branch's remaining net diff is older-snapshot churn and log
+  removals already reflected on master. No source changes were cherry-picked
+  or merged from this stale branch.
+- PRs #4-#7 remain closed as superseded. Fresh comparisons confirm they are
+  3/2/6/17 commits ahead respectively but 4379/5279/4433/4914 commits behind;
+  their changed files are older snapshots of embedding, runtime metadata, and
+  workspace functionality already superseded by current master. No wholesale
+  merges or source overwrites were performed.
+- ChatGPT branch still contains only CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt
+  (2770 lines, 116387 characters) as its net file change. Its investigation
+  rules and findings are historical context, not executable code. The current
+  CRAI-WORK-LOG.txt already contains the actionable ownership/Send/SQLx
+  investigation guidance and evidence boundaries. The large duplicate TXT was
+  therefore not imported, preserving the single-work-log policy.
+- Result: no outstanding branch contains a safe, verified source change that
+  is absent from master. Remaining work is CI diagnosis/validation, not branch
+  code integration. No branch was deleted; branch deletion is not exposed by
+  the connected GitHub actions.
+
+CI validation at reconciliation:
+- Master commit 83319cf67583eab20c0aa66d8d9658fce2d765d3 has push workflow
+  run 49198560272, conclusion FAILURE across Frontend, Game E2E SDK,
+  Asset Agent, and Backend jobs.
+- GitHub returned BlobNotFound when retrieving job logs. The exact failing
+  steps and causes are therefore unavailable. Do not infer that all four
+  source components independently failed; this may be a workflow/artifact
+  retrieval issue, but that remains unproven.
+- A new non-skip work-log commit will trigger another CI run. The resulting
+  run must be inspected, and any inaccessible logs must be diagnosed before
+  claiming validation success.
