@@ -19,14 +19,17 @@ fn evidence_envelope_matches_execution(
     query_execution_id: &str,
     retrieval_runs: &[Value],
 ) -> bool {
+    // Evidence must be bound to the exact execution chain. Missing identifiers
+    // are not legacy-compatible here: accepting them would let an unscoped
+    // envelope appear to belong to an arbitrary Parent/Query Execution.
     let parent_matches = envelope
         .get("parent_execution_id")
         .and_then(Value::as_str)
-        .is_none_or(|stored_id| stored_id == parent_execution_id);
+        .is_some_and(|stored_id| stored_id == parent_execution_id);
     let query_matches = envelope
         .get("query_execution_id")
         .and_then(Value::as_str)
-        .is_none_or(|stored_id| stored_id == query_execution_id);
+        .is_some_and(|stored_id| stored_id == query_execution_id);
     let retrieval_matches = envelope
         .get("retrieval_run_id")
         .and_then(Value::as_str)
@@ -1204,9 +1207,38 @@ mod tests {
     }
 
     #[test]
+    fn evidence_envelope_without_execution_identifiers_is_rejected() {
+        let message = json!({
+            "retrieval_run_id": "retrieval-1"
+        })
+        .to_string();
+        let outcome = json!({
+            "evidence_envelope": {
+                "retrieval_run_id": "retrieval-1"
+            }
+        })
+        .to_string();
+        let retrievals = [json!({
+            "retrieval_run_id": "retrieval-1",
+            "parent_execution_id": "parent-1",
+            "query_execution_id": "query-1"
+        })];
+
+        assert!(decode_evidence_envelope(
+            Some(&message),
+            Some(&outcome),
+            "parent-1",
+            "query-1",
+            &retrievals,
+        )
+        .is_none());
+    }
+
+    #[test]
     fn persisted_message_evidence_envelope_takes_precedence_over_outcome_copy() {
         let message = json!({
             "source": "message",
+            "parent_execution_id": "parent-message",
             "query_execution_id": "query-message",
             "retrieval_run_id": "retrieval-message"
         })
@@ -1214,6 +1246,7 @@ mod tests {
         let outcome = json!({
             "evidence_envelope": {
                 "source": "outcome",
+                "parent_execution_id": "parent-message",
                 "query_execution_id": "query-message",
                 "retrieval_run_id": "retrieval-message"
             }
