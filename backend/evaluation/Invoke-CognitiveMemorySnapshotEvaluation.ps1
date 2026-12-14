@@ -67,9 +67,20 @@ if ($baseline -and $baseline.backend_base_url -ne $base) {
 }
 if ($baseline) {
     $baselineIds = @($baseline.experiences | ForEach-Object { [string]$_.id })
+    if (@($baselineIds | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+        throw 'Baseline snapshot contains an empty experience ID.'
+    }
     $uniqueBaselineIds = @($baselineIds | Select-Object -Unique)
     if ($baselineIds.Count -ne $uniqueBaselineIds.Count) {
         throw 'Baseline snapshot contains duplicate experience IDs.'
+    }
+    $baselineDeletionAuditIds = @($baseline.deletion_audit | ForEach-Object { [string]$_.id })
+    if (@($baselineDeletionAuditIds | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+        throw 'Baseline snapshot contains an empty deletion-audit ID.'
+    }
+    $uniqueBaselineDeletionAuditIds = @($baselineDeletionAuditIds | Select-Object -Unique)
+    if ($baselineDeletionAuditIds.Count -ne $uniqueBaselineDeletionAuditIds.Count) {
+        throw 'Baseline snapshot contains duplicate deletion-audit IDs.'
     }
 }
 $started = [DateTime]::UtcNow
