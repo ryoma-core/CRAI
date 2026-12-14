@@ -97,6 +97,9 @@ function Invoke-CognitiveMemoryGet {
 try {
     $cursorCreated = $null
     $cursorId = $null
+    $previousCursorCreated = $null
+    $previousCursorId = $null
+    $exportedExperienceIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $pageCount = 0
     $deletionAuditTruncated = $false
     $profileFingerprint = $null
@@ -112,7 +115,12 @@ try {
         if ($page.schema_version -ne 1 -or $page.scope -ne 'cognitive_memory_source_of_truth') {
             throw 'Cognitive Memory export returned an unsupported schema or scope.'
         }
-        foreach ($item in @($page.experiences)) {
+        $pageExperiences = @($page.experiences)
+        foreach ($item in $pageExperiences) {
+            $experienceId = [string]$item.id
+            if ([string]::IsNullOrWhiteSpace($experienceId) -or -not $exportedExperienceIds.Add($experienceId)) {
+                throw 'Cognitive Memory export returned an empty or duplicate experience ID; refusing an ambiguous snapshot.'
+            }
             $lifecycle = @($item.lifecycle_events)
             $latestLifecycle = if ($lifecycle.Count -gt 0) { $lifecycle[0] } else { $null }
             $experiences.Add([pscustomobject]@{
@@ -154,8 +162,23 @@ try {
         $hasMore = [bool]$page.has_more
         $cursorCreated = [string]$page.next_after_created_at
         $cursorId = [string]$page.next_after_id
-        if ($hasMore -and (-not $cursorCreated -or -not $cursorId)) {
-            throw 'Cognitive Memory export reported has_more without a valid cursor.'
+        if ($hasMore) {
+            if (-not $cursorCreated -or -not $cursorId -or $pageExperiences.Count -eq 0) {
+                throw 'Cognitive Memory export reported has_more without a non-empty page and valid cursor.'
+            }
+            $lastExperience = $pageExperiences[$pageExperiences.Count - 1]
+            if ([string]$lastExperience.created_at -cne $cursorCreated -or [string]$lastExperience.id -cne $cursorId) {
+                throw 'Cognitive Memory export cursor does not identify the final experience in its page.'
+            }
+            if ($null -ne $previousCursorCreated) {
+                $createdComparison = [string]::CompareOrdinal($cursorCreated, $previousCursorCreated)
+                $idComparison = if ($createdComparison -eq 0) { [string]::CompareOrdinal($cursorId, $previousCursorId) } else { 0 }
+                if ($createdComparison -lt 0 -or ($createdComparison -eq 0 -and $idComparison -le 0)) {
+                    throw 'Cognitive Memory export cursor did not advance; refusing a repeated or reordered page.'
+                }
+            }
+            $previousCursorCreated = $cursorCreated
+            $previousCursorId = $cursorId
         }
     } while ($hasMore)
 
@@ -164,6 +187,10 @@ try {
     $memoryNodeList = [System.Collections.Generic.List[object]]::new()
     $categoryClusterList = [System.Collections.Generic.List[object]]::new()
     $relationList = [System.Collections.Generic.List[object]]::new()
+    $memoryNodeIdsSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $categoryClusterIdsSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $relationIdsSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $hierarchyTotals = $null
     $hierarchy = $null
     do {
         $hierarchyPageCount++
@@ -177,14 +204,51 @@ try {
             $null -eq $pagination.relations) {
             throw 'Cognitive Memory hierarchy did not return complete pagination metadata.'
         }
-        foreach ($pageContract in @($pagination.memories,$pagination.category_clusters,$pagination.relations)) {
-            if ($pageContract.complete -ne $true) {
-                throw 'Cognitive Memory hierarchy returned an incomplete page; refusing a partial projection verdict.'
+        $pageCollections = @(
+            @{ name = 'memories'; items = @($hierarchyPage.memories); contract = $pagination.memories },
+            @{ name = 'category_clusters'; items = @($hierarchyPage.category_clusters); contract = $pagination.category_clusters },
+            @{ name = 'relations'; items = @($hierarchyPage.relations); contract = $pagination.relations }
+        )
+        foreach ($collection in $pageCollections) {
+            $contract = $collection.contract
+            if ($contract.complete -ne $true -or
+                [int64]$contract.offset -ne $hierarchyOffset -or
+                [int64]$contract.limit -ne $PageSize -or
+                [int64]$contract.returned -ne $collection.items.Count) {
+                throw "Cognitive Memory hierarchy returned an incomplete or inconsistent $($collection.name) page."
             }
         }
-        foreach ($item in @($hierarchyPage.memories)) { $memoryNodeList.Add($item) }
-        foreach ($item in @($hierarchyPage.category_clusters)) { $categoryClusterList.Add($item) }
-        foreach ($item in @($hierarchyPage.relations)) { $relationList.Add($item) }
+        $currentTotals = @(
+            [int64]$pagination.memories.total,
+            [int64]$pagination.category_clusters.total,
+            [int64]$pagination.relations.total
+        )
+        if ($null -eq $hierarchyTotals) {
+            $hierarchyTotals = $currentTotals
+        } elseif (($currentTotals -join ',') -cne ($hierarchyTotals -join ',')) {
+            throw 'Cognitive Memory hierarchy totals changed during pagination; refusing a mixed-time snapshot.'
+        }
+        foreach ($item in @($hierarchyPage.memories)) {
+            $id = [string]$item.id
+            if ([string]::IsNullOrWhiteSpace($id) -or -not $memoryNodeIdsSeen.Add($id)) {
+                throw 'Cognitive Memory hierarchy returned an empty or duplicate memory-node ID.'
+            }
+            $memoryNodeList.Add($item)
+        }
+        foreach ($item in @($hierarchyPage.category_clusters)) {
+            $id = [string]$item.id
+            if ([string]::IsNullOrWhiteSpace($id) -or -not $categoryClusterIdsSeen.Add($id)) {
+                throw 'Cognitive Memory hierarchy returned an empty or duplicate category-cluster ID.'
+            }
+            $categoryClusterList.Add($item)
+        }
+        foreach ($item in @($hierarchyPage.relations)) {
+            $id = [string]$item.id
+            if ([string]::IsNullOrWhiteSpace($id) -or -not $relationIdsSeen.Add($id)) {
+                throw 'Cognitive Memory hierarchy returned an empty or duplicate relation ID.'
+            }
+            $relationList.Add($item)
+        }
         $hasMore = [bool](
             $pagination.memories.has_more -or
             $pagination.category_clusters.has_more -or
@@ -380,7 +444,8 @@ $report = [ordered]@{
     limitations = @(
         'This evaluation compares two operator-created snapshots. It does not mutate, consolidate, promote, or delete Cognitive Memory.',
         'A snapshot must be captured after a known Sync/resume cycle to evaluate that cycle. Record the associated operator run ID separately.',
-        'The hierarchy API is offset-paginated. This evaluator collects every memory node, category cluster, and relation page and fails closed on incomplete pages, cursor disagreement, or a missing total.'
+        'The hierarchy API is offset-paginated. This evaluator collects every memory node, category cluster, and relation page and fails closed on incomplete pages, cursor disagreement, changing totals, inconsistent returned counts, duplicate IDs, or missing totals.',
+        'The source-of-truth export is cursor-paginated. This evaluator verifies page-local cursor identity, strict cursor advancement, and globally unique experience IDs before accepting a snapshot.'
     )
 }
 $report | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $snapshotPath -Encoding UTF8
