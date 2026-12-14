@@ -8,7 +8,7 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
-    allowedHosts: ['cr'],
+    allowedHosts: ['cr', 'sb-5pmkyf4bui1h.vercel.run'],
     strictPort: true,
     proxy: {
       '/api': {
