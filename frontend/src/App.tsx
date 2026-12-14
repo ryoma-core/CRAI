@@ -6,6 +6,7 @@ import RavenCompanion from './RavenCompanion'
 import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
 import ProjectEngineeringPanel from './ProjectEngineeringPanel'
 import AssetWorkspace from './AssetWorkspace'
+import './CraiStreetTheme.css'
 
 type Message = {
   id: number
