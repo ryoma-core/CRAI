@@ -199,3 +199,15 @@ Remaining branch inventory:
 - Four behind-only branches have no unique commits/diff: backup/master-before-chatgpt-merge-20261117, feat/dual-database-project-memory, feature/phase-1-evaluation-harness, fix/project-workspace-creation-form.
 - ChatGPT branch still has unique history but its net diff is only CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt (2770 lines), which conflicts with the user's one-work-log-file preference. It was not merged.
 - No branches have been deleted. Branch-delete operation is unavailable in the connected GitHub tool set.
+
+
+--------------------------------------------
+2026-12-14 master integration continuation
+--------------------------------------------
+- Ported current-master-specific owned async contracts from PR #1 into backend/src/agent_execution.rs.
+- Converted semantic inspection helpers to own Arc<AppState> and String inputs where the Send execution future requires owned data.
+- Converted request_agent_run_cancel to return impl Future + Send + 'static while preserving its transaction and audit rollback behavior.
+- Updated verification helper inputs and associated call sites/tests to use owned String values.
+- Removed the obsolete GitLab API uploader from test.sh. Test logs remain local; GitHub Actions owns CI reporting. No GitLab token is needed.
+- Retained check-backend.sh as a focused local backend check, test.sh as the comprehensive pipeline, scripts/collect-crai-resource-telemetry.sh and start-ui-oci.sh as specialized helpers, and update.sh pending a deployment-safety review. No shell script was deleted because current references/operational role have not yet been conclusively disproven.
+- Code commits: 11abd025a93be0e29cc8fbd4415186517c213b4f and 302bd2d5d7eaba289955e9c81e35f2d6a4abddb9. These commits were made with [skip ci], so they have not yet received CI validation. A non-skipped documentation commit will trigger validation.
