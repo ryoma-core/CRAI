@@ -4095,7 +4095,8 @@ fn dispatch_action(
                 max_bytes,
             } => {
                 let path = path.clone();
-                inspect_project_file(state.clone(), project_id.clone(), path, offset, max_bytes).await
+                inspect_project_file(state.clone(), project_id.clone(), path, offset, max_bytes)
+                    .await
             }
             AgentAction::SearchProject { query, limit } => {
                 let root = project_root(state.clone(), project_id.clone()).await?;
@@ -4107,11 +4108,23 @@ fn dispatch_action(
             }
             AgentAction::SearchProjectSymbols { query, limit } => {
                 let query = query.clone();
-                search_project_symbols(state.clone(), project_id.clone(), query, limit.unwrap_or(20)).await
+                search_project_symbols(
+                    state.clone(),
+                    project_id.clone(),
+                    query,
+                    limit.unwrap_or(20),
+                )
+                .await
             }
             AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
                 let symbol = symbol.clone();
-                analyze_symbol_impact(state.clone(), project_id.clone(), symbol, limit.unwrap_or(100)).await
+                analyze_symbol_impact(
+                    state.clone(),
+                    project_id.clone(),
+                    symbol,
+                    limit.unwrap_or(100),
+                )
+                .await
             }
             AgentAction::InspectProjectArchitecture {} => {
                 inspect_project_architecture(state.clone(), project_id.clone()).await
@@ -11476,9 +11489,10 @@ pub async fn attach_verification(
             "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
         ));
     }
-    let has_pending_patch = agent_run_has_pending_patch(&mut *tx, project_id.clone(), run_id.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let has_pending_patch =
+        agent_run_has_pending_patch(&mut *tx, project_id.clone(), run_id.clone())
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if has_pending_patch {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -16869,16 +16883,20 @@ mod tests {
         .await
         .unwrap();
         let mut conn = databases.agent.acquire().await.unwrap();
-        assert!(
-            agent_run_has_pending_patch(&mut conn, "patch-state-a".to_owned(), "patch-state-run".to_owned())
-                .await
-                .unwrap()
-        );
-        assert!(
-            !agent_run_has_pending_patch(&mut conn, "patch-state-b".to_owned(), "patch-state-run".to_owned())
-                .await
-                .unwrap()
-        );
+        assert!(agent_run_has_pending_patch(
+            &mut conn,
+            "patch-state-a".to_owned(),
+            "patch-state-run".to_owned()
+        )
+        .await
+        .unwrap());
+        assert!(!agent_run_has_pending_patch(
+            &mut conn,
+            "patch-state-b".to_owned(),
+            "patch-state-run".to_owned()
+        )
+        .await
+        .unwrap());
         sqlx::query(
             "UPDATE project_patch_batches SET status='rejected' WHERE id='patch-state-batch'",
         )

@@ -1039,10 +1039,7 @@ mod tests {
             report["violations"][0]["code"],
             "running_dispatch_missing_agent_run"
         );
-        assert_eq!(
-            report["violations"][0]["record_id"],
-            "dispatch-running"
-        );
+        assert_eq!(report["violations"][0]["record_id"], "dispatch-running");
     }
 
     #[test]

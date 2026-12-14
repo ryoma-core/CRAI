@@ -367,3 +367,13 @@ CI evidence:
   inspect failed step summaries and retrieve logs from the new attempt.
 - This retry validates the source commit above; the only later master commit
   is a work-log-only [skip ci] update, with no source changes.
+
+
+--------------------------------------------
+2026-12-14 Backend formatting failure
+--------------------------------------------
+- Re-run of workflow #365 (run ID 49200989509) completed: Frontend, Asset Agent Windows, and Game E2E SDK jobs passed.
+- Backend Windows job failed at `cargo fmt --manifest-path backend/Cargo.toml --all -- --check`.
+- Rustfmt reported formatting-only diffs in backend/src/agent_execution.rs and backend/src/execution_trace.rs; Backend cargo check, Clippy, tests, and release build were skipped because formatting failed.
+- Applied only the exact rustfmt layout changes reported by the runner. No behavior or logic changes intended.
+- Pending validation: rerun Backend formatting, then cargo check, Clippy, tests, and release build on master.
