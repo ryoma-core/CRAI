@@ -181,6 +181,17 @@ fn trace_integrity_report(
 
     for record in dispatches {
         let Some(agent_run_id) = record.get("agent_run_id").and_then(Value::as_str) else {
+            // A claimed dispatch may legitimately be waiting for its Agent Run,
+            // but a running dispatch must already be bound to the persisted run.
+            if record.get("status").and_then(Value::as_str) == Some("running") {
+                checked_links += 1;
+                violations.push(json!({
+                    "code": "running_dispatch_missing_agent_run",
+                    "record_type": "dag_dispatch",
+                    "record_id": record.get("dispatch_id").and_then(Value::as_str).unwrap_or("unknown"),
+                    "message": "A running DAG Dispatch must reference its persisted Agent Run."
+                }));
+            }
             continue;
         };
         checked_links += 1;
@@ -1000,6 +1011,37 @@ mod tests {
         assert_eq!(
             report["violations"][0]["code"],
             "completed_query_missing_evidence_envelope"
+        );
+    }
+
+    #[test]
+    fn trace_integrity_rejects_running_dispatch_without_agent_run_but_allows_claimed_dispatch() {
+        let parent = "parent-running-dispatch";
+        let dispatches = vec![
+            json!({
+                "dispatch_id":"dispatch-claimed",
+                "parent_execution_id":parent,
+                "status":"claimed",
+                "agent_run_id":null
+            }),
+            json!({
+                "dispatch_id":"dispatch-running",
+                "parent_execution_id":parent,
+                "status":"running",
+                "agent_run_id":null
+            }),
+        ];
+
+        let report = trace_integrity_report(parent, &[], &[], &[], &dispatches, &[], &[]);
+        assert_eq!(report["status"], "inconsistent");
+        assert_eq!(report["violation_count"], 1);
+        assert_eq!(
+            report["violations"][0]["code"],
+            "running_dispatch_missing_agent_run"
+        );
+        assert_eq!(
+            report["violations"][0]["record_id"],
+            "dispatch-running"
         );
     }
 
