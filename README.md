@@ -4,24 +4,17 @@ CRAI는 로컬 우선(local-first) 개인 엔지니어링 어시스턴트입니�
 
 이 README는 현재까지 확인된 Windows 개발 워크스테이션 환경과 현재 체크아웃을 빌드, 테스트, 실행하는 데 사용하는 명령어를 기록합니다. **검증되지 않음(not verified)** 으로 표시된 값은 추측하지 말고 대상 컴퓨터에서 직접 확인해야 합니다.
 
-## Windows 개발 워크스테이션
+## 개발 환경 준비
 
-| 항목 | 현재 로컬 환경 |
-|---|---|
-| OS | Windows 11 |
-| Repository 체크아웃 경로 | `D:\SaveProject\AI\CRAI` |
-| CRAI Runtime/Data 경로 | `D:\RYOMA-AI` (`CRAI_HOME`) |
-| Shell | Windows PowerShell 5.1 |
-| Rust Toolchain | stable; `rustc 1.88.0`, `cargo 1.88.0` (마지막 기록 기준) |
-| Node.js | `v26.13.0` (마지막 기록 기준) |
-| npm | `11.20.0` (마지막 기록 기준) |
-| Blender | `5.0.1`, 경로: `C:\Program Files\Blender Foundation\Blender 5.0\blender.exe` |
-| llama.cpp | `0.9.0-dev`, build `12144` (마지막 기록 기준) |
-| CPU | AMD Ryzen 9 7950X3D |
-| Memory | 64 GB (32 GB × 2; EXPO 활성화 여부는 미검증) |
-| GPU | NVIDIA GeForce RTX 4070 SUPER, VRAM 12 GB |
+CRAI는 Windows 개발 환경을 지원합니다. 아래 버전과 경로는 예시이며 특정 개발자의 워크스테이션 구성을 의미하지 않습니다.
 
-위 Tool 버전은 워크스테이션에서 관찰한 값이며, Repository가 강제하는 버전 고정값은 아닙니다. 빌드 차이를 진단하기 전에 설치된 버전을 확인하세요.
+- Windows 10/11 x64
+- Rust stable toolchain
+- Node.js 및 npm
+- Blender (Asset Agent 기능을 사용하는 경우)
+- llama.cpp 및 호환되는 로컬 모델 (로컬 추론 Runtime을 사용하는 경우)
+
+로컬 경로, 모델 파일, Runtime 데이터 및 Agent 인증 정보는 저장소에 Commit하지 마세요. 각 환경에 맞게 환경 변수와 로컬 설정 파일을 구성하세요.
 
 ```powershell
 $PSVersionTable.PSVersion
@@ -29,8 +22,10 @@ rustc --version
 cargo --version
 node --version
 npm --version
-& "$env:ProgramFiles\Blender Foundation\Blender 5.0\blender.exe" --version
-& "$env:CRAI_HOME\bin\llama.cpp\llama-server.exe" --version
+$env:CRAI_HOME
+$env:CRAI_MODEL
+$env:CRAI_HOST
+$env:CRAI_PORT
 ```
 
 ## CI 정책
