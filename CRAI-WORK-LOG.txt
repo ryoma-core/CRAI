@@ -175,3 +175,27 @@ Remaining PR/branch review:
 The previous mergeability flags were not proof of integration. Current comparison confirms major historical divergence for PRs #1 and #4-#7. No wholesale merge was attempted for these branches to avoid replacing current code with older snapshots or importing unverified code.
 
 At this point PRs #1, #4, #5, #6, #7 remain open and unmerged. No branches were deleted. The four behind-only branches remain deletion candidates after verification. ChatGPT branch remains separately unreviewed.
+
+
+2026-12-14 - Second integration verification
+--------------------------------------------
+Verified current master after the PR #2/#3 merges.
+
+Already present in current master (therefore closed the stale, divergent PRs rather than merging old snapshots):
+- PR #4 checkpoint model-path migration: current embedding.rs already exposes load_with_model_alias; current embedding_pipeline.rs already restores checkpoints across model-ID directories only after verifying both model files are byte-identical by SHA-256. Current implementation includes deterministic directory/file traversal and streaming restore logic beyond the old branch patch.
+- PR #5 legacy embedding runtime: current main.rs already stores/configures the embedding provider and current retriever.rs already has load_latest_with_provider plus primary/secondary provider support.
+- PR #6 runtime model metadata: current backend main.rs reads llama.cpp /props and exposes model metadata, memory telemetry and runtime profile; current frontend App.tsx displays live model metadata.
+- PR #7 workspace hardening: current workspace.rs already has batch apply preflight, rollback state verification, DB patch locks, allowed task transitions, lock contention tests, and Windows symlink escape coverage. Current main.rs has the Patch Batch HTTP contract test. Current frontend ProjectEngineeringPanel.tsx has project-switch guards and ambiguous mutation reconciliation. This implementation is newer/more extensive than the stale branch snapshot.
+PRs #4, #5, #6, #7 were closed as superseded, not merged.
+
+PR #1 remains open and unmerged. Its branch contains targeted ownership/Send adjustments in agent_execution.rs and agent_control.rs. The current master already has the Send + 'static future contract for require_permission_with_pool and the audit append helpers, but it does not have all of the branch's owned-Arc parameter conversions in agent_execution.rs. These remaining hunks require a current-master-specific port and tests; the entire old branch must not be merged because it is 417 commits behind and its source snapshot is substantially older.
+
+CI:
+- Push workflow after PR #3 merge: run 49194343822, conclusion failure across four jobs.
+- Attempted rerun of failed jobs; GitHub accepted the rerun request, but no new run/result was yet visible at audit time.
+- Job-log retrieval returned a GitHub BlobNotFound error, so exact failing step output is unavailable. No claim of passing CI is made.
+
+Remaining branch inventory:
+- Four behind-only branches have no unique commits/diff: backup/master-before-chatgpt-merge-20261117, feat/dual-database-project-memory, feature/phase-1-evaluation-harness, fix/project-workspace-creation-form.
+- ChatGPT branch still has unique history but its net diff is only CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt (2770 lines), which conflicts with the user's one-work-log-file preference. It was not merged.
+- No branches have been deleted. Branch-delete operation is unavailable in the connected GitHub tool set.
