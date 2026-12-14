@@ -3323,9 +3323,9 @@ async fn latest_semantic_scan_id(
 }
 
 async fn search_project_symbols(
-    state: &AppState,
-    project_id: &str,
-    query: &str,
+    state: Arc<AppState>,
+    project_id: String,
+    query: String,
     limit: usize,
 ) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
@@ -3339,7 +3339,7 @@ async fn search_project_symbols(
          WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
     ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
     let scanned_files = rows.len();
-    let terms = query_terms(query);
+    let terms = query_terms(&query);
     let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
     let mut total_matches = 0usize;
     let mut candidate_sequence = 0usize;
@@ -3409,7 +3409,10 @@ async fn search_project_symbols(
     }))
 }
 
-async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Result<Value, String> {
+async fn inspect_project_architecture(
+    state: Arc<AppState>,
+    project_id: String,
+) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
     let mut connection = state
         .agent_db
@@ -3498,9 +3501,9 @@ async fn inspect_project_architecture(state: &AppState, project_id: &str) -> Res
 }
 
 async fn analyze_symbol_impact(
-    state: &AppState,
-    project_id: &str,
-    symbol: &str,
+    state: Arc<AppState>,
+    project_id: String,
+    symbol: String,
     limit: usize,
 ) -> Result<Value, String> {
     let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
@@ -3900,7 +3903,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
     Ok(())
 }
 
-async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, String> {
+async fn project_root(state: Arc<AppState>, project_id: String) -> Result<PathBuf, String> {
     let agent_db = state.agent_db.clone();
     let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(project_id.to_owned())
@@ -3916,17 +3919,17 @@ async fn project_root(state: &AppState, project_id: &str) -> Result<PathBuf, Str
 }
 
 async fn inspect_project_file(
-    state: &AppState,
-    project_id: &str,
-    relative: &str,
+    state: Arc<AppState>,
+    project_id: String,
+    relative: String,
     offset: Option<u64>,
     max_bytes: Option<usize>,
 ) -> Result<Value, String> {
     let root = project_root(state, project_id).await?;
-    if !valid_relative_path(relative) || sensitive_project_path(relative) {
+    if !valid_relative_path(&relative) || sensitive_project_path(&relative) {
         return Err("Invalid or sensitive project-relative path".into());
     }
-    let candidate = root.join(relative);
+    let candidate = root.join(&relative);
     let path = tokio::fs::canonicalize(&candidate)
         .await
         .map_err(|error| error.to_string())?;
@@ -4092,10 +4095,10 @@ fn dispatch_action(
                 max_bytes,
             } => {
                 let path = path.clone();
-                inspect_project_file(&state, &project_id, &path, offset, max_bytes).await
+                inspect_project_file(state.clone(), project_id.clone(), path, offset, max_bytes).await
             }
             AgentAction::SearchProject { query, limit } => {
-                let root = project_root(&state, &project_id).await?;
+                let root = project_root(state.clone(), project_id.clone()).await?;
                 let query = query.clone();
                 let limit = limit.unwrap_or(10);
                 tokio::task::spawn_blocking(move || search_project_blocking(root, query, limit))
@@ -4104,14 +4107,14 @@ fn dispatch_action(
             }
             AgentAction::SearchProjectSymbols { query, limit } => {
                 let query = query.clone();
-                search_project_symbols(&state, &project_id, &query, limit.unwrap_or(20)).await
+                search_project_symbols(state.clone(), project_id.clone(), query, limit.unwrap_or(20)).await
             }
             AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
                 let symbol = symbol.clone();
-                analyze_symbol_impact(&state, &project_id, &symbol, limit.unwrap_or(100)).await
+                analyze_symbol_impact(state.clone(), project_id.clone(), symbol, limit.unwrap_or(100)).await
             }
             AgentAction::InspectProjectArchitecture {} => {
-                inspect_project_architecture(&state, &project_id).await
+                inspect_project_architecture(state.clone(), project_id.clone()).await
             }
             AgentAction::RunCompilerCheck {} => {
                 let Json(value) = crate::compiler_check::create_check_for_agent(
@@ -11379,8 +11382,8 @@ fn verification_run_status(existing_status: &str, check_succeeded: bool) -> &'st
 
 async fn agent_run_has_pending_patch(
     conn: &mut sqlx::SqliteConnection,
-    project_id: &str,
-    run_id: &str,
+    project_id: String,
+    run_id: String,
 ) -> Result<bool, String> {
     sqlx::query_scalar(
         "SELECT EXISTS(
@@ -11390,7 +11393,7 @@ async fn agent_run_has_pending_patch(
         )",
     )
     .bind(project_id)
-    .bind(run_id.to_owned())
+    .bind(run_id)
     .fetch_one(conn)
     .await
     .map_err(|error| error.to_string())
@@ -11407,9 +11410,9 @@ fn verification_check_is_fresh(check_started_at_unix: i64, run_updated_at_unix: 
 
 async fn claim_verification_check(
     conn: &mut sqlx::SqliteConnection,
-    project_id: &str,
-    run_id: &str,
-    check_id: &str,
+    project_id: String,
+    run_id: String,
+    check_id: String,
     attached_at_unix: i64,
 ) -> Result<bool, sqlx::Error> {
     let inserted = sqlx::query(
@@ -11418,7 +11421,7 @@ async fn claim_verification_check(
     )
     .bind(check_id)
     .bind(project_id)
-    .bind(run_id.to_owned())
+    .bind(run_id)
     .bind(attached_at_unix)
     .execute(conn)
     .await?;
@@ -11473,7 +11476,7 @@ pub async fn attach_verification(
             "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
         ));
     }
-    let has_pending_patch = agent_run_has_pending_patch(&mut *tx, &project_id, &run_id)
+    let has_pending_patch = agent_run_has_pending_patch(&mut *tx, project_id.clone(), run_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if has_pending_patch {
@@ -11520,9 +11523,9 @@ pub async fn attach_verification(
 
     if !claim_verification_check(
         &mut *tx,
-        &project_id,
-        &run_id,
-        &payload.check_id,
+        project_id.clone(),
+        run_id.clone(),
+        payload.check_id.clone(),
         now_unix(),
     )
     .await
