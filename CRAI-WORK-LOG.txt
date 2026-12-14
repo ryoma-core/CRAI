@@ -211,3 +211,16 @@ Remaining branch inventory:
 - Removed the obsolete GitLab API uploader from test.sh. Test logs remain local; GitHub Actions owns CI reporting. No GitLab token is needed.
 - Retained check-backend.sh as a focused local backend check, test.sh as the comprehensive pipeline, scripts/collect-crai-resource-telemetry.sh and start-ui-oci.sh as specialized helpers, and update.sh pending a deployment-safety review. No shell script was deleted because current references/operational role have not yet been conclusively disproven.
 - Code commits: 11abd025a93be0e29cc8fbd4415186517c213b4f and 302bd2d5d7eaba289955e9c81e35f2d6a4abddb9. These commits were made with [skip ci], so they have not yet received CI validation. A non-skipped documentation commit will trigger validation.
+
+
+--------------------------------------------
+2026-12-14 Actions baseline cross-check
+--------------------------------------------
+Verified GitHub Actions runs against exact commit SHAs:
+- Run #218 (48748784959), commit 1af715afaed37f06727843a1c6ccb998569dd344: SUCCESS. Backend format/check/Clippy/tests/release, Frontend lint/production build, Asset Agent Windows format/check/Clippy/tests/release, and Game E2E SDK format/check/Clippy/tests/release all passed.
+- Run #219 (48750241633), commit c13259510ac5199c3e8f1baa5ec722cbc3613954: SUCCESS. The same four jobs and their relevant validation steps passed.
+- Earlier Run #120 (48570366771), commit 12c4e81c1731141ece2424fbe4f2a25f6086a429: SUCCESS for Frontend and Backend jobs, including Backend format/check/Clippy/tests/release.
+- Latest current-master log commit e7c38e719e11906ff5ffe20f6706654aacac7fbf produced run #362 (49196860204): FAILURE in all four jobs. GitHub returned no step records for those jobs, so the failure cause cannot be attributed to source compilation from the available evidence.
+- PR #2 head 061425710cd52048136a28cb8d15cd05de489e03 had pull_request run #352 FAILURE; PR #3 head 261be8f28939f433c35974ed410a0ea3097c067a had pull_request run #353 FAILURE. Their later squash merges are already on master, but the post-merge validation is not green.
+- PR #1 head bb730f8bc05b6382f4fb74d6638611188803e727 and PR #4-#7 head commits have no workflow run returned for push or pull_request events. Do not label those branch snapshots CI-validated.
+- Integration policy: treat #218/#219 as known-good validation baselines, then inspect every subsequent delta against those commits and current master. A branch's absence of a CI run is not evidence of success. Preserve current-master implementations when they supersede older branch snapshots; selectively port only missing behavior and re-run all four jobs.
