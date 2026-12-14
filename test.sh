@@ -27,136 +27,7 @@ log() {
     printf '%s\n' "$*" | tee -a "$PIPELINE_LOG"
 }
 
-upload_latest_log() {
-    local token="${CRAI_GITLAB_TOKEN:-}"
-    local project="${CRAI_GITLAB_PROJECT:-jim186918/CRAI}"
-    local branch="${CRAI_GITLAB_BRANCH:-master}"
-    local api_base="${CRAI_GITLAB_API_URL:-https://gitlab.com/api/v4}"
-
-    if [ -z "$token" ]; then
-        log "[UPLOAD-SKIP] CRAI_GITLAB_TOKEN is not configured; local log: $PIPELINE_LOG"
-        return 0
-    fi
-    if ! command -v python3 >/dev/null 2>&1; then
-        log "[UPLOAD-FAIL] python3 is required for the GitLab API request; local log: $PIPELINE_LOG"
-        return 0
-    fi
-    if [ ! -r "$PIPELINE_LOG" ]; then
-        log "[UPLOAD-FAIL] Pipeline log is missing or unreadable: $PIPELINE_LOG"
-        return 0
-    fi
-
-    # Send serialized JSON bytes directly with Python's HTTP client.
-    CRAI_GITLAB_TOKEN="$token" \
-    CRAI_GITLAB_PROJECT="$project" \
-    CRAI_GITLAB_BRANCH="$branch" \
-    CRAI_GITLAB_API_URL="$api_base" \
-    python3 - "$PIPELINE_LOG" <<'PY' | tee -a "$PIPELINE_LOG"
-import json
-import os
-import sys
-import urllib.error
-import urllib.parse
-import urllib.request
-
-log_path = sys.argv[1]
-token = os.environ["CRAI_GITLAB_TOKEN"].strip()
-project = os.environ["CRAI_GITLAB_PROJECT"]
-branch = os.environ["CRAI_GITLAB_BRANCH"]
-api_base = os.environ["CRAI_GITLAB_API_URL"].rstrip("/")
-file_path = "OCI-TEST-LATEST.log"
-max_bytes = 4_000_000
-
-with open(log_path, "rb") as stream:
-    content = stream.read().decode("utf-8", errors="replace")
-encoded_content = content.encode("utf-8")
-if len(encoded_content) > max_bytes:
-    tail = encoded_content[-max_bytes:].decode("utf-8", errors="replace")
-    content = (
-        f"[NOTICE] Original log exceeded {max_bytes} bytes; latest bytes follow.\n"
-        + tail
-    )
-
-project_path = urllib.parse.quote(project, safe="")
-file_name = urllib.parse.quote(file_path, safe="")
-url = f"{api_base}/projects/{project_path}/repository/files/{file_name}"
-headers = {
-    "PRIVATE-TOKEN": token,
-    "Accept": "application/json",
-    "Content-Type": "application/json",
-    "User-Agent": "CRAI-OCI-Test-Uploader/1.0",
-}
-
-def send(method, commit_message):
-    payload = {
-        "branch": branch,
-        "commit_message": commit_message,
-        "content": content,
-    }
-    body = json.dumps(
-        payload, ensure_ascii=False, separators=(",", ":")
-    ).encode("utf-8")
-    if json.loads(body.decode("utf-8")) != payload:
-        raise RuntimeError("JSON round-trip validation failed")
-    request = urllib.request.Request(
-        url, data=body, headers=headers, method=method
-    )
-    print(
-        f"[UPLOAD-REQUEST] method={method} content_type=application/json "
-        f"body_bytes={len(body)} endpoint={url}",
-        flush=True,
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            status = response.status
-            response_headers = response.headers
-            response_body = response.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as error:
-        status = error.code
-        response_headers = error.headers
-        response_body = error.read().decode("utf-8", errors="replace")
-    except Exception as error:
-        print(f"[UPLOAD-TRANSPORT-FAIL] {type(error).__name__}: {error}")
-        return None, "", None
-
-    print(f"[UPLOAD-HTTP] {status}")
-    for name in ("content-type", "x-request-id", "x-gitlab-meta", "ratelimit-remaining"):
-        value = response_headers.get(name)
-        if value:
-            print(f"[UPLOAD-HEADER] {name}: {value}")
-    if response_body:
-        print(f"[UPLOAD-RESPONSE] {response_body[:4000]}")
-    return status, response_body, response_headers
-
-try:
-    status, response_body, _ = send(
-        "PUT", "chore(test): refresh OCI validation log [skip ci]"
-    )
-    # GitLab may report a missing file on PUT as HTTP 400, not HTTP 404.
-    missing_file = (status == 404)
-    if status == 400:
-        try:
-            error_payload = json.loads(response_body)
-            missing_file = error_payload.get("message") == "A file with this name doesn't exist"
-        except (TypeError, ValueError):
-            missing_file = False
-
-    if missing_file:
-        print("[UPLOAD-INFO] Target file does not exist; retrying with POST create.")
-        status, response_body, _ = send(
-            "POST", "chore(test): add OCI validation log [skip ci]"
-        )
-    if status in (200, 201):
-        print(f"[UPLOAD-SUCCESS] GitLab published {file_path} (HTTP {status}).")
-    elif status is not None:
-        print(f"[UPLOAD-FAIL] GitLab rejected upload (HTTP {status}).")
-    else:
-        print("[UPLOAD-FAIL] GitLab request did not receive an HTTP response.")
-except Exception as error:
-    print(f"[UPLOAD-FAIL] {type(error).__name__}: {error}")
-PY
-    return 0
-}
+# Test output remains local. GitHub Actions retains CI logs and artifacts.
 
 finish() {
     local exit_code=$?
@@ -169,7 +40,7 @@ finish() {
     fi
     log ""
     log "[EXIT] test.sh exit code: $exit_code"
-    upload_latest_log
+    log "[LOG] Local pipeline log: $PIPELINE_LOG"
     exit "$exit_code"
 }
 trap finish EXIT
