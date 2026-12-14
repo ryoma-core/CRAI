@@ -12061,46 +12061,51 @@ async fn claim_agent_run_resume(
     Ok(true)
 }
 
-async fn request_agent_run_cancel(
+fn request_agent_run_cancel(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     run_id: &str,
     requested_at_unix: i64,
-) -> Result<bool, String> {
-    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
+) -> impl std::future::Future<Output = Result<bool, String>> + Send + 'static {
+    let pool = pool.clone();
+    let project_id = project_id.to_owned();
+    let run_id = run_id.to_owned();
+    async move {
+        let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+        let mut tx = (&mut *tx_connection)
+            .begin()
+            .await
+            .map_err(|error| error.to_string())?;
+        let updated = sqlx::query(
+            "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
+        )
+        .bind(requested_at_unix)
+        .bind(requested_at_unix)
+        .bind(run_id.clone())
+        .bind(project_id.clone())
+        .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
-    let updated = sqlx::query(
-        "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
-         WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
-    )
-    .bind(requested_at_unix)
-    .bind(requested_at_unix)
-    .bind(run_id.to_owned())
-    .bind(project_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    if updated.rows_affected() == 1 {
-        if let Err(error) = agent_control::record_event_in_transaction_owned(
-            &mut *tx,
-            project_id.to_owned(),
-            "agent_run.cancel_requested".to_owned(),
-            Some(run_id.to_owned()),
-            json!({"run_id":run_id,"requested_at_unix":requested_at_unix}),
-        )
-        .await
-        {
-            let _ = tx.rollback().await;
-            return Err(format!("Could not audit Agent Run cancellation: {error}"));
+        if updated.rows_affected() == 1 {
+            if let Err(error) = agent_control::record_event_in_transaction_owned(
+                &mut *tx,
+                project_id.clone(),
+                "agent_run.cancel_requested".to_owned(),
+                Some(run_id.clone()),
+                json!({"run_id":run_id,"requested_at_unix":requested_at_unix}),
+            )
+            .await
+            {
+                let _ = tx.rollback().await;
+                return Err(format!("Could not audit Agent Run cancellation: {error}"));
+            }
+            tx.commit().await.map_err(|error| error.to_string())?;
+            return Ok(true);
         }
-        tx.commit().await.map_err(|error| error.to_string())?;
-        return Ok(true);
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        Ok(false)
     }
-    tx.rollback().await.map_err(|error| error.to_string())?;
-    Ok(false)
 }
 
 fn agent_run_cancel_requested(
@@ -16865,12 +16870,12 @@ mod tests {
         .unwrap();
         let mut conn = databases.agent.acquire().await.unwrap();
         assert!(
-            agent_run_has_pending_patch(&mut conn, "patch-state-a", "patch-state-run")
+            agent_run_has_pending_patch(&mut conn, "patch-state-a".to_owned(), "patch-state-run".to_owned())
                 .await
                 .unwrap()
         );
         assert!(
-            !agent_run_has_pending_patch(&mut conn, "patch-state-b", "patch-state-run")
+            !agent_run_has_pending_patch(&mut conn, "patch-state-b".to_owned(), "patch-state-run".to_owned())
                 .await
                 .unwrap()
         );
@@ -16929,18 +16934,18 @@ mod tests {
         let mut tx = databases.agent.begin().await.unwrap();
         assert!(claim_verification_check(
             &mut *tx,
-            "check-link-project",
-            "check-link-run-a",
-            "compiler-check-unique",
+            "check-link-project".to_owned(),
+            "check-link-run-a".to_owned(),
+            "compiler-check-unique".to_owned(),
             now + 1
         )
         .await
         .unwrap());
         assert!(!claim_verification_check(
             &mut *tx,
-            "check-link-project",
-            "check-link-run-b",
-            "compiler-check-unique",
+            "check-link-project".to_owned(),
+            "check-link-run-b".to_owned(),
+            "compiler-check-unique".to_owned(),
             now + 2
         )
         .await
