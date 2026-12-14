@@ -124,3 +124,29 @@ PR links:
 - #5 https://github.com/ryoma-core/CRAI/pull/5
 - #6 https://github.com/ryoma-core/CRAI/pull/6
 - #7 https://github.com/ryoma-core/CRAI/pull/7
+
+
+2026-12-14 - PowerShell inventory
+--------------------------------
+Master contains 66 PowerShell scripts. Reviewed the top-level entry points and
+their responsibilities, plus the existing repository-wide PowerShell parser.
+
+Removed:
+- Test-UpdateCRAI.ps1: standalone single-file syntax checker. Its purpose is
+  superseded by scripts/Test-CraiPowerShellSyntax.ps1, which parses every
+  PowerShell script in the repository and is already integrated into test.sh.
+  No in-repository references to Test-UpdateCRAI.ps1 were found.
+
+Retained:
+- Update-CRAI.ps1: primary Windows updater and test orchestrator.
+- test.ps1: compatibility/convenience wrapper for Update-CRAI.ps1 -Test All.
+- Check-Backend.ps1: focused backend-only validation path.
+- CRAI.ps1 and scripts/Sync-CRAIKnowledge.ps1: knowledge sync entry point.
+- frontend/crai-web.ps1: Windows frontend dev-server lifecycle control.
+- scripts/Test-CraiPowerShellSyntax.ps1: repository-wide syntax validation.
+- Domain-specific asset-agent, runtime, knowledge, evaluation, benchmark,
+  orchestration and E2E scripts: retained because they expose distinct workflows.
+
+Deletion commit: c02b3e63c174a4ff6a3286d9aecb01187ff97d26
+No other PowerShell files were deleted. A full usage audit is still needed before
+removing specialized evaluation and operational scripts.
