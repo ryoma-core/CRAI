@@ -16903,11 +16903,13 @@ mod tests {
         .execute(&mut *conn)
         .await
         .unwrap();
-        assert!(
-            !agent_run_has_pending_patch(&mut conn, "patch-state-a", "patch-state-run")
-                .await
-                .unwrap()
-        );
+        assert!(!agent_run_has_pending_patch(
+            &mut conn,
+            "patch-state-a".to_owned(),
+            "patch-state-run".to_owned()
+        )
+        .await
+        .unwrap());
         drop(conn);
 
         databases.user.close().await;
