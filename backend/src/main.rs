@@ -18,8 +18,8 @@ mod asset_research;
 mod bm25;
 mod capability_router;
 mod cognitive_core;
-mod cognitive_workspace;
 mod cognitive_memory;
+mod cognitive_workspace;
 mod cold_archive;
 mod compiler_check;
 mod completeness_validator;
@@ -332,11 +332,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(()) if workspace_manager.is_enabled() => {
             println!("CRAI Elasticsearch Cognitive Workspace initialized.");
         }
-        Ok(()) => println!("CRAI Elasticsearch Cognitive Workspace disabled; existing retrieval remains active."),
+        Ok(()) => println!(
+            "CRAI Elasticsearch Cognitive Workspace disabled; existing retrieval remains active."
+        ),
         Err(error) if workspace_manager.is_required() => {
-            return Err(std::io::Error::other(format!("Required Elasticsearch workspace initialization failed: {error}")).into());
+            return Err(std::io::Error::other(format!(
+                "Required Elasticsearch workspace initialization failed: {error}"
+            ))
+            .into());
         }
-        Err(error) => eprintln!("Elasticsearch workspace unavailable; continuing in degraded retrieval mode: {error}"),
+        Err(error) => eprintln!(
+            "Elasticsearch workspace unavailable; continuing in degraded retrieval mode: {error}"
+        ),
     }
 
     engineering_intelligence::initialize(&databases.agent).await?;
@@ -8353,24 +8360,29 @@ async fn chat(
             let document_records = chunks
                 .iter()
                 .enumerate()
-                .map(|(rank, chunk)| json!({
-                    "record_kind": "retrieved_chunk",
-                    "title": chunk.source_path,
-                    "content": chunk.content,
-                    "source_id": chunk.chunk_id,
-                    "project_id": payload.get("project_id").and_then(Value::as_str),
-                    "metadata": {
-                        "document_id": chunk.document_id,
-                        "category": chunk.category,
-                        "subcategory": chunk.subcategory,
-                        "generation_id": chunk.generation_id,
-                        "rank": rank + 1,
-                        "score": chunk.score
-                    }
-                }))
+                .map(|(rank, chunk)| {
+                    json!({
+                        "record_kind": "retrieved_chunk",
+                        "title": chunk.source_path,
+                        "content": chunk.content,
+                        "source_id": chunk.chunk_id,
+                        "project_id": payload.get("project_id").and_then(Value::as_str),
+                        "metadata": {
+                            "document_id": chunk.document_id,
+                            "category": chunk.category,
+                            "subcategory": chunk.subcategory,
+                            "generation_id": chunk.generation_id,
+                            "rank": rank + 1,
+                            "score": chunk.score
+                        }
+                    })
+                })
                 .collect::<Vec<_>>();
             if let Err(error) = workspace
-                .index_records(cognitive_workspace::WorkspaceIndex::Documents, document_records)
+                .index_records(
+                    cognitive_workspace::WorkspaceIndex::Documents,
+                    document_records,
+                )
                 .await
             {
                 eprintln!("Cognitive Workspace retrieval staging skipped: {error}");
