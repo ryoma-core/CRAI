@@ -45,6 +45,15 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_navigation_catalog_project
             ON navigation_source_catalog(project_id, source_kind, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS navigation_query_links (
+            trace_id TEXT PRIMARY KEY REFERENCES navigation_traces(id) ON DELETE CASCADE,
+            query_execution_id TEXT NOT NULL,
+            parent_execution_id TEXT,
+            project_id TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_navigation_query_links_parent
+            ON navigation_query_links(parent_execution_id, query_execution_id, created_at);
         "#,
     )
     .execute(pool)
