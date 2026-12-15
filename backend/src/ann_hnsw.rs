@@ -891,19 +891,8 @@ pub fn search_batch_after_reload(
     )?;
     let ids_path = artifact_path.join("chunk_ids.jsonl");
     let offsets_path = artifact_path.join("chunk_id_offsets.bin");
-    let expected_ids_hash = manifest
-        .parameters
-        .get("chunk_ids_sha256")
-        .ok_or("ANN artifact is missing Chunk ID mapping checksum")?;
-    let expected_offsets_hash = manifest
-        .parameters
-        .get("chunk_id_offsets_sha256")
-        .ok_or("ANN artifact is missing Chunk ID offset checksum")?;
-    if sha256_file(&ids_path)? != *expected_ids_hash
-        || sha256_file(&offsets_path)? != *expected_offsets_hash
-    {
-        return Err("ANN Chunk ID mapping checksum mismatch".into());
-    }
+    // Query-time loading checks mapping shape and point bounds only. Re-hashing
+    // the complete ID/offset files on every query caused avoidable full-file I/O.
     validate_chunk_id_offsets(&offsets_path, vector_count)?;
     let mut offsets_file =
         File::open(&offsets_path).map_err(|e| format!("ANN Chunk ID offsets open failed: {e}"))?;
