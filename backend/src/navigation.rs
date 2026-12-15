@@ -73,10 +73,7 @@ fn source_enabled(request: &SearchRequest, source: &str) -> bool {
     request.sources.is_empty() || request.sources.iter().any(|item| item == source || item == "all")
 }
 
-fn like_pattern(query: &str) -> String {
-    let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-    format!("%{escaped}%")
-}
+fn like_pattern(query: &str) -> String { query.to_lowercase() }
 
 async fn record_trace(
     pool: &SqlitePool,
