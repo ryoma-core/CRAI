@@ -45,6 +45,34 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+    if let Some(items) = refs.as_array() {
+        for item in items {
+            let source_kind = item.get("source_kind").and_then(Value::as_str).unwrap_or("");
+            let source_id = item.get("source_id").and_then(Value::as_str).unwrap_or("");
+            let namespace = item.get("namespace").and_then(Value::as_str).unwrap_or("");
+            if source_kind.is_empty() || source_id.is_empty() {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO navigation_source_catalog
+                 (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+                 VALUES (?,?,?,?,?,?)
+                 ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+                   project_id=excluded.project_id,
+                   display_label=excluded.display_label,
+                   metadata_json=excluded.metadata_json,
+                   updated_at=CURRENT_TIMESTAMP"
+            )
+            .bind(source_kind)
+            .bind(namespace)
+            .bind(source_id)
+            .bind(project_id)
+            .bind(item.get("title").and_then(Value::as_str).unwrap_or(""))
+            .bind(item.to_string())
+            .execute(pool)
+            .await?;
+        }
+    }
     Ok(())
 }
 
@@ -73,7 +101,7 @@ fn source_enabled(request: &SearchRequest, source: &str) -> bool {
     request.sources.is_empty() || request.sources.iter().any(|item| item == source || item == "all")
 }
 
-fn like_pattern(query: &str) -> String { query.to_lowercase() }
+fn like_pattern(query: &str) -> String { format!("%{}%", query.to_lowercase()) }
 
 pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<SearchRequest>) -> ApiResult {
     let query = request.query.trim();
