@@ -9738,6 +9738,7 @@ async fn run_knowledge_pipeline(
         let retriever_matches = active_retriever
             .source_path()
             .is_some_and(|path| path == expected_chunks.as_path());
+        drop(active_retriever);
         if retriever_matches {
             if track_sync_job {
                 let _ = state.sync_jobs.set_stage("navigation_catalog");
