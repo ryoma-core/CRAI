@@ -8846,10 +8846,10 @@ async fn chat(
             }
         };
         evidence_selection_metadata = Some(json!({
-            "selected_chunk_ids": evidence_selection.selected_chunk_ids,
-            "reasoning_summary": evidence_selection.reasoning_summary,
+            "selected_chunk_ids": evidence_selection.selected_chunk_ids.clone(),
+            "reasoning_summary": evidence_selection.reasoning_summary.clone(),
             "source": evidence_selection.source,
-            "fallback_reason": evidence_selection.fallback_reason,
+            "fallback_reason": evidence_selection.fallback_reason.clone(),
             "candidate_count": retrieval_candidate_count
         }));
         let selected_chunks = evidence_selection
@@ -8904,7 +8904,8 @@ async fn chat(
             query_count, query_decomposed
         );
         println!(
-            "Knowledge Retrieval: {} chunks found, {} citation sources injected",
+            "Knowledge Retrieval: {} candidates, {} selected, {} citation sources injected",
+            retrieval_candidate_count,
             chunks.len(),
             citation_sources.len()
         );
