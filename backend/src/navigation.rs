@@ -1053,6 +1053,48 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[test]
+    fn knowledge_chunk_resolution_uses_exact_generation_and_document() {
+        let root = std::env::temp_dir().join(format!("crai-navigation-{}", Uuid::new_v4()));
+        let generation_id = format!("generation-{}", "b".repeat(64));
+        let document_id = "a".repeat(64);
+        let generation_dir = root.join("Generations").join(&generation_id);
+        let documents_dir = generation_dir.join("documents");
+        fs::create_dir_all(&documents_dir).unwrap();
+        fs::write(
+            generation_dir.join("manifest.json"),
+            json!({
+                "generation_id":generation_id,
+                "documents":{
+                    document_id.clone():{
+                        "artifact":format!("documents/{document_id}.jsonl")
+                    }
+                }
+            }).to_string(),
+        ).unwrap();
+        let chunk_id = format!("{document_id}:0");
+        let chunk = json!({
+            "chunk_id":chunk_id,
+            "document_id":document_id,
+            "source_path":"src/lib.rs",
+            "content":"fn main() {}"
+        });
+        fs::write(
+            documents_dir.join(format!("{document_id}.jsonl")),
+            format!("{}\n", chunk),
+        ).unwrap();
+
+        let resolved = load_generation_chunk(&root, &generation_id, &document_id, &chunk_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved["content"], "fn main() {}");
+        assert!(load_generation_chunk(&root, &generation_id, &"c".repeat(64), &chunk_id)
+            .unwrap()
+            .is_none());
+        assert!(load_generation_chunk(&root, "../outside", &document_id, &chunk_id).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn search_pattern_is_case_insensitive_substring() {
         assert_eq!(like_pattern("Rust Internals"), "%rust internals%");
     }
