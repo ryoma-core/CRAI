@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Seek},
+    io::{BufRead, BufReader, Read, Seek},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
