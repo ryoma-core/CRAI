@@ -3361,7 +3361,9 @@ mod tests {
     async fn existing_patch_batch_schema_adds_agent_idempotency_columns() {
         let temp = TestDatabaseDir::new();
         let agent_path = temp.0.join("old_agent.db");
-        let agent = open_pool(&agent_path, 6).await.expect("open prior Agent DB");
+        let agent = open_pool(&agent_path, 6)
+            .await
+            .expect("open prior Agent DB");
         sqlx::raw_sql(
             r#"
             CREATE TABLE projects (
