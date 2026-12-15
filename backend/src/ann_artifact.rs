@@ -70,14 +70,9 @@ impl AnnArtifactManifest {
                 expected.vector_count, self.vector_count
             ));
         }
-        if !is_sha256_hex(&self.source_embedding_sha256)
-            || !is_sha256_hex(expected.source_embedding_sha256)
-            || self.source_embedding_sha256 != expected.source_embedding_sha256
-        {
-            return Err(
-                "ANN artifact source embedding fingerprint mismatch or invalid SHA-256".into(),
-            );
-        }
+        // Source-corpus fingerprints are retained in legacy manifests for
+        // compatibility only. Comparing them requires hashing the complete
+        // Embeddings JSONL and is deliberately not part of artifact validation.
         if !is_sha256_hex(&self.graph_sha256) || !is_sha256_hex(&self.data_sha256) {
             return Err("ANN graph/data payload checksum is missing or invalid".into());
         }
@@ -150,7 +145,6 @@ impl AnnArtifactManifest {
             || self.embedding_model_id.trim().is_empty()
             || self.dimensions == 0
             || self.vector_count == 0
-            || !is_sha256_hex(&self.source_embedding_sha256)
             || !is_sha256_hex(&self.graph_sha256)
             || !is_sha256_hex(&self.data_sha256)
             || self.parameters.is_empty()
