@@ -1287,7 +1287,11 @@ pub async fn resolve(
     if let Some(project_id) = request.project_id.as_deref() {
         crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
             .await?;
-    } else if request.source_kind == "project" {
+    }
+    if request.source_kind == "project" {
+        if request.project_id.as_deref().is_some_and(|project_id| project_id != request.source_id) {
+            return Err(error(StatusCode::FORBIDDEN, "Project resolution scope does not match source_id"));
+        }
         crate::agent_control::require_permission(
             &state,
             &request.source_id,
