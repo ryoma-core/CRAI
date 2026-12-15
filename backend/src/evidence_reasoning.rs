@@ -43,19 +43,6 @@ pub struct EvidenceSelection {
     pub fallback_reason: Option<String>,
 }
 
-impl EvidenceSelection {
-    pub fn as_json(&self) -> Value {
-        json!({
-            "selected_chunk_ids": self.selected_chunk_ids,
-            "reasoning_summary": self.reasoning_summary,
-            "source": self.source,
-            "fallback_reason": self.fallback_reason,
-            "selection_limit": 6,
-            "authority": "only identifiers present in the retrieval candidate set are accepted"
-        })
-    }
-}
-
 fn parse_model_json(content: &str) -> Result<Value, String> {
     let trimmed = content.trim();
     let unwrapped = if let Some(start) = trimmed.find("```") {
