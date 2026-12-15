@@ -2214,6 +2214,58 @@ mod tests {
                 .unwrap();
         assert_eq!(catalog_count, 9);
 
+        // A newer Workspace scan replaces the previous file/symbol projection,
+        // while deleted Asset Artifacts disappear from the catalog.
+        sqlx::query(
+            "INSERT INTO workspace_scan_runs (id,project_id,scanned_at_unix)
+             VALUES ('scan-2','project-1',200)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_semantic_files (scan_id,path,language,analysis_json)
+             VALUES ('scan-2','src/new.rs','rust',?)",
+        )
+        .bind(json!({"symbols":[{"name":"NewWidget","qualified_name":"crate::NewWidget"}]}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM asset_artifacts WHERE id='artifact-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let refreshed = synchronize_catalog(&pool, &root).await.unwrap();
+        assert_eq!(refreshed["workspace_files_indexed"], 1);
+        assert_eq!(refreshed["workspace_symbols_indexed"], 1);
+        assert_eq!(refreshed["asset_artifacts_indexed"], 0);
+        let stale_workspace_refs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM navigation_source_catalog
+             WHERE source_kind IN ('workspace_file','workspace_symbol')
+               AND namespace LIKE 'scan-1%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_workspace_refs, 0);
+        let current_workspace_refs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM navigation_source_catalog
+             WHERE source_kind='workspace_file' AND namespace='scan-2'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(current_workspace_refs, 1);
+        let stale_asset_refs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM navigation_source_catalog
+             WHERE source_kind='asset_artifact' AND native_id='artifact-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_asset_refs, 0);
+
         let next_generation = format!("generation-{}", "c".repeat(64));
         let next_generation_dir = root.join("Generations").join(&next_generation);
         fs::create_dir_all(&next_generation_dir).unwrap();
