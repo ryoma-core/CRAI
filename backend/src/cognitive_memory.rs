@@ -952,11 +952,18 @@ pub async fn update_profile(
             ));
         }
     }
-    sqlx::query("INSERT INTO cognitive_profiles(id,personality_json,philosophy_json,communication_json,boundaries_json) VALUES ('default',?,?,?,?) ON CONFLICT(id) DO UPDATE SET personality_json=excluded.personality_json,philosophy_json=excluded.philosophy_json,communication_json=excluded.communication_json,boundaries_json=excluded.boundaries_json,updated_at=CURRENT_TIMESTAMP")
-        .bind(p.personality.to_string()).bind(p.philosophy.to_string())
-        .bind(p.communication.to_string()).bind(p.boundaries.to_string())
-        .execute(&state.agent_db).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state.agent_writer.execute(
+        "cognitive-profile-update",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO cognitive_profiles(id,personality_json,philosophy_json,communication_json,boundaries_json) VALUES ('default',?,?,?,?) ON CONFLICT(id) DO UPDATE SET personality_json=excluded.personality_json,philosophy_json=excluded.philosophy_json,communication_json=excluded.communication_json,boundaries_json=excluded.boundaries_json,updated_at=CURRENT_TIMESTAMP",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(p.personality.to_string()),
+                crate::sqlite_writer::SqliteValue::Text(p.philosophy.to_string()),
+                crate::sqlite_writer::SqliteValue::Text(p.communication.to_string()),
+                crate::sqlite_writer::SqliteValue::Text(p.boundaries.to_string()),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({"saved":true,"configured":true})))
 }
 
@@ -1013,11 +1020,22 @@ pub async fn create_experience(
         ));
     }
     let id = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence) VALUES(?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome)
-        .bind(json!(tags).to_string()).bind(confidence)
-        .execute(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    state.agent_writer.execute(
+        "cognitive-experience-create",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence) VALUES(?,?,?,?,?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(category.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(situation.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(decision.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(rationale.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(outcome.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(json!(tags).to_string()),
+                crate::sqlite_writer::SqliteValue::Real(confidence),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({"id":id,"saved":true,"confidence":confidence})))
 }
 
