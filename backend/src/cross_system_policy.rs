@@ -94,6 +94,7 @@ pub fn evaluate_agent_action(action: &str, approval_gate_present: bool) -> Resul
     const ACTIONS: &[&str] = &[
         "inspect_project_file",
         "search_project",
+        "navigate",
         "search_project_symbols",
         "analyze_symbol_impact",
         "inspect_project_architecture",
@@ -417,6 +418,7 @@ mod tests {
     #[test]
     fn agent_execution_actions_are_allowlisted_and_approval_gated() {
         assert!(evaluate_agent_action("inspect_project_file", false).is_ok());
+        assert!(evaluate_agent_action("navigate", false).is_ok());
         assert!(evaluate_agent_action("request_toolchain_job", false)
             .unwrap_err()
             .contains("GP-ACTION-002"));
