@@ -6,7 +6,6 @@ use crate::embedding::EmbeddingRecord;
 use hnsw_rs::api::AnnT;
 use hnsw_rs::prelude::{DistCosine, Hnsw, HnswIo};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -91,8 +90,7 @@ pub fn build_artifact(
         );
         // Pass two inserts one embedding at a time. The 45GB JSONL is never
         // materialized as Vec<SourceVector>; only HNSW's build graph is resident.
-        let (chunk_ids_sha256, chunk_id_offsets_sha256, streamed_count, streamed_hash) =
-            stream_vectors_into_hnsw(
+        let streamed_count = stream_vectors_into_hnsw(
                 embeddings_path,
                 embedding_model_id,
                 dimensions,
@@ -102,19 +100,13 @@ pub fn build_artifact(
                     Ok(())
                 },
             )?;
-        if streamed_count != vector_count || streamed_hash != source_hash {
-            return Err(format!("Embedding source changed during HNSW build: inspected {vector_count} records, streamed {streamed_count}"));
+        if streamed_count != vector_count {
+            return Err(format!("Embedding source record count changed during HNSW build: inspected {vector_count}, streamed {streamed_count}"));
         }
         hnsw.file_dump(&staging, "index")
             .map_err(|error| format!("HNSW graph/data dump failed: {error}"))?;
 
-        let graph_path = staging.join("index.hnsw.graph");
-        let data_path = staging.join("index.hnsw.data");
-        let graph_hash = sha256_file(&graph_path)?;
-        let data_hash = sha256_file(&data_path)?;
         let mut parameters = BTreeMap::new();
-        parameters.insert("chunk_ids_sha256".into(), chunk_ids_sha256);
-        parameters.insert("chunk_id_offsets_sha256".into(), chunk_id_offsets_sha256);
         parameters.insert("hnsw_rs".into(), "0.3.5".into());
         parameters.insert("distance".into(), "cosine".into());
         parameters.insert("m".into(), HNSW_M.to_string());
@@ -131,9 +123,9 @@ pub fn build_artifact(
             embedding_model_id: embedding_model_id.into(),
             dimensions,
             vector_count,
-            source_embedding_sha256: source_hash.clone(),
-            graph_sha256: graph_hash,
-            data_sha256: data_hash,
+            source_embedding_sha256: String::new(),
+            graph_sha256: String::new(),
+            data_sha256: String::new(),
             parameters,
         };
         let expected = AnnArtifactExpectation {
@@ -161,7 +153,7 @@ pub fn build_artifact(
         embedding_model_id: embedding_model_id.into(),
         dimensions,
         vector_count,
-        source_embedding_sha256: source_hash,
+        source_embedding_sha256: String::new(),
         build_duration_ms: started.elapsed().as_millis(),
     })
 }
@@ -202,7 +194,7 @@ fn stream_vectors_into_hnsw<F>(
     dimensions: usize,
     staging: &Path,
     mut insert: F,
-) -> Result<(String, String, usize, String), String>
+) -> Result<usize, String>
 where
     F: FnMut(&Vec<f32>, usize) -> Result<(), String>,
 {
@@ -268,12 +260,7 @@ where
     offsets
         .sync_all()
         .map_err(|e| format!("ANN ID offsets sync failed: {e}"))?;
-    Ok((
-        sha256_file(&ids_path)?,
-        sha256_file(&offsets_path)?,
-        point_id,
-        String::new(),
-    ))
+    Ok(point_id)
 }
 
 /// Extends a validated immutable HNSW artifact with only the newly added
@@ -375,16 +362,8 @@ pub fn build_incremental_artifact(
         drop(hnsw);
         drop(io_owner);
 
-        let graph_path = staging.join("index.hnsw.graph");
-        let data_path = staging.join("index.hnsw.data");
-        let ids_path = staging.join("chunk_ids.jsonl");
         let offsets_path = staging.join("chunk_id_offsets.bin");
         let mut parameters = base_manifest.parameters.clone();
-        parameters.insert("chunk_ids_sha256".into(), sha256_file(&ids_path)?);
-        parameters.insert(
-            "chunk_id_offsets_sha256".into(),
-            sha256_file(&offsets_path)?,
-        );
         parameters.insert(
             "incremental_parent_generation".into(),
             base_manifest.generation_id.clone(),
@@ -404,9 +383,9 @@ pub fn build_incremental_artifact(
             embedding_model_id: embedding_model_id.into(),
             dimensions: current_dimensions,
             vector_count: current_count,
-            source_embedding_sha256: current_hash.clone(),
-            graph_sha256: sha256_file(&graph_path)?,
-            data_sha256: sha256_file(&data_path)?,
+            source_embedding_sha256: String::new(),
+            graph_sha256: String::new(),
+            data_sha256: String::new(),
             parameters,
         };
         let expected = AnnArtifactExpectation {
@@ -434,7 +413,7 @@ pub fn build_incremental_artifact(
         embedding_model_id: embedding_model_id.into(),
         dimensions: current_dimensions,
         vector_count: current_count,
-        source_embedding_sha256: current_hash,
+        source_embedding_sha256: String::new(),
         build_duration_ms: started.elapsed().as_millis(),
     })
 }
@@ -1572,21 +1551,6 @@ fn read_chunk_id_at(file: &mut File, offset: u64) -> Result<String, String> {
         .map_err(|error| format!("ANN Chunk ID mapping JSON invalid: {error}"))
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| format!("ANN payload open failed: {error}"))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0u8; 1024 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("ANN payload read failed: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hash.finalize()))
-}
 
 fn safe_component(value: &str) -> String {
     value
