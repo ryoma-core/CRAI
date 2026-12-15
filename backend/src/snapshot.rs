@@ -637,7 +637,10 @@ mod tests {
 
         let result = restore_snapshot_files(root.to_str().unwrap(), &storage, &files);
 
-        assert!(result.is_ok(), "Restore must not rehash existing blob content");
+        assert!(
+            result.is_ok(),
+            "Restore must not rehash existing blob content"
+        );
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"snapshot-a");
         assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"tampered");
     }
