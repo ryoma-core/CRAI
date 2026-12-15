@@ -26,6 +26,7 @@ pub struct AnnBuildReport {
     pub embedding_model_id: String,
     pub dimensions: usize,
     pub vector_count: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source_embedding_sha256: String,
     pub build_duration_ms: u128,
 }
@@ -745,7 +746,7 @@ pub fn search_batch_from_validated_artifact_with_ef(
     Ok(all)
 }
 
-/// Reloads and verifies the immutable artifact on each batch invocation. The
+/// Reloads the immutable artifact on each batch invocation. The
 /// HnswIo owner remains alive while its mmap-backed HNSW graph is queried.
 #[cfg(test)]
 pub fn search_batch_after_reload(
@@ -760,8 +761,8 @@ pub fn search_batch_after_reload(
         return Err("HNSW top-k must be greater than zero".into());
     }
     // Query-time ANN must not deserialize the multi-gigabyte embedding JSONL.
-    // Inspect it sequentially for provenance, then resolve only the returned
-    // HNSW point IDs through the compact on-disk Chunk ID mapping.
+    // This compatibility helper validates the manifest identity and mapping
+    // structure without re-reading the source corpus.
     let (vector_count, dimensions, source_hash) =
         inspect_source(embeddings_path, embedding_model_id)?;
     let manifest: AnnArtifactManifest = serde_json::from_slice(
