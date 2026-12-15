@@ -55,7 +55,7 @@ pub fn build_artifact(
         return Err("Generation ID and embedding model ID are required".into());
     }
     let started = Instant::now();
-    // Pass one validates the complete source and computes its immutable fingerprint.
+    // Pass one determines vector count and dimensions; no corpus fingerprint is computed.
     let (vector_count, dimensions, source_hash) =
         inspect_source(embeddings_path, embedding_model_id)?;
     if vector_count == 0 {
@@ -223,7 +223,6 @@ where
         .map_err(|error| format!("ANN Chunk ID offsets create failed: {error}"))?;
     let mut line = String::new();
     let mut point_id = 0usize;
-    let mut hasher = Sha256::new();
     loop {
         line.clear();
         if reader
@@ -233,7 +232,6 @@ where
         {
             break;
         }
-        hasher.update(line.as_bytes());
         if line.trim().is_empty() {
             continue;
         }
@@ -274,7 +272,7 @@ where
         sha256_file(&ids_path)?,
         sha256_file(&offsets_path)?,
         point_id,
-        hex::encode(hasher.finalize()),
+        String::new(),
     ))
 }
 
@@ -1450,7 +1448,6 @@ pub fn inspect_source(
         if bytes == 0 {
             break;
         }
-        hasher.update(line.as_bytes());
         line_number += 1;
         if line.trim().is_empty() {
             continue;
@@ -1481,7 +1478,7 @@ pub fn inspect_source(
             .ok_or("Embedding record count overflow")?;
     }
     let dimensions = dimensions.ok_or("Embedding source is empty")?;
-    Ok((count, dimensions, hex::encode(hasher.finalize())))
+    Ok((count, dimensions, String::new()))
 }
 
 /// Reads only canonical Chunk IDs for Query Set validation. Keeping the
@@ -1552,7 +1549,6 @@ fn read_source_vectors(
 ) -> Result<(Vec<SourceVector>, String), String> {
     let file =
         File::open(path).map_err(|error| format!("Embedding source open failed: {error}"))?;
-    let mut hasher = Sha256::new();
     let mut reader = BufReader::new(file);
     let mut vectors = Vec::new();
     let mut dimensions = None;
@@ -1565,7 +1561,6 @@ fn read_source_vectors(
         if bytes == 0 {
             break;
         }
-        hasher.update(line.as_bytes());
         line_number += 1;
         if line.trim().is_empty() {
             continue;
@@ -1611,7 +1606,7 @@ fn read_source_vectors(
             ));
         }
     }
-    Ok((vectors, hex::encode(hasher.finalize())))
+    Ok((vectors, String::new()))
 }
 
 fn validate_chunk_id_offsets(path: &Path, expected_count: usize) -> Result<(), String> {
