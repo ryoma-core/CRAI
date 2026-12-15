@@ -8766,6 +8766,7 @@ async fn chat(
 
         // Complex requests receive a bounded LLM evidence-selection pass.
         // The model can select only chunk IDs already returned by authoritative retrieval.
+        let retrieval_candidate_count = chunks.len();
         let should_select_evidence = cognitive_plan
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
@@ -8808,7 +8809,7 @@ async fn chat(
                     "selected_chunk_ids": evidence_selection.selected_chunk_ids,
                     "selection_source": evidence_selection.source,
                     "fallback_reason": evidence_selection.fallback_reason,
-                    "candidate_count_before_selection": retrieval_trace.channel_hits.len(),
+                    "candidate_count_before_selection": retrieval_candidate_count,
                     "selected_count": chunks.len()
                 }
             });
@@ -9580,6 +9581,51 @@ async fn chat(
             eprintln!(
                 "Failed to persist generation completion timestamp for {execution_id}: {error}"
             );
+        }
+    }
+
+    // Keep the final synthesis and its validated provenance links in the
+    // execution-scoped workspace. SQLite conversation/message records remain
+    // the durable user-facing history; this record is temporary reasoning context.
+    if let Some(execution_id) = query_execution_id.as_deref() {
+        let final_answer_text = body
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let synthesis_record = json!({
+            "record_kind": "final_synthesis",
+            "title": "Final answer synthesis",
+            "content": final_answer_text.chars().take(6_000).collect::<String>(),
+            "source_id": execution_id,
+            "metadata": {
+                "parent_execution_id": parent_execution_id,
+                "query_execution_id": execution_id,
+                "citation_count": body
+                    .pointer("/crai_grounding/citations")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0),
+                "claim_count": body
+                    .pointer("/crai_grounding/semantic_verification/claims")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0),
+                "evidence_gate_status": body
+                    .pointer("/crai_evidence_gate/status")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            }
+        });
+        if let Err(error) = state
+            .workspace_manager
+            .index_for_execution(
+                cognitive_workspace::WorkspaceIndex::Reasoning,
+                execution_id,
+                vec![synthesis_record],
+            )
+            .await
+        {
+            eprintln!("Cognitive Workspace final-synthesis staging skipped: {error}");
         }
     }
 
