@@ -248,7 +248,7 @@ impl WorkspaceManager {
         let reclaimer_interval = (self.ttl / 2)
             .max(Duration::from_secs(30))
             .min(Duration::from_secs(3_600));
-        tokio::spawn(async move {
+        let _reclaimer_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(reclaimer_interval);
             interval.tick().await;
             loop {
@@ -796,10 +796,7 @@ mod tests {
 
     #[test]
     fn workspace_lease_expiration_is_monotonic_and_saturating() {
-        assert_eq!(
-            lease_expires_at(100, Duration::from_secs(60)),
-            160
-        );
+        assert_eq!(lease_expires_at(100, Duration::from_secs(60)), 160);
         assert_eq!(
             lease_expires_at(i64::MAX - 5, Duration::from_secs(60)),
             i64::MAX
