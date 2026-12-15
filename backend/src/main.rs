@@ -8262,7 +8262,7 @@ async fn chat(
             )
         })?;
         query_execution_guard = Some(database::QueryExecutionGuard::new(
-            &user_db,
+            &state.user_writer,
             query_execution_id
                 .as_deref()
                 .expect("QueryExecution ID was initialized"),
@@ -9902,7 +9902,7 @@ async fn chat(
             .await?;
         }
         database::complete_query_execution(
-            user_db.clone(),
+            state.user_writer.clone(),
             query_execution_id.clone(),
             json!({
                 "answer_gate": body.get("crai_answer_gate"),
