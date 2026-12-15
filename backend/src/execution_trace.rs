@@ -93,6 +93,16 @@ fn group_retrieval_runs_by_execution(retrieval_runs: &[Value]) -> HashMap<String
     grouped
 }
 
+fn group_navigation_traces_by_execution(traces: &[Value]) -> HashMap<String, Vec<Value>> {
+    let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
+    for trace in traces {
+        if let Some(query_execution_id) = trace.get("query_execution_id").and_then(Value::as_str) {
+            grouped.entry(query_execution_id.to_owned()).or_default().push(trace.clone());
+        }
+    }
+    grouped
+}
+
 fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({ "error": message.to_string() })))
 }
@@ -297,6 +307,19 @@ pub async fn get_execution_trace(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    let navigation_rows = sqlx::query(
+        "SELECT link.trace_id,link.query_execution_id,link.parent_execution_id,link.project_id,
+                trace.query_text,trace.strategy_json,trace.result_refs_json,trace.created_at
+         FROM navigation_query_links link
+         JOIN navigation_traces trace ON trace.id=link.trace_id
+         WHERE link.parent_execution_id=?
+         ORDER BY link.created_at,link.trace_id",
+    )
+    .bind(&parent_execution_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     let agent_run_rows = sqlx::query(
         "SELECT id,parent_execution_id,project_id,conversation_id,status,request_text,started_at_unix,
                 updated_at_unix,finished_at_unix
@@ -368,6 +391,11 @@ pub async fn get_execution_trace(
             project_ids.insert(project_id);
         }
     }
+    for row in &navigation_rows {
+        if let Some(project_id) = row.get::<Option<String>, _>("project_id") {
+            project_ids.insert(project_id);
+        }
+    }
     for row in &agent_run_rows {
         project_ids.insert(row.get::<String, _>("project_id"));
     }
@@ -406,6 +434,26 @@ pub async fn get_execution_trace(
         })
         .collect();
 
+    let navigation_traces: Vec<Value> = navigation_rows
+        .iter()
+        .map(|row| {
+            let strategy_raw: String = row.get("strategy_json");
+            let refs_raw: String = row.get("result_refs_json");
+            json!({
+                "navigation_trace_id": row.get::<String, _>("trace_id"),
+                "query_execution_id": row.get::<String, _>("query_execution_id"),
+                "parent_execution_id": row.get::<Option<String>, _>("parent_execution_id"),
+                "project_id": row.get::<Option<String>, _>("project_id"),
+                "query": row.get::<String, _>("query_text"),
+                "strategy": serde_json::from_str::<Value>(&strategy_raw).unwrap_or(Value::Null),
+                "evidence_refs": serde_json::from_str::<Value>(&refs_raw).unwrap_or(Value::Array(Vec::new())),
+                "created_at": row.get::<String, _>("created_at")
+            })
+        })
+        .collect();
+    let mut navigation_traces_by_execution =
+        group_navigation_traces_by_execution(&navigation_traces);
+
     // Keep every retrieval visible at the top level. Nested grouping is only
     // a convenience and must not hide rows with a mismatched execution link.
     let mut retrievals_by_execution = group_retrieval_runs_by_execution(&retrieval_runs);
@@ -432,6 +480,7 @@ pub async fn get_execution_trace(
                 "message_id": row.get::<Option<String>, _>("message_id"),
                 "created_at": row.get::<String, _>("created_at"),
                 "retrieval_runs": retrievals_by_execution.remove(&query_execution_id).unwrap_or_default(),
+                "navigation_traces": navigation_traces_by_execution.remove(&query_execution_id).unwrap_or_default(),
                 "evidence_envelope": evidence_envelope
             })
         })
@@ -546,6 +595,7 @@ pub async fn get_execution_trace(
 
     let total_records = query_executions.len()
         + retrieval_rows.len()
+        + navigation_traces.len()
         + agent_runs.len()
         + dispatches.len()
         + asset_jobs.len()
@@ -566,6 +616,7 @@ pub async fn get_execution_trace(
         "counts": {
             "query_executions": query_executions.len(),
             "retrieval_runs": retrieval_rows.len(),
+            "navigation_traces": navigation_traces.len(),
             "agent_runs": agent_runs.len(),
             "dag_dispatches": dispatches.len(),
             "asset_jobs": asset_jobs.len(),
@@ -574,6 +625,7 @@ pub async fn get_execution_trace(
         },
         "query_executions": query_executions,
         "retrieval_runs": retrieval_runs,
+        "navigation_traces": navigation_traces,
         "agent_runs": agent_runs,
         "dag_dispatches": dispatches,
         "asset_jobs": asset_jobs,
