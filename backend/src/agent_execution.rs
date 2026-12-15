@@ -419,11 +419,13 @@ async fn build_agent_role_state_context(
                 if let Ok(details) = serde_json::from_str::<Value>(&encoded) {
                     if let Some(workspace) = details.get("_agent_workspace") {
                         let compact_workspace = compact_agent_workspace_context(workspace);
-                        entries.push(format!(
-                            "{{\\\"scope\\\":\\\"shared_workspace\\\",\\\"document\\\":{}}}",
-                            serde_json::to_string(&compact_workspace)
-                                .unwrap_or_else(|_| "null".into())
-                        ));
+                        entries.push(
+                            json!({
+                                "scope": "shared_workspace",
+                                "document": compact_workspace
+                            })
+                            .to_string(),
+                        );
                     }
                 }
             }
@@ -20913,6 +20915,21 @@ mod workspace_context_budget_tests {
                 .get("content")
                 .and_then(serde_json::Value::as_str),
             Some("a very large result")
+        );
+    }
+
+    #[test]
+    fn workspace_context_truncates_large_document_bodies_before_handoff() {
+        let records = vec![json!({"source_id":"chunk-1","content":"x".repeat(5_000)})];
+        let bounded = bound_workspace_context(records, 8_000);
+        assert_eq!(bounded.len(), 1);
+        assert_eq!(
+            bounded[0]["content"].as_str().unwrap().chars().count(),
+            2_000
+        );
+        assert_eq!(
+            bounded[0]["content_truncated_by_workspace_budget"],
+            true
         );
     }
 }
