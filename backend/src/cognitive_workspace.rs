@@ -281,7 +281,7 @@ impl WorkspaceManager {
             return Ok(0);
         }
         let index = self.index_name(kind);
-        let url = self.url("_bulk")?;
+        let url = self.url("_bulk?refresh=wait_for")?;
         let mut indexed = 0usize;
         for batch in records.chunks(MAX_BULK_BATCH) {
             let mut body = String::new();
@@ -490,11 +490,6 @@ impl WorkspaceLease {
         self.manager
             .search(kind, &self.workspace_id, query, limit)
             .await
-    }
-
-    pub async fn close(mut self) -> Result<usize, String> {
-        self.active = false;
-        self.manager.delete_workspace(&self.workspace_id).await
     }
 }
 

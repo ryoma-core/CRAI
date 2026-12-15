@@ -8106,7 +8106,7 @@ async fn chat(
     let mut retrieval_run_metadata: Option<Value> = None;
     let mut query_execution_guard: Option<database::QueryExecutionGuard> = None;
     let mut query_ledger_event_id: Option<String> = None;
-    let mut cognitive_workspace_lease: Option<cognitive_workspace::WorkspaceLease> = None;
+    let cognitive_workspace_lease: Option<cognitive_workspace::WorkspaceLease>;
 
     if let Some(query) = user_query.clone() {
         query_execution_id = Some(Uuid::new_v4().to_string());
@@ -8392,6 +8392,7 @@ async fn chat(
                 "title": "Query execution plan",
                 "content": query,
                 "metadata": {
+                    "workspace_id": workspace.id(),
                     "queries": queries,
                     "retrieval_top_k": retrieval_top_k,
                     "query_execution_id": query_execution_id
@@ -8405,6 +8406,60 @@ async fn chat(
                 .await
             {
                 eprintln!("Cognitive Workspace reasoning staging skipped: {error}");
+            }
+
+            // Re-query the staged candidates inside this execution's namespace.
+            // This is a second-stage workspace lookup, not a replacement for the
+            // authoritative Knowledge BM25/ANN retrieval path.
+            match workspace
+                .search(
+                    cognitive_workspace::WorkspaceIndex::Documents,
+                    &query,
+                    retrieval_top_k,
+                )
+                .await
+            {
+                Ok(evidence) if !evidence.is_empty() => {
+                    let relationships = evidence
+                        .iter()
+                        .filter_map(|record| {
+                            let source_id = record.get("source_id")?.as_str()?;
+                            Some(json!({
+                                "record_kind": "query_evidence",
+                                "title": "Query-to-evidence relationship",
+                                "content": format!("{} -> {}", query_execution_id.as_deref().unwrap_or_default(), source_id),
+                                "source_id": source_id,
+                                "metadata": {
+                                    "query_execution_id": query_execution_id,
+                                    "workspace_id": workspace.id(),
+                                    "relation": "retrieved_for"
+                                }
+                            }))
+                        })
+                        .collect::<Vec<_>>();
+                    if let Err(error) = workspace
+                        .index_records(
+                            cognitive_workspace::WorkspaceIndex::Evidence,
+                            evidence,
+                        )
+                        .await
+                    {
+                        eprintln!("Cognitive Workspace evidence staging skipped: {error}");
+                    }
+                    if let Err(error) = workspace
+                        .index_records(
+                            cognitive_workspace::WorkspaceIndex::Relationships,
+                            relationships,
+                        )
+                        .await
+                    {
+                        eprintln!("Cognitive Workspace relationship staging skipped: {error}");
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("Cognitive Workspace second-stage search skipped: {error}");
+                }
             }
         }
 
@@ -10803,6 +10858,10 @@ mod workspace_patch_batch_http_tests {
             asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
             sync_jobs: knowledge_sync_job::SyncJobManager::open(&root.join("Knowledge"))
                 .expect("sync job state should initialize for the HTTP contract test"),
+            workspace_manager: Arc::new(
+                cognitive_workspace::WorkspaceManager::from_env()
+                    .expect("disabled cognitive workspace config should initialize"),
+            ),
         });
         let app = Router::new()
             .route(
@@ -11639,6 +11698,10 @@ mod execution_trace_http_contract_tests {
             asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
             sync_jobs: knowledge_sync_job::SyncJobManager::open(&root.join("Knowledge"))
                 .expect("sync job state should initialize for the HTTP contract test"),
+            workspace_manager: Arc::new(
+                cognitive_workspace::WorkspaceManager::from_env()
+                    .expect("disabled cognitive workspace config should initialize"),
+            ),
         });
         let app = Router::new()
             .route(
