@@ -1122,7 +1122,9 @@ pub async fn search(
     let search_asset_artifacts =
         search_assets || source_enabled(&request, "asset_artifact");
     let search_asset_research = search_assets || source_enabled(&request, "asset_research");
-    if request.project_id.is_some() && (search_assets || search_asset_research) {
+    if request.project_id.is_some()
+        && (search_assets || search_asset_artifacts || search_asset_research)
+    {
         if search_assets {
             let rows = sqlx::query(
                 "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,
