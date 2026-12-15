@@ -398,8 +398,9 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
 
     // Rank all adapters together instead of returning results in adapter iteration order.
     for hit in &mut hits {
+        let relevance_score = rank_hit(query, hit);
         if let Some(object) = hit.as_object_mut() {
-            object.insert("relevance_score".into(), json!(rank_hit(query, hit)));
+            object.insert("relevance_score".into(), json!(relevance_score));
         }
     }
     hits.sort_by(|left, right| {
