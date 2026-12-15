@@ -93,12 +93,15 @@ async fn flush_navigation_chunk_batch(
             .bind(document_id)
             .bind(chunk_id)
             .bind(source_path)
-            .bind(json!({
-                "document_id": document_id,
-                "source_path": source_path,
-                "generation_id": generation,
-                "locator": {"namespace": document_id, "generation_id": generation}
-            }).to_string());
+            .bind(
+                json!({
+                    "document_id": document_id,
+                    "source_path": source_path,
+                    "generation_id": generation,
+                    "locator": {"namespace": document_id, "generation_id": generation}
+                })
+                .to_string(),
+            );
     }
     statement
         .execute(&mut **tx)
@@ -206,21 +209,51 @@ pub async fn synchronize_catalog(
     let file = fs::File::open(&chunks_path)
         .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
     let reader = BufReader::new(file);
-    sqlx::query("CREATE TEMP TABLE IF NOT EXISTS navigation_sync_seen_chunks (document_id TEXT NOT NULL, native_id TEXT NOT NULL, PRIMARY KEY(document_id,native_id))")
-        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "CREATE TEMP TABLE IF NOT EXISTS navigation_sync_seen_chunks (
+            document_id TEXT NOT NULL,
+            native_id TEXT NOT NULL,
+            PRIMARY KEY(document_id, native_id)
+        )",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     sqlx::query("DELETE FROM navigation_sync_seen_chunks")
-        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut batch: Vec<(String, String, String, String)> = Vec::with_capacity(100);
     for (line_number, line) in reader.lines().enumerate() {
-        let line = line.map_err(|error| format!("Knowledge chunks read failed at line {}: {error}", line_number + 1))?;
-        if line.trim().is_empty() { continue; }
-        let chunk: Value = serde_json::from_str(&line)
-            .map_err(|error| format!("Knowledge chunk parse failed at line {}: {error}", line_number + 1))?;
+        let line = line.map_err(|error| {
+            format!(
+                "Knowledge chunks read failed at line {}: {error}",
+                line_number + 1
+            )
+        })?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let chunk: Value = serde_json::from_str(&line).map_err(|error| {
+            format!(
+                "Knowledge chunk parse failed at line {}: {error}",
+                line_number + 1
+            )
+        })?;
         let chunk_id = chunk.get("chunk_id").and_then(Value::as_str).unwrap_or("");
-        let document_id = chunk.get("document_id").and_then(Value::as_str).unwrap_or("");
-        let source_path = chunk.get("source_path").and_then(Value::as_str).unwrap_or("");
+        let document_id = chunk
+            .get("document_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let source_path = chunk
+            .get("source_path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if chunk_id.is_empty() || document_id.is_empty() {
-            return Err(format!("Knowledge chunk at line {} has no stable ID", line_number + 1));
+            return Err(format!(
+                "Knowledge chunk at line {} has no stable ID",
+                line_number + 1
+            ));
         }
         batch.push((
             document_id.to_string(),
