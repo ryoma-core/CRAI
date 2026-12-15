@@ -1737,18 +1737,14 @@ pub async fn delete_experience(
         return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
     }
 
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)",
-    )
-    .bind(&experience_id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)")
+            .bind(&experience_id)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !exists {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "Cognitive experience not found",
-        ));
+        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
     }
 
     let audit_id = Uuid::new_v4().to_string();
