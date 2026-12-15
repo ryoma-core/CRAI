@@ -2227,7 +2227,10 @@ mod tests {
             "INSERT INTO workspace_semantic_files (scan_id,path,language,analysis_json)
              VALUES ('scan-2','src/new.rs','rust',?)",
         )
-        .bind(json!({"symbols":[{"name":"NewWidget","qualified_name":"crate::NewWidget"}]}).to_string())
+        .bind(
+            json!({"symbols":[{"name":"NewWidget","qualified_name":"crate::NewWidget"}]})
+                .to_string(),
+        )
         .execute(&pool)
         .await
         .unwrap();
