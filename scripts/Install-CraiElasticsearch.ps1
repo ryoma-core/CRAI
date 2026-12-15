@@ -3,6 +3,7 @@
 param(
     [ValidateSet("Install", "Start", "Status")]
     [string]$Action = "Install",
+    [ValidatePattern("^\\d+\\.\\d+\\.\\d+$")]
     [string]$Version = "9.6.0",
     [string]$InstallRoot = $(if ($env:CRAI_ELASTICSEARCH_HOME) {
         $env:CRAI_ELASTICSEARCH_HOME
@@ -82,12 +83,22 @@ function Install-Elasticsearch {
                 throw "The official archive did not contain bin\elasticsearch.bat."
             }
 
+            $backup = $null
             if (Test-Path -LiteralPath $EsHome) {
                 $backup = "$EsHome.backup-$((Get-Date).ToString('yyyyMMdd-HHmmss'))"
                 Move-Item -LiteralPath $EsHome -Destination $backup
                 Write-Step "Existing installation preserved at $backup"
             }
-            Move-Item -LiteralPath $stagedHome -Destination $EsHome
+            try {
+                Move-Item -LiteralPath $stagedHome -Destination $EsHome
+            }
+            catch {
+                if ($backup -and (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $EsHome)) {
+                    Move-Item -LiteralPath $backup -Destination $EsHome
+                    Write-Step "Restored the previous installation after the staged install failed."
+                }
+                throw
+            }
             Write-Step "Elasticsearch $Version installed at $EsHome"
         }
         finally {
