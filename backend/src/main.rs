@@ -49,6 +49,7 @@ mod knowledge_sync_job;
 mod lock_order;
 mod memory_lifecycle;
 mod native_runtime_telemetry;
+mod navigation;
 mod patch_engine;
 mod pipeline;
 mod program_analysis;
@@ -329,6 +330,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     asset_research::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
+    navigation::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
     match memory_lifecycle::reconcile_terminal_runs(&databases.user).await {
         Ok(reclaimed) if reclaimed > 0 => {
@@ -522,6 +524,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/executions/{parent_execution_id}",
             get(execution_trace::get_execution_trace),
         )
+        .route("/api/navigation/status", get(navigation::status))
+        .route("/api/navigation/search", post(navigation::search))
+        .route("/api/navigation/resolve", get(navigation::resolve))
         .route("/health", get(health))
         .route("/ready", get(knowledge_ready))
         .route("/api/knowledge/index/status", get(knowledge_index_status))
