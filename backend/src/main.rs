@@ -9858,6 +9858,8 @@ async fn chat(
             evidence_envelope["status"] = json!("contract_invalid");
         }
         evidence_envelope["contract_validation"] = evidence_contract_validation.clone();
+        evidence_envelope["grounding_evaluation"] =
+            evidence_envelope::evaluate_grounding(&evidence_envelope);
         body["crai_evidence_flow"] = evidence_envelope;
         if let Some(project_id) = payload
             .get("project_id")
