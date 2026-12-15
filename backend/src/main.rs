@@ -9901,7 +9901,7 @@ async fn chat(
             )
             .await?;
         }
-        database::complete_query_execution(
+        let write_result = database::complete_query_execution(
             state.user_writer.clone(),
             query_execution_id.clone(),
             json!({
@@ -9930,10 +9930,11 @@ async fn chat(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
                     "error": "QueryExecution completion persistence failed",
-                    "details": error.to_string()
+                    "details": error
                 })),
             )
         })?;
+        body["database_write_request_id"] = json!(write_result.request_id);
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
