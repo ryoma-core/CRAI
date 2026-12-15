@@ -11352,6 +11352,7 @@ mod execution_trace_http_contract_tests {
         )
         .await
         .unwrap();
+        navigation::initialize(&pools.agent).await.unwrap();
 
         for (project_id, name) in [
             ("allowed-project", "Allowed Project"),
