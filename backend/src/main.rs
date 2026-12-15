@@ -579,9 +579,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(cross_system_ledger::reconcile_events).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route(
-            "/api/projects/{project_id}/events/verify",
-        )
-        .route(
             "/api/projects/{project_id}/events/projection",
             get(cross_system_ledger::get_projection),
         )
@@ -816,9 +813,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(agent_control::list_system_grants).post(agent_control::create_system_grant),
         )
         .route(
-            "/api/system/permission-audit/verify",
-        )
-        .route(
             "/api/system/permission-audit",
             get(agent_control::list_system_permission_audit),
         )
@@ -837,9 +831,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/projects/{id}/execution-audit",
             get(agent_control::list_audit),
-        )
-        .route(
-            "/api/projects/{id}/execution-audit/verify",
         )
         .route(
             "/api/projects/{id}/checks",
@@ -9743,16 +9734,19 @@ async fn run_knowledge_pipeline(
             if track_sync_job {
                 let _ = state.sync_jobs.set_stage("navigation_catalog");
             }
-            let navigation_catalog = navigation::synchronize_catalog(&state.agent_db, &knowledge_root)
-                .await
-                .map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": "Navigation catalog synchronization failed",
-                        "details": error,
-                        "active_generation": stats.generation_id
-                    })),
-                ))?;
+            let navigation_catalog =
+                navigation::synchronize_catalog(&state.agent_db, &knowledge_root)
+                    .await
+                    .map_err(|error| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({
+                                "error": "Navigation catalog synchronization failed",
+                                "details": error,
+                                "active_generation": stats.generation_id
+                            })),
+                        )
+                    })?;
             eprintln!(
                 "Knowledge pipeline no-op complete: generation={}, chunks={}, elapsed_ms={}",
                 stats.generation_id,
@@ -10105,10 +10099,12 @@ async fn sync_navigation_catalog(
     navigation::synchronize_catalog(&state.agent_db, &state.knowledge_root)
         .await
         .map(Json)
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Navigation catalog synchronization failed","details":error})),
-        ))
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Navigation catalog synchronization failed","details":error})),
+            )
+        })
 }
 
 async fn sync_knowledge(
