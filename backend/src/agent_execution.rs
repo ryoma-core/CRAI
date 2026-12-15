@@ -4194,7 +4194,9 @@ fn dispatch_action(
                         }
                         Ok(_) => {}
                         Err(error) => {
-                            eprintln!("Agent Navigation workspace evidence lookup skipped: {error}");
+                            eprintln!(
+                                "Agent Navigation workspace evidence lookup skipped: {error}"
+                            );
                         }
                     }
                     match state

@@ -391,7 +391,10 @@ impl WorkspaceManager {
         if !self.is_enabled() {
             return Ok(None);
         }
-        let url = self.url(&format!("{}/_search", self.index_name(WorkspaceIndex::Metadata)))?;
+        let url = self.url(&format!(
+            "{}/_search",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
         let response = self
             .authenticated(self.client.post(&url))
             .json(&json!({
