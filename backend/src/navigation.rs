@@ -855,58 +855,122 @@ pub async fn search_workspace(
     project_id: &str,
     query: &str,
     limit: usize,
+    query_execution_id: Option<String>,
+    parent_execution_id: Option<String>,
 ) -> Result<Value, String> {
     let query = query.trim();
     if query.is_empty() || query.len() > 256 {
         return Err("workspace navigation query must contain 1..256 bytes".into());
     }
+    let limit = limit.clamp(1, 100);
     crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
         .await
         .map_err(|(_, Json(value))| {
-            value
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Workspace access denied")
-                .to_string()
+            value.get("error").and_then(Value::as_str).unwrap_or("Workspace access denied").to_string()
         })?;
 
-    let limit = limit.clamp(1, 100);
-    let scan_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC LIMIT 1"
+    if let Some(query_execution_id) = query_execution_id.as_deref() {
+        let row = sqlx::query(
+            "SELECT project_id,parent_execution_id FROM query_executions WHERE id=?",
+        )
+        .bind(query_execution_id)
+        .fetch_optional(&state.user_db)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "query_execution_id does not exist".to_string())?;
+        let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
+        let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
+        if execution_project.as_deref() != Some(project_id)
+            || parent_execution_id.as_deref().is_some_and(|parent| Some(parent) != execution_parent.as_deref())
+        {
+            return Err("Navigation execution context does not match QueryExecution scope".into());
+        }
+    }
+
+    let mut result = crate::agent_execution::search_project_symbols(
+        state.clone(),
+        project_id.to_string(),
+        query.to_string(),
+        limit,
     )
-    .bind(project_id)
-    .fetch_optional(&state.agent_db).await.map_err(|e| e.to_string())?;
-    let Some(scan_id) = scan_id else {
-        return Ok(
-            json!({"query":query,"project_id":project_id,"count":0,"matches":[],"reason":"workspace_not_scanned"}),
-        );
-    };
-    let pattern = like_pattern(query);
-    let rows = sqlx::query(
-        "SELECT path,language,analysis_json,analysis_error FROM workspace_semantic_files
-         WHERE scan_id=? AND (lower(path) LIKE ? OR lower(analysis_json) LIKE ?)
-         ORDER BY path LIMIT ?",
-    )
-    .bind(&scan_id)
-    .bind(&pattern)
-    .bind(&pattern)
-    .bind(limit as i64)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| e.to_string())?;
-    let matches = rows.into_iter().map(|row| {
-        let analysis: Option<String> = row.try_get("analysis_json").ok();
+    .await?;
+    let scan_id = result.get("scan_id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let items = result.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let refs = Value::Array(items.iter().map(|item| {
         json!({
-            "path":row.try_get::<String,_>("path").unwrap_or_default(),
-            "language":row.try_get::<String,_>("language").unwrap_or_default(),
-            "analysis":analysis.and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or(Value::Null),
-            "analysis_error":row.try_get::<Option<String>,_>("analysis_error").unwrap_or(None),
-            "scan_id":scan_id
+            "source_kind":"workspace_file",
+            "source_id":item.get("path"),
+            "namespace":scan_id,
+            "project_id":project_id,
+            "title":item.get("qualified_name").or_else(|| item.get("name")),
+            "snippet":item
         })
-    }).collect::<Vec<_>>();
-    Ok(
-        json!({"query":query,"project_id":project_id,"scan_id":scan_id,"count":matches.len(),"matches":matches}),
+    }).collect());
+
+    let trace_id = Uuid::new_v4().to_string();
+    let strategy = json!({
+        "adapter":"workspace_semantic_index",
+        "ranking":"symbol_lexical_score_v1",
+        "query_execution_id":query_execution_id,
+        "parent_execution_id":parent_execution_id,
+        "scan_id":scan_id
+    });
+    record_trace(
+        &state.agent_db,
+        &trace_id,
+        query,
+        Some(project_id),
+        &strategy,
+        &refs,
     )
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let mut working_memory_stored = 0usize;
+    if let Some(query_execution_id) = query_execution_id.as_deref() {
+        let active: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)",
+        )
+        .bind(query_execution_id)
+        .fetch_one(&state.user_db)
+        .await
+        .map_err(|error| error.to_string())?;
+        if active != 0 {
+            let evidence = items.iter().map(|item| {
+                let source_id = item.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+                let name = item.get("qualified_name").or_else(|| item.get("name"))
+                    .and_then(Value::as_str).unwrap_or_default();
+                let content = format!("{name} in {source_id}");
+                crate::memory_lifecycle::RetrievalMemoryItem {
+                    source_kind: "workspace_file".into(),
+                    source_id,
+                    content,
+                    metadata: json!({
+                        "trace_id":trace_id,
+                        "scan_id":scan_id,
+                        "project_id":project_id,
+                        "language":item.get("language"),
+                        "relevance_score":item.get("relevance_score")
+                    }),
+                }
+            }).collect::<Vec<_>>();
+            working_memory_stored = crate::memory_lifecycle::store_retrieval_items(
+                state.user_db.clone(),
+                query_execution_id.to_string(),
+                evidence,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+    }
+
+    if let Some(object) = result.as_object_mut() {
+        object.insert("trace_id".into(), json!(trace_id));
+        object.insert("query_execution_id".into(), json!(query_execution_id));
+        object.insert("working_memory_stored".into(), json!(working_memory_stored));
+        object.insert("navigation_source_refs".into(), refs);
+    }
+    Ok(result)
 }
 
 pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
