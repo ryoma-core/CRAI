@@ -1315,30 +1315,32 @@ pub async fn create_verified_experience(
     .map_err(|error| err(StatusCode::CONFLICT, error))?;
 
     let id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO cognitive_experiences(
-            id,category,situation,decision,rationale,outcome,tags_json,confidence,
-            source_run_id,verification_run_id,artifact_path,artifact_sha256,
-            verifier_identity,verified_at_unix,verification_status
-         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'verified_success')",
-    )
-    .bind(&id)
-    .bind(category)
-    .bind(situation)
-    .bind(decision)
-    .bind(rationale)
-    .bind(outcome)
-    .bind(json!(tags).to_string())
-    .bind(confidence)
-    .bind(&payload.source_run_id)
-    .bind(&payload.verification_run_id)
-    .bind(&payload.artifact_path)
-    .bind(payload.artifact_sha256.to_ascii_lowercase())
-    .bind(&payload.verifier_identity)
-    .bind(payload.verified_at_unix)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    state.agent_writer.execute(
+        "cognitive-verified-experience-create",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO cognitive_experiences(
+                id,category,situation,decision,rationale,outcome,tags_json,confidence,
+                source_run_id,verification_run_id,artifact_path,artifact_sha256,
+                verifier_identity,verified_at_unix,verification_status
+             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'verified_success')",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(category.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(situation.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(decision.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(rationale.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(outcome.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(json!(tags).to_string()),
+                crate::sqlite_writer::SqliteValue::Real(confidence),
+                crate::sqlite_writer::SqliteValue::Text(payload.source_run_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(payload.verification_run_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(payload.artifact_path.clone()),
+                crate::sqlite_writer::SqliteValue::Text(payload.artifact_sha256.to_ascii_lowercase()),
+                crate::sqlite_writer::SqliteValue::Text(payload.verifier_identity.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(payload.verified_at_unix),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
         "id":id,
