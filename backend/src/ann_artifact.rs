@@ -21,11 +21,11 @@ pub struct AnnArtifactManifest {
     pub vector_count: usize,
     /// Legacy manifest fields. Retained for reading existing artifacts only;
     /// CRAI no longer computes or validates corpus/payload checksums.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source_embedding_sha256: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub graph_sha256: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data_sha256: String,
     pub parameters: BTreeMap<String, String>,
 }
@@ -234,6 +234,10 @@ mod tests {
         m.graph_sha256.clear();
         m.data_sha256.clear();
         assert!(m.validate_shape().is_ok());
+        assert!(m.validate(&expected()).is_ok());
+        m.graph_sha256 = "not-a-checksum".into();
+        m.data_sha256 = "also-not-a-checksum".into();
+        assert!(m.validate(&expected()).is_ok());
         m.parameters.clear();
         assert!(m.validate_shape().is_err());
     }
