@@ -694,6 +694,9 @@ fn load_generation_chunk(
     let artifact_path = generation_dir
         .join("documents")
         .join(format!("{document_id}.jsonl"));
+    if !artifact_path.is_file() {
+        return Ok(None);
+    }
     let file = fs::File::open(&artifact_path)
         .map_err(|error| format!("Knowledge document artifact open failed: {error}"))?;
     for line in BufReader::new(file).lines() {
