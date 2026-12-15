@@ -4173,7 +4173,7 @@ fn dispatch_action(
                 crate::navigation::search_workspace(
                     state.clone(),
                     &project_id,
-                    query,
+                    &query,
                     limit.unwrap_or(20),
                     query_execution_id.clone(),
                     parent_execution_id.clone(),
