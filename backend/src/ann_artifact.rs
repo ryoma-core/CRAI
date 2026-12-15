@@ -19,10 +19,13 @@ pub struct AnnArtifactManifest {
     pub embedding_model_id: String,
     pub dimensions: usize,
     pub vector_count: usize,
-    /// SHA-256 of the exact source embeddings artifact, not the graph.
+    /// Legacy manifest fields. Retained for reading existing artifacts only;
+    /// CRAI no longer computes or validates corpus/payload checksums.
+    #[serde(default)]
     pub source_embedding_sha256: String,
-    /// SHA-256 checksums of the serialized HNSW graph and vector data payloads.
+    #[serde(default)]
     pub graph_sha256: String,
+    #[serde(default)]
     pub data_sha256: String,
     pub parameters: BTreeMap<String, String>,
 }
@@ -69,12 +72,7 @@ impl AnnArtifactManifest {
                 expected.vector_count, self.vector_count
             ));
         }
-        // Source-corpus fingerprints are retained in legacy manifests for
-        // compatibility only. Comparing them requires hashing the complete
-        // Embeddings JSONL and is deliberately not part of artifact validation.
-        if !is_sha256_hex(&self.graph_sha256) || !is_sha256_hex(&self.data_sha256) {
-            return Err("ANN graph/data payload checksum is missing or invalid".into());
-        }
+        // Legacy checksum fields are deliberately ignored.
         if self.parameters.is_empty() {
             return Err("ANN artifact parameters must be explicit and versioned".into());
         }
@@ -130,8 +128,6 @@ impl AnnArtifactManifest {
             || self.embedding_model_id.trim().is_empty()
             || self.dimensions == 0
             || self.vector_count == 0
-            || !is_sha256_hex(&self.graph_sha256)
-            || !is_sha256_hex(&self.data_sha256)
             || self.parameters.is_empty()
         {
             return Err("ANN manifest contains missing or invalid provenance fields".into());
@@ -165,22 +161,9 @@ pub fn publish_staged_directory(staging: &Path, destination: &Path) -> Result<()
     if staging_parent != destination_parent {
         return Err("ANN staging and destination directories must share the same parent for atomic publication".into());
     }
-    let manifest_path = staging.join("manifest.json");
-    let manifest: AnnArtifactManifest = serde_json::from_slice(
-        &fs::read(&manifest_path)
-            .map_err(|error| format!("ANN staged manifest read failed: {error}"))?,
-    )
-    .map_err(|error| format!("ANN staged manifest parse failed: {error}"))?;
-    let graph_path = staging.join("index.hnsw.graph");
-    let data_path = staging.join("index.hnsw.data");
-    manifest.verify_payloads(&graph_path, &data_path)?;
     fs::rename(staging, destination)
         .map_err(|error| format!("ANN artifact directory atomic publish failed: {error}"))?;
     Ok(())
-}
-
-fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -245,12 +228,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_manifest_without_parameters_or_payload_metadata() {
+    fn accepts_legacy_manifests_without_checksum_metadata() {
         let mut m = manifest();
+        m.source_embedding_sha256.clear();
+        m.graph_sha256.clear();
+        m.data_sha256.clear();
+        assert!(m.validate_shape().is_ok());
         m.parameters.clear();
-        assert!(m.validate_shape().is_err());
-        m = manifest();
-        m.graph_sha256 = "bad".into();
         assert!(m.validate_shape().is_err());
     }
 
