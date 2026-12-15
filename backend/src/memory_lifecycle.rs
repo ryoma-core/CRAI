@@ -183,13 +183,15 @@ pub async fn release_run_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     run_id: String,
 ) -> Result<u64, String> {
-    let result = writer.execute(
-        "working-memory-release",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM working_memory_entries WHERE run_id = ?",
-            vec![crate::sqlite_writer::SqliteValue::Text(run_id)],
-        )],
-    ).await?;
+    let result = writer
+        .execute(
+            "working-memory-release",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM working_memory_entries WHERE run_id = ?",
+                vec![crate::sqlite_writer::SqliteValue::Text(run_id)],
+            )],
+        )
+        .await?;
     Ok(result.rows_affected)
 }
 
@@ -197,18 +199,20 @@ pub async fn release_run_queued(
 pub async fn reconcile_terminal_runs_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
 ) -> Result<u64, String> {
-    let result = writer.execute(
-        "working-memory-reconcile",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM working_memory_entries
+    let result = writer
+        .execute(
+            "working-memory-reconcile",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM working_memory_entries
              WHERE EXISTS (
                  SELECT 1 FROM query_executions execution
                  WHERE execution.id = working_memory_entries.run_id
                    AND execution.status IN ('answered', 'interrupted', 'failed')
              )",
-            vec![],
-        )],
-    ).await?;
+                vec![],
+            )],
+        )
+        .await?;
     Ok(result.rows_affected)
 }
 
