@@ -444,3 +444,72 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         "deferred_adapters":[]
     })))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[test]
+    fn search_pattern_is_case_insensitive_substring() {
+        assert_eq!(like_pattern("Rust Internals"), "%rust internals%");
+    }
+
+    #[test]
+    fn source_filter_defaults_to_all_adapters() {
+        let request = SearchRequest {
+            query: "navigation".into(),
+            project_id: None,
+            sources: Vec::new(),
+            limit: None,
+            include_archived: false,
+        };
+        assert!(source_enabled(&request, "conversation"));
+        assert!(source_enabled(&request, "knowledge"));
+    }
+
+    #[tokio::test]
+    async fn navigation_catalog_and_trace_are_persisted_without_source_copies() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        initialize(&pool).await.unwrap();
+        let refs = json!([{
+            "source_kind":"agent_run",
+            "source_id":"run-1",
+            "namespace":"",
+            "title":"Example run"
+        }]);
+        record_trace(
+            &pool,
+            "trace-1",
+            "find example",
+            Some("project-1"),
+            &json!({"searched_sources":["agent_run"]}),
+            &refs,
+        )
+        .await
+        .unwrap();
+        let trace_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let catalog_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_source_catalog")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let native_id: String = sqlx::query_scalar(
+            "SELECT native_id FROM navigation_source_catalog WHERE source_kind='agent_run'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(trace_count, 1);
+        assert_eq!(catalog_count, 1);
+        assert_eq!(native_id, "run-1");
+        pool.close().await;
+    }
+}
