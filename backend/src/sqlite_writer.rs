@@ -583,13 +583,11 @@ mod tests {
         let failed = writer
             .execute(
                 "row-count-guard",
-                vec![
-                    WriteStatement::new(
-                        "INSERT INTO queue_test(value) VALUES(?)",
-                        vec![SqliteValue::Text("guarded".into())],
-                    )
-                    .expect_rows_affected(2),
-                ],
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("guarded".into())],
+                )
+                .expect_rows_affected(2)],
             )
             .await;
         assert!(failed.unwrap_err().contains("expected 2 affected row(s)"));
