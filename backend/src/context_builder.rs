@@ -687,7 +687,6 @@ pub fn apply_knowledge_context(
     Ok(citations)
 }
 
-
 /// Remove the one-shot retrieved-document block before handing the request to
 /// Agent follow-ups. The citation registry remains in Backend memory for final
 /// validation; Agents re-fetch evidence from their execution-scoped workspace.
@@ -1825,7 +1824,6 @@ mod provenance_response_tests {
         assert!(metadata["generation_id"].is_null());
     }
 }
-
 
 #[cfg(test)]
 mod externalized_context_tests {
