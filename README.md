@@ -28,6 +28,49 @@ $env:CRAI_HOST
 $env:CRAI_PORT
 ```
 
+## Elasticsearch 로컬 설치 (Windows)
+
+CRAI Cognitive Workspace는 Elasticsearch HTTP API를 사용합니다. Windows x64 개발 PC에서는 저장소의 PowerShell 설치 스크립트로 공식 Elastic 배포판을 설치할 수 있습니다. 기본 버전은 Elasticsearch `9.6.0`이며, 설치 경로는 `%LOCALAPPDATA%\CRAI\Elasticsearch`입니다.
+
+**설치 및 환경 변수 등록:**
+
+```powershell
+Set-Location <CRAI-repository>
+.\scripts\Install-CraiElasticsearch.ps1
+```
+
+설치 후 새 PowerShell 창을 열고 Elasticsearch를 실행합니다. 실행 프로세스는 현재 터미널에서 foreground로 유지되며 `Ctrl+C`로 정상 종료할 수 있습니다.
+
+```powershell
+.\scripts\Install-CraiElasticsearch.ps1 -Action Start
+```
+
+다른 PowerShell 창에서 상태를 확인합니다.
+
+```powershell
+.\scripts\Install-CraiElasticsearch.ps1 -Action Status
+Invoke-RestMethod http://127.0.0.1:9200
+```
+
+설치 스크립트는 CRAI 사용자 환경 변수도 등록합니다.
+
+- `CRAI_ELASTICSEARCH_URL=http://127.0.0.1:9200`
+- `CRAI_ELASTICSEARCH_REQUIRED=true`
+- `CRAI_ELASTICSEARCH_INDEX_PREFIX=crai-workspace-v1`
+- `CRAI_COGNITIVE_WORKSPACE_TTL_SECS=21600`
+
+새 터미널에서 Backend를 재시작하면 설정이 적용됩니다. Backend 초기화 시 Workspace index가 자동으로 생성됩니다. Elasticsearch를 사용하지 않을 때는 사용자 환경 변수 `CRAI_ELASTICSEARCH_REQUIRED`와 `CRAI_ELASTICSEARCH_URL`을 제거하거나 설정을 변경하고 Backend를 재시작하세요.
+
+**로컬 개발 전용 보안 설정:** 이 스크립트는 HTTP 보안을 비활성화하는 대신 Elasticsearch HTTP/Transport 인터페이스를 `127.0.0.1`에만 바인딩합니다. 외부 네트워크에 노출하거나 운영 환경에서 사용하지 마세요. 기존 `elasticsearch.yml`이 있으면 덮어쓰지 않으며, 데이터는 설치 디렉터리와 분리된 `%LOCALAPPDATA%\CRAI\Elasticsearch\data`에 보존됩니다. 설치 파일을 다시 받으려면 `-ForceDownload`를 지정할 수 있으며 기존 설치는 timestamp backup으로 보존됩니다.
+
+버전을 지정하려면 예를 들어 다음과 같이 실행합니다.
+
+```powershell
+.\scripts\Install-CraiElasticsearch.ps1 -Version 9.6.0
+```
+
+공식 설치 방식과 Windows ZIP 패키지 안내: [Elastic Windows ZIP 설치 문서](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/install-elasticsearch-with-zip-on-windows).
+
 ## CI 정책
 
 일반적인 `master` Push와 Merge Request는 GitLab CI Pipeline을 생성해야 합니다. 일반 개발 Push에는 `[skip ci]`를 사용하지 마세요. 검증 실패의 근본 원인을 수정하고 Pipeline 결과를 기다리세요. Push로 Pipeline이 생성되었다는 사실만으로 성공이 입증되는 것은 아닙니다. 모든 Job이 성공적으로 완료되어야 합니다.
