@@ -50,10 +50,7 @@ fn is_allowlisted_integration_test_ref(command: &str) -> bool {
 }
 
 /// Idempotent schema initialization for the five engineering-intelligence subsystems.
-pub async fn initialize(
-    pool: &SqlitePool,
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
-) -> Result<(), sqlx::Error> {
+pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS engineering_resource_policies (
@@ -278,9 +275,7 @@ pub async fn initialize(
             .await?;
         }
     }
-    let _ = evaluate_pending_experiences_queued(pool, writer, 1000)
-        .await
-        .map_err(sqlx::Error::Protocol)?;
+    let _ = evaluate_pending_experiences(pool, 1000).await?;
     Ok(())
 }
 
