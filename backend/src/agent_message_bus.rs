@@ -365,6 +365,7 @@ pub async fn send_message(
     // Acquire SQLite's writer reservation before validating the lease. This
     // prevents a concurrent lease reassignment from racing the read-to-write
     // transition and makes message publication linearizable with lease updates.
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin_with("BEGIN IMMEDIATE")
