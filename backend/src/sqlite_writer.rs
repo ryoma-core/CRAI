@@ -570,7 +570,10 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(stored_payload, "[]", "executed SQL payload must be discarded");
+        assert_eq!(
+            stored_payload, "[]",
+            "executed SQL payload must be discarded"
+        );
         pool.close().await;
     }
 
