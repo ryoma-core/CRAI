@@ -15,9 +15,7 @@ const MAX_SQLITE_POOL_CONNECTIONS: u32 = 32;
 fn configured_pool_limit(value: Option<&str>, default: u32) -> u32 {
     value
         .and_then(|raw| raw.trim().parse::<u32>().ok())
-        .filter(|value| {
-            (MIN_SQLITE_POOL_CONNECTIONS..=MAX_SQLITE_POOL_CONNECTIONS).contains(value)
-        })
+        .filter(|value| (MIN_SQLITE_POOL_CONNECTIONS..=MAX_SQLITE_POOL_CONNECTIONS).contains(value))
         .unwrap_or(default)
 }
 
@@ -2076,11 +2074,15 @@ pub async fn initialize_split(
     // Keep both pools bounded and independently tunable. SQLite still serializes
     // writers per database file, while WAL permits concurrent readers.
     let user_limit = configured_pool_limit(
-        std::env::var("CRAI_USER_DB_MAX_CONNECTIONS").ok().as_deref(),
+        std::env::var("CRAI_USER_DB_MAX_CONNECTIONS")
+            .ok()
+            .as_deref(),
         4,
     );
     let agent_limit = configured_pool_limit(
-        std::env::var("CRAI_AGENT_DB_MAX_CONNECTIONS").ok().as_deref(),
+        std::env::var("CRAI_AGENT_DB_MAX_CONNECTIONS")
+            .ok()
+            .as_deref(),
         6,
     );
     let user = open_pool(&user_file, user_limit).await?;
