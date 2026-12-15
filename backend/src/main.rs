@@ -9739,6 +9739,9 @@ async fn run_knowledge_pipeline(
             .source_path()
             .is_some_and(|path| path == expected_chunks.as_path());
         if retriever_matches {
+            if track_sync_job {
+                let _ = state.sync_jobs.set_stage("navigation_catalog");
+            }
             let navigation_catalog = navigation::synchronize_catalog(&state.agent_db, &knowledge_root)
                 .await
                 .map_err(|error| (
