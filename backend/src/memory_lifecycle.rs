@@ -178,6 +178,71 @@ pub async fn load_retrieval_items(
         .collect()
 }
 
+/// Queue the terminal cleanup mutation through the User DB single-writer.
+pub async fn release_run_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    run_id: String,
+) -> Result<u64, String> {
+    let result = writer.execute(
+        "working-memory-release",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM working_memory_entries WHERE run_id = ?",
+            vec![crate::sqlite_writer::SqliteValue::Text(run_id)],
+        )],
+    ).await?;
+    Ok(result.rows_affected)
+}
+
+/// Reconcile terminal QueryExecutions through the User DB single-writer.
+pub async fn reconcile_terminal_runs_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+) -> Result<u64, String> {
+    let result = writer.execute(
+        "working-memory-reconcile",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM working_memory_entries
+             WHERE EXISTS (
+                 SELECT 1 FROM query_executions execution
+                 WHERE execution.id = working_memory_entries.run_id
+                   AND execution.status IN ('answered', 'interrupted', 'failed')
+             )",
+            vec![],
+        )],
+    ).await?;
+    Ok(result.rows_affected)
+}
+
+pub fn spawn_cleanup_worker_queued(
+    writer: crate::sqlite_writer::SqliteWriteQueue,
+    pool: SqlitePool,
+) {
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            match reconcile_terminal_runs_queued(&writer).await {
+                Ok(reclaimed) if reclaimed > 0 => {
+                    eprintln!("Working Memory recovery reclaimed {reclaimed} terminal run(s).");
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("Working Memory recovery deferred: {error}"),
+            }
+            let checkpoint = match pool.acquire().await {
+                Ok(mut connection) => {
+                    sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+                        .fetch_one(&mut *connection)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = checkpoint {
+                eprintln!("Working Memory WAL checkpoint deferred: {error}");
+            }
+        }
+    });
+}
+
 pub async fn release_run(pool: SqlitePool, run_id: String) -> Result<u64, sqlx::Error> {
     let mut connection = pool.acquire().await?;
     let result = sqlx::query("DELETE FROM working_memory_entries WHERE run_id = ?")
