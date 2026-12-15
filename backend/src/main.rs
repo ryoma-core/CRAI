@@ -68,8 +68,8 @@ mod scanner;
 mod semantic_analysis;
 mod semantic_repair_lineage;
 mod snapshot;
-mod sqlite_writer;
 mod source_filter;
+mod sqlite_writer;
 mod structured_cfg;
 mod studio_workflow;
 mod vector_search;
@@ -334,10 +334,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
         .await
-        .map_err(|error| std::io::Error::other(format!("User DB writer initialization failed: {error}")))?;
+        .map_err(|error| {
+            std::io::Error::other(format!("User DB writer initialization failed: {error}"))
+        })?;
     let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
         .await
-        .map_err(|error| std::io::Error::other(format!("Agent DB writer initialization failed: {error}")))?;
+        .map_err(|error| {
+            std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
+        })?;
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     match workspace_manager.initialize().await {
         Ok(()) if workspace_manager.is_enabled() => {
@@ -9934,7 +9938,8 @@ async fn chat(
             guard.disarm();
         }
         if let Err(error) =
-            memory_lifecycle::release_run_queued(&state.user_writer, query_execution_id.clone()).await
+            memory_lifecycle::release_run_queued(&state.user_writer, query_execution_id.clone())
+                .await
         {
             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
         }
