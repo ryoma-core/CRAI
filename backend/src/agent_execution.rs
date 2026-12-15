@@ -5650,6 +5650,39 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
                 );
             }
         }
+        if let Some(records) = result.get("workspace_context").and_then(Value::as_array) {
+            let mut compact_records = Vec::new();
+            for record in records.iter().take(8) {
+                if *content_budget == 0 {
+                    break;
+                }
+                let source_content = record
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let allowed_bytes = (*content_budget).min(1_500);
+                let content = truncate_text_bytes(source_content, allowed_bytes);
+                *content_budget = (*content_budget).saturating_sub(content.len());
+                compact_records.push(json!({
+                    "source_id": record.get("source_id"),
+                    "title": record.get("title"),
+                    "record_kind": record.get("record_kind"),
+                    "workspace_index": record.get("_workspace_index"),
+                    "relevance_score": record.get("_relevance_score"),
+                    "content": content,
+                    "content_truncated": content.len() < source_content.len()
+                }));
+            }
+            details.insert("workspace_context".to_string(), json!(compact_records));
+        }
+        for key in ["workspace_evidence_refs", "prior_agent_result_refs"] {
+            if let Some(references) = result.get(key).and_then(Value::as_array) {
+                details.insert(
+                    key.to_string(),
+                    json!(references.iter().take(12).cloned().collect::<Vec<_>>()),
+                );
+            }
+        }
         if let Some(items) = result.get("matches").and_then(Value::as_array) {
             details.insert(
                 "matches".to_string(),
@@ -5720,13 +5753,37 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
 
 fn compact_action_results(items: &[Value]) -> Vec<Value> {
     let mut budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
-    let mut compacted: Vec<Value> = items
-        .iter()
-        .rev()
-        .map(|item| compact_action_result(item, &mut budget))
-        .collect();
+    let mut newest_workspace_context_seen = false;
+    let mut compacted = Vec::with_capacity(items.len());
+    for item in items.iter().rev() {
+        let mut source = item.clone();
+        if let Some(result) = source.get_mut("result").and_then(Value::as_object_mut) {
+            if result.contains_key("workspace_context") {
+                if newest_workspace_context_seen {
+                    // Keep older evidence in Elasticsearch and retain only its
+                    // references. Do not replay old document bodies on every round.
+                    result.remove("workspace_context");
+                } else {
+                    newest_workspace_context_seen = true;
+                }
+            }
+        }
+        compacted.push(compact_action_result(&source, &mut budget));
+    }
     compacted.reverse();
     compacted
+}
+
+fn truncate_text_bytes(value: &str, max_bytes: usize) -> String {
+    let mut end = 0usize;
+    for (offset, character) in value.char_indices() {
+        let next = offset + character.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    value[..end].to_owned()
 }
 
 fn summarize_action_value(action: &Value) -> Value {
@@ -15836,6 +15893,45 @@ mod tests {
                 .and_then(Value::as_str),
             Some("rejected")
         );
+    }
+
+    #[test]
+    fn workspace_context_is_included_once_and_older_bodies_become_references() {
+        let items = vec![
+            json!({
+                "type":"navigate","status":"completed",
+                "result":{
+                    "workspace_context":[{"source_id":"old","content":"old evidence"}],
+                    "workspace_evidence_refs":["old"]
+                }
+            }),
+            json!({
+                "type":"navigate","status":"completed",
+                "result":{
+                    "workspace_context":[{"source_id":"new","content":"new evidence"}],
+                    "workspace_evidence_refs":["new"]
+                }
+            })
+        ];
+
+        let compacted = compact_action_results(&items);
+        assert!(compacted[0].pointer("/result/workspace_context").is_none());
+        assert_eq!(
+            compacted[0]["result"]["workspace_evidence_refs"][0],
+            "old"
+        );
+        assert_eq!(
+            compacted[1]["result"]["workspace_context"][0]["content"],
+            "new evidence"
+        );
+    }
+
+    #[test]
+    fn workspace_context_content_budget_preserves_utf8_boundaries() {
+        let value = "한글".repeat(10);
+        let truncated = truncate_text_bytes(&value, 7);
+        assert!(truncated.len() <= 7);
+        assert!(std::str::from_utf8(truncated.as_bytes()).is_ok());
     }
 
     #[test]
