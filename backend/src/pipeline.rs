@@ -511,16 +511,14 @@ fn build_document(
     let chunks: Vec<ChunkRecord> = split_content(&content)
         .into_iter()
         .enumerate()
-        .map(|(index, content)| {
-            ChunkRecord {
-                chunk_id: format!("{id}:{index}"),
-                document_id: id.clone(),
-                source_path: relative_path.to_string(),
-                extension: extension.clone(),
-                source_size_bytes: size_bytes,
-                chunk_index: index,
-                content,
-            }
+        .map(|(index, content)| ChunkRecord {
+            chunk_id: format!("{id}:{index}"),
+            document_id: id.clone(),
+            source_path: relative_path.to_string(),
+            extension: extension.clone(),
+            source_size_bytes: size_bytes,
+            chunk_index: index,
+            content,
         })
         .collect();
 
@@ -553,11 +551,16 @@ fn validate_generation(
     let mut total = 0usize;
     for (manifest_id, document) in &manifest.documents {
         if manifest_id != &document.document_id {
-            return Err(format!("Manifest document identity mismatch: {manifest_id}"));
+            return Err(format!(
+                "Manifest document identity mismatch: {manifest_id}"
+            ));
         }
         let expected_artifact = format!("documents/{}.jsonl", document.document_id);
         if document.artifact != expected_artifact {
-            return Err(format!("Unexpected artifact path for {}", document.source_path));
+            return Err(format!(
+                "Unexpected artifact path for {}",
+                document.source_path
+            ));
         }
         let artifact = generation_dir.join(&document.artifact);
         if !artifact.is_file() {
@@ -1051,11 +1054,16 @@ fn load_document_checkpoint(
     }
     let checkpoint: DocumentCheckpoint = match fs::read(&checkpoint_path)
         .map_err(|error| format!("Document checkpoint read failed: {error}"))
-        .and_then(|bytes| serde_json::from_slice(&bytes)
-            .map_err(|error| format!("Document checkpoint parse failed: {error}"))) {
+        .and_then(|bytes| {
+            serde_json::from_slice(&bytes)
+                .map_err(|error| format!("Document checkpoint parse failed: {error}"))
+        }) {
         Ok(checkpoint) => checkpoint,
         Err(error) => {
-            eprintln!("Ignoring unreadable document checkpoint {}: {error}", checkpoint_path.display());
+            eprintln!(
+                "Ignoring unreadable document checkpoint {}: {error}",
+                checkpoint_path.display()
+            );
             return Ok(None);
         }
     };
@@ -1288,35 +1296,35 @@ fn process_source_document(
         ));
     }
 
-    let (document, lossy) = if let Some(old) = old.filter(|document| document.source_version == source_hash)
-    {
-        let old_dir = previous_dir.ok_or("Previous generation directory unavailable")?;
-        let old_artifact = old_dir.join(&old.artifact);
-        let new_artifact = generation_dir.join(&old.artifact);
-        if !old_artifact.is_file() {
-            return Err(format!("Previous artifact missing: {}", old.source_path));
-        }
-        if new_artifact.exists() {
-            fs::remove_file(&new_artifact)
-                .map_err(|error| format!("Stale staging artifact removal failed: {error}"))?;
-        }
-        if fs::hard_link(&old_artifact, &new_artifact).is_err() {
-            // Cross-volume or unsupported-filesystem fallback.
-            fs::copy(&old_artifact, &new_artifact).map_err(|error| {
-                format!("Artifact reuse failed for {}: {error}", old.source_path)
-            })?;
-            File::open(&new_artifact)
-                .and_then(|file| file.sync_all())
-                .map_err(|error| format!("Copied artifact durable flush failed: {error}"))?;
-        }
-        let mut reused = old.clone();
-        reused.artifact_size_bytes = fs::metadata(&new_artifact)
-            .map_err(|error| format!("Reused artifact metadata failed: {error}"))?
-            .len();
-        (reused, old.lossy_decoded)
-    } else {
-        build_document(source, &relative, source_hash, generation_dir)?
-    };
+    let (document, lossy) =
+        if let Some(old) = old.filter(|document| document.source_version == source_hash) {
+            let old_dir = previous_dir.ok_or("Previous generation directory unavailable")?;
+            let old_artifact = old_dir.join(&old.artifact);
+            let new_artifact = generation_dir.join(&old.artifact);
+            if !old_artifact.is_file() {
+                return Err(format!("Previous artifact missing: {}", old.source_path));
+            }
+            if new_artifact.exists() {
+                fs::remove_file(&new_artifact)
+                    .map_err(|error| format!("Stale staging artifact removal failed: {error}"))?;
+            }
+            if fs::hard_link(&old_artifact, &new_artifact).is_err() {
+                // Cross-volume or unsupported-filesystem fallback.
+                fs::copy(&old_artifact, &new_artifact).map_err(|error| {
+                    format!("Artifact reuse failed for {}: {error}", old.source_path)
+                })?;
+                File::open(&new_artifact)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|error| format!("Copied artifact durable flush failed: {error}"))?;
+            }
+            let mut reused = old.clone();
+            reused.artifact_size_bytes = fs::metadata(&new_artifact)
+                .map_err(|error| format!("Reused artifact metadata failed: {error}"))?
+                .len();
+            (reused, old.lossy_decoded)
+        } else {
+            build_document(source, &relative, source_hash, generation_dir)?
+        };
 
     // Source versions are metadata-derived; extraction reads source bytes only once.
 
@@ -1413,7 +1421,10 @@ pub fn build_generation(
 
     for source in &sources {
         let metadata = fs::metadata(source).map_err(|error| {
-            format!("Source metadata read failed for {}: {error}", source.display())
+            format!(
+                "Source metadata read failed for {}: {error}",
+                source.display()
+            )
         })?;
         source_bytes_total = source_bytes_total.saturating_add(metadata.len());
         let relative = source
@@ -1463,7 +1474,8 @@ pub fn build_generation(
                             let relative = relative.to_string_lossy().replace('\\', "/");
                             let id = document_id(&relative);
                             active_manifest.documents.get(&id).is_some_and(|document| {
-                                document.source_path == relative && document.source_version == *source_hash
+                                document.source_path == relative
+                                    && document.source_version == *source_hash
                             })
                         })
                         .unwrap_or(false)
@@ -2166,8 +2178,12 @@ mod tests {
             &workspace.source,
             &workspace.knowledge,
             BuildMode::FullRebuild,
-        ).unwrap();
-        let generation_dir = workspace.knowledge.join("Generations").join(&stats.generation_id);
+        )
+        .unwrap();
+        let generation_dir = workspace
+            .knowledge
+            .join("Generations")
+            .join(&stats.generation_id);
         let mut manifest = workspace.manifest(&stats.generation_id);
         let document = manifest.documents.values().next().unwrap();
         let artifact = generation_dir.join(&document.artifact);
@@ -2186,8 +2202,12 @@ mod tests {
             &workspace.source,
             &workspace.knowledge,
             BuildMode::FullRebuild,
-        ).unwrap();
-        let generation_dir = workspace.knowledge.join("Generations").join(&stats.generation_id);
+        )
+        .unwrap();
+        let generation_dir = workspace
+            .knowledge
+            .join("Generations")
+            .join(&stats.generation_id);
         let mut manifest = workspace.manifest(&stats.generation_id);
         let document = manifest.documents.values_mut().next().unwrap();
         let artifact = generation_dir.join(&document.artifact);
@@ -2206,7 +2226,8 @@ mod tests {
             &workspace.source,
             &workspace.knowledge,
             BuildMode::FullRebuild,
-        ).unwrap();
+        )
+        .unwrap();
         activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
 
         let cache_path = workspace.knowledge.join("State/source-inventory.json");
@@ -2218,7 +2239,8 @@ mod tests {
             &workspace.source,
             &workspace.knowledge,
             BuildMode::Incremental,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(first.generation_id, second.generation_id);
 
         workspace.write_source("cache.md", "Modified source with a different size");
@@ -2226,11 +2248,15 @@ mod tests {
             &workspace.source,
             &workspace.knowledge,
             BuildMode::Incremental,
-        ).unwrap();
+        )
+        .unwrap();
         assert_ne!(first.generation_id, third.generation_id);
         let after_change: SourceInventoryCache =
             serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-        assert_ne!(after_change.entries["cache.md"].source_version, original_version);
+        assert_ne!(
+            after_change.entries["cache.md"].source_version,
+            original_version
+        );
     }
 
     #[test]
@@ -2343,7 +2369,7 @@ mod tests {
                 lossy_decoded: false,
                 artifact_size_bytes: 128,
                 validation_version: 1,
-                
+
                 artifact_verified_at: now_unix(),
             },
             lossy_decoded: false,
@@ -2380,7 +2406,7 @@ mod tests {
         let entry = CheckpointJournalEntry {
             document_id: "doc-final".into(),
             source_version: "source-final".into(),
-            
+
             artifact_size_bytes: 42,
             committed_at_unix: now_unix(),
         };
@@ -2421,7 +2447,7 @@ mod tests {
                 lossy_decoded: false,
                 artifact_size_bytes: 128,
                 validation_version: 1,
-                
+
                 artifact_verified_at: now_unix(),
             },
             lossy_decoded: false,
@@ -2450,7 +2476,7 @@ mod tests {
         second.document.source_path = "b.md".into();
         second.document.source_version = "source-b".into();
         second.document.artifact = "documents/doc-b.jsonl".into();
-        
+
         reopened.append(&second).unwrap();
         reopened.flush().unwrap();
         drop(reopened);

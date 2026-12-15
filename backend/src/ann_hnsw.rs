@@ -92,15 +92,15 @@ pub fn build_artifact(
         // Pass two inserts one embedding at a time. The 45GB JSONL is never
         // materialized as Vec<SourceVector>; only HNSW's build graph is resident.
         let streamed_count = stream_vectors_into_hnsw(
-                embeddings_path,
-                embedding_model_id,
-                dimensions,
-                &staging,
-                |embedding, point_id| {
-                    hnsw.insert((embedding, point_id));
-                    Ok(())
-                },
-            )?;
+            embeddings_path,
+            embedding_model_id,
+            dimensions,
+            &staging,
+            |embedding, point_id| {
+                hnsw.insert((embedding, point_id));
+                Ok(())
+            },
+        )?;
         if streamed_count != vector_count {
             return Err(format!("Embedding source record count changed during HNSW build: inspected {vector_count}, streamed {streamed_count}"));
         }
@@ -1550,7 +1550,6 @@ fn read_chunk_id_at(file: &mut File, offset: u64) -> Result<String, String> {
     serde_json::from_slice(&line)
         .map_err(|error| format!("ANN Chunk ID mapping JSON invalid: {error}"))
 }
-
 
 fn safe_component(value: &str) -> String {
     value

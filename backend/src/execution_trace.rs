@@ -97,7 +97,10 @@ fn group_navigation_traces_by_execution(traces: &[Value]) -> HashMap<String, Vec
     let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
     for trace in traces {
         if let Some(query_execution_id) = trace.get("query_execution_id").and_then(Value::as_str) {
-            grouped.entry(query_execution_id.to_owned()).or_default().push(trace.clone());
+            grouped
+                .entry(query_execution_id.to_owned())
+                .or_default()
+                .push(trace.clone());
         }
     }
     grouped
@@ -1135,7 +1138,10 @@ mod tests {
         let grouped = group_navigation_traces_by_execution(&traces);
         assert_eq!(grouped.get("query-1").map(Vec::len), Some(2));
         assert_eq!(grouped.get("query-2").map(Vec::len), Some(1));
-        assert_eq!(grouped.get("query-1").unwrap()[0]["navigation_trace_id"], "nav-1");
+        assert_eq!(
+            grouped.get("query-1").unwrap()[0]["navigation_trace_id"],
+            "nav-1"
+        );
     }
 
     #[test]

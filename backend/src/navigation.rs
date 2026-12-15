@@ -269,23 +269,31 @@ pub async fn search(
         return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
     }
     if let Some(project_id) = request.project_id.as_deref() {
-        crate::agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+        crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
+            .await?;
     }
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let row = sqlx::query(
-            "SELECT project_id,parent_execution_id FROM query_executions WHERE id=?",
-        )
-        .bind(query_execution_id)
-        .fetch_optional(&state.user_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "query_execution_id does not exist"))?;
+        let row =
+            sqlx::query("SELECT project_id,parent_execution_id FROM query_executions WHERE id=?")
+                .bind(query_execution_id)
+                .fetch_optional(&state.user_db)
+                .await
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                .ok_or_else(|| {
+                    error(StatusCode::BAD_REQUEST, "query_execution_id does not exist")
+                })?;
         let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
         let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
         if execution_project.as_deref() != request.project_id.as_deref()
-            || request.parent_execution_id.as_deref().is_some_and(|parent| Some(parent) != execution_parent.as_deref())
+            || request
+                .parent_execution_id
+                .as_deref()
+                .is_some_and(|parent| Some(parent) != execution_parent.as_deref())
         {
-            return Err(error(StatusCode::FORBIDDEN, "Navigation execution context does not match QueryExecution scope"));
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "Navigation execution context does not match QueryExecution scope",
+            ));
         }
     }
     let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
@@ -590,11 +598,22 @@ pub async fn search(
             let evidence = hits
                 .iter()
                 .map(|hit| {
-                    let source_kind = hit.get("source_kind").and_then(Value::as_str).unwrap_or("unknown").to_string();
-                    let source_id = hit.get("source_id").and_then(Value::as_str).unwrap_or_default().to_string();
-                    let content = hit.get("snippet").and_then(Value::as_str)
+                    let source_kind = hit
+                        .get("source_kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let source_id = hit
+                        .get("source_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let content = hit
+                        .get("snippet")
+                        .and_then(Value::as_str)
                         .or_else(|| hit.get("title").and_then(Value::as_str))
-                        .unwrap_or_default().to_string();
+                        .unwrap_or_default()
+                        .to_string();
                     let metadata = json!({
                         "trace_id":trace_id,
                         "namespace":hit.get("namespace"),
@@ -642,16 +661,26 @@ pub async fn resolve(
     if request.source_id.trim().is_empty() || request.source_id.len() > 256 {
         return Err(error(StatusCode::BAD_REQUEST, "invalid source_id"));
     }
-    if request.project_id.as_deref().is_some_and(|id| id.trim().is_empty() || id.len() > 128) {
+    if request
+        .project_id
+        .as_deref()
+        .is_some_and(|id| id.trim().is_empty() || id.len() > 128)
+    {
         return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
     }
     if let Some(project_id) = request.project_id.as_deref() {
-        crate::agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+        crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
+            .await?;
     }
-    if matches!(request.source_kind.as_str(), "agent_run" | "workspace_file" | "asset_job" | "asset_research_job")
-        && request.project_id.is_none()
+    if matches!(
+        request.source_kind.as_str(),
+        "agent_run" | "workspace_file" | "asset_job" | "asset_research_job"
+    ) && request.project_id.is_none()
     {
-        return Err(error(StatusCode::BAD_REQUEST, "project-scoped source resolution requires project_id"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "project-scoped source resolution requires project_id",
+        ));
     }
     let result = match request.source_kind.as_str() {
         "conversation" => {
@@ -699,18 +728,25 @@ pub async fn resolve(
         }
         "knowledge_chunk" => {
             let retriever = state.retriever.read().await.clone();
-            retriever.load_chunk(&request.source_id).ok().and_then(|chunk| {
-                if request.namespace.as_deref().is_some_and(|namespace| namespace != chunk.document_id) {
-                    return None;
-                }
-                Some(json!({
-                    "source_kind":"knowledge_chunk","source_id":chunk.chunk_id,
-                    "namespace":chunk.document_id,"document_id":chunk.document_id,
-                    "generation_id":chunk.generation_id,
-                    "source_path":chunk.source_path,"category":chunk.category,
-                    "subcategory":chunk.subcategory,"content":chunk.content
-                }))
-            })
+            retriever
+                .load_chunk(&request.source_id)
+                .ok()
+                .and_then(|chunk| {
+                    if request
+                        .namespace
+                        .as_deref()
+                        .is_some_and(|namespace| namespace != chunk.document_id)
+                    {
+                        return None;
+                    }
+                    Some(json!({
+                        "source_kind":"knowledge_chunk","source_id":chunk.chunk_id,
+                        "namespace":chunk.document_id,"document_id":chunk.document_id,
+                        "generation_id":chunk.generation_id,
+                        "source_path":chunk.source_path,"category":chunk.category,
+                        "subcategory":chunk.subcategory,"content":chunk.content
+                    }))
+                })
         }
         "workspace_file" => {
             let Some(scan_id) = request.namespace.as_deref() else {
@@ -826,7 +862,13 @@ pub async fn search_workspace(
     }
     crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
         .await
-        .map_err(|(_, Json(value))| value.get("error").and_then(Value::as_str).unwrap_or("Workspace access denied").to_string())?;
+        .map_err(|(_, Json(value))| {
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Workspace access denied")
+                .to_string()
+        })?;
 
     let limit = limit.clamp(1, 100);
     let scan_id: Option<String> = sqlx::query_scalar(
