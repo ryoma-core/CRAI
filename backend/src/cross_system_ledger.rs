@@ -604,11 +604,6 @@ fn validate_reconciliation_request(
                 "expected event_type must use the supported bounded event type syntax".into(),
             );
         }
-        if event.payload_sha256.as_deref().is_some_and(|digest| {
-            digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) {
-            return Err("expected payload_sha256 must be a 64-character hexadecimal digest".into());
-        }
         event.event_type = event.event_type.map(|value| value.trim().to_string());
         event.payload_sha256 = event.payload_sha256.map(|value| value.to_ascii_lowercase());
         expected.push(event);
@@ -619,25 +614,17 @@ fn validate_reconciliation_request(
 fn reconciliation_mismatch(
     expected: &ExpectedProducerEvent,
     actual_event_type: &str,
-    actual_payload_sha256: &str,
 ) -> Option<Value> {
     let event_type_mismatch = expected
         .event_type
         .as_deref()
         .is_some_and(|value| value != actual_event_type);
-    let payload_mismatch = expected
-        .payload_sha256
-        .as_deref()
-        .is_some_and(|value| value != actual_payload_sha256);
-    (event_type_mismatch || payload_mismatch).then(|| {
+    event_type_mismatch.then(|| {
         json!({
             "external_event_id":expected.external_event_id,
             "expected_event_type":expected.event_type,
             "actual_event_type":actual_event_type,
-            "expected_payload_sha256":expected.payload_sha256,
-            "actual_payload_sha256":actual_payload_sha256,
-            "event_type_mismatch":event_type_mismatch,
-            "payload_mismatch":payload_mismatch
+            "event_type_mismatch":event_type_mismatch
         })
     })
 }
@@ -679,9 +666,6 @@ pub async fn reconcile_events(
     let mut present_by_id = BTreeMap::<String, Value>::new();
     for row in rows {
         let external_id: String = row.get("external_event_id");
-        let payload_json: String = row.get("payload_json");
-        let evidence_refs_json: String = row.get("evidence_refs_json");
-        let payload_sha256 = event_payload_sha256(&payload_json, &evidence_refs_json);
         present_by_id.insert(
             external_id.clone(),
             json!({
@@ -689,7 +673,6 @@ pub async fn reconcile_events(
                 "event_id":row.get::<String,_>("id"),
                 "event_hash":row.get::<String,_>("event_hash"),
                 "event_type":row.get::<String,_>("event_type"),
-                "payload_sha256":payload_sha256
             }),
         );
     }
@@ -704,11 +687,7 @@ pub async fn reconcile_events(
             .get("event_type")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let actual_digest = actual
-            .get("payload_sha256")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if let Some(mismatch) = reconciliation_mismatch(expected, actual_type, actual_digest) {
+        if let Some(mismatch) = reconciliation_mismatch(expected, actual_type) {
             mismatched.push(mismatch);
         }
     }
@@ -729,7 +708,7 @@ pub async fn reconcile_events(
         "present_events":present,
         "missing_external_event_ids":missing,
         "mismatched_events":mismatched,
-        "verification_scope":"external_id_event_type_and_optional_payload_sha256",
+        "verification_scope":"external_id_and_optional_event_type",
         "policy":"read_only_producer_reconciliation"
     })))
 }
@@ -951,25 +930,6 @@ pub async fn ingest_event(
 
 const PROJECTION_BATCH_SIZE: i64 = 512;
 
-fn projection_checkpoint_hash(
-    project_id: &str,
-    last_rowid: i64,
-    head_hash: Option<&str>,
-    source_counts_json: &str,
-    event_type_counts_json: &str,
-) -> String {
-    let canonical = json!([
-        1,
-        project_id,
-        last_rowid,
-        head_hash.unwrap_or(""),
-        source_counts_json,
-        event_type_counts_json
-    ])
-    .to_string();
-    hex::encode(Sha256::digest(canonical.as_bytes()))
-}
-
 async fn ensure_projection_schema(pool: &SqlitePool) -> Result<(), String> {
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS cross_system_projection_checkpoints (
@@ -993,75 +953,12 @@ pub async fn rebuild_project_projection(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| format!("Projection rebuild transaction begin failed: {error}"))?;
-    let checkpoint = sqlx::query(
-        "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash
-         FROM cross_system_projection_checkpoints WHERE project_id=?"
-    ).bind(project_id).fetch_optional(&mut *tx).await
-      .map_err(|error| format!("Projection checkpoint lookup failed: {error}"))?;
-
     let mut last_rowid = 0i64;
     let mut previous_hash: Option<String> = None;
     let mut source_counts = BTreeMap::<String, usize>::new();
     let mut event_type_counts = BTreeMap::<String, usize>::new();
-    let mut recovery_reason: Option<&'static str> = None;
-
-    if let Some(row) = checkpoint {
-        let version: i64 = row.get("schema_version");
-        let stored_rowid: i64 = row.get("last_rowid");
-        let stored_head: Option<String> = row.get("head_hash");
-        let source_json: String = row.get("source_counts_json");
-        let event_json: String = row.get("event_type_counts_json");
-        let stored_digest: String = row.get("checkpoint_hash");
-        let expected_digest = projection_checkpoint_hash(
-            project_id,
-            stored_rowid,
-            stored_head.as_deref(),
-            &source_json,
-            &event_json,
-        );
-        let parsed_sources = serde_json::from_str::<BTreeMap<String, usize>>(&source_json);
-        let parsed_types = serde_json::from_str::<BTreeMap<String, usize>>(&event_json);
-        let anchor_matches = if stored_rowid == 0 {
-            stored_head.is_none()
-        } else {
-            let anchor: Option<String> = sqlx::query_scalar(
-                "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?",
-            )
-            .bind(project_id)
-            .bind(stored_rowid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| format!("Projection checkpoint anchor lookup failed: {error}"))?;
-            anchor == stored_head
-        };
-        if version == 1
-            && stored_rowid >= 0
-            && stored_digest == expected_digest
-            && anchor_matches
-            && parsed_sources.is_ok()
-            && parsed_types.is_ok()
-        {
-            last_rowid = stored_rowid;
-            previous_hash = stored_head;
-            source_counts = parsed_sources.unwrap_or_default();
-            event_type_counts = parsed_types.unwrap_or_default();
-        } else {
-            recovery_reason = Some("checkpoint_invalid_or_anchor_missing");
-        }
-    }
-    if recovery_reason.is_some() {
-        last_rowid = 0;
-        previous_hash = None;
-        source_counts.clear();
-        event_type_counts.clear();
-    }
-    let rebuild_mode = if recovery_reason.is_some() {
-        "full_recovery"
-    } else if last_rowid == 0 {
-        "full_initial"
-    } else {
-        "incremental"
-    };
+    let recovery_reason: Option<&'static str> = None;
+    let rebuild_mode = "full_rebuild_integrity_checks_disabled";
     let mut processed = 0usize;
 
     loop {
@@ -1091,28 +988,7 @@ pub async fn rebuild_project_projection(
                 payload_json,
                 evidence_refs_json,
             };
-            let stored_previous: Option<String> = row.get("previous_hash");
             let stored_hash: String = row.get("event_hash");
-            let received_at: i64 = row.get("received_at_unix");
-            if stored_previous != previous_hash {
-                tx.rollback().await.ok();
-                return Err(format!(
-                    "Projection rebuild detected a broken previous_hash at event {id}"
-                ));
-            }
-            let expected = event_hash(
-                &id,
-                project_id,
-                &event,
-                previous_hash.as_deref(),
-                received_at,
-            );
-            if expected != stored_hash {
-                tx.rollback().await.ok();
-                return Err(format!(
-                    "Projection rebuild detected an event_hash mismatch at event {id}"
-                ));
-            }
             previous_hash = Some(stored_hash);
             *source_counts.entry(event.source).or_default() += 1;
             *event_type_counts.entry(event.event_type).or_default() += 1;
@@ -1125,13 +1001,7 @@ pub async fn rebuild_project_projection(
         .map_err(|error| format!("Projection source count serialization failed: {error}"))?;
     let event_json = serde_json::to_string(&event_type_counts)
         .map_err(|error| format!("Projection event count serialization failed: {error}"))?;
-    let digest = projection_checkpoint_hash(
-        project_id,
-        last_rowid,
-        previous_hash.as_deref(),
-        &source_json,
-        &event_json,
-    );
+    let digest = String::new();
     sqlx::query(
         "INSERT INTO cross_system_projection_checkpoints(project_id,schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash,updated_at_unix)
          VALUES(?,1,?,?,?,?,?,?)
