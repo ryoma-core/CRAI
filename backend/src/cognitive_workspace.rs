@@ -891,16 +891,12 @@ mod elasticsearch_workspace_e2e_tests {
         drop(lease);
         let cleanup = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let remaining = manager
-                    .search_for_execution(
-                        WorkspaceIndex::Evidence,
-                        &execution_id,
-                        "navigation workspace evidence",
-                        10,
-                    )
+                let workspace_exists = manager
+                    .find_workspace_id(&execution_id)
                     .await
-                    .unwrap();
-                if remaining.is_empty() {
+                    .unwrap()
+                    .is_some();
+                if !workspace_exists {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
