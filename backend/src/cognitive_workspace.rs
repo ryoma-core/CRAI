@@ -75,8 +75,7 @@ impl WorkspaceManager {
         let required = env_flag("CRAI_ELASTICSEARCH_REQUIRED");
         if required && endpoint.is_none() {
             return Err(
-                "CRAI_ELASTICSEARCH_REQUIRED is enabled but CRAI_ELASTICSEARCH_URL is unset"
-                    .into(),
+                "CRAI_ELASTICSEARCH_REQUIRED is enabled but CRAI_ELASTICSEARCH_URL is unset".into(),
             );
         }
         let timeout_secs = env::var("CRAI_ELASTICSEARCH_TIMEOUT_SECS")
@@ -93,9 +92,9 @@ impl WorkspaceManager {
             .unwrap_or_else(|_| "crai-workspace-v1".to_string())
             .to_ascii_lowercase();
         if index_prefix.is_empty()
-            || !index_prefix
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+            || !index_prefix.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+            })
         {
             return Err("CRAI_ELASTICSEARCH_INDEX_PREFIX contains invalid characters".into());
         }
@@ -103,14 +102,11 @@ impl WorkspaceManager {
             env::var("CRAI_ELASTICSEARCH_USERNAME").ok(),
             env::var("CRAI_ELASTICSEARCH_PASSWORD").ok(),
         ) {
-            (Some(username), Some(password)) if !username.is_empty() => {
-                Some((username, password))
-            }
+            (Some(username), Some(password)) if !username.is_empty() => Some((username, password)),
             (None, None) => None,
             _ => {
                 return Err(
-                    "Set both CRAI_ELASTICSEARCH_USERNAME and CRAI_ELASTICSEARCH_PASSWORD"
-                        .into(),
+                    "Set both CRAI_ELASTICSEARCH_USERNAME and CRAI_ELASTICSEARCH_PASSWORD".into(),
                 )
             }
         };
@@ -210,9 +206,7 @@ impl WorkspaceManager {
         // Another CRAI process may have created the shared index after our HEAD.
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        if status == StatusCode::BAD_REQUEST
-            && body.contains("resource_already_exists_exception")
-        {
+        if status == StatusCode::BAD_REQUEST && body.contains("resource_already_exists_exception") {
             return Ok(());
         }
         Err(format!(
@@ -249,7 +243,10 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    pub async fn create_workspace(self: &Arc<Self>, execution_id: String) -> Result<WorkspaceLease, String> {
+    pub async fn create_workspace(
+        self: &Arc<Self>,
+        execution_id: String,
+    ) -> Result<WorkspaceLease, String> {
         let workspace_id = Uuid::new_v4().to_string();
         if self.is_enabled() {
             self.index_records(
@@ -284,27 +281,33 @@ impl WorkspaceManager {
             return Ok(0);
         }
         let index = self.index_name(kind);
-        let url = self.url("_bulk")?;
+        let url = self.url("_bulk?refresh=wait_for")?;
         let mut indexed = 0usize;
         for batch in records.chunks(MAX_BULK_BATCH) {
             let mut body = String::new();
             for record in batch {
                 let id = Uuid::new_v4().to_string();
-                body.push_str(&serde_json::to_string(&json!({
-                    "index": { "_index": index, "_id": id }
-                })).map_err(|error| error.to_string())?);
+                body.push_str(
+                    &serde_json::to_string(&json!({
+                        "index": { "_index": index, "_id": id }
+                    }))
+                    .map_err(|error| error.to_string())?,
+                );
                 body.push('\n');
                 let mut source = record.clone();
                 if !source.is_object() {
                     source = json!({ "content": source.to_string() });
                 }
-                let object = source.as_object_mut().expect("workspace record is an object");
+                let object = source
+                    .as_object_mut()
+                    .expect("workspace record is an object");
                 object.insert("workspace_id".into(), json!(workspace_id));
                 object.insert("execution_id".into(), json!(execution_id));
                 object.insert("created_at_unix".into(), json!(unix_time()));
                 body.push_str(
-                    &serde_json::to_string(&source)
-                        .map_err(|error| format!("Workspace record serialization failed: {error}"))?,
+                    &serde_json::to_string(&source).map_err(|error| {
+                        format!("Workspace record serialization failed: {error}")
+                    })?,
                 );
                 body.push('\n');
             }
@@ -320,7 +323,8 @@ impl WorkspaceManager {
                 .json()
                 .await
                 .map_err(|error| format!("Elasticsearch bulk response was invalid: {error}"))?;
-            if !status.is_success() || payload.get("errors").and_then(Value::as_bool) == Some(true) {
+            if !status.is_success() || payload.get("errors").and_then(Value::as_bool) == Some(true)
+            {
                 return Err(format!(
                     "Elasticsearch bulk indexing failed: HTTP {status}: {}",
                     payload
@@ -487,11 +491,6 @@ impl WorkspaceLease {
             .search(kind, &self.workspace_id, query, limit)
             .await
     }
-
-    pub async fn close(mut self) -> Result<usize, String> {
-        self.active = false;
-        self.manager.delete_workspace(&self.workspace_id).await
-    }
 }
 
 impl Drop for WorkspaceLease {
@@ -504,9 +503,7 @@ impl Drop for WorkspaceLease {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 if let Err(error) = manager.delete_workspace(&workspace_id).await {
-                    eprintln!(
-                        "Cognitive Workspace cleanup deferred for {workspace_id}: {error}"
-                    );
+                    eprintln!("Cognitive Workspace cleanup deferred for {workspace_id}: {error}");
                 }
             });
         }
