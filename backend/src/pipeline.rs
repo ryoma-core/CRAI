@@ -49,7 +49,7 @@ pub struct DocumentManifest {
     /// Byte length captured after the immutable artifact was durably written.
     #[serde(default)]
     pub artifact_size_bytes: u64,
-    /// 1 means structurally validated or produced by the trusted serializer.
+    /// Legacy field retained for manifest compatibility; no artifact audit is performed.
     #[serde(default)]
     pub validation_version: u32,
     #[serde(default)]
@@ -1074,19 +1074,10 @@ fn load_document_checkpoint(
     if !artifact_path.is_file() {
         return Ok(None);
     }
-    let actual_size = fs::metadata(&artifact_path)
-        .map_err(|error| format!("Checkpoint artifact metadata read failed: {error}"))?
-        .len();
-    if checkpoint.document.artifact_size_bytes != 0
-        && checkpoint.document.artifact_size_bytes != actual_size
-    {
-        return Ok(None);
-    }
     if checkpoint.durability_version >= 1 {
-        let journal_matches = journal_entries.get(document_id).is_some_and(|entry| {
-            entry.source_version == checkpoint.source_version
-                && entry.artifact_size_bytes == actual_size
-        });
+        let journal_matches = journal_entries
+            .get(document_id)
+            .is_some_and(|entry| entry.source_version == checkpoint.source_version);
         if !journal_matches {
             return Ok(None);
         }
@@ -1209,7 +1200,7 @@ fn stats_for_published_generation(
             .ok_or_else(|| format!("Published Generation is missing source: {relative}"))?;
         if document.source_version != *source_hash {
             return Err(format!(
-                "Published Generation source hash mismatch: {relative}"
+                "Published Generation source version mismatch: {relative}"
             ));
         }
         stats.scanned += 1;
