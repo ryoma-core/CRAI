@@ -688,8 +688,8 @@ pub fn find_generation_artifact(
     Ok(matches.pop())
 }
 
-/// Performs the expensive integrity checks once when a Generation is loaded,
-/// not on every user query.
+/// Validates immutable artifact identity and point-to-Chunk mapping structure.
+/// Full-payload hashing is intentionally excluded from Generation loading.
 pub fn validate_artifact(
     artifact_path: &Path,
     generation_id: &str,
