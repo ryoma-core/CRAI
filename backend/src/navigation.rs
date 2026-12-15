@@ -291,10 +291,7 @@ pub async fn search(
         let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
         let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
         if execution_project.as_deref() != request.project_id.as_deref()
-            || request
-                .parent_execution_id
-                .as_deref()
-                .is_some_and(|parent| Some(parent) != execution_parent.as_deref())
+            || execution_parent.as_deref() != request.parent_execution_id.as_deref()
         {
             return Err(error(
                 StatusCode::FORBIDDEN,
@@ -457,12 +454,17 @@ pub async fn search(
              FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
              WHERE (lower(j.title) LIKE ? OR lower(j.brief) LIKE ? OR lower(COALESCE(j.result_json,'')) LIKE ?)
                AND (? IS NULL OR p.target_project_id=?)
-             ORDER BY j.updated_at_unix DESC LIMIT ?"
+             ORDER BY j.updated_at_unix DESC LIMIT ?",
         )
-        .bind(&pattern).bind(&pattern).bind(&pattern)
-        .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(request.project_id.as_deref())
+        .bind(request.project_id.as_deref())
         .bind(limit as i64)
-        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         searched.push("asset".into());
         for row in rows {
             let brief: String = row.try_get("brief").unwrap_or_default();
@@ -482,19 +484,26 @@ pub async fn search(
                 "status":row.try_get::<String,_>("status").unwrap_or_default(),
                 "snippet":snippet.chars().take(1200).collect::<String>()
             }));
+        }
 
-            let research_rows = sqlx::query(
+        // Research jobs are a separate adapter collection. Search them even when
+        // the project has no matching Asset Job rows.
+        let research_rows = sqlx::query(
             "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
              FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id
              WHERE lower(r.query) LIKE ? AND (? IS NULL OR p.target_project_id=?)
-             ORDER BY r.created_at_unix DESC LIMIT ?"
+             ORDER BY r.created_at_unix DESC LIMIT ?",
         )
         .bind(&pattern)
-        .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+        .bind(request.project_id.as_deref())
+        .bind(request.project_id.as_deref())
         .bind(limit as i64)
-        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            for row in research_rows {
-                hits.push(json!({
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        searched.push("asset_research".into());
+        for row in research_rows {
+            hits.push(json!({
                 "source_kind":"asset_research_job",
                 "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
                 "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
@@ -504,7 +513,6 @@ pub async fn search(
                 "error":row.try_get::<Option<String>,_>("error").unwrap_or(None),
                 "created_at_unix":row.try_get::<i64,_>("created_at_unix").unwrap_or_default()
             }));
-            }
         }
     }
 
