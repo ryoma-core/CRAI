@@ -889,6 +889,38 @@ pub async fn search(
         }
     }
 
+    if request.project_id.is_some() && source_enabled(&request, "workspace_symbol") {
+        let project_id = request.project_id.as_deref().unwrap_or_default();
+        let symbol_result = crate::agent_execution::search_project_symbols(
+            state.clone(),
+            project_id.to_string(),
+            query.to_string(),
+            limit,
+        )
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let scan_id = symbol_result.get("scan_id").and_then(Value::as_str).unwrap_or_default();
+        let items = symbol_result.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        searched.push("workspace_symbol".into());
+        for item in items {
+            let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
+            let symbol_id = item.get("qualified_name").or_else(|| item.get("name"))
+                .and_then(Value::as_str).unwrap_or_default();
+            if symbol_id.is_empty() { continue; }
+            hits.push(json!({
+                "source_kind":"workspace_symbol",
+                "source_id":symbol_id,
+                "namespace":format!("{scan_id}|{path}"),
+                "project_id":project_id,
+                "title":symbol_id,
+                "source_path":path,
+                "language":item.get("language"),
+                "snippet":item,
+                "score":item.get("relevance_score")
+            }));
+        }
+    }
+
     let search_assets = source_enabled(&request, "asset");
     let search_asset_research = search_assets || source_enabled(&request, "asset_research");
     if request.project_id.is_some() && (search_assets || search_asset_research) {
