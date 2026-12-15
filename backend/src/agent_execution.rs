@@ -15432,6 +15432,15 @@ mod tests {
     }
 
     #[test]
+    fn accepts_navigation_action_with_scoped_source_filters() {
+        let input = r#"<crai_actions>{"version":1,"actions":[{"type":"navigate","query":"DAG lease recovery","sources":["knowledge","agent_run"],"limit":12,"include_archived":false}]}</crai_actions>"#;
+        let parsed = parse_action_envelope(input).expect("valid Navigation action");
+        assert_eq!(parsed.actions.len(), 1);
+        assert_eq!(action_name(&parsed.actions[0]), "navigate");
+        assert!(validate_action(&parsed.actions[0]).is_ok());
+    }
+
+    #[test]
     fn rejects_unknown_action_fields_and_protocol_versions() {
         let unknown = "<crai_actions>{\"version\":1,\"actions\":[{\"type\":\"search_project\",\"query\":\"foo\",\"shell\":\"rm -rf /\"}]}</crai_actions>";
         assert!(parse_action_envelope(unknown).is_err());
