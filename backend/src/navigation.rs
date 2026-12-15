@@ -1375,7 +1375,10 @@ pub async fn search(
                 if source_id.is_empty() {
                     return None;
                 }
-                let title = hit.get("title").and_then(Value::as_str).unwrap_or(source_kind);
+                let title = hit
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or(source_kind);
                 let content = hit
                     .get("snippet")
                     .and_then(Value::as_str)
