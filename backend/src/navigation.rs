@@ -400,7 +400,9 @@ pub async fn synchronize_catalog(
                         .bind(symbol_metadata.to_string())
                         .execute(&mut *tx)
                         .await
-                        .map_err(|error| format!("Workspace Symbol catalog upsert failed: {error}"))?;
+                        .map_err(|error| {
+                            format!("Workspace Symbol catalog upsert failed: {error}")
+                        })?;
                         workspace_symbols_indexed += 1;
                     }
                 }
@@ -439,13 +441,18 @@ pub async fn synchronize_catalog(
     .await
     .map_err(|error| format!("Stale Workspace Symbol catalog cleanup failed: {error}"))?;
 
-    let asset_projects = sqlx::query("SELECT id,name,target_project_id,description FROM asset_projects")
-        .fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    let asset_projects =
+        sqlx::query("SELECT id,name,target_project_id,description FROM asset_projects")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
     for row in asset_projects {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
         let name: String = row.try_get("name").unwrap_or_default();
         let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
-        let metadata = json!({"description":row.try_get::<Option<String>,_>("description").unwrap_or(None)});
+        let metadata = json!({
+            "description": row.try_get::<Option<String>, _>("description").unwrap_or(None)
+        });
         sqlx::query(
             "INSERT INTO navigation_source_catalog
              (source_kind,namespace,native_id,project_id,display_label,metadata_json)
@@ -454,18 +461,28 @@ pub async fn synchronize_catalog(
                project_id=excluded.project_id,display_label=excluded.display_label,
                metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
         )
-        .bind(&id).bind(project_id).bind(&name).bind(metadata.to_string())
-        .execute(&mut *tx).await.map_err(|error| format!("Asset Project catalog upsert failed: {error}"))?;
+        .bind(&id)
+        .bind(project_id)
+        .bind(&name)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Asset Project catalog upsert failed: {error}"))?;
         asset_projects_indexed += 1;
     }
 
     let jobs = sqlx::query(
         "SELECT j.id,j.asset_project_id,j.title,j.job_type,j.status,p.target_project_id
          FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id",
-    ).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     for row in jobs {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-        let namespace: String = row.try_get("asset_project_id").map_err(|error| error.to_string())?;
+        let namespace: String = row
+            .try_get("asset_project_id")
+            .map_err(|error| error.to_string())?;
         let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
         let title: String = row.try_get("title").unwrap_or_default();
         let metadata = json!({
@@ -480,8 +497,14 @@ pub async fn synchronize_catalog(
                project_id=excluded.project_id,display_label=excluded.display_label,
                metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
         )
-        .bind(&namespace).bind(&id).bind(project_id).bind(&title).bind(metadata.to_string())
-        .execute(&mut *tx).await.map_err(|error| format!("Asset Job catalog upsert failed: {error}"))?;
+        .bind(&namespace)
+        .bind(&id)
+        .bind(project_id)
+        .bind(&title)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Asset Job catalog upsert failed: {error}"))?;
         asset_jobs_indexed += 1;
     }
 
@@ -489,10 +512,15 @@ pub async fn synchronize_catalog(
         "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,a.created_at_unix,
                 p.target_project_id
          FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id",
-    ).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     for row in artifacts {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-        let namespace: String = row.try_get("asset_project_id").map_err(|error| error.to_string())?;
+        let namespace: String = row
+            .try_get("asset_project_id")
+            .map_err(|error| error.to_string())?;
         let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
         let filename: String = row.try_get("filename").unwrap_or_default();
         let metadata = json!({
@@ -509,15 +537,24 @@ pub async fn synchronize_catalog(
                project_id=excluded.project_id,display_label=excluded.display_label,
                metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
         )
-        .bind(&namespace).bind(&id).bind(project_id).bind(&filename).bind(metadata.to_string())
-        .execute(&mut *tx).await.map_err(|error| format!("Asset Artifact catalog upsert failed: {error}"))?;
+        .bind(&namespace)
+        .bind(&id)
+        .bind(project_id)
+        .bind(&filename)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Asset Artifact catalog upsert failed: {error}"))?;
         asset_artifacts_indexed += 1;
     }
 
     let research = sqlx::query(
         "SELECT r.id,r.asset_project_id,r.query,r.status,p.target_project_id
          FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id",
-    ).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     for row in research {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
         let namespace: String = row.try_get("asset_project_id").map_err(|error| error.to_string())?;
