@@ -8177,7 +8177,8 @@ async fn chat(
                 Err(error) => evidence_reasoning::IntentAnalysis {
                     intent: deterministic_intent.to_string(),
                     subquestions: Vec::new(),
-                    reasoning_summary: "Runtime admission unavailable; deterministic planning retained.".into(),
+                    reasoning_summary:
+                        "Runtime admission unavailable; deterministic planning retained.".into(),
                     verification_required: deterministic_intent != "general_conversation",
                     source: "deterministic_fallback",
                     fallback_reason: Some(format!("runtime admission failed: {error}")),
@@ -8187,7 +8188,8 @@ async fn chat(
             evidence_reasoning::IntentAnalysis {
                 intent: deterministic_intent.to_string(),
                 subquestions: Vec::new(),
-                reasoning_summary: "Direct request; deterministic Cognitive Core plan retained.".into(),
+                reasoning_summary: "Direct request; deterministic Cognitive Core plan retained."
+                    .into(),
                 verification_required: cognitive_plan
                     .as_ref()
                     .is_some_and(|plan| plan.reasoning.verification_required),
@@ -8210,7 +8212,8 @@ async fn chat(
                 queries.push(subquestion.clone());
             }
         }
-        let query_decomposed = query_plan.decomposed || !llm_intent_analysis.subquestions.is_empty();
+        let query_decomposed =
+            query_plan.decomposed || !llm_intent_analysis.subquestions.is_empty();
         let query_count = queries.len();
 
         let execution_owner_id = Uuid::new_v4().to_string();
@@ -8831,16 +8834,26 @@ async fn chat(
                     selection
                 }
                 Err(error) => evidence_reasoning::EvidenceSelection {
-                    selected_chunk_ids: chunks.iter().take(6).map(|chunk| chunk.chunk_id.clone()).collect(),
-                    reasoning_summary: "Runtime admission unavailable; highest-ranked evidence retained.".into(),
+                    selected_chunk_ids: chunks
+                        .iter()
+                        .take(6)
+                        .map(|chunk| chunk.chunk_id.clone())
+                        .collect(),
+                    reasoning_summary:
+                        "Runtime admission unavailable; highest-ranked evidence retained.".into(),
                     source: "retrieval_rank_fallback",
                     fallback_reason: Some(format!("runtime admission failed: {error}")),
                 },
             }
         } else {
             evidence_reasoning::EvidenceSelection {
-                selected_chunk_ids: chunks.iter().take(8).map(|chunk| chunk.chunk_id.clone()).collect(),
-                reasoning_summary: "Direct retrieval path; retained highest-ranked candidates.".into(),
+                selected_chunk_ids: chunks
+                    .iter()
+                    .take(8)
+                    .map(|chunk| chunk.chunk_id.clone())
+                    .collect(),
+                reasoning_summary: "Direct retrieval path; retained highest-ranked candidates."
+                    .into(),
                 source: "retrieval_rank_direct",
                 fallback_reason: None,
             }
@@ -8856,7 +8869,10 @@ async fn chat(
             .selected_chunk_ids
             .iter()
             .filter_map(|selected_id| {
-                chunks.iter().find(|chunk| &chunk.chunk_id == selected_id).cloned()
+                chunks
+                    .iter()
+                    .find(|chunk| &chunk.chunk_id == selected_id)
+                    .cloned()
             })
             .collect::<Vec<_>>();
         if !selected_chunks.is_empty() {
