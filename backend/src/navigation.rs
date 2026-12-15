@@ -1060,15 +1060,16 @@ mod tests {
         let generation_dir = root.join("Generations").join(&generation_id);
         let documents_dir = generation_dir.join("documents");
         fs::create_dir_all(&documents_dir).unwrap();
+        let mut documents = serde_json::Map::new();
+        documents.insert(
+            document_id.clone(),
+            json!({"artifact":format!("documents/{document_id}.jsonl")}),
+        );
         fs::write(
             generation_dir.join("manifest.json"),
             json!({
                 "generation_id":generation_id,
-                "documents":{
-                    document_id.clone():{
-                        "artifact":format!("documents/{document_id}.jsonl")
-                    }
-                }
+                "documents":documents
             }).to_string(),
         ).unwrap();
         let chunk_id = format!("{document_id}:0");
