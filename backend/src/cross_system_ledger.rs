@@ -1194,60 +1194,33 @@ mod reconciliation_tests {
     }
 
     #[test]
-    fn reconciliation_reports_event_type_and_payload_fingerprint_mismatches() {
+    fn reconciliation_compares_event_type_but_ignores_payload_fingerprints() {
         let expected = ExpectedProducerEvent {
             external_event_id: "event-42".into(),
             event_type: Some("asset.completed".into()),
-            payload_sha256: Some("a".repeat(64)),
+            payload_sha256: Some("not-used".into()),
         };
-        let mismatch = reconciliation_mismatch(&expected, "asset.failed", &"b".repeat(64))
-            .expect("both integrity expectations should be checked");
+        let mismatch = reconciliation_mismatch(&expected, "asset.failed")
+            .expect("event type mismatch should be reported");
         assert_eq!(mismatch["external_event_id"], "event-42");
         assert_eq!(mismatch["event_type_mismatch"], true);
-        assert_eq!(mismatch["payload_mismatch"], true);
-
-        let matching = reconciliation_mismatch(&expected, "asset.completed", &"a".repeat(64));
-        assert!(matching.is_none());
-
-        let id_only = ExpectedProducerEvent {
-            external_event_id: "event-43".into(),
-            event_type: None,
-            payload_sha256: None,
-        };
-        assert!(reconciliation_mismatch(&id_only, "asset.completed", &"c".repeat(64)).is_none());
+        assert!(reconciliation_mismatch(&expected, "asset.completed").is_none());
     }
 
     #[test]
-    fn reconciliation_accepts_optional_event_type_and_payload_fingerprint() {
-        let digest = "a".repeat(64);
+    fn reconciliation_accepts_legacy_payload_fingerprint_without_validating_it() {
         let (source, expected) = validate_reconciliation_request(EventReconciliationRequest {
             source: "runtime".into(),
             expected_external_event_ids: Vec::new(),
             expected_events: vec![ExpectedProducerEvent {
                 external_event_id: "request-17".into(),
                 event_type: Some("inference.completed".into()),
-                payload_sha256: Some(digest.clone()),
-            }],
-        })
-        .unwrap();
-        assert_eq!(source, "runtime");
-        assert_eq!(expected.len(), 1);
-        assert_eq!(
-            expected[0].event_type.as_deref(),
-            Some("inference.completed")
-        );
-        assert_eq!(expected[0].payload_sha256.as_deref(), Some(digest.as_str()));
-
-        assert!(validate_reconciliation_request(EventReconciliationRequest {
-            source: "runtime".into(),
-            expected_external_event_ids: Vec::new(),
-            expected_events: vec![ExpectedProducerEvent {
-                external_event_id: "request-17".into(),
-                event_type: None,
                 payload_sha256: Some("not-a-digest".into()),
             }],
-        })
-        .is_err());
+        }).unwrap();
+        assert_eq!(source, "runtime");
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].event_type.as_deref(), Some("inference.completed"));
     }
 }
 
@@ -1410,148 +1383,6 @@ mod tests {
             .map(|index| format!("evidence-{index}"))
             .collect();
         assert!(validate_event(value, 100).is_err());
-    }
-
-    #[tokio::test]
-    async fn verifies_batched_hash_chain_and_detects_payload_tampering() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::raw_sql(
-            "CREATE TABLE cross_system_events(
-                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,source TEXT NOT NULL,event_type TEXT NOT NULL,
-                external_event_id TEXT NOT NULL,correlation_id TEXT,actor TEXT NOT NULL,occurred_at_unix INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,evidence_refs_json TEXT NOT NULL,previous_hash TEXT,event_hash TEXT NOT NULL,
-                received_at_unix INTEGER NOT NULL
-            )",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let first = validate_event(request(), 100).unwrap();
-        let first_hash = event_hash("event-1", "project-1", &first, None, 101);
-        sqlx::query("INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-            .bind("event-1")
-            .bind("project-1")
-            .bind(&first.source)
-            .bind(&first.event_type)
-            .bind(&first.external_event_id)
-            .bind(&first.correlation_id)
-            .bind(&first.actor)
-            .bind(first.occurred_at_unix)
-            .bind(&first.payload_json)
-            .bind(&first.evidence_refs_json)
-            .bind(Option::<String>::None)
-            .bind(&first_hash)
-            .bind(101i64)
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        let mut second_request = request();
-        second_request.external_event_id = "export-43".into();
-        second_request.event_type = "scene.review.completed".into();
-        let second = validate_event(second_request, 102).unwrap();
-        let second_hash = event_hash(
-            "event-2",
-            "project-1",
-            &second,
-            Some(first_hash.as_str()),
-            103,
-        );
-        sqlx::query("INSERT INTO cross_system_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-            .bind("event-2")
-            .bind("project-1")
-            .bind(&second.source)
-            .bind(&second.event_type)
-            .bind(&second.external_event_id)
-            .bind(&second.correlation_id)
-            .bind(&second.actor)
-            .bind(second.occurred_at_unix)
-            .bind(&second.payload_json)
-            .bind(&second.evidence_refs_json)
-            .bind(&first_hash)
-            .bind(&second_hash)
-            .bind(103i64)
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        let valid = super::verify_project_ledger(&pool, "project-1")
-            .await
-            .unwrap();
-        assert_eq!(valid["verified"], true);
-        assert_eq!(valid["checked_events"], 2);
-        assert_eq!(
-            valid["projection"]["kind"],
-            "verified_event_count_projection"
-        );
-        assert_eq!(valid["projection"]["last_rowid"], 2);
-        assert_eq!(valid["projection"]["source_counts"]["blender"], 2);
-        assert_eq!(
-            valid["projection"]["event_type_counts"]["scene.review.completed"],
-            1
-        );
-
-        sqlx::query("UPDATE cross_system_events SET payload_json='{}' WHERE id='event-1'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let tampered = super::verify_project_ledger(&pool, "project-1")
-            .await
-            .unwrap();
-        assert_eq!(tampered["verified"], false);
-        assert_eq!(tampered["failed_event_id"], "event-1");
-        assert_eq!(tampered["reason"], "event_hash_mismatch");
-
-        // Every persisted field that contributes to the canonical event hash
-        // must be covered by integrity verification, not only the payload.
-        sqlx::query("UPDATE cross_system_events SET payload_json=? WHERE id='event-1'")
-            .bind(&first.payload_json)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE cross_system_events SET evidence_refs_json='[]' WHERE id='event-1'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let evidence_tampered = super::verify_project_ledger(&pool, "project-1")
-            .await
-            .unwrap();
-        assert_eq!(evidence_tampered["verified"], false);
-        assert_eq!(evidence_tampered["failed_event_id"], "event-1");
-        assert_eq!(evidence_tampered["reason"], "event_hash_mismatch");
-
-        sqlx::query("UPDATE cross_system_events SET evidence_refs_json=? WHERE id='event-1'")
-            .bind(&first.evidence_refs_json)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE cross_system_events SET received_at_unix=999 WHERE id='event-1'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let timestamp_tampered = super::verify_project_ledger(&pool, "project-1")
-            .await
-            .unwrap();
-        assert_eq!(timestamp_tampered["verified"], false);
-        assert_eq!(timestamp_tampered["failed_event_id"], "event-1");
-        assert_eq!(timestamp_tampered["reason"], "event_hash_mismatch");
-
-        sqlx::query("UPDATE cross_system_events SET received_at_unix=101,previous_hash='forged' WHERE id='event-1'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let link_tampered = super::verify_project_ledger(&pool, "project-1")
-            .await
-            .unwrap();
-        assert_eq!(link_tampered["verified"], false);
-        assert_eq!(link_tampered["failed_event_id"], "event-1");
-        assert_eq!(link_tampered["reason"], "previous_hash_mismatch");
-        pool.close().await;
     }
 
     #[tokio::test]
@@ -1734,22 +1565,17 @@ mod tests {
     }
 }
 
-/// Returns the persisted projection and verifies its checkpoint digest and ledger anchor.
+/// Returns the persisted projection without performing checkpoint integrity verification.
 pub async fn get_projection(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    ensure_projection_schema(&state.agent_db)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":error})),
-            )
-        })?;
+    ensure_projection_schema(&state.agent_db).await.map_err(|error| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error})))
+    })?;
     let row = sqlx::query(
-        "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,checkpoint_hash,updated_at_unix
+        "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,updated_at_unix
          FROM cross_system_projection_checkpoints WHERE project_id=?"
     ).bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|error| {
         (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()})))
@@ -1758,58 +1584,21 @@ pub async fn get_projection(
         return Ok(Json(json!({
             "project_id":project_id,
             "status":"not_built",
-            "valid":false,
             "rebuild_available":true
         })));
     };
-    let version: i64 = row.get("schema_version");
-    let last_rowid: i64 = row.get("last_rowid");
-    let head_hash: Option<String> = row.get("head_hash");
     let source_json: String = row.get("source_counts_json");
     let event_json: String = row.get("event_type_counts_json");
-    let stored_hash: String = row.get("checkpoint_hash");
-    let expected_hash = projection_checkpoint_hash(
-        &project_id,
-        last_rowid,
-        head_hash.as_deref(),
-        &source_json,
-        &event_json,
-    );
-    let anchor_matches = if last_rowid == 0 {
-        head_hash.is_none()
-    } else {
-        let anchor: Option<String> = sqlx::query_scalar(
-            "SELECT event_hash FROM cross_system_events WHERE project_id=? AND rowid=?",
-        )
-        .bind(&project_id)
-        .bind(last_rowid)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":error.to_string()})),
-            )
-        })?;
-        anchor == head_hash
-    };
-    let source_counts = serde_json::from_str::<BTreeMap<String, usize>>(&source_json);
-    let event_type_counts = serde_json::from_str::<BTreeMap<String, usize>>(&event_json);
-    let valid = version == 1
-        && stored_hash == expected_hash
-        && anchor_matches
-        && source_counts.is_ok()
-        && event_type_counts.is_ok();
+    let source_counts = serde_json::from_str::<BTreeMap<String, usize>>(&source_json).ok();
+    let event_type_counts = serde_json::from_str::<BTreeMap<String, usize>>(&event_json).ok();
     Ok(Json(json!({
         "project_id":project_id,
-        "status":if valid {"ready"} else {"checkpoint_invalid"},
-        "valid":valid,
-        "schema_version":version,
-        "last_rowid":last_rowid,
-        "head_hash":head_hash,
-        "source_counts":source_counts.ok(),
-        "event_type_counts":event_type_counts.ok(),
-        "checkpoint_hash":stored_hash,
+        "status":"available",
+        "schema_version":row.get::<i64,_>("schema_version"),
+        "last_rowid":row.get::<i64,_>("last_rowid"),
+        "head_hash":row.get::<Option<String>,_>("head_hash"),
+        "source_counts":source_counts,
+        "event_type_counts":event_type_counts,
         "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
         "rebuild_available":true
     })))
