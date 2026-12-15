@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 const DEFAULT_QUEUE_CAPACITY: usize = 256;
@@ -83,6 +83,7 @@ pub struct SqliteWriteQueue {
     sender: mpsc::Sender<Enqueue>,
     database_name: Arc<str>,
     pool: SqlitePool,
+    write_lock: Arc<Mutex<()>>,
 }
 
 pub struct WriteTicket {
@@ -137,12 +138,15 @@ impl SqliteWriteQueue {
 
         let (sender, mut receiver) = mpsc::channel::<Enqueue>(capacity);
         let worker_pool = pool.clone();
+        let write_lock = Arc::new(Mutex::new(()));
+        let worker_write_lock = write_lock.clone();
         tokio::spawn(async move {
             // Recover requests accepted before a prior process terminated.
             let pending = load_pending(&worker_pool).await;
             match pending {
                 Ok(requests) => {
                     for request in requests {
+                        let _write_guard = worker_write_lock.clone().lock_owned().await;
                         if let Err(error) = process_request(&worker_pool, &request).await {
                             eprintln!(
                                 "SQLite writer recovery failed for {}: {error}",
@@ -191,6 +195,7 @@ impl SqliteWriteQueue {
                 }
 
                 let _ = envelope.accepted.send(Ok(()));
+                let _write_guard = worker_write_lock.clone().lock_owned().await;
                 let result = process_request(&worker_pool, &envelope.request).await;
                 if let Err(error) = prune_terminal_requests(&worker_pool).await {
                     eprintln!("SQLite writer could not prune terminal request history: {error}");
@@ -203,11 +208,19 @@ impl SqliteWriteQueue {
             sender,
             database_name: database_name.into(),
             pool,
+            write_lock,
         })
     }
 
     pub fn database_name(&self) -> &str {
         &self.database_name
+    }
+
+    /// Coordinate a direct, multi-statement transaction with queued writes.
+    /// The returned fair Tokio mutex guard must be held until that transaction
+    /// commits or rolls back. Do not call this from inside a queued operation.
+    pub async fn lock_transaction(&self) -> OwnedMutexGuard<()> {
+        self.write_lock.clone().lock_owned().await
     }
 
     /// Retrieve a request's durable outcome after a caller disconnects or a
