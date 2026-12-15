@@ -80,7 +80,7 @@ pub async fn synchronize_catalog(
     .map_err(|error| format!("Active Knowledge Generation pointer is unavailable: {error}"))?
     .trim()
     .to_string();
-    if generation_id.is_empty() || generation_id.contains(['/', '\\']) || generation_id == "." || generation_id == ".." {
+    if generation_id.is_empty() || generation_id.contains('/') || generation_id.contains('\\') || generation_id == "." || generation_id == ".." {
         return Err("Active Knowledge Generation ID is invalid".into());
     }
 
