@@ -4099,12 +4099,13 @@ fn dispatch_action(
                     .await
             }
             AgentAction::SearchProject { query, limit } => {
-                let root = project_root(state.clone(), project_id.clone()).await?;
-                let query = query.clone();
-                let limit = limit.unwrap_or(10);
-                tokio::task::spawn_blocking(move || search_project_blocking(root, query, limit))
-                    .await
-                    .map_err(|error| error.to_string())?
+                crate::navigation::search_workspace(
+                    state.clone(),
+                    &project_id,
+                    &query,
+                    limit.unwrap_or(10),
+                )
+                .await
             }
             AgentAction::SearchProjectSymbols { query, limit } => {
                 let query = query.clone();
