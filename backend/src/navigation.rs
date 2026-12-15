@@ -616,6 +616,30 @@ pub async fn resolve(
     if request.project_id.as_deref().is_some_and(|id| id.trim().is_empty() || id.len() > 128) {
         return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
     }
+    if let Some(project_id) = request.project_id.as_deref() {
+        crate::agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+    }
+
+    if let Some(project_id) = request.project_id.as_deref() {
+        crate::agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
+    }
+    if let Some(query_execution_id) = request.query_execution_id.as_deref() {
+        let row = sqlx::query(
+            "SELECT project_id,parent_execution_id FROM query_executions WHERE id=?",
+        )
+        .bind(query_execution_id)
+        .fetch_optional(&state.user_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "query_execution_id does not exist"))?;
+        let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
+        let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
+        if execution_project.as_deref() != request.project_id.as_deref()
+            || request.parent_execution_id.as_deref().is_some_and(|parent| Some(parent) != execution_parent.as_deref())
+        {
+            return Err(error(StatusCode::FORBIDDEN, "Navigation execution context does not match QueryExecution scope"));
+        }
+    }
     if matches!(request.source_kind.as_str(), "agent_run" | "workspace_file" | "asset_job" | "asset_research_job")
         && request.project_id.is_none()
     {
@@ -667,13 +691,17 @@ pub async fn resolve(
         }
         "knowledge_chunk" => {
             let retriever = state.retriever.read().await.clone();
-            retriever.load_chunk(&request.source_id).map(|chunk| {
-                json!({
+            retriever.load_chunk(&request.source_id).ok().and_then(|chunk| {
+                if request.namespace.as_deref().is_some_and(|namespace| namespace != chunk.document_id) {
+                    return None;
+                }
+                Some(json!({
                     "source_kind":"knowledge_chunk","source_id":chunk.chunk_id,
-                    "document_id":chunk.document_id,"generation_id":chunk.generation_id,
+                    "namespace":chunk.document_id,"document_id":chunk.document_id,
+                    "generation_id":chunk.generation_id,
                     "source_path":chunk.source_path,"category":chunk.category,
                     "subcategory":chunk.subcategory,"content":chunk.content
-                })
+                }))
             })
         }
         "workspace_file" => {
