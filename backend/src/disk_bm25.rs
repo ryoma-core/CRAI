@@ -1231,7 +1231,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with(".bm25-corrupt-")
+                    .starts_with(".bm25-unreadable-")
             });
         assert!(
             quarantined,
