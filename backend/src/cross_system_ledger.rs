@@ -963,7 +963,7 @@ pub async fn rebuild_project_projection(
 
     loop {
         let rows = sqlx::query(
-            "SELECT rowid AS ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
+            "SELECT rowid AS ledger_rowid,source,event_type,external_event_id,correlation_id,actor,
                     occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
              FROM cross_system_events WHERE project_id=? AND rowid>? ORDER BY rowid ASC LIMIT ?"
         ).bind(project_id).bind(last_rowid).bind(PROJECTION_BATCH_SIZE).fetch_all(&mut *tx).await
@@ -973,7 +973,6 @@ pub async fn rebuild_project_projection(
         }
         for row in rows {
             let rowid: i64 = row.get("ledger_rowid");
-            let id: String = row.get("id");
             let payload_json: String = row.get("payload_json");
             let evidence_refs_json: String = row.get("evidence_refs_json");
             let event = ValidatedEvent {
