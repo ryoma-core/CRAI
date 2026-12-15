@@ -1318,8 +1318,7 @@ fn process_source_document(
         build_document(source, &relative, source_hash, generation_dir)?
     };
 
-    // build_document verifies the content hash from the same byte buffer it decodes.
-    // Unchanged artifacts are reused against the hash captured by the inventory scan.
+    // Source versions are metadata-derived; extraction reads source bytes only once.
 
     let checkpoint = DocumentCheckpoint {
         source_version: source_hash.to_string(),
@@ -1481,7 +1480,7 @@ pub fn build_generation(
                 stats.reused_active_generation = true;
                 stats.source_bytes = source_bytes_total;
                 stats.source_hash_bytes_read = source_hash_bytes_read;
-                stats.hash_cache_hits = reused_hashes;
+                stats.hash_cache_hits = hash_cache_hits;
                 stats.hash_cache_misses = hash_cache_misses;
                 stats.inventory_elapsed_ms = inventory_elapsed_ms;
                 stats.total_elapsed_ms = total_started.elapsed().as_millis() as u64;
@@ -1509,7 +1508,7 @@ pub fn build_generation(
     let published_generation_dir = generations_root.join(&generation_id);
 
     // If the process died after publishing Extraction but before Embedding or
-    // Activation, reuse the already validated immutable Generation.
+    // Activation, reuse the immutable Generation using manifest identity only.
     if published_generation_dir.is_dir() {
         let manifest = load_manifest(&published_generation_dir.join("manifest.json"))?
             .ok_or("Published resumable Generation manifest is missing")?;
