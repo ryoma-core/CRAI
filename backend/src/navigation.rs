@@ -277,7 +277,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         }
     }
 
-    if source_enabled(&request, "archive") && (request.include_archived || hits.is_empty()) {
+    if source_enabled(&request, "archive") && request.project_id.is_none() && (request.include_archived || hits.len() < 2) {
         let archive_hits = crate::cold_archive::search_archives(
             state.user_db.clone(),
             state.archive_root.clone(),
