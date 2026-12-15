@@ -10,6 +10,9 @@ use sqlx::Row;
 use std::{fs, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 use uuid::Uuid;
 
+#[cfg(test)]
+use std::path::Path as FsPath;
+
 use crate::agent_control;
 use crate::AppState;
 
