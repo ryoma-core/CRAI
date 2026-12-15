@@ -789,10 +789,10 @@ pub async fn search(
     if source_enabled(&request, "project") {
         let rows = sqlx::query(
             "SELECT id,name,description,root_path FROM projects
-             WHERE lower(name) LIKE ? OR lower(COALESCE(description,'')) LIKE ?
+             WHERE id=? AND (lower(name) LIKE ? OR lower(COALESCE(description,'')) LIKE ?)
              ORDER BY updated_at DESC LIMIT ?",
         )
-        .bind(&pattern).bind(&pattern).bind(limit as i64)
+        .bind(request.project_id.as_deref()).bind(&pattern).bind(&pattern).bind(limit as i64)
         .fetch_all(&state.agent_db).await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         searched.push("project".into());
