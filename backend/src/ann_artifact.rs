@@ -179,8 +179,6 @@ pub fn publish_staged_directory(staging: &Path, destination: &Path) -> Result<()
     Ok(())
 }
 
-
-
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

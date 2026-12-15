@@ -590,7 +590,9 @@ impl Retriever {
                     .filter(|value| !value.trim().is_empty())
                     .ok_or("Generation manifest document has no valid document_id")?;
                 if !document_ids.insert(document_id.to_owned()) {
-                    return Err(format!("Duplicate document_id in Generation manifest: {document_id}"));
+                    return Err(format!(
+                        "Duplicate document_id in Generation manifest: {document_id}"
+                    ));
                 }
             }
         }

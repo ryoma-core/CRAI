@@ -1,5 +1,9 @@
 use crate::AppState;
-use axum::{extract::{Query, State}, http::StatusCode, Json};
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
@@ -72,7 +76,10 @@ async fn record_trace(
 
     if let Some(items) = refs.as_array() {
         for item in items {
-            let source_kind = item.get("source_kind").and_then(Value::as_str).unwrap_or("");
+            let source_kind = item
+                .get("source_kind")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let source_id = item.get("source_id").and_then(Value::as_str).unwrap_or("");
             let namespace = item.get("namespace").and_then(Value::as_str).unwrap_or("");
             if source_kind.is_empty() || source_id.is_empty() {
@@ -127,19 +134,46 @@ pub struct ResolveRequest {
 }
 
 fn source_enabled(request: &SearchRequest, source: &str) -> bool {
-    request.sources.is_empty() || request.sources.iter().any(|item| item == source || item == "all")
+    request.sources.is_empty()
+        || request
+            .sources
+            .iter()
+            .any(|item| item == source || item == "all")
 }
 
-fn like_pattern(query: &str) -> String { format!("%{}%", query.to_lowercase()) }
+fn like_pattern(query: &str) -> String {
+    format!("%{}%", query.to_lowercase())
+}
 
 fn rank_hit(query: &str, hit: &Value) -> f64 {
     let query = query.to_lowercase();
-    let title = hit.get("title").and_then(Value::as_str).unwrap_or("").to_lowercase();
-    let snippet = hit.get("snippet").and_then(Value::as_str).unwrap_or("").to_lowercase();
-    let source_path = hit.get("source_path").and_then(Value::as_str).unwrap_or("").to_lowercase();
-    let category = hit.get("category").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let title = hit
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let snippet = hit
+        .get("snippet")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let source_path = hit
+        .get("source_path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let category = hit
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
     let mut score = hit.get("score").and_then(Value::as_f64).unwrap_or(0.0);
-    score += hit.get("confidence").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) * 1.5;
+    score += hit
+        .get("confidence")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0)
+        * 1.5;
     if title == query {
         score += 8.0;
     } else if !title.is_empty() && title.contains(&query) {
@@ -154,10 +188,16 @@ fn rank_hit(query: &str, hit: &Value) -> f64 {
     if !category.is_empty() && category.contains(&query) {
         score += 0.5;
     }
-    let tokens = query.split_whitespace().filter(|token| token.len() > 1).collect::<Vec<_>>();
+    let tokens = query
+        .split_whitespace()
+        .filter(|token| token.len() > 1)
+        .collect::<Vec<_>>();
     if !tokens.is_empty() {
         let searchable = format!("{title} {snippet} {source_path} {category}");
-        let matched = tokens.iter().filter(|token| searchable.contains(*token)).count();
+        let matched = tokens
+            .iter()
+            .filter(|token| searchable.contains(*token))
+            .count();
         score += (matched as f64 / tokens.len() as f64) * 2.0;
     }
     match hit.get("source_kind").and_then(Value::as_str).unwrap_or("") {
@@ -169,19 +209,36 @@ fn rank_hit(query: &str, hit: &Value) -> f64 {
     score
 }
 
-pub async fn search_for_agent(state: Arc<AppState>, request: SearchRequest) -> Result<Value, String> {
+pub async fn search_for_agent(
+    state: Arc<AppState>,
+    request: SearchRequest,
+) -> Result<Value, String> {
     match search(State(state), Json(request)).await {
         Ok(Json(value)) => Ok(value),
-        Err((_, Json(value))) => Err(value.get("error").and_then(Value::as_str).unwrap_or("Navigation search failed").to_string()),
+        Err((_, Json(value))) => Err(value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Navigation search failed")
+            .to_string()),
     }
 }
 
-pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<SearchRequest>) -> ApiResult {
+pub async fn search(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<SearchRequest>,
+) -> ApiResult {
     let query = request.query.trim();
     if query.is_empty() || query.len() > MAX_QUERY_BYTES {
-        return Err(error(StatusCode::BAD_REQUEST, "query must contain 1..512 UTF-8 bytes"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "query must contain 1..512 UTF-8 bytes",
+        ));
     }
-    if request.project_id.as_deref().is_some_and(|id| id.trim().is_empty() || id.len() > 128) {
+    if request
+        .project_id
+        .as_deref()
+        .is_some_and(|id| id.trim().is_empty() || id.len() > 128)
+    {
         return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
     }
     let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
@@ -236,7 +293,11 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         for row in rows {
             let request_text: String = row.try_get("request_text").unwrap_or_default();
             let answer: String = row.try_get("final_answer").unwrap_or_default();
-            let text = if request_text.to_lowercase().contains(&query.to_lowercase()) { request_text } else { answer };
+            let text = if request_text.to_lowercase().contains(&query.to_lowercase()) {
+                request_text
+            } else {
+                answer
+            };
             hits.push(json!({
                 "source_kind":"agent_run", "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
                 "project_id":row.try_get::<String,_>("project_id").unwrap_or_default(),
@@ -255,8 +316,11 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
              WHERE lower(n.content_json) LIKE ?
              ORDER BY n.confidence DESC,n.updated_at_unix DESC LIMIT ?",
         )
-        .bind(&pattern).bind(limit as i64)
-        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .bind(&pattern)
+        .bind(limit as i64)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         searched.push("cognitive_memory".into());
         for row in rows {
             let content: String = row.try_get("content_json").unwrap_or_default();
@@ -273,7 +337,9 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
 
     if source_enabled(&request, "knowledge") {
         let retriever = state.retriever.read().await.clone();
-        let knowledge_hits = retriever.search_hybrid_queries(vec![query.to_string()], limit).await;
+        let knowledge_hits = retriever
+            .search_hybrid_queries(vec![query.to_string()], limit)
+            .await;
         searched.push("knowledge".into());
         for chunk in knowledge_hits {
             hits.push(json!({
@@ -300,10 +366,14 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
             let rows = sqlx::query(
                 "SELECT path,language,analysis_json FROM workspace_semantic_files
                  WHERE scan_id=? AND lower(analysis_json) LIKE ?
-                 ORDER BY path LIMIT ?"
+                 ORDER BY path LIMIT ?",
             )
-            .bind(&scan_id).bind(&pattern).bind(limit as i64)
-            .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .bind(&scan_id)
+            .bind(&pattern)
+            .bind(limit as i64)
+            .fetch_all(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             searched.push("workspace".into());
             for row in rows {
                 let analysis: String = row.try_get("analysis_json").unwrap_or_default();
@@ -336,7 +406,11 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         for row in rows {
             let brief: String = row.try_get("brief").unwrap_or_default();
             let result: Option<String> = row.try_get("result_json").unwrap_or(None);
-            let snippet = if brief.to_lowercase().contains(&query.to_lowercase()) { brief } else { result.unwrap_or_default() };
+            let snippet = if brief.to_lowercase().contains(&query.to_lowercase()) {
+                brief
+            } else {
+                result.unwrap_or_default()
+            };
             hits.push(json!({
                 "source_kind":"asset_job",
                 "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
@@ -348,7 +422,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
                 "snippet":snippet.chars().take(1200).collect::<String>()
             }));
 
-        let research_rows = sqlx::query(
+            let research_rows = sqlx::query(
             "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
              FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id
              WHERE lower(r.query) LIKE ? AND (? IS NULL OR p.target_project_id=?)
@@ -358,8 +432,8 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
         .bind(limit as i64)
         .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        for row in research_rows {
-            hits.push(json!({
+            for row in research_rows {
+                hits.push(json!({
                 "source_kind":"asset_research_job",
                 "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
                 "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
@@ -369,17 +443,22 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
                 "error":row.try_get::<Option<String>,_>("error").unwrap_or(None),
                 "created_at_unix":row.try_get::<i64,_>("created_at_unix").unwrap_or_default()
             }));
-        }
+            }
         }
     }
 
-    if source_enabled(&request, "archive") && request.project_id.is_none() && (request.include_archived || hits.len() < 2) {
+    if source_enabled(&request, "archive")
+        && request.project_id.is_none()
+        && (request.include_archived || hits.len() < 2)
+    {
         let archive_hits = crate::cold_archive::search_archives(
             state.user_db.clone(),
             state.archive_root.clone(),
             query.to_string(),
             8,
-        ).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        )
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         searched.push("archive".into());
         for hit in archive_hits.into_iter().take(limit) {
             hits.push(json!({
@@ -404,10 +483,26 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         }
     }
     hits.sort_by(|left, right| {
-        right.get("relevance_score").and_then(Value::as_f64).unwrap_or(0.0)
-            .total_cmp(&left.get("relevance_score").and_then(Value::as_f64).unwrap_or(0.0))
-            .then_with(|| left.get("source_kind").and_then(Value::as_str).cmp(&right.get("source_kind").and_then(Value::as_str)))
-            .then_with(|| left.get("source_id").and_then(Value::as_str).cmp(&right.get("source_id").and_then(Value::as_str)))
+        right
+            .get("relevance_score")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .total_cmp(
+                &left
+                    .get("relevance_score")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            )
+            .then_with(|| {
+                left.get("source_kind")
+                    .and_then(Value::as_str)
+                    .cmp(&right.get("source_kind").and_then(Value::as_str))
+            })
+            .then_with(|| {
+                left.get("source_id")
+                    .and_then(Value::as_str)
+                    .cmp(&right.get("source_id").and_then(Value::as_str))
+            })
     });
     hits.truncate(limit);
 
@@ -422,8 +517,16 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         "knowledge_chunks":"hybrid_bm25_ann_adapter", "workspace":"latest_semantic_scan_adapter", "asset":"asset_job_catalog", "archive":"cold_archive_search_when_explicit",
         "ranking":"source_recency_and_memory_confidence_v1"
     });
-    record_trace(&state.agent_db,&trace_id,query,request.project_id.as_deref(),&strategy,&refs)
-        .await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    record_trace(
+        &state.agent_db,
+        &trace_id,
+        query,
+        request.project_id.as_deref(),
+        &strategy,
+        &refs,
+    )
+    .await
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok(Json(json!({
         "trace_id":trace_id,"query":query,"project_id":request.project_id,
@@ -431,9 +534,12 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
     })))
 }
 
-pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<ResolveRequest>) -> ApiResult {
+pub async fn resolve(
+    State(state): State<Arc<AppState>>,
+    Query(request): Query<ResolveRequest>,
+) -> ApiResult {
     if request.source_id.trim().is_empty() || request.source_id.len() > 256 {
-        return Err(error(StatusCode::BAD_REQUEST,"invalid source_id"));
+        return Err(error(StatusCode::BAD_REQUEST, "invalid source_id"));
     }
     let result = match request.source_kind.as_str() {
         "conversation" => {
@@ -441,25 +547,35 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                 "SELECT m.id,m.conversation_id,m.role,m.content,m.created_at,c.project_id,c.title
                  FROM messages m JOIN conversations c ON c.id=m.conversation_id
                  WHERE m.id=? AND (? IS NULL OR c.project_id=?)",
-            ).bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
-             .fetch_optional(&state.user_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            )
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&state.user_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r| json!({"source_kind":"conversation","source_id":r.get::<String,_>("id"),
                 "conversation_id":r.get::<String,_>("conversation_id"),"project_id":r.get::<Option<String>,_>("project_id"),
                 "title":r.get::<String,_>("title"),"role":r.get::<String,_>("role"),
                 "content":r.get::<String,_>("content"),"created_at":r.get::<String,_>("created_at")}))
-        },
+        }
         "agent_run" => {
             let row = sqlx::query(
                 "SELECT id,project_id,status,request_text,final_answer,actions_json,result_json
                  FROM agent_runs WHERE id=? AND (? IS NULL OR project_id=?)",
-            ).bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
-             .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            )
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r| json!({"source_kind":"agent_run","source_id":r.get::<String,_>("id"),
                 "project_id":r.get::<String,_>("project_id"),"status":r.get::<String,_>("status"),
                 "request_text":r.get::<String,_>("request_text"),"final_answer":r.get::<String,_>("final_answer"),
                 "actions":serde_json::from_str::<Value>(&r.get::<String,_>("actions_json")).unwrap_or(Value::Array(vec![])),
                 "result":serde_json::from_str::<Value>(&r.get::<String,_>("result_json")).unwrap_or(Value::Array(vec![]))}))
-        },
+        }
         "cognitive_memory" => {
             let row = sqlx::query("SELECT id,tier,category,confidence,content_json,updated_at_unix FROM cognitive_memory_nodes WHERE id=?")
                 .bind(&request.source_id).fetch_optional(&state.agent_db).await
@@ -468,25 +584,30 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                 "tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),
                 "confidence":r.get::<f64,_>("confidence"),"content":serde_json::from_str::<Value>(&r.get::<String,_>("content_json")).unwrap_or(Value::Null),
                 "updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
-        },
+        }
         "knowledge_chunk" => {
             let retriever = state.retriever.read().await.clone();
-            retriever.load_chunk(&request.source_id).map(|chunk| json!({
-                "source_kind":"knowledge_chunk","source_id":chunk.chunk_id,
-                "document_id":chunk.document_id,"generation_id":chunk.generation_id,
-                "source_path":chunk.source_path,"category":chunk.category,
-                "subcategory":chunk.subcategory,"content":chunk.content
-            }))
-        },
+            retriever.load_chunk(&request.source_id).map(|chunk| {
+                json!({
+                    "source_kind":"knowledge_chunk","source_id":chunk.chunk_id,
+                    "document_id":chunk.document_id,"generation_id":chunk.generation_id,
+                    "source_path":chunk.source_path,"category":chunk.category,
+                    "subcategory":chunk.subcategory,"content":chunk.content
+                })
+            })
+        }
         "workspace_file" => {
             let Some(scan_id) = request.namespace.as_deref() else {
-                return Err(error(StatusCode::BAD_REQUEST, "workspace_file resolution requires namespace=scan_id"));
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "workspace_file resolution requires namespace=scan_id",
+                ));
             };
             let row = sqlx::query(
                 "SELECT f.path,f.language,f.analysis_json,f.analysis_error,s.project_id
                  FROM workspace_semantic_files f
                  JOIN workspace_scan_runs s ON s.id=f.scan_id
-                 WHERE f.scan_id=? AND f.path=? AND (? IS NULL OR s.project_id=?)"
+                 WHERE f.scan_id=? AND f.path=? AND (? IS NULL OR s.project_id=?)",
             )
             .bind(scan_id)
             .bind(&request.source_id)
@@ -507,7 +628,7 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                     "analysis_error":r.get::<Option<String>,_>("analysis_error")
                 })
             })
-        },
+        }
         "asset_job" => {
             let row = sqlx::query(
                 "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,p.target_project_id
@@ -524,7 +645,7 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                 "brief":r.get::<String,_>("brief"),"status":r.get::<String,_>("status"),
                 "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok())
             }))
-        },
+        }
         "asset_research_job" => {
             let row = sqlx::query(
                 "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
@@ -533,21 +654,26 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
             )
             .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
             .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            row.map(|r| json!({
-                "source_kind":"asset_research_job","source_id":r.get::<String,_>("id"),
-                "asset_project_id":r.get::<String,_>("asset_project_id"),
-                "project_id":r.get::<Option<String>,_>("target_project_id"),
-                "query":r.get::<String,_>("query"),"status":r.get::<String,_>("status"),
-                "error":r.get::<Option<String>,_>("error"),
-                "created_at_unix":r.get::<i64,_>("created_at_unix")
-            }))
-        },
+            row.map(|r| {
+                json!({
+                    "source_kind":"asset_research_job","source_id":r.get::<String,_>("id"),
+                    "asset_project_id":r.get::<String,_>("asset_project_id"),
+                    "project_id":r.get::<Option<String>,_>("target_project_id"),
+                    "query":r.get::<String,_>("query"),"status":r.get::<String,_>("status"),
+                    "error":r.get::<Option<String>,_>("error"),
+                    "created_at_unix":r.get::<i64,_>("created_at_unix")
+                })
+            })
+        }
         "archive_message" => {
             let (Some(archive_id), Some(conversation_id)) = (
                 request.namespace.as_deref(),
                 request.conversation_id.as_deref(),
             ) else {
-                return Err(error(StatusCode::BAD_REQUEST, "archive_message resolution requires namespace and conversation_id"));
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "archive_message resolution requires namespace and conversation_id",
+                ));
             };
             crate::cold_archive::resolve_archived_message(
                 state.user_db.clone(),
@@ -558,10 +684,15 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
             )
             .await
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        },
-        _ => return Err(error(StatusCode::BAD_REQUEST,"unsupported source_kind")),
+        }
+        _ => return Err(error(StatusCode::BAD_REQUEST, "unsupported source_kind")),
     };
-    result.map(Json).ok_or_else(|| error(StatusCode::NOT_FOUND,"source reference not found in requested scope"))
+    result.map(Json).ok_or_else(|| {
+        error(
+            StatusCode::NOT_FOUND,
+            "source reference not found in requested scope",
+        )
+    })
 }
 
 /// Project-scoped workspace lookup used by every Agent role through the
@@ -584,16 +715,23 @@ pub async fn search_workspace(
     .bind(project_id)
     .fetch_optional(&state.agent_db).await.map_err(|e| e.to_string())?;
     let Some(scan_id) = scan_id else {
-        return Ok(json!({"query":query,"project_id":project_id,"count":0,"matches":[],"reason":"workspace_not_scanned"}));
+        return Ok(
+            json!({"query":query,"project_id":project_id,"count":0,"matches":[],"reason":"workspace_not_scanned"}),
+        );
     };
     let pattern = like_pattern(query);
     let rows = sqlx::query(
         "SELECT path,language,analysis_json,analysis_error FROM workspace_semantic_files
          WHERE scan_id=? AND (lower(path) LIKE ? OR lower(analysis_json) LIKE ?)
-         ORDER BY path LIMIT ?"
+         ORDER BY path LIMIT ?",
     )
-    .bind(&scan_id).bind(&pattern).bind(&pattern).bind(limit as i64)
-    .fetch_all(&state.agent_db).await.map_err(|e| e.to_string())?;
+    .bind(&scan_id)
+    .bind(&pattern)
+    .bind(&pattern)
+    .bind(limit as i64)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|e| e.to_string())?;
     let matches = rows.into_iter().map(|row| {
         let analysis: Option<String> = row.try_get("analysis_json").ok();
         json!({
@@ -604,14 +742,20 @@ pub async fn search_workspace(
             "scan_id":scan_id
         })
     }).collect::<Vec<_>>();
-    Ok(json!({"query":query,"project_id":project_id,"scan_id":scan_id,"count":matches.len(),"matches":matches}))
+    Ok(
+        json!({"query":query,"project_id":project_id,"scan_id":scan_id,"count":matches.len(),"matches":matches}),
+    )
 }
 
 pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
-        .fetch_one(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let catalog: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_source_catalog")
-        .fetch_one(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "status":"ready","catalog_database":"agent_db","source_databases":["user_db","agent_db"],
         "trace_count":traces,"catalog_reference_count":catalog,
@@ -619,7 +763,6 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         "deferred_adapters":[]
     })))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -672,12 +815,13 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        let catalog_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_source_catalog")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let catalog_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM navigation_source_catalog")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let native_id: String = sqlx::query_scalar(
-            "SELECT native_id FROM navigation_source_catalog WHERE source_kind='agent_run'"
+            "SELECT native_id FROM navigation_source_catalog WHERE source_kind='agent_run'",
         )
         .fetch_one(&pool)
         .await

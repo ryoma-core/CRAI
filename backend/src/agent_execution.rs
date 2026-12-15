@@ -3631,17 +3631,35 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 );
             }
         }
-        AgentAction::Navigate { query, sources, limit, .. } => {
+        AgentAction::Navigate {
+            query,
+            sources,
+            limit,
+            ..
+        } => {
             if query.trim().is_empty()
                 || query.len() > 512
                 || limit.unwrap_or(20) == 0
                 || limit.unwrap_or(20) > 100
                 || sources.len() > 8
-                || sources.iter().any(|source| !matches!(source.as_str(),
-                    "all" | "conversation" | "agent_run" | "cognitive_memory" |
-                    "knowledge" | "workspace" | "asset" | "archive"))
+                || sources.iter().any(|source| {
+                    !matches!(
+                        source.as_str(),
+                        "all"
+                            | "conversation"
+                            | "agent_run"
+                            | "cognitive_memory"
+                            | "knowledge"
+                            | "workspace"
+                            | "asset"
+                            | "archive"
+                    )
+                })
             {
-                return Err("navigate query, source filters or result limit are outside allowed bounds".into());
+                return Err(
+                    "navigate query, source filters or result limit are outside allowed bounds"
+                        .into(),
+                );
             }
         }
         AgentAction::SearchProjectSymbols { query, limit } => {
@@ -4129,7 +4147,12 @@ fn dispatch_action(
                 )
                 .await
             }
-            AgentAction::Navigate { query, sources, limit, include_archived } => {
+            AgentAction::Navigate {
+                query,
+                sources,
+                limit,
+                include_archived,
+            } => {
                 crate::navigation::search_for_agent(
                     state.clone(),
                     crate::navigation::SearchRequest {
@@ -4867,8 +4890,7 @@ pub async fn build_project_code_context(
     };
 
     let semantic_record_count = rows.len();
-    let mut metadata =
-        BTreeMap::<String, (String, Value, i64, std::sync::Arc<str>)>::new();
+    let mut metadata = BTreeMap::<String, (String, Value, i64, std::sync::Arc<str>)>::new();
     let mut bm25_documents = Vec::<Bm25Document>::new();
     for row in rows {
         let path: String = row.get("path");
@@ -4930,10 +4952,7 @@ pub async fn build_project_code_context(
             id: path.clone(),
             content: std::sync::Arc::clone(&searchable),
         });
-        metadata.insert(
-            path,
-            (language, compact_analysis, size_bytes, searchable),
-        );
+        metadata.insert(path, (language, compact_analysis, size_bytes, searchable));
     }
 
     let mut bm25 = Bm25Index::new();
@@ -4988,9 +5007,7 @@ pub async fn build_project_code_context(
     let fused = reciprocal_rank_fusion(&ranked_lists, 8, 60);
     let mut candidates = Vec::<(f64, String, String, Value, i64)>::new();
     for item in fused {
-        if let Some((language, analysis, size_bytes, _)) =
-            metadata.remove(&item.document_id)
-        {
+        if let Some((language, analysis, size_bytes, _)) = metadata.remove(&item.document_id) {
             candidates.push((
                 item.score as f64,
                 item.document_id,
@@ -5126,8 +5143,8 @@ pub async fn build_project_code_context(
             "language":language,
             "relevance_score":score,
             "indexed_bytes":size_bytes,
-            
-            
+
+
             "index_stale":index_stale,
             "symbols":symbols,
             "dependencies":dependencies,

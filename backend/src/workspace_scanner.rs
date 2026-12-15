@@ -9,7 +9,6 @@ use serde_json::Value;
 use sqlx::Row;
 use std::{
     fs,
-
     path::{Path as FsPath, PathBuf},
     sync::Arc,
     time::UNIX_EPOCH,
@@ -433,13 +432,17 @@ async fn persist_scan_report(
 
     let mut previous = HashMap::<String, (i64, Option<i64>)>::new();
     if let Some(previous_id) = previous_scan.as_deref() {
-        let rows =
-            sqlx::query("SELECT path, size_bytes, modified_unix FROM workspace_files WHERE scan_id = ?")
-                .bind(previous_id)
-                .fetch_all(&mut *tx)
-                .await?;
+        let rows = sqlx::query(
+            "SELECT path, size_bytes, modified_unix FROM workspace_files WHERE scan_id = ?",
+        )
+        .bind(previous_id)
+        .fetch_all(&mut *tx)
+        .await?;
         for row in rows {
-            previous.insert(row.get("path"), (row.get("size_bytes"), row.get("modified_unix")));
+            previous.insert(
+                row.get("path"),
+                (row.get("size_bytes"), row.get("modified_unix")),
+            );
         }
     }
 
@@ -495,7 +498,9 @@ async fn persist_scan_report(
         .execute(&mut *tx).await?;
 
         if let Some((before_size, before_modified)) = previous.get(&file.path) {
-            let current_modified = file.modified_unix.map(|value| value.min(i64::MAX as u64) as i64);
+            let current_modified = file
+                .modified_unix
+                .map(|value| value.min(i64::MAX as u64) as i64);
             if *before_size != size || *before_modified != current_modified {
                 modified += 1;
                 sqlx::query(

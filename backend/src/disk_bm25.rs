@@ -133,17 +133,27 @@ impl DiskBm25Index {
     /// Generation directories are immutable after publication. Avoid full-file
     /// fingerprints and repeated source reads during index initialization.
     pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
-        let artifact_path = chunks_path.parent().ok_or("Chunk source has no parent directory")?.join("bm25-v4.sqlite");
-        let parent = artifact_path.parent().ok_or("BM25 artifact has no parent")?;
-        fs::create_dir_all(parent).map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
+        let artifact_path = chunks_path
+            .parent()
+            .ok_or("Chunk source has no parent directory")?
+            .join("bm25-v4.sqlite");
+        let parent = artifact_path
+            .parent()
+            .ok_or("BM25 artifact has no parent")?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
         recover_stale_bm25_staging(parent, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
         if artifact_path.exists() {
             match Self::open_validated(&artifact_path, chunks_path) {
                 Ok(index) => return Ok(index),
                 Err(error) => {
-                    let quarantine = parent.join(format!(".bm25-unreadable-{}.sqlite", Uuid::new_v4()));
+                    let quarantine =
+                        parent.join(format!(".bm25-unreadable-{}.sqlite", Uuid::new_v4()));
                     fs::rename(&artifact_path, &quarantine).map_err(|rename_error| format!("BM25 artifact open failed ({error}); quarantine failed: {rename_error}"))?;
-                    eprintln!("Quarantined unreadable BM25 artifact at {}: {error}", quarantine.display());
+                    eprintln!(
+                        "Quarantined unreadable BM25 artifact at {}: {error}",
+                        quarantine.display()
+                    );
                 }
             }
         }
@@ -153,8 +163,12 @@ impl DiskBm25Index {
             return Err(error);
         }
         match fs::hard_link(&staging, &artifact_path) {
-            Ok(()) => { let _ = fs::remove_file(&staging); }
-            Err(_error) if artifact_path.exists() => { let _ = fs::remove_file(&staging); }
+            Ok(()) => {
+                let _ = fs::remove_file(&staging);
+            }
+            Err(_error) if artifact_path.exists() => {
+                let _ = fs::remove_file(&staging);
+            }
             Err(error) => {
                 let _ = fs::remove_file(&staging);
                 return Err(format!("BM25 artifact publication failed: {error}"));
@@ -934,8 +948,6 @@ pub fn recover_stale_bm25_staging(
     }
     Ok(recovered)
 }
-
-
 
 #[cfg(test)]
 mod tests {

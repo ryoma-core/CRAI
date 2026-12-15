@@ -359,7 +359,10 @@ pub fn build_incremental_artifact(
             },
         )?;
         if streamed_delta != delta_count {
-            return Err("Incremental HNSW delta record count changed while the graph was being updated".into());
+            return Err(
+                "Incremental HNSW delta record count changed while the graph was being updated"
+                    .into(),
+            );
         }
         if hnsw.get_nb_point() != current_count {
             return Err(format!(
@@ -386,7 +389,10 @@ pub fn build_incremental_artifact(
             "incremental_parent_generation".into(),
             base_manifest.generation_id.clone(),
         );
-        parameters.insert("incremental_delta_fingerprint".into(), "not_computed".into());
+        parameters.insert(
+            "incremental_delta_fingerprint".into(),
+            "not_computed".into(),
+        );
         parameters.insert(
             "incremental_delta_vector_count".into(),
             delta_count.to_string(),
@@ -1922,23 +1928,27 @@ mod tests {
         }
         fs::write(&source, changed_bytes).unwrap();
         assert_eq!(
-            validate_artifact_against_source(
-                &artifact,
-                &source,
-                "generation-test",
-                "test-model"
-            )
-            .unwrap(),
+            validate_artifact_against_source(&artifact, &source, "generation-test", "test-model")
+                .unwrap(),
             3,
             "artifact validation is generation/model scoped and does not rehash the source corpus"
         );
         assert_eq!(results.len(), 1);
         assert_eq!(results[0][0].chunk_id, "chunk-a");
 
-        assert!(paired_search_after_reload(
-            &artifact, &source, "generation-test", "test-model",
-            &["q1".into()], &[vec![1.0, 0.0, 0.0]], 2
-        ).is_ok(), "paired benchmark must not perform a corpus fingerprint rejection");
+        assert!(
+            paired_search_after_reload(
+                &artifact,
+                &source,
+                "generation-test",
+                "test-model",
+                &["q1".into()],
+                &[vec![1.0, 0.0, 0.0]],
+                2
+            )
+            .is_ok(),
+            "paired benchmark must not perform a corpus fingerprint rejection"
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

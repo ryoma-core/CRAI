@@ -889,7 +889,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/domains", get(domain_intelligence::list_domains))
         .route("/api/domains/{id}", get(domain_intelligence::get_domain))
-
         .route(
             "/api/chat",
             post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_BODY_BYTES)),
