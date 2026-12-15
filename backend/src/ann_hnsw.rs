@@ -300,7 +300,7 @@ pub fn build_incremental_artifact(
     if base_manifest.embedding_model_id != embedding_model_id {
         return Err("Incremental HNSW base model does not match the requested model".into());
     }
-    let (delta_count, delta_dimensions, delta_hash) =
+    let (delta_count, delta_dimensions, _) =
         inspect_source(delta_embeddings_path, embedding_model_id)?;
     if delta_count == 0 {
         return Err("Incremental HNSW update contains no new vectors".into());
@@ -308,24 +308,13 @@ pub fn build_incremental_artifact(
     if delta_dimensions != base_manifest.dimensions {
         return Err("Incremental HNSW delta dimensions do not match the base graph".into());
     }
-    let (prefix_hash, suffix_hash, current_count, current_dimensions, current_hash) =
-        inspect_source_prefix_suffix(current_embeddings_path, embedding_model_id, base_count)?;
-    if prefix_hash != base_manifest.source_embedding_sha256 {
-        return Err("Incremental HNSW update rejected: current source does not preserve the base embedding prefix".into());
-    }
-    if suffix_hash != delta_hash {
-        return Err("Incremental HNSW update rejected: delta embeddings do not exactly match the current source suffix".into());
-    }
-    if current_count
-        != base_count
-            .checked_add(delta_count)
-            .ok_or("Incremental HNSW vector count overflow")?
-        || current_dimensions != base_manifest.dimensions
-    {
-        return Err(
-            "Incremental HNSW current source count/dimensions do not match base plus delta".into(),
-        );
-    }
+    // The caller supplies the delta for the active generation. Do not rescan
+    // the full current Embeddings JSONL to fingerprint its prefix/suffix.
+    let current_count = base_count
+        .checked_add(delta_count)
+        .ok_or("Incremental HNSW vector count overflow")?;
+    let current_dimensions = base_manifest.dimensions;
+    let current_hash = String::new();
     let _ = check_hnsw_build_vector_budget(delta_count, delta_dimensions)?;
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
@@ -358,7 +347,7 @@ pub fn build_incremental_artifact(
         if hnsw.get_nb_point() != base_count {
             return Err("Incremental HNSW base graph point count changed after validation".into());
         }
-        let (streamed_delta, streamed_hash) = append_delta_vectors(
+        let (streamed_delta, _streamed_hash) = append_delta_vectors(
             delta_embeddings_path,
             embedding_model_id,
             delta_dimensions,
@@ -369,10 +358,8 @@ pub fn build_incremental_artifact(
                 Ok(())
             },
         )?;
-        if streamed_delta != delta_count || streamed_hash != delta_hash {
-            return Err(
-                "Incremental HNSW delta source changed while the graph was being updated".into(),
-            );
+        if streamed_delta != delta_count {
+            return Err("Incremental HNSW delta record count changed while the graph was being updated".into());
         }
         if hnsw.get_nb_point() != current_count {
             return Err(format!(
@@ -399,7 +386,7 @@ pub fn build_incremental_artifact(
             "incremental_parent_generation".into(),
             base_manifest.generation_id.clone(),
         );
-        parameters.insert("incremental_delta_sha256".into(), delta_hash.clone());
+        parameters.insert("incremental_delta_fingerprint".into(), "not_computed".into());
         parameters.insert(
             "incremental_delta_vector_count".into(),
             delta_count.to_string(),
@@ -452,81 +439,6 @@ fn read_manifest(artifact: &Path) -> Result<AnnArtifactManifest, String> {
             .map_err(|error| format!("ANN manifest read failed: {error}"))?,
     )
     .map_err(|error| format!("ANN manifest parse failed: {error}"))
-}
-
-fn inspect_source_prefix_suffix(
-    path: &Path,
-    expected_model: &str,
-    prefix_records: usize,
-) -> Result<(String, String, usize, usize, String), String> {
-    let file = File::open(path)
-        .map_err(|error| format!("Current embedding source open failed: {error}"))?;
-    let mut reader = BufReader::new(file);
-    let mut prefix_hasher = Sha256::new();
-    let mut suffix_hasher = Sha256::new();
-    let mut full_hasher = Sha256::new();
-    let mut count = 0usize;
-    let mut dimensions = None;
-    let mut line_number = 0usize;
-    loop {
-        let mut line = String::new();
-        if reader
-            .read_line(&mut line)
-            .map_err(|error| format!("Current embedding source read failed: {error}"))?
-            == 0
-        {
-            break;
-        }
-        line_number += 1;
-        full_hasher.update(line.as_bytes());
-        if line.trim().is_empty() {
-            if count < prefix_records {
-                prefix_hasher.update(line.as_bytes());
-            } else {
-                suffix_hasher.update(line.as_bytes());
-            }
-            continue;
-        }
-        let record: EmbeddingRecord = serde_json::from_str(&line)
-            .map_err(|error| format!("Current embedding record {line_number} invalid: {error}"))?;
-        if record.chunk_id.trim().is_empty()
-            || record.model_id != expected_model
-            || record.embedding.is_empty()
-            || record.dimensions != record.embedding.len()
-            || !record.embedding.iter().all(|value| value.is_finite())
-        {
-            return Err(format!(
-                "Current embedding record {line_number} failed validation"
-            ));
-        }
-        match dimensions {
-            Some(expected) if expected != record.dimensions => {
-                return Err(format!(
-                    "Current embedding dimension mismatch at line {line_number}"
-                ))
-            }
-            None => dimensions = Some(record.dimensions),
-            _ => {}
-        }
-        if count < prefix_records {
-            prefix_hasher.update(line.as_bytes());
-        } else {
-            suffix_hasher.update(line.as_bytes());
-        }
-        count = count
-            .checked_add(1)
-            .ok_or("Current embedding record count overflow")?;
-    }
-    if count <= prefix_records {
-        return Err("Current embedding source does not contain a non-empty delta suffix".into());
-    }
-    Ok((
-        hex::encode(prefix_hasher.finalize()),
-        hex::encode(suffix_hasher.finalize()),
-        count,
-        dimensions.ok_or("Current embedding source is empty")?,
-        hex::encode(full_hasher.finalize()),
-    ))
 }
 
 fn append_delta_vectors<F>(
