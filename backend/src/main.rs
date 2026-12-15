@@ -525,6 +525,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(execution_trace::get_execution_trace),
         )
         .route("/api/navigation/status", get(navigation::status))
+        .route("/api/navigation/sync", post(sync_navigation_catalog))
         .route("/api/navigation/search", post(navigation::search))
         .route("/api/navigation/resolve", get(navigation::resolve))
         .route("/health", get(health))
@@ -10066,6 +10067,18 @@ async fn run_knowledge_pipeline(
             "secondary_total_chunk_embeddings": secondary_embedding_stats.as_ref().map(|value| value.total_chunks)
         }
     })))
+}
+
+async fn sync_navigation_catalog(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    navigation::synchronize_catalog(&state.agent_db, &state.knowledge_root)
+        .await
+        .map(Json)
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Navigation catalog synchronization failed","details":error})),
+        ))
 }
 
 async fn sync_knowledge(
