@@ -4177,46 +4177,57 @@ fn dispatch_action(
                 )
                 .await?;
                 if let Some(execution_id) = query_execution_id.as_deref() {
+                    let context_limit = limit
+                        .unwrap_or(10)
+                        .saturating_add(workspace_query.chars().count() / 160)
+                        .clamp(5, 30);
                     match state
                         .workspace_manager
-                        .search_for_execution(
-                            crate::cognitive_workspace::WorkspaceIndex::Evidence,
+                        .search_context_for_execution(
                             execution_id,
                             &workspace_query,
-                            limit.unwrap_or(10),
+                            context_limit,
                         )
                         .await
                     {
                         Ok(records) if !records.is_empty() => {
+                            let context_budget = 8_000usize
+                                .saturating_add(workspace_query.chars().count().saturating_mul(32))
+                                .clamp(8_000, 24_000);
+                            let records = bound_workspace_context(records, context_budget);
+                            let evidence = records
+                                .iter()
+                                .filter(|record| {
+                                    record
+                                        .get("_workspace_index")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|index| index.ends_with("-evidence"))
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            let prior_results = records
+                                .iter()
+                                .filter(|record| {
+                                    record
+                                        .get("_workspace_index")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|index| index.ends_with("-agent-results"))
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>();
                             if let Some(object) = result.as_object_mut() {
-                                object.insert("workspace_evidence".into(), json!(records));
+                                object.insert("workspace_context".into(), json!(records));
+                                if !evidence.is_empty() {
+                                    object.insert("workspace_evidence".into(), json!(evidence));
+                                }
+                                if !prior_results.is_empty() {
+                                    object.insert("prior_agent_results".into(), json!(prior_results));
+                                }
                             }
                         }
                         Ok(_) => {}
                         Err(error) => {
-                            eprintln!(
-                                "Agent Navigation workspace evidence lookup skipped: {error}"
-                            );
-                        }
-                    }
-                    match state
-                        .workspace_manager
-                        .search_for_execution(
-                            crate::cognitive_workspace::WorkspaceIndex::AgentResults,
-                            execution_id,
-                            &workspace_query,
-                            5,
-                        )
-                        .await
-                    {
-                        Ok(records) if !records.is_empty() => {
-                            if let Some(object) = result.as_object_mut() {
-                                object.insert("prior_agent_results".into(), json!(records));
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            eprintln!("Agent Navigation prior-result lookup skipped: {error}");
+                            eprintln!("Agent Navigation workspace context lookup skipped: {error}");
                         }
                     }
                 }
@@ -4742,6 +4753,23 @@ fn dispatch_action(
 
         action_result
     }
+}
+
+fn bound_workspace_context(records: Vec<Value>, max_chars: usize) -> Vec<Value> {
+    let mut used = 0usize;
+    let mut bounded = Vec::new();
+    for record in records {
+        let size = record.to_string().len();
+        if !bounded.is_empty() && used.saturating_add(size) > max_chars {
+            break;
+        }
+        used = used.saturating_add(size);
+        bounded.push(record);
+        if used >= max_chars {
+            break;
+        }
+    }
+    bounded
 }
 
 fn action_name(action: &AgentAction) -> &'static str {
