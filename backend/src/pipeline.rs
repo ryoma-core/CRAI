@@ -1578,7 +1578,7 @@ pub fn build_generation(
         {
             // The source inventory changed between attempts. Keep the staging
             // directory and all per-document checkpoints; each checkpoint is
-            // independently revalidated against the current source SHA-256.
+            // matched against the current metadata-derived source version.
             write_json_atomically(&metadata_path, &expected_metadata)?;
         }
     } else {
