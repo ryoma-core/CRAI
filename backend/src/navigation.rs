@@ -1366,6 +1366,93 @@ pub async fn search(
         }
     }
 
+    if let Some(execution_id) = request.query_execution_id.as_deref() {
+        let evidence_records = hits
+            .iter()
+            .filter_map(|hit| {
+                let source_kind = hit.get("source_kind").and_then(Value::as_str)?;
+                let source_id = hit.get("source_id").and_then(Value::as_str)?;
+                if source_id.is_empty() {
+                    return None;
+                }
+                let title = hit.get("title").and_then(Value::as_str).unwrap_or(source_kind);
+                let content = hit
+                    .get("snippet")
+                    .and_then(Value::as_str)
+                    .or_else(|| hit.get("title").and_then(Value::as_str))
+                    .unwrap_or_default();
+                Some(json!({
+                    "record_kind": "retrieval_evidence",
+                    "title": title,
+                    "content": content,
+                    "source_id": source_id,
+                    "project_id": hit.get("project_id"),
+                    "metadata": {
+                        "trace_id": trace_id,
+                        "source_kind": source_kind,
+                        "namespace": hit.get("namespace"),
+                        "generation_id": hit.get("generation_id"),
+                        "source_path": hit.get("source_path"),
+                        "relevance_score": hit.get("relevance_score"),
+                        "score": hit.get("score")
+                    }
+                }))
+            })
+            .collect::<Vec<_>>();
+        let relationships = evidence_records
+            .iter()
+            .map(|record| {
+                json!({
+                    "record_kind": "evidence_relationship",
+                    "title": "Navigation trace references evidence",
+                    "content": format!(
+                        "{} -> {}:{}",
+                        trace_id,
+                        record.get("metadata")
+                            .and_then(|metadata| metadata.get("source_kind"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown"),
+                        record.get("source_id").and_then(Value::as_str).unwrap_or("")
+                    ),
+                    "source_id": trace_id,
+                    "project_id": request.project_id,
+                    "metadata": {
+                        "trace_id": trace_id,
+                        "target_source_id": record.get("source_id"),
+                        "target_source_kind": record.get("metadata").and_then(|metadata| metadata.get("source_kind")),
+                        "relationship": "retrieved_by"
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        if !evidence_records.is_empty() {
+            if let Err(error) = state
+                .workspace_manager
+                .index_for_execution(
+                    crate::cognitive_workspace::WorkspaceIndex::Evidence,
+                    execution_id,
+                    evidence_records,
+                )
+                .await
+            {
+                eprintln!("Navigation evidence workspace staging skipped: {error}");
+            }
+        }
+        if !relationships.is_empty() {
+            if let Err(error) = state
+                .workspace_manager
+                .index_for_execution(
+                    crate::cognitive_workspace::WorkspaceIndex::Relationships,
+                    execution_id,
+                    relationships,
+                )
+                .await
+            {
+                eprintln!("Navigation relationship workspace staging skipped: {error}");
+            }
+        }
+    }
+
     Ok(Json(json!({
         "trace_id":trace_id,
         "query_execution_id":request.query_execution_id,
