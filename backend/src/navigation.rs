@@ -119,6 +119,8 @@ pub struct SearchRequest {
     pub limit: Option<usize>,
     #[serde(default)]
     pub include_archived: bool,
+    #[serde(default)]
+    pub query_execution_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -515,7 +517,8 @@ pub async fn search(
         "searched_sources":searched,
         "archive_policy": if request.include_archived {"explicitly_enabled"} else {"active_only"},
         "knowledge_chunks":"hybrid_bm25_ann_adapter", "workspace":"latest_semantic_scan_adapter", "asset":"asset_job_catalog", "archive":"cold_archive_search_when_explicit",
-        "ranking":"source_recency_and_memory_confidence_v1"
+        "ranking":"unified_relevance_and_source_confidence_v2",
+        "query_execution_id":request.query_execution_id
     });
     record_trace(
         &state.agent_db,
@@ -527,6 +530,41 @@ pub async fn search(
     )
     .await
     .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    if let Some(query_execution_id) = request.query_execution_id.as_deref() {
+        let evidence = hits
+            .iter()
+            .map(|hit| {
+                let source_kind = hit.get("source_kind").and_then(Value::as_str).unwrap_or("unknown").to_string();
+                let source_id = hit.get("source_id").and_then(Value::as_str).unwrap_or_default().to_string();
+                let content = hit.get("snippet").and_then(Value::as_str)
+                    .or_else(|| hit.get("title").and_then(Value::as_str))
+                    .unwrap_or_default().to_string();
+                let metadata = json!({
+                    "trace_id":trace_id,
+                    "namespace":hit.get("namespace"),
+                    "project_id":hit.get("project_id"),
+                    "generation_id":hit.get("generation_id"),
+                    "source_path":hit.get("source_path"),
+                    "relevance_score":hit.get("relevance_score"),
+                    "score":hit.get("score")
+                });
+                crate::memory_lifecycle::RetrievalMemoryItem {
+                    source_kind,
+                    source_id,
+                    content,
+                    metadata,
+                }
+            })
+            .collect::<Vec<_>>();
+        crate::memory_lifecycle::store_retrieval_items(
+            state.user_db.clone(),
+            query_execution_id.to_string(),
+            evidence,
+        )
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
 
     Ok(Json(json!({
         "trace_id":trace_id,"query":query,"project_id":request.project_id,
@@ -782,6 +820,7 @@ mod tests {
             sources: Vec::new(),
             limit: None,
             include_archived: false,
+            query_execution_id: None,
         };
         assert!(source_enabled(&request, "conversation"));
         assert!(source_enabled(&request, "knowledge"));
