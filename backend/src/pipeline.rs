@@ -459,7 +459,7 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, Str
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact serialization failed: {error}"));
         }
-        if let Err(error) = writer.write_all(b"\\n") {
+        if let Err(error) = writer.write_all(b"\n") {
             drop(writer);
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact write failed: {error}"));
