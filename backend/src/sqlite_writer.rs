@@ -457,6 +457,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_writes_wait_for_direct_transaction_guard() {
+        let (pool, writer) = queue().await;
+        let guard = writer.lock_transaction().await;
+        let ticket = writer
+            .submit(
+                "guard-coordination",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("after-guard".into())],
+                )],
+            )
+            .await
+            .unwrap();
+
+        let status = writer.status(ticket.request_id()).await.unwrap().unwrap();
+        assert_eq!(status.status, "queued");
+        drop(guard);
+        ticket.wait().await.unwrap();
+
+        let status = writer.status(ticket.request_id()).await.unwrap().unwrap();
+        assert_eq!(status.status, "completed");
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn requests_are_processed_in_fifo_admission_order() {
         let (pool, writer) = queue().await;
         let mut tickets = Vec::new();
