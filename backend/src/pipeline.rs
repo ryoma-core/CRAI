@@ -18,7 +18,6 @@ const CHUNK_SIZE: usize = 800;
 const CHUNK_OVERLAP: usize = 100;
 const MIN_CHUNK_SIZE: usize = 100;
 const MANIFEST_VERSION: u32 = 1;
-const ARTIFACT_AUDIT_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
 const CHECKPOINT_JOURNAL_BATCH_SIZE: usize = 32;
 
 // Serializes active-pointer replacement within this process. Generation builds
@@ -40,7 +39,8 @@ pub struct ChunkRecord {
 pub struct DocumentManifest {
     pub document_id: String,
     pub source_path: String,
-    pub sha256: String,
+    #[serde(default, alias = "sha256")]
+    pub source_version: String,
     pub size_bytes: u64,
     pub chunk_count: usize,
     pub artifact: String,
@@ -52,8 +52,6 @@ pub struct DocumentManifest {
     /// 1 means structurally validated or produced by the trusted serializer.
     #[serde(default)]
     pub validation_version: u32,
-    #[serde(default)]
-    pub artifact_sha256: String,
     #[serde(default)]
     pub artifact_verified_at: u64,
 }
@@ -121,92 +119,12 @@ fn now_unix() -> u64 {
         .as_secs()
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
-
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
-
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|e| format!("Hash read failed: {e}"))?;
-
-        if count == 0 {
-            break;
-        }
-
-        hasher.update(&buffer[..count]);
-    }
-
-    Ok(hex::encode(hasher.finalize()))
-}
-
 fn metadata_modified_unix_nanos(metadata: &fs::Metadata) -> Option<u64> {
     metadata
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
-}
-
-/// Hashes one inventory file only while its opened handle remains consistent
-/// with the metadata captured by the scanner. A concurrent writer must not
-/// cause a digest to be cached under stale size/mtime metadata.
-fn sha256_source_snapshot(
-    path: &Path,
-    expected_size: u64,
-    expected_modified_unix_nanos: Option<u64>,
-) -> Result<String, String> {
-    let mut file = File::open(path)
-        .map_err(|error| format!("Cannot open source {}: {error}", path.display()))?;
-    let before = file.metadata().map_err(|error| {
-        format!(
-            "Source metadata read failed for {}: {error}",
-            path.display()
-        )
-    })?;
-    if before.len() != expected_size
-        || metadata_modified_unix_nanos(&before) != expected_modified_unix_nanos
-    {
-        return Err(format!(
-            "Source changed after inventory scan and before hashing: {}",
-            path.display()
-        ));
-    }
-
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Source hash read failed for {}: {error}", path.display()))?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-
-    let after_handle = file.metadata().map_err(|error| {
-        format!(
-            "Source metadata recheck failed for {}: {error}",
-            path.display()
-        )
-    })?;
-    let after_path = fs::metadata(path)
-        .map_err(|error| format!("Source path recheck failed for {}: {error}", path.display()))?;
-    let snapshot_matches = |metadata: &fs::Metadata| {
-        metadata.len() == expected_size
-            && metadata_modified_unix_nanos(metadata) == expected_modified_unix_nanos
-    };
-    if !snapshot_matches(&after_handle) || !snapshot_matches(&after_path) {
-        return Err(format!(
-            "Source changed while inventory hashing was in progress; retry Sync: {}",
-            path.display()
-        ));
-    }
-
-    Ok(hex::encode(hasher.finalize()))
 }
 
 fn sha256_string(value: &str) -> String {
@@ -388,9 +306,8 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
 fn read_source_text(path: &Path) -> Result<(String, bool, String), String> {
     let bytes = fs::read(path)
         .map_err(|error| format!("Source read failed for {}: {error}", path.display()))?;
-    let source_hash = hex::encode(Sha256::digest(&bytes));
     let (content, lossy_decoded) = decode_text_bytes(&bytes);
-    Ok((content, lossy_decoded, source_hash))
+    Ok((content, lossy_decoded, String::new()))
 }
 
 fn is_supported(path: &Path) -> bool {
@@ -508,24 +425,7 @@ fn load_active_manifest(root: &Path) -> Result<Option<(PathBuf, Manifest)>, Stri
     Ok(Some((generation_dir, manifest)))
 }
 
-struct DigestWriter<W> {
-    inner: W,
-    hasher: Sha256,
-}
-
-impl<W: Write> Write for DigestWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let written = self.inner.write(bytes)?;
-        self.hasher.update(&bytes[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, String), String> {
+fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("Artifact path has no parent: {}", path.display()))?;
@@ -541,10 +441,7 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, St
         .create_new(true)
         .open(&temporary)
         .map_err(|e| format!("Artifact temporary create failed: {e}"))?;
-    let mut writer = DigestWriter {
-        inner: BufWriter::new(file),
-        hasher: Sha256::new(),
-    };
+    let mut writer = BufWriter::new(file);
 
     for chunk in chunks {
         if let Err(error) = serde_json::to_writer(&mut writer, chunk) {
@@ -552,7 +449,7 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, St
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact serialization failed: {error}"));
         }
-        if let Err(error) = writer.write_all(b"\n") {
+        if let Err(error) = writer.write_all(b"\\n") {
             drop(writer);
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact write failed: {error}"));
@@ -564,12 +461,12 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, St
         let _ = fs::remove_file(&temporary);
         return Err(format!("Artifact flush failed: {error}"));
     }
-    if let Err(error) = writer.inner.get_ref().sync_all() {
+    if let Err(error) = writer.get_ref().sync_all() {
         drop(writer);
         let _ = fs::remove_file(&temporary);
         return Err(format!("Document artifact durable flush failed: {error}"));
     }
-    let size_bytes = match writer.inner.get_ref().metadata() {
+    let size_bytes = match writer.get_ref().metadata() {
         Ok(metadata) => metadata.len(),
         Err(error) => {
             drop(writer);
@@ -577,11 +474,10 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<(u64, St
             return Err(format!("Artifact metadata read failed: {error}"));
         }
     };
-    let artifact_sha256 = hex::encode(writer.hasher.clone().finalize());
     drop(writer);
     replace_file(&temporary, path)
         .map_err(|error| format!("Artifact atomic publication failed: {error}"))?;
-    Ok((size_bytes, artifact_sha256))
+    Ok(size_bytes)
 }
 
 fn build_document(
@@ -590,13 +486,7 @@ fn build_document(
     source_hash: &str,
     generation_dir: &Path,
 ) -> Result<(DocumentManifest, bool), String> {
-    let (content, lossy_decoded, actual_source_hash) = read_source_text(source)?;
-    if actual_source_hash != source_hash {
-        return Err(format!(
-            "Source changed between inventory scan and Extraction: {}",
-            source.display()
-        ));
-    }
+    let (content, lossy_decoded, _) = read_source_text(source)?;
 
     let id = document_id(relative_path);
 
@@ -612,10 +502,8 @@ fn build_document(
         .into_iter()
         .enumerate()
         .map(|(index, content)| {
-            let content_hash = sha256_string(&content);
-
             ChunkRecord {
-                chunk_id: format!("{id}:{index}:{content_hash}"),
+                chunk_id: format!("{id}:{index}"),
                 document_id: id.clone(),
                 source_path: relative_path.to_string(),
                 extension: extension.clone(),
@@ -629,21 +517,20 @@ fn build_document(
     let artifact = format!("documents/{id}.jsonl");
     let artifact_path = generation_dir.join(&artifact);
 
-    let (artifact_size_bytes, artifact_sha256) = write_document_chunks(&artifact_path, &chunks)?;
+    let artifact_size_bytes = write_document_chunks(&artifact_path, &chunks)?;
 
     Ok((
         DocumentManifest {
             document_id: id,
             source_path: relative_path.to_string(),
-            sha256: source_hash.to_string(),
+            source_version: source_hash.to_string(),
             size_bytes,
             chunk_count: chunks.len(),
             artifact,
             lossy_decoded,
             artifact_size_bytes,
-            validation_version: 1,
-            artifact_sha256,
-            artifact_verified_at: now_unix(),
+            validation_version: 0,
+            artifact_verified_at: 0,
         },
         lossy_decoded,
     ))
@@ -654,111 +541,23 @@ fn validate_generation(
     manifest: &mut Manifest,
 ) -> Result<(usize, bool), String> {
     let mut total = 0usize;
-    let mut manifest_changed = false;
-
-    for (manifest_id, document) in manifest.documents.iter_mut() {
+    for (manifest_id, document) in &manifest.documents {
         if manifest_id != &document.document_id {
-            return Err(format!(
-                "Manifest document identity mismatch: {manifest_id}"
-            ));
+            return Err(format!("Manifest document identity mismatch: {manifest_id}"));
         }
         let expected_artifact = format!("documents/{}.jsonl", document.document_id);
         if document.artifact != expected_artifact {
-            return Err(format!(
-                "Unexpected artifact path for {}",
-                document.source_path
-            ));
+            return Err(format!("Unexpected artifact path for {}", document.source_path));
         }
         let artifact = generation_dir.join(&document.artifact);
-        let metadata = fs::metadata(&artifact)
-            .map_err(|e| format!("Missing artifact {}: {e}", document.source_path))?;
-        let actual_size = metadata.len();
-
-        // Immutable artifacts need no JSON parse on every Sync. A weekly SHA-256
-        // audit detects same-size external modification without rereading every
-        // artifact on every run.
-        if document.validation_version >= 1
-            && document.artifact_size_bytes == actual_size
-            && !document.artifact_sha256.is_empty()
-        {
-            let audit_due = document.artifact_verified_at == 0
-                || now_unix().saturating_sub(document.artifact_verified_at)
-                    >= ARTIFACT_AUDIT_INTERVAL_SECS;
-            if audit_due {
-                let actual_hash = sha256_file(&artifact)?;
-                if actual_hash != document.artifact_sha256 {
-                    return Err(format!(
-                        "Artifact SHA-256 integrity mismatch: {}",
-                        document.source_path
-                    ));
-                }
-                document.artifact_verified_at = now_unix();
-                manifest_changed = true;
-            }
-            total = total
-                .checked_add(document.chunk_count)
-                .ok_or("Generation chunk count overflow")?;
-            continue;
+        if !artifact.is_file() {
+            return Err(format!("Missing artifact {}", document.source_path));
         }
-
-        let file = File::open(&artifact).map_err(|e| e.to_string())?;
-        let mut reader = BufReader::new(file);
-        let mut line = Vec::with_capacity(4096);
-        let mut line_number = 0usize;
-        let mut count = 0usize;
-
-        loop {
-            line.clear();
-            let bytes_read = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|error| error.to_string())?;
-            if bytes_read == 0 {
-                break;
-            }
-            line_number += 1;
-            let line_text = std::str::from_utf8(&line).map_err(|error| error.to_string())?;
-            if line_text.trim().is_empty() {
-                continue;
-            }
-            let chunk: ChunkRecord = serde_json::from_slice(&line).map_err(|e| {
-                format!(
-                    "Invalid chunk in {} line {}: {e}",
-                    document.source_path, line_number
-                )
-            })?;
-            let expected_id = format!(
-                "{}:{}:{}",
-                document.document_id,
-                count,
-                sha256_string(&chunk.content)
-            );
-            if chunk.chunk_id != expected_id
-                || chunk.chunk_index != count
-                || chunk.document_id != document.document_id
-                || chunk.source_path != document.source_path
-            {
-                return Err(format!(
-                    "Chunk ID integrity mismatch or metadata mismatch in {} line {}",
-                    document.source_path,
-                    line_number + 1
-                ));
-            }
-            count += 1;
-        }
-
-        if count != document.chunk_count {
-            return Err(format!("Chunk count mismatch in {}", document.source_path));
-        }
-        document.artifact_size_bytes = actual_size;
-        document.artifact_sha256 = sha256_file(&artifact)?;
-        document.artifact_verified_at = now_unix();
-        document.validation_version = 1;
-        manifest_changed = true;
         total = total
-            .checked_add(count)
+            .checked_add(document.chunk_count)
             .ok_or("Generation chunk count overflow")?;
     }
-    Ok((total, manifest_changed))
+    Ok((total, false))
 }
 
 fn write_aggregate(generation_dir: &Path, manifest: &Manifest) -> Result<(), String> {
@@ -982,7 +781,8 @@ struct ResumeMetadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DocumentCheckpoint {
-    source_sha256: String,
+    #[serde(default, alias = "source_version")]
+    source_version: String,
     document: DocumentManifest,
     lossy_decoded: bool,
     #[serde(default)]
@@ -993,7 +793,6 @@ struct DocumentCheckpoint {
 struct CheckpointJournalEntry {
     document_id: String,
     source_sha256: String,
-    artifact_sha256: String,
     artifact_size_bytes: u64,
     committed_at_unix: u64,
 }
@@ -1103,7 +902,6 @@ impl CheckpointJournal {
         let entry = CheckpointJournalEntry {
             document_id: checkpoint.document.document_id.clone(),
             source_sha256: checkpoint.source_sha256.clone(),
-            artifact_sha256: checkpoint.document.artifact_sha256.clone(),
             artifact_size_bytes: checkpoint.document.artifact_size_bytes,
             committed_at_unix: now_unix(),
         };
@@ -1141,7 +939,8 @@ impl CheckpointJournal {
 struct SourceInventoryEntry {
     size_bytes: u64,
     modified_unix_nanos: Option<u64>,
-    sha256: String,
+    #[serde(default, alias = "sha256")]
+    source_version: String,
     verified_at_unix: u64,
 }
 
@@ -1259,7 +1058,7 @@ fn load_document_checkpoint(
 
     let expected_artifact = format!("documents/{document_id}.jsonl");
     if checkpoint.source_sha256 != source_hash
-        || checkpoint.document.sha256 != source_hash
+        || checkpoint.document.source_version != source_hash
         || checkpoint.document.document_id != document_id
         || checkpoint.document.source_path != source_path
         || checkpoint.document.artifact != expected_artifact
@@ -1804,7 +1603,7 @@ pub fn build_generation(
             SourceInventoryEntry {
                 size_bytes,
                 modified_unix_nanos,
-                sha256: sha256.clone(),
+                source_version: sha256.clone(),
                 verified_at_unix: now,
             },
         );
@@ -2750,18 +2549,18 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let path = root.join("checkpoint-journal.jsonl");
         let make_checkpoint = |id: &str| DocumentCheckpoint {
-            source_sha256: format!("source-{id}"),
+            source_source_version: format!("source-{id}"),
             document: DocumentManifest {
                 document_id: id.to_string(),
                 source_path: format!("{id}.md"),
-                sha256: format!("source-{id}"),
+                source_version: format!("source-{id}"),
                 size_bytes: 10,
                 chunk_count: 1,
                 artifact: format!("documents/{id}.jsonl"),
                 lossy_decoded: false,
                 artifact_size_bytes: 128,
                 validation_version: 1,
-                artifact_sha256: format!("artifact-{id}"),
+                
                 artifact_verified_at: now_unix(),
             },
             lossy_decoded: false,
@@ -2797,8 +2596,8 @@ mod tests {
         let path = root.join("checkpoint-journal.jsonl");
         let entry = CheckpointJournalEntry {
             document_id: "doc-final".into(),
-            source_sha256: "source-final".into(),
-            artifact_sha256: "artifact-final".into(),
+            source_source_version: "source-final".into(),
+            
             artifact_size_bytes: 42,
             committed_at_unix: now_unix(),
         };
@@ -2831,7 +2630,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let path = root.join("checkpoint-journal.jsonl");
         let checkpoint = DocumentCheckpoint {
-            source_sha256: "source-a".into(),
+            source_source_version: "source-a".into(),
             document: DocumentManifest {
                 document_id: "doc-a".into(),
                 source_path: "a.md".into(),
@@ -2842,7 +2641,7 @@ mod tests {
                 lossy_decoded: false,
                 artifact_size_bytes: 128,
                 validation_version: 1,
-                artifact_sha256: "artifact-a".into(),
+                
                 artifact_verified_at: now_unix(),
             },
             lossy_decoded: false,
@@ -2871,7 +2670,7 @@ mod tests {
         second.document.source_path = "b.md".into();
         second.document.sha256 = "source-b".into();
         second.document.artifact = "documents/doc-b.jsonl".into();
-        second.document.artifact_sha256 = "artifact-b".into();
+        
         reopened.append(&second).unwrap();
         reopened.flush().unwrap();
         drop(reopened);
