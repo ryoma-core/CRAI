@@ -1093,19 +1093,26 @@ mod projection_checkpoint_tests {
         let pool = projection_pool().await;
         let first_hash = append_test_event(&pool, "event-1", "external-1", None, 101).await;
 
-        let first = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        let first = rebuild_project_projection(&pool, "projection-project")
+            .await
+            .unwrap();
         assert_eq!(first["mode"], "full_rebuild_integrity_checks_disabled");
         assert_eq!(first["processed_events"], 1);
         assert_eq!(first["source_counts"]["game"], 1);
 
         sqlx::query("UPDATE cross_system_projection_checkpoints SET checkpoint_hash='tampered' WHERE project_id=?")
             .bind("projection-project").execute(&pool).await.unwrap();
-        let repeated = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        let repeated = rebuild_project_projection(&pool, "projection-project")
+            .await
+            .unwrap();
         assert_eq!(repeated["processed_events"], 1);
         assert_eq!(repeated["source_counts"]["game"], 1);
 
-        let _second_hash = append_test_event(&pool, "event-2", "external-2", Some(&first_hash), 102).await;
-        let appended = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        let _second_hash =
+            append_test_event(&pool, "event-2", "external-2", Some(&first_hash), 102).await;
+        let appended = rebuild_project_projection(&pool, "projection-project")
+            .await
+            .unwrap();
         assert_eq!(appended["processed_events"], 2);
         assert_eq!(appended["source_counts"]["game"], 2);
         assert_eq!(appended["ledger_mutated"], false);
@@ -1121,11 +1128,17 @@ mod projection_checkpoint_tests {
             "external-1",
             Some("wrong-parent-hash"),
             101,
-        ).await;
-        let result = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        )
+        .await;
+        let result = rebuild_project_projection(&pool, "projection-project")
+            .await
+            .unwrap();
         assert_eq!(result["processed_events"], 1);
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_projection_checkpoints")
-            .fetch_one(&pool).await.unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_projection_checkpoints")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(count, 1);
         pool.close().await;
     }
@@ -1220,10 +1233,14 @@ mod reconciliation_tests {
                 event_type: Some("inference.completed".into()),
                 payload_sha256: Some("not-a-digest".into()),
             }],
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(source, "runtime");
         assert_eq!(expected.len(), 1);
-        assert_eq!(expected[0].event_type.as_deref(), Some("inference.completed"));
+        assert_eq!(
+            expected[0].event_type.as_deref(),
+            Some("inference.completed")
+        );
     }
 }
 
@@ -1574,9 +1591,14 @@ pub async fn get_projection(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    ensure_projection_schema(&state.agent_db).await.map_err(|error| {
-        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error})))
-    })?;
+    ensure_projection_schema(&state.agent_db)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error})),
+            )
+        })?;
     let row = sqlx::query(
         "SELECT schema_version,last_rowid,head_hash,source_counts_json,event_type_counts_json,updated_at_unix
          FROM cross_system_projection_checkpoints WHERE project_id=?"
