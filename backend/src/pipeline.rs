@@ -2751,7 +2751,7 @@ mod tests {
         assert_eq!(resumed.1.chunk_count, first.1.chunk_count);
 
         workspace.write_source("checkpoint.md", "Changed source invalidates checkpoint");
-        let changed_hash = sha256_file(&source).unwrap();
+        let changed_hash = source_version(&fs::metadata(&source).unwrap());
         assert_ne!(changed_hash, first_hash);
         let changed = process_source_document(
             &source,
