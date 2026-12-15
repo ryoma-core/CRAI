@@ -20816,3 +20816,45 @@ mod parent_execution_id_validation_tests {
         }
     }
 }
+
+
+#[cfg(test)]
+mod workspace_context_budget_tests {
+    use super::bound_workspace_context;
+    use serde_json::json;
+
+    #[test]
+    fn workspace_context_keeps_high_ranked_results_within_budget() {
+        let records = vec![
+            json!({"_relevance_score": 10.0, "content": "top"}),
+            json!({"_relevance_score": 8.0, "content": "second"}),
+            json!({"_relevance_score": 2.0, "content": "low"}),
+        ];
+
+        let bounded = bound_workspace_context(records, 60);
+        assert_eq!(bounded.len(), 2);
+        assert_eq!(
+            bounded[0].get("content").and_then(serde_json::Value::as_str),
+            Some("top")
+        );
+        assert_eq!(
+            bounded[1].get("content").and_then(serde_json::Value::as_str),
+            Some("second")
+        );
+    }
+
+    #[test]
+    fn workspace_context_always_keeps_one_result_when_it_exceeds_budget() {
+        let records = vec![
+            json!({"content": "a very large result"}),
+            json!({"content": "must not displace the first result"}),
+        ];
+
+        let bounded = bound_workspace_context(records, 1);
+        assert_eq!(bounded.len(), 1);
+        assert_eq!(
+            bounded[0].get("content").and_then(serde_json::Value::as_str),
+            Some("a very large result")
+        );
+    }
+}
