@@ -305,6 +305,49 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
     result.map(Json).ok_or_else(|| error(StatusCode::NOT_FOUND,"source reference not found in requested scope"))
 }
 
+/// Project-scoped workspace lookup used by every Agent role through the
+/// common Navigation interface. It reads the latest semantic scan projection,
+/// never performs an unrestricted filesystem walk.
+pub async fn search_workspace(
+    state: Arc<AppState>,
+    project_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Value, String> {
+    let query = query.trim();
+    if query.is_empty() || query.len() > 256 {
+        return Err("workspace navigation query must contain 1..256 bytes".into());
+    }
+    let limit = limit.clamp(1, 100);
+    let scan_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC LIMIT 1"
+    )
+    .bind(project_id)
+    .fetch_optional(&state.agent_db).await.map_err(|e| e.to_string())?;
+    let Some(scan_id) = scan_id else {
+        return Ok(json!({"query":query,"project_id":project_id,"count":0,"matches":[],"reason":"workspace_not_scanned"}));
+    };
+    let pattern = like_pattern(query);
+    let rows = sqlx::query(
+        "SELECT path,language,analysis_json,analysis_error FROM workspace_semantic_files
+         WHERE scan_id=? AND (path LIKE ? ESCAPE '\\' OR analysis_json LIKE ? ESCAPE '\\')
+         ORDER BY path LIMIT ?"
+    )
+    .bind(&scan_id).bind(&pattern).bind(&pattern).bind(limit as i64)
+    .fetch_all(&state.agent_db).await.map_err(|e| e.to_string())?;
+    let matches = rows.into_iter().map(|row| {
+        let analysis: Option<String> = row.try_get("analysis_json").ok();
+        json!({
+            "path":row.try_get::<String,_>("path").unwrap_or_default(),
+            "language":row.try_get::<String,_>("language").unwrap_or_default(),
+            "analysis":analysis.and_then(|value|serde_json::from_str::<Value>(&value).ok()).unwrap_or(Value::Null),
+            "analysis_error":row.try_get::<Option<String>,_>("analysis_error").unwrap_or(None),
+            "scan_id":scan_id
+        })
+    }).collect::<Vec<_>>();
+    Ok(json!({"query":query,"project_id":project_id,"scan_id":scan_id,"count":matches.len(),"matches":matches}))
+}
+
 pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
         .fetch_one(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
