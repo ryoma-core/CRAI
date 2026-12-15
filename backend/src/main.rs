@@ -8438,10 +8438,7 @@ async fn chat(
                         })
                         .collect::<Vec<_>>();
                     if let Err(error) = workspace
-                        .index_records(
-                            cognitive_workspace::WorkspaceIndex::Evidence,
-                            evidence,
-                        )
+                        .index_records(cognitive_workspace::WorkspaceIndex::Evidence, evidence)
                         .await
                     {
                         eprintln!("Cognitive Workspace evidence staging skipped: {error}");
