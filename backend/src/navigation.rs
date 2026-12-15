@@ -361,17 +361,26 @@ pub async fn synchronize_catalog(
         .map_err(|error| format!("Workspace catalog upsert failed: {error}"))?;
         workspace_files_indexed += 1;
 
-        if let Some(raw_analysis) = row.try_get::<Option<String>,_>("analysis_json").unwrap_or(None) {
+        if let Some(raw_analysis) = row
+            .try_get::<Option<String>, _>("analysis_json")
+            .unwrap_or(None)
+        {
             if let Ok(analysis) = serde_json::from_str::<Value>(&raw_analysis) {
                 if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
                     for symbol in symbols {
-                        let qualified_name = symbol.get("qualified_name")
+                        let qualified_name = symbol
+                            .get("qualified_name")
                             .or_else(|| symbol.get("name"))
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        if qualified_name.is_empty() { continue; }
+                        if qualified_name.is_empty() {
+                            continue;
+                        }
                         let symbol_namespace = format!("{scan_id}|{path}");
-                        let symbol_label = symbol.get("name").and_then(Value::as_str).unwrap_or(qualified_name);
+                        let symbol_label = symbol
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(qualified_name);
                         let symbol_metadata = json!({
                             "scan_id": scan_id, "path": path, "language": language,
                             "symbol": symbol
@@ -384,9 +393,13 @@ pub async fn synchronize_catalog(
                                project_id=excluded.project_id,display_label=excluded.display_label,
                                metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
                         )
-                        .bind(&symbol_namespace).bind(qualified_name).bind(&project_id)
-                        .bind(symbol_label).bind(symbol_metadata.to_string())
-                        .execute(&mut *tx).await
+                        .bind(&symbol_namespace)
+                        .bind(qualified_name)
+                        .bind(&project_id)
+                        .bind(symbol_label)
+                        .bind(symbol_metadata.to_string())
+                        .execute(&mut *tx)
+                        .await
                         .map_err(|error| format!("Workspace Symbol catalog upsert failed: {error}"))?;
                         workspace_symbols_indexed += 1;
                     }
@@ -406,8 +419,10 @@ pub async fn synchronize_catalog(
                          WHERE latest.project_id=s.project_id
                          ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
            )",
-    ).execute(&mut *tx).await
-      .map_err(|error| format!("Stale Workspace File catalog cleanup failed: {error}"))?;
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Stale Workspace File catalog cleanup failed: {error}"))?;
     sqlx::query(
         "DELETE FROM navigation_source_catalog
          WHERE source_kind='workspace_symbol'
@@ -419,8 +434,10 @@ pub async fn synchronize_catalog(
                          WHERE latest.project_id=s.project_id
                          ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
            )",
-    ).execute(&mut *tx).await
-      .map_err(|error| format!("Stale Workspace Symbol catalog cleanup failed: {error}"))?;
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Stale Workspace Symbol catalog cleanup failed: {error}"))?;
 
     let asset_projects = sqlx::query("SELECT id,name,target_project_id,description FROM asset_projects")
         .fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
