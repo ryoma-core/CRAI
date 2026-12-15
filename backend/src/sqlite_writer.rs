@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -34,7 +34,10 @@ pub struct WriteStatement {
 impl WriteStatement {
     /// Construct a statement from a trusted, compile-time SQL literal.
     pub fn new(sql: &'static str, binds: Vec<SqliteValue>) -> Self {
-        Self { sql: sql.to_owned(), binds }
+        Self {
+            sql: sql.to_owned(),
+            binds,
+        }
     }
 }
 
@@ -85,9 +88,12 @@ impl WriteTicket {
     }
 
     pub async fn wait(self) -> Result<WriteResult, String> {
-        self.completed
-            .await
-            .map_err(|_| format!("SQLite writer stopped before completing request {}", self.request_id))?
+        self.completed.await.map_err(|_| {
+            format!(
+                "SQLite writer stopped before completing request {}",
+                self.request_id
+            )
+        })?
     }
 }
 
@@ -130,7 +136,10 @@ impl SqliteWriteQueue {
                 Ok(requests) => {
                     for request in requests {
                         if let Err(error) = process_request(&worker_pool, &request).await {
-                            eprintln!("SQLite writer recovery failed for {}: {error}", request.request_id);
+                            eprintln!(
+                                "SQLite writer recovery failed for {}: {error}",
+                                request.request_id
+                            );
                         }
                     }
                 }
@@ -141,8 +150,12 @@ impl SqliteWriteQueue {
                 let encoded = match serde_json::to_string(&envelope.request) {
                     Ok(value) if value.len() <= MAX_REQUEST_BYTES => value,
                     Ok(_) => {
-                        let _ = envelope.accepted.send(Err("SQLite write request exceeds the 1 MiB limit".into()));
-                        let _ = envelope.completed.send(Err("SQLite write request exceeds the 1 MiB limit".into()));
+                        let _ = envelope
+                            .accepted
+                            .send(Err("SQLite write request exceeds the 1 MiB limit".into()));
+                        let _ = envelope
+                            .completed
+                            .send(Err("SQLite write request exceeds the 1 MiB limit".into()));
                         continue;
                     }
                     Err(error) => {
@@ -200,15 +213,22 @@ impl SqliteWriteQueue {
         .await
         .map_err(|error| error.to_string())?;
         row.map(|row| {
-            let result_json: Option<String> = row.try_get("result_json").map_err(|error| error.to_string())?;
-            let error: Option<String> = row.try_get("error_text").map_err(|error| error.to_string())?;
+            let result_json: Option<String> = row
+                .try_get("result_json")
+                .map_err(|error| error.to_string())?;
+            let error: Option<String> = row
+                .try_get("error_text")
+                .map_err(|error| error.to_string())?;
             Ok(WriteRequestStatus {
                 request_id: request_id.to_owned(),
                 status: row.try_get("status").map_err(|error| error.to_string())?,
-                result: result_json.map(|value| serde_json::from_str(&value).map_err(|error| error.to_string())).transpose()?,
+                result: result_json
+                    .map(|value| serde_json::from_str(&value).map_err(|error| error.to_string()))
+                    .transpose()?,
                 error,
             })
-        }).transpose()
+        })
+        .transpose()
     }
 
     /// Persists admission before returning the ticket. Sending to a full
@@ -219,7 +239,9 @@ impl SqliteWriteQueue {
         statements: Vec<WriteStatement>,
     ) -> Result<WriteTicket, String> {
         if statements.is_empty() || statements.len() > MAX_STATEMENTS_PER_REQUEST {
-            return Err(format!("SQLite write request must contain 1..={MAX_STATEMENTS_PER_REQUEST} statements"));
+            return Err(format!(
+                "SQLite write request must contain 1..={MAX_STATEMENTS_PER_REQUEST} statements"
+            ));
         }
         if statements.iter().any(|statement| {
             statement.sql.trim().is_empty()
@@ -311,10 +333,14 @@ async fn process_request(
                 last_insert_rowid = result.last_insert_rowid();
             }
             Err(error) => {
-                let message = format!("SQLite write request {} failed: {error}", request.request_id);
-                transaction.rollback().await.map_err(|rollback| {
-                    format!("{message}; rollback also failed: {rollback}")
-                })?;
+                let message = format!(
+                    "SQLite write request {} failed: {error}",
+                    request.request_id
+                );
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(|rollback| format!("{message}; rollback also failed: {rollback}"))?;
                 mark_failed(pool, &request.request_id, &message).await?;
                 return Err(message);
             }
@@ -336,7 +362,10 @@ async fn process_request(
     .execute(&mut *transaction)
     .await
     .map_err(|error| error.to_string())?;
-    transaction.commit().await.map_err(|error| error.to_string())?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(result)
 }
 
@@ -386,9 +415,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let writer = SqliteWriteQueue::start(pool.clone(), "test")
-            .await
-            .unwrap();
+        let writer = SqliteWriteQueue::start(pool.clone(), "test").await.unwrap();
         (pool, writer)
     }
 
@@ -397,20 +424,26 @@ mod tests {
         let (pool, writer) = queue().await;
         let mut tickets = Vec::new();
         for value in ["first", "second", "third"] {
-            tickets.push(writer.submit(
-                "fifo-test",
-                vec![WriteStatement::new(
-                    "INSERT INTO queue_test(value) VALUES(?)",
-                    vec![SqliteValue::Text(value.into())],
-                )],
-            ).await.unwrap());
+            tickets.push(
+                writer
+                    .submit(
+                        "fifo-test",
+                        vec![WriteStatement::new(
+                            "INSERT INTO queue_test(value) VALUES(?)",
+                            vec![SqliteValue::Text(value.into())],
+                        )],
+                    )
+                    .await
+                    .unwrap(),
+            );
         }
         for ticket in tickets {
             ticket.wait().await.unwrap();
         }
-        let values: Vec<String> = sqlx::query_scalar(
-            "SELECT value FROM queue_test ORDER BY id",
-        ).fetch_all(&pool).await.unwrap();
+        let values: Vec<String> = sqlx::query_scalar("SELECT value FROM queue_test ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         assert_eq!(values, vec!["first", "second", "third"]);
         pool.close().await;
     }
@@ -418,24 +451,29 @@ mod tests {
     #[tokio::test]
     async fn multi_statement_failure_rolls_back_and_status_is_queryable() {
         let (pool, writer) = queue().await;
-        let ticket = writer.submit(
-            "atomicity-test",
-            vec![
-                WriteStatement::new(
-                    "INSERT INTO queue_test(value) VALUES(?)",
-                    vec![SqliteValue::Text("must-rollback".into())],
-                ),
-                WriteStatement::new(
-                    "INSERT INTO missing_table(value) VALUES(?)",
-                    vec![SqliteValue::Text("failure".into())],
-                ),
-            ],
-        ).await.unwrap();
+        let ticket = writer
+            .submit(
+                "atomicity-test",
+                vec![
+                    WriteStatement::new(
+                        "INSERT INTO queue_test(value) VALUES(?)",
+                        vec![SqliteValue::Text("must-rollback".into())],
+                    ),
+                    WriteStatement::new(
+                        "INSERT INTO missing_table(value) VALUES(?)",
+                        vec![SqliteValue::Text("failure".into())],
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
         let request_id = ticket.request_id().to_owned();
         assert!(ticket.wait().await.is_err());
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(count, 0, "the whole request must roll back atomically");
 
         let status = writer.status(&request_id).await.unwrap().unwrap();
@@ -447,13 +485,16 @@ mod tests {
     #[tokio::test]
     async fn completed_request_status_survives_ticket_consumption() {
         let (pool, writer) = queue().await;
-        let ticket = writer.submit(
-            "status-test",
-            vec![WriteStatement::new(
-                "INSERT INTO queue_test(value) VALUES(?)",
-                vec![SqliteValue::Text("durable".into())],
-            )],
-        ).await.unwrap();
+        let ticket = writer
+            .submit(
+                "status-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("durable".into())],
+                )],
+            )
+            .await
+            .unwrap();
         let request_id = ticket.request_id().to_owned();
         ticket.wait().await.unwrap();
 
@@ -466,29 +507,39 @@ mod tests {
     #[tokio::test]
     async fn failed_request_is_reported_and_does_not_stop_later_requests() {
         let (pool, writer) = queue().await;
-        let failed = writer.execute(
-            "failure-test",
-            vec![WriteStatement::new(
-                "INSERT INTO missing_table(value) VALUES(?)",
-                vec![SqliteValue::Text("bad".into())],
-            )],
-        ).await;
+        let failed = writer
+            .execute(
+                "failure-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO missing_table(value) VALUES(?)",
+                    vec![SqliteValue::Text("bad".into())],
+                )],
+            )
+            .await;
         assert!(failed.is_err());
 
-        writer.execute(
-            "failure-test",
-            vec![WriteStatement::new(
-                "INSERT INTO queue_test(value) VALUES(?)",
-                vec![SqliteValue::Text("after-error".into())],
-            )],
-        ).await.unwrap();
+        writer
+            .execute(
+                "failure-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("after-error".into())],
+                )],
+            )
+            .await
+            .unwrap();
 
         let value: String = sqlx::query_scalar("SELECT value FROM queue_test")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(value, "after-error");
         let status: String = sqlx::query_scalar(
             "SELECT status FROM sqlite_write_requests ORDER BY sequence LIMIT 1",
-        ).fetch_one(&pool).await.unwrap();
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(status, "failed");
         pool.close().await;
     }
