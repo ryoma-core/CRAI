@@ -4111,6 +4111,7 @@ fn dispatch_action(
     state: Arc<AppState>,
     project_id: String,
     run_id: String,
+    query_execution_id: Option<String>,
     action_round: usize,
     action_index: usize,
     action: AgentAction,
@@ -4161,6 +4162,7 @@ fn dispatch_action(
                         sources,
                         limit,
                         include_archived,
+                        query_execution_id: query_execution_id.clone(),
                     },
                 )
                 .await
@@ -12237,6 +12239,10 @@ async fn execute_resumable_round(
         .map(|row| row.get::<i64, _>("action_index") as usize)
         .collect();
     let next_action_index = next_uncompleted_action_index(round_actions.len(), &completed);
+    let query_execution_id = request_payload
+        .get("crai_query_execution_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     {
         let mut tx = state
             .agent_db
@@ -12287,6 +12293,7 @@ async fn execute_resumable_round(
             state.clone(),
             project_id.clone(),
             run_id.clone(),
+            query_execution_id.clone(),
             action_round,
             index,
             action.clone(),
