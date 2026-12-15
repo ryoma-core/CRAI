@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 const ENVELOPE_SCHEMA: &str = "cr-evidence-envelope/1.0.0";
