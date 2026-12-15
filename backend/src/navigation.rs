@@ -274,6 +274,29 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
                 "status":row.try_get::<String,_>("status").unwrap_or_default(),
                 "snippet":snippet.chars().take(1200).collect::<String>()
             }));
+
+        let research_rows = sqlx::query(
+            "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
+             FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id
+             WHERE lower(r.query) LIKE ? AND (? IS NULL OR p.target_project_id=?)
+             ORDER BY r.created_at_unix DESC LIMIT ?"
+        )
+        .bind(&pattern)
+        .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+        .bind(limit as i64)
+        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        for row in research_rows {
+            hits.push(json!({
+                "source_kind":"asset_research_job",
+                "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                "query":row.try_get::<String,_>("query").unwrap_or_default(),
+                "status":row.try_get::<String,_>("status").unwrap_or_default(),
+                "error":row.try_get::<Option<String>,_>("error").unwrap_or(None),
+                "created_at_unix":row.try_get::<i64,_>("created_at_unix").unwrap_or_default()
+            }));
+        }
         }
     }
 
