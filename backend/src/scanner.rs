@@ -1,10 +1,8 @@
 use crate::source_filter;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{BufReader, Read},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -17,7 +15,6 @@ pub struct ScanRecord {
     pub extension: String,
     pub file_type: String,
     pub size_bytes: u64,
-    pub sha256: String,
 }
 
 #[derive(Serialize)]
@@ -48,25 +45,6 @@ fn classify(extension: &str) -> &'static str {
 
         _ => "other",
     }
-}
-
-fn calculate_sha256(path: &Path) -> std::io::Result<String> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-
-    loop {
-        let count = reader.read(&mut buffer)?;
-
-        if count == 0 {
-            break;
-        }
-
-        hasher.update(&buffer[..count]);
-    }
-
-    Ok(hex::encode(hasher.finalize()))
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
@@ -103,7 +81,6 @@ pub fn scan_knowledge(source_root: &Path, catalog_root: &Path) -> Result<ScanRes
 
     let mut records = Vec::new();
     let mut categories = HashMap::new();
-    let mut hashes = HashMap::<String, usize>::new();
 
     let mut total_bytes = 0u64;
     let mut document_files = 0usize;
@@ -153,10 +130,6 @@ pub fn scan_knowledge(source_root: &Path, catalog_root: &Path) -> Result<ScanRes
             .map(|component| component.as_os_str().to_string_lossy().to_string())
             .unwrap_or_else(|| "Unknown".to_string());
 
-        let sha256 = calculate_sha256(path)
-            .map_err(|e| format!("Failed to hash {}: {e}", path.display()))?;
-
-        *hashes.entry(sha256.clone()).or_insert(0) += 1;
         *categories.entry(category.clone()).or_insert(0) += 1;
 
         match file_type {
@@ -173,11 +146,11 @@ pub fn scan_knowledge(source_root: &Path, catalog_root: &Path) -> Result<ScanRes
             extension,
             file_type: file_type.to_string(),
             size_bytes,
-            sha256,
         });
     }
 
-    let duplicate_files = hashes.values().map(|count| count.saturating_sub(1)).sum();
+    // Content hashing and duplicate detection are intentionally excluded from catalog scans.
+    let duplicate_files = 0;
 
     let summary = ScanSummary {
         total_files: records.len(),
