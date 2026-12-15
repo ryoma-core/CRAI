@@ -3388,10 +3388,6 @@ async fn run_knowledge_acquisition_dataset(
             expected_quote: sqlx::Row::get(&row, "expected_quote"),
         })
         .collect();
-    let cases_json = serde_json::to_string(&cases).map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Stored evaluation cases could not be serialized", "details": error.to_string() })),
-    ))?;
     let content: String = sqlx::query_scalar(
         "SELECT content FROM knowledge_artifacts
          WHERE id = ? AND artifact_type = 'extracted_text'",
