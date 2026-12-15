@@ -279,7 +279,7 @@ pub async fn search(
         }
     }
 
-    if source_enabled(&request, "agent_run") {
+    if request.project_id.is_some() && source_enabled(&request, "agent_run") {
         let rows = sqlx::query(
             "SELECT r.id,r.project_id,r.status,r.request_text,r.final_answer,r.started_at_unix,p.name AS project_name
              FROM agent_runs r JOIN projects p ON p.id=r.project_id
@@ -358,7 +358,7 @@ pub async fn search(
         }
     }
 
-    if source_enabled(&request, "workspace") {
+    if request.project_id.is_some() && source_enabled(&request, "workspace") {
         let latest_scan: Option<String> = sqlx::query_scalar(
             "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC LIMIT 1"
         )
@@ -391,7 +391,7 @@ pub async fn search(
         }
     }
 
-    if source_enabled(&request, "asset") {
+    if request.project_id.is_some() && source_enabled(&request, "asset") {
         let rows = sqlx::query(
             "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,
                     p.target_project_id
@@ -578,6 +578,14 @@ pub async fn resolve(
 ) -> ApiResult {
     if request.source_id.trim().is_empty() || request.source_id.len() > 256 {
         return Err(error(StatusCode::BAD_REQUEST, "invalid source_id"));
+    }
+    if request.project_id.as_deref().is_some_and(|id| id.trim().is_empty() || id.len() > 128) {
+        return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
+    }
+    if matches!(request.source_kind.as_str(), "agent_run" | "workspace_file" | "asset_job" | "asset_research_job")
+        && request.project_id.is_none()
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "project-scoped source resolution requires project_id"));
     }
     let result = match request.source_kind.as_str() {
         "conversation" => {
