@@ -531,39 +531,49 @@ pub async fn search(
     .await
     .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
+    let mut working_memory_stored = 0usize;
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let evidence = hits
-            .iter()
-            .map(|hit| {
-                let source_kind = hit.get("source_kind").and_then(Value::as_str).unwrap_or("unknown").to_string();
-                let source_id = hit.get("source_id").and_then(Value::as_str).unwrap_or_default().to_string();
-                let content = hit.get("snippet").and_then(Value::as_str)
-                    .or_else(|| hit.get("title").and_then(Value::as_str))
-                    .unwrap_or_default().to_string();
-                let metadata = json!({
-                    "trace_id":trace_id,
-                    "namespace":hit.get("namespace"),
-                    "project_id":hit.get("project_id"),
-                    "generation_id":hit.get("generation_id"),
-                    "source_path":hit.get("source_path"),
-                    "relevance_score":hit.get("relevance_score"),
-                    "score":hit.get("score")
-                });
-                crate::memory_lifecycle::RetrievalMemoryItem {
-                    source_kind,
-                    source_id,
-                    content,
-                    metadata,
-                }
-            })
-            .collect::<Vec<_>>();
-        crate::memory_lifecycle::store_retrieval_items(
-            state.user_db.clone(),
-            query_execution_id.to_string(),
-            evidence,
+        let active: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)",
         )
+        .bind(query_execution_id)
+        .fetch_one(&state.user_db)
         .await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if active != 0 {
+            let evidence = hits
+                .iter()
+                .map(|hit| {
+                    let source_kind = hit.get("source_kind").and_then(Value::as_str).unwrap_or("unknown").to_string();
+                    let source_id = hit.get("source_id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let content = hit.get("snippet").and_then(Value::as_str)
+                        .or_else(|| hit.get("title").and_then(Value::as_str))
+                        .unwrap_or_default().to_string();
+                    let metadata = json!({
+                        "trace_id":trace_id,
+                        "namespace":hit.get("namespace"),
+                        "project_id":hit.get("project_id"),
+                        "generation_id":hit.get("generation_id"),
+                        "source_path":hit.get("source_path"),
+                        "relevance_score":hit.get("relevance_score"),
+                        "score":hit.get("score")
+                    });
+                    crate::memory_lifecycle::RetrievalMemoryItem {
+                        source_kind,
+                        source_id,
+                        content,
+                        metadata,
+                    }
+                })
+                .collect::<Vec<_>>();
+            working_memory_stored = crate::memory_lifecycle::store_retrieval_items(
+                state.user_db.clone(),
+                query_execution_id.to_string(),
+                evidence,
+            )
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        }
     }
 
     Ok(Json(json!({
