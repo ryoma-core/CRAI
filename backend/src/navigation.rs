@@ -1105,15 +1105,10 @@ mod tests {
             document_id.clone(),
             json!({"artifact":format!("documents/{document_id}.jsonl")}),
         );
-        fs::write(
-            generation_dir.join("manifest.json"),
-            json!({
-                "generation_id":generation_id,
-                "documents":documents
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let manifest_json = format!(
+            r#"{{"generation_id":"{generation_id}","documents":{{"{document_id}":{{"artifact":"documents/{document_id}.jsonl"}}}}}}"#
+        );
+        fs::write(generation_dir.join("manifest.json"), manifest_json).unwrap();
         let chunk_id = format!("{document_id}:0");
         let chunk = json!({
             "chunk_id":chunk_id,
