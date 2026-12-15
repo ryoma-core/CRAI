@@ -279,14 +279,21 @@ pub async fn synchronize_catalog(
                AND seen.native_id=navigation_source_catalog.native_id
            )",
     )
-    .execute(&mut *tx).await
+    .execute(&mut *tx)
+    .await
     .map_err(|error| format!("Stale Knowledge Chunk catalog cleanup failed: {error}"))?;
-    sqlx::query("DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_item' AND namespace<>?")
-        .bind(&generation_id).execute(&mut *tx).await
-        .map_err(|error| format!("Stale Knowledge Item catalog cleanup failed: {error}"))?;
+    sqlx::query(
+        "DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_item' AND namespace<>?",
+    )
+    .bind(&generation_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Stale Knowledge Item catalog cleanup failed: {error}"))?;
 
     let projects = sqlx::query("SELECT id,name,description,root_path FROM projects")
-        .fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
     for row in projects {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
         let name: String = row.try_get("name").unwrap_or_default();
@@ -302,8 +309,13 @@ pub async fn synchronize_catalog(
                project_id=excluded.project_id,display_label=excluded.display_label,
                metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
         )
-        .bind(&id).bind(&id).bind(&name).bind(metadata.to_string())
-        .execute(&mut *tx).await.map_err(|error| format!("Project catalog upsert failed: {error}"))?;
+        .bind(&id)
+        .bind(&id)
+        .bind(&name)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Project catalog upsert failed: {error}"))?;
         projects_indexed += 1;
     }
 
@@ -311,19 +323,25 @@ pub async fn synchronize_catalog(
         "SELECT s.project_id,s.id AS scan_id,f.path,f.language,f.analysis_json
          FROM workspace_scan_runs s
          JOIN workspace_semantic_files f ON f.scan_id=s.id
-         JOIN (
-           SELECT project_id,MAX(scanned_at_unix) AS latest_scan
-           FROM workspace_scan_runs GROUP BY project_id
-         ) latest ON latest.project_id=s.project_id AND latest.latest_scan=s.scanned_at_unix",
-    ).fetch_all(&mut *tx).await.map_err(|error| format!("Workspace catalog query failed: {error}"))?;
+         WHERE s.id=(
+           SELECT latest.id FROM workspace_scan_runs latest
+           WHERE latest.project_id=s.project_id
+           ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1
+         )",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| format!("Workspace catalog query failed: {error}"))?;
     for row in workspace_rows {
-        let project_id: String = row.try_get("project_id").map_err(|error| error.to_string())?;
+        let project_id: String = row
+            .try_get("project_id")
+            .map_err(|error| error.to_string())?;
         let scan_id: String = row.try_get("scan_id").map_err(|error| error.to_string())?;
         let path: String = row.try_get("path").map_err(|error| error.to_string())?;
         let language: String = row.try_get("language").unwrap_or_default();
         let metadata = json!({
-            "scan_id": scan_id, "language": language,
-            "analysis": row.try_get::<Option<String>,_>("analysis_json").unwrap_or(None)
+            "scan_id": scan_id,
+            "language": language
         });
         sqlx::query(
             "INSERT INTO navigation_source_catalog
@@ -333,8 +351,14 @@ pub async fn synchronize_catalog(
                project_id=excluded.project_id,display_label=excluded.display_label,
                metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
         )
-        .bind(&scan_id).bind(&path).bind(&project_id).bind(&path).bind(metadata.to_string())
-        .execute(&mut *tx).await.map_err(|error| format!("Workspace catalog upsert failed: {error}"))?;
+        .bind(&scan_id)
+        .bind(&path)
+        .bind(&project_id)
+        .bind(&path)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Workspace catalog upsert failed: {error}"))?;
         workspace_files_indexed += 1;
 
         if let Some(raw_analysis) = row.try_get::<Option<String>,_>("analysis_json").unwrap_or(None) {
