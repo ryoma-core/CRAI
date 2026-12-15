@@ -1137,6 +1137,14 @@ pub async fn resolve(
     if let Some(project_id) = request.project_id.as_deref() {
         crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
             .await?;
+    } else if request.source_kind == "project" {
+        crate::agent_control::require_permission(
+            &state,
+            &request.source_id,
+            "workspace.read",
+            "project",
+        )
+        .await?;
     }
     if matches!(
         request.source_kind.as_str(),
@@ -1552,7 +1560,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(Json(json!({
         "status":"ready","catalog_database":"agent_db","source_databases":["user_db","agent_db"],
         "trace_count":traces,"catalog_reference_count":catalog,
-        "available_adapters":["conversation","agent_run","cognitive_memory","knowledge_bm25_ann","workspace_index","asset_work","cold_archive"],
+        "available_adapters":["conversation","agent_run","project_catalog","knowledge_item_catalog","knowledge_bm25_ann","workspace_file","workspace_symbol","asset_work","asset_research","cognitive_memory","cold_archive"],
         "deferred_adapters":[]
     })))
 }
