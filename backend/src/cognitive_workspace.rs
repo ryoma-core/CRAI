@@ -323,7 +323,7 @@ impl WorkspaceManager {
                 object.insert("created_at_unix".into(), json!(now));
                 object.insert(
                     "lease_expires_at_unix".into(),
-                    json!(now.saturating_add(self.ttl.as_secs().min(i64::MAX as u64) as i64)),
+                    json!(lease_expires_at(now, self.ttl)),
                 );
                 body.push_str(
                     &serde_json::to_string(&source).map_err(|error| {
@@ -552,7 +552,7 @@ impl WorkspaceManager {
             return Ok(());
         }
         let now = unix_time();
-        let expires_at = now.saturating_add(self.ttl.as_secs().min(i64::MAX as u64) as i64);
+        let expires_at = lease_expires_at(now, self.ttl);
         for kind in WORKSPACE_INDEX_KINDS {
             let url = self.url(&format!(
                 "{}/_update_by_query?conflicts=proceed&refresh=false",
@@ -735,6 +735,10 @@ fn env_flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn lease_expires_at(now: i64, ttl: Duration) -> i64 {
+    now.saturating_add(ttl.as_secs().min(i64::MAX as u64) as i64)
+}
+
 fn unix_time() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -763,5 +767,17 @@ mod tests {
         let ttl = Duration::from_secs(600);
         let cutoff = unix_time().saturating_sub(ttl.as_secs() as i64);
         assert!(cutoff <= unix_time());
+    }
+
+    #[test]
+    fn workspace_lease_expiration_is_monotonic_and_saturating() {
+        assert_eq!(
+            lease_expires_at(100, Duration::from_secs(60)),
+            160
+        );
+        assert_eq!(
+            lease_expires_at(i64::MAX - 5, Duration::from_secs(60)),
+            i64::MAX
+        );
     }
 }
