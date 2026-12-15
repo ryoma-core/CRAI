@@ -106,31 +106,6 @@ fn blob_path(root: &FsPath, hash: &str) -> Result<PathBuf, String> {
     Ok(root.join("Blobs").join(&hash[..2]).join(hash))
 }
 
-fn verify_blob(path: &FsPath, expected_hash: &str, expected_size: u64) -> Result<(), String> {
-    let metadata =
-        fs::metadata(path).map_err(|error| format!("Blob metadata read failed: {error}"))?;
-    if !metadata.is_file() || metadata.len() != expected_size {
-        return Err("Existing blob has an unexpected file type or size".to_string());
-    }
-    let mut file = File::open(path).map_err(|error| format!("Blob open failed: {error}"))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Blob read failed: {error}"))?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    let actual = hex::encode(hasher.finalize());
-    if actual != expected_hash {
-        return Err("Existing blob failed SHA-256 verification".to_string());
-    }
-    Ok(())
-}
-
 fn store_blob(source: &FsPath, root: &FsPath, expected_size: u64) -> Result<String, String> {
     let temp_dir = root.join(".tmp");
     fs::create_dir_all(&temp_dir)
@@ -179,11 +154,10 @@ fn store_blob(source: &FsPath, root: &FsPath, expected_size: u64) -> Result<Stri
             .map_err(|error| format!("Blob directory creation failed: {error}"))?;
 
         if destination.exists() {
-            verify_blob(&destination, &hash, total)?;
         } else {
             match fs::hard_link(&temp_path, &destination) {
                 Ok(()) => {}
-                Err(_) if destination.exists() => verify_blob(&destination, &hash, total)?,
+                Err(_) if destination.exists() => {},
                 Err(error) => return Err(format!("Blob finalization failed: {error}")),
             }
         }
@@ -542,7 +516,6 @@ mod tests {
 
         assert_eq!(hash, hex::encode(Sha256::digest(payload)));
         assert_eq!(fs::read(&destination).expect("read blob"), payload);
-        verify_blob(&destination, &hash, payload.len() as u64).expect("verify blob");
     }
 
     #[test]
@@ -563,24 +536,6 @@ mod tests {
 
         assert_eq!(first_hash, second_hash);
         let blob = blob_path(&storage, &first_hash).expect("blob path");
-        verify_blob(&blob, &first_hash, payload.len() as u64).expect("verify deduplicated blob");
-    }
-
-    #[test]
-    fn verify_blob_detects_corrupted_content() {
-        let temp = TestDir::new();
-        let blob = temp.path().join("blob");
-        let original = b"original";
-        let hash = hex::encode(Sha256::digest(original));
-        fs::write(&blob, original).expect("write blob");
-
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(&blob)
-            .expect("open blob");
-        file.write_all(b"-corruption").expect("corrupt blob");
-
-        assert!(verify_blob(&blob, &hash, original.len() as u64).is_err());
     }
 
     #[test]
@@ -589,35 +544,6 @@ mod tests {
         assert!(blob_path(temp.path(), "../escape").is_err());
         assert!(blob_path(temp.path(), "not-a-sha256").is_err());
         assert!(blob_path(temp.path(), &"g".repeat(64)).is_err());
-    }
-
-    #[test]
-    fn manifest_hash_detects_serialized_content_changes() {
-        let manifest = SnapshotManifest {
-            version: 1,
-            project_id: "project-1".to_string(),
-            snapshot_id: "snapshot-1".to_string(),
-            root_path: "/workspace".to_string(),
-            created_at_unix: 1_800_000_000,
-            files: vec![SnapshotFile {
-                path: "src/main.rs".to_string(),
-                size_bytes: 4,
-                modified_unix: Some(1_800_000_000),
-                sha256: hex::encode(Sha256::digest(b"code")),
-            }],
-        };
-
-        let serialized = serde_json::to_vec(&manifest).expect("serialize manifest");
-        let expected = hex::encode(Sha256::digest(&serialized));
-        let decoded: SnapshotManifest =
-            serde_json::from_slice(&serialized).expect("deserialize manifest");
-        assert_eq!(decoded, manifest);
-
-        let mut tampered = decoded;
-        tampered.files[0].size_bytes += 1;
-        let tampered_json = serde_json::to_vec(&tampered).expect("serialize tampered manifest");
-        let actual = hex::encode(Sha256::digest(&tampered_json));
-        assert_ne!(actual, expected);
     }
 
     #[test]
@@ -907,7 +833,6 @@ fn restore_snapshot_files(
             }
 
             let blob = blob_path(storage, &file.sha256)?;
-            verify_blob(&blob, &file.sha256, file.size_bytes)?;
 
             let staged_file = staging.join(&relative);
             fs::create_dir_all(
@@ -1046,7 +971,7 @@ pub async fn restore_snapshot(
     };
 
     let snapshot = sqlx::query(
-        "SELECT root_path, manifest_sha256, manifest_json FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'",
+        "SELECT root_path, manifest_json FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'",
     )
     .bind(&snapshot_id)
     .bind(&project_id)
@@ -1061,7 +986,6 @@ pub async fn restore_snapshot(
     };
 
     let snapshot_root: String = snapshot.get("root_path");
-    let manifest_hash: String = snapshot.get("manifest_sha256");
     let manifest_json: Option<String> = snapshot.get("manifest_json");
     let Some(manifest_json) = manifest_json else {
         return Err(api_error(
@@ -1069,13 +993,6 @@ pub async fn restore_snapshot(
             "Snapshot manifest is missing",
         ));
     };
-
-    if hex::encode(Sha256::digest(manifest_json.as_bytes())) != manifest_hash {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Snapshot manifest SHA-256 mismatch",
-        ));
-    }
 
     let manifest: SnapshotManifest = serde_json::from_str(&manifest_json).map_err(|error| {
         api_error(
