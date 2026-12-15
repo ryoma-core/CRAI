@@ -14,7 +14,7 @@ concurrency:
   group: crai-ci-windows-${{ github.ref }}
   cancel-in-progress: true
 
-# CRAI runtime validation targets Windows; the current master commit is verified on Windows runners.
+# CRAI runtime validation targets Windows; backend tests and release builds run on Windows runners.
 jobs:
   backend:
     name: Backend Windows format, check, tests, and release build
