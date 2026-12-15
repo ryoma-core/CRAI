@@ -133,8 +133,6 @@ pub async fn synchronize_catalog(
     pool: &SqlitePool,
     knowledge_root: &std::path::Path,
 ) -> Result<Value, String> {
-    use sqlx::Sqlite;
-
     let generation_id = fs::read_to_string(
         knowledge_root.join("State").join("active-generation.txt"),
     )
