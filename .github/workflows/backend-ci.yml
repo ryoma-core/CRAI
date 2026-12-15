@@ -14,7 +14,7 @@ concurrency:
   group: crai-ci-windows-${{ github.ref }}
   cancel-in-progress: true
 
-# CRAI runtime validation targets Windows; Linux runner coverage is intentionally omitted.
+# CRAI runtime validation targets Windows; backend, frontend, and SDK checks run on Windows runners.
 jobs:
   backend:
     name: Backend Windows format, check, tests, and release build
