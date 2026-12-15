@@ -4183,11 +4183,7 @@ fn dispatch_action(
                         .clamp(5, 30);
                     match state
                         .workspace_manager
-                        .search_context_for_execution(
-                            execution_id,
-                            &workspace_query,
-                            context_limit,
-                        )
+                        .search_context_for_execution(execution_id, &workspace_query, context_limit)
                         .await
                     {
                         Ok(records) if !records.is_empty() => {
@@ -4221,7 +4217,8 @@ fn dispatch_action(
                                     object.insert("workspace_evidence".into(), json!(evidence));
                                 }
                                 if !prior_results.is_empty() {
-                                    object.insert("prior_agent_results".into(), json!(prior_results));
+                                    object
+                                        .insert("prior_agent_results".into(), json!(prior_results));
                                 }
                             }
                         }
@@ -20817,7 +20814,6 @@ mod parent_execution_id_validation_tests {
     }
 }
 
-
 #[cfg(test)]
 mod workspace_context_budget_tests {
     use super::bound_workspace_context;
@@ -20834,11 +20830,15 @@ mod workspace_context_budget_tests {
         let bounded = bound_workspace_context(records, 100);
         assert_eq!(bounded.len(), 2);
         assert_eq!(
-            bounded[0].get("content").and_then(serde_json::Value::as_str),
+            bounded[0]
+                .get("content")
+                .and_then(serde_json::Value::as_str),
             Some("top")
         );
         assert_eq!(
-            bounded[1].get("content").and_then(serde_json::Value::as_str),
+            bounded[1]
+                .get("content")
+                .and_then(serde_json::Value::as_str),
             Some("second")
         );
     }
