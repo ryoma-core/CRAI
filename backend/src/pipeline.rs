@@ -1524,7 +1524,7 @@ pub fn build_generation(
         )?;
         stats.source_bytes = source_bytes_total;
         stats.source_hash_bytes_read = source_hash_bytes_read;
-        stats.hash_cache_hits = reused_hashes;
+        stats.hash_cache_hits = hash_cache_hits;
         stats.hash_cache_misses = hash_cache_misses;
         stats.inventory_elapsed_ms = inventory_elapsed_ms;
         stats.total_elapsed_ms = total_started.elapsed().as_millis() as u64;
@@ -1685,7 +1685,7 @@ pub fn build_generation(
         reused_active_generation: false,
         source_bytes: source_bytes_total,
         source_hash_bytes_read,
-        hash_cache_hits: reused_hashes,
+        hash_cache_hits: hash_cache_hits,
         hash_cache_misses,
         inventory_elapsed_ms,
         extraction_elapsed_ms: extraction_started.elapsed().as_millis() as u64,
