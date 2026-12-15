@@ -260,6 +260,7 @@ pub async fn select_evidence(
     };
     let allowed = candidates
         .iter()
+        .take(12)
         .map(|candidate| candidate.chunk_id.as_str())
         .collect::<HashSet<_>>();
     let mut seen = HashSet::new();
