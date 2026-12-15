@@ -8135,26 +8135,52 @@ async fn chat(
             .as_ref()
             .map(|plan| plan.intent.as_str())
             .unwrap_or("general_conversation");
-        let reasoning_runtime_url = std::env::var("CRAI_REASONING_RUNTIME_URL")
-            .unwrap_or_else(|_| state.runtime_url.clone());
-        let reasoning_model = std::env::var("CRAI_REASONING_MODEL")
+        let reasoning_runtime_override = std::env::var("CRAI_REASONING_RUNTIME_URL").ok();
+        let reasoning_model_override = std::env::var("CRAI_REASONING_MODEL")
             .ok()
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| payload.get("model").and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_else(|| "default".to_string());
+            .filter(|value| !value.trim().is_empty());
         let needs_llm_intent_analysis = cognitive_plan
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
         let llm_intent_analysis = if needs_llm_intent_analysis {
-            evidence_reasoning::analyze_intent(
-                &state.client,
-                &reasoning_runtime_url,
-                &reasoning_model,
-                &query,
-                deterministic_intent,
-            )
-            .await
+            match state
+                .runtime_manager
+                .lease_for_request(
+                    runtime_manager::RuntimeProfile::General,
+                    runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+                )
+                .await
+            {
+                Ok(lease) => {
+                    let reasoning_runtime_url = reasoning_runtime_override
+                        .as_deref()
+                        .unwrap_or_else(|| lease.base_url())
+                        .to_string();
+                    let reasoning_model = reasoning_model_override
+                        .clone()
+                        .or_else(|| lease.model_id().map(str::to_owned))
+                        .unwrap_or_else(|| "default".to_string());
+                    let analysis = evidence_reasoning::analyze_intent(
+                        &state.client,
+                        &reasoning_runtime_url,
+                        &reasoning_model,
+                        &query,
+                        deterministic_intent,
+                    )
+                    .await;
+                    drop(lease);
+                    analysis
+                }
+                Err(error) => evidence_reasoning::IntentAnalysis {
+                    intent: deterministic_intent.to_string(),
+                    subquestions: Vec::new(),
+                    reasoning_summary: "Runtime admission unavailable; deterministic planning retained.".into(),
+                    verification_required: deterministic_intent != "general_conversation",
+                    source: "deterministic_fallback",
+                    fallback_reason: Some(format!("runtime admission failed: {error}")),
+                },
+            }
         } else {
             evidence_reasoning::IntentAnalysis {
                 intent: deterministic_intent.to_string(),
@@ -8772,14 +8798,41 @@ async fn chat(
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
         let evidence_selection = if should_select_evidence && chunks.len() > 1 {
-            evidence_reasoning::select_evidence(
-                &state.client,
-                &reasoning_runtime_url,
-                &reasoning_model,
-                &query,
-                &chunks,
-            )
-            .await
+            match state
+                .runtime_manager
+                .lease_for_request(
+                    runtime_manager::RuntimeProfile::General,
+                    runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+                )
+                .await
+            {
+                Ok(lease) => {
+                    let reasoning_runtime_url = reasoning_runtime_override
+                        .as_deref()
+                        .unwrap_or_else(|| lease.base_url())
+                        .to_string();
+                    let reasoning_model = reasoning_model_override
+                        .clone()
+                        .or_else(|| lease.model_id().map(str::to_owned))
+                        .unwrap_or_else(|| "default".to_string());
+                    let selection = evidence_reasoning::select_evidence(
+                        &state.client,
+                        &reasoning_runtime_url,
+                        &reasoning_model,
+                        &query,
+                        &chunks,
+                    )
+                    .await;
+                    drop(lease);
+                    selection
+                }
+                Err(error) => evidence_reasoning::EvidenceSelection {
+                    selected_chunk_ids: chunks.iter().take(6).map(|chunk| chunk.chunk_id.clone()).collect(),
+                    reasoning_summary: "Runtime admission unavailable; highest-ranked evidence retained.".into(),
+                    source: "retrieval_rank_fallback",
+                    fallback_reason: Some(format!("runtime admission failed: {error}")),
+                },
+            }
         } else {
             evidence_reasoning::EvidenceSelection {
                 selected_chunk_ids: chunks.iter().take(8).map(|chunk| chunk.chunk_id.clone()).collect(),
