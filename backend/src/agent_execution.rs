@@ -4112,6 +4112,7 @@ fn dispatch_action(
     project_id: String,
     run_id: String,
     query_execution_id: Option<String>,
+    parent_execution_id: Option<String>,
     action_round: usize,
     action_index: usize,
     action: AgentAction,
@@ -4163,6 +4164,7 @@ fn dispatch_action(
                         limit,
                         include_archived,
                         query_execution_id: query_execution_id.clone(),
+                        parent_execution_id: parent_execution_id.clone(),
                     },
                 )
                 .await
@@ -12243,6 +12245,10 @@ async fn execute_resumable_round(
         .get("crai_query_execution_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let parent_execution_id = request_payload
+        .get("crai_parent_execution_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     {
         let mut tx = state
             .agent_db
@@ -12294,6 +12300,7 @@ async fn execute_resumable_round(
             project_id.clone(),
             run_id.clone(),
             query_execution_id.clone(),
+            parent_execution_id.clone(),
             action_round,
             index,
             action.clone(),
