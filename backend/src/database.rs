@@ -2503,6 +2503,16 @@ impl Drop for QueryExecutionGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlite_pool_limit_is_bounded_and_falls_back_safely() {
+        assert_eq!(configured_pool_limit(Some("8"), 4), 8);
+        assert_eq!(configured_pool_limit(Some("1"), 4), 1);
+        assert_eq!(configured_pool_limit(Some("0"), 4), 4);
+        assert_eq!(configured_pool_limit(Some("33"), 4), 4);
+        assert_eq!(configured_pool_limit(Some("invalid"), 4), 4);
+        assert_eq!(configured_pool_limit(None, 6), 6);
+    }
     use sqlx::sqlite::SqlitePoolOptions;
     use uuid::Uuid;
 
