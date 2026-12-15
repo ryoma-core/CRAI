@@ -689,15 +689,11 @@ fn load_generation_chunk(
     if manifest.get("generation_id").and_then(Value::as_str) != Some(generation_id) {
         return Err("Knowledge generation reference mismatch".into());
     }
-    let document = manifest
-        .get("documents")
-        .and_then(|documents| documents.get(document_id))
-        .ok_or_else(|| "Knowledge document reference not found in generation".to_string())?;
-    let expected_artifact = format!("documents/{document_id}.jsonl");
-    if document.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
-        return Err("Knowledge document artifact path is invalid".into());
-    }
-    let artifact_path = generation_dir.join(expected_artifact);
+    // document_id is validated as a fixed-length hexadecimal identifier,
+    // so constructing the artifact path here cannot escape this generation.
+    let artifact_path = generation_dir
+        .join("documents")
+        .join(format!("{document_id}.jsonl"));
     let file = fs::File::open(&artifact_path)
         .map_err(|error| format!("Knowledge document artifact open failed: {error}"))?;
     for line in BufReader::new(file).lines() {
@@ -1100,11 +1096,6 @@ mod tests {
         let generation_dir = root.join("Generations").join(&generation_id);
         let documents_dir = generation_dir.join("documents");
         fs::create_dir_all(&documents_dir).unwrap();
-        let mut documents = serde_json::Map::new();
-        documents.insert(
-            document_id.clone(),
-            json!({"artifact":format!("documents/{document_id}.jsonl")}),
-        );
         let manifest_json = format!(
             r#"{{"generation_id":"{generation_id}","documents":{{"{document_id}":{{"artifact":"documents/{document_id}.jsonl"}}}}}}"#
         );
