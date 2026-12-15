@@ -786,6 +786,55 @@ pub async fn search(
         }
     }
 
+    if source_enabled(&request, "project") {
+        let rows = sqlx::query(
+            "SELECT id,name,description,root_path FROM projects
+             WHERE lower(name) LIKE ? OR lower(COALESCE(description,'')) LIKE ?
+             ORDER BY updated_at DESC LIMIT ?",
+        )
+        .bind(&pattern).bind(&pattern).bind(limit as i64)
+        .fetch_all(&state.agent_db).await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        searched.push("project".into());
+        for row in rows {
+            let id: String = row.try_get("id").unwrap_or_default();
+            let name: String = row.try_get("name").unwrap_or_default();
+            let description: Option<String> = row.try_get("description").unwrap_or(None);
+            hits.push(json!({
+                "source_kind":"project","source_id":id,"namespace":"",
+                "project_id":id,"title":name,"snippet":description.unwrap_or_default(),
+                "root_path":row.try_get::<Option<String>,_>("root_path").unwrap_or(None)
+            }));
+        }
+    }
+
+    if source_enabled(&request, "knowledge_item") {
+        let rows = sqlx::query(
+            "SELECT namespace,native_id,display_label,metadata_json
+             FROM navigation_source_catalog
+             WHERE source_kind='knowledge_item'
+               AND (lower(display_label) LIKE ? OR lower(metadata_json) LIKE ?)
+             ORDER BY updated_at DESC LIMIT ?",
+        )
+        .bind(&pattern).bind(&pattern).bind(limit as i64)
+        .fetch_all(&state.agent_db).await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        searched.push("knowledge_item".into());
+        for row in rows {
+            let metadata_raw: String = row.try_get("metadata_json").unwrap_or_default();
+            let metadata = serde_json::from_str::<Value>(&metadata_raw).unwrap_or(Value::Null);
+            hits.push(json!({
+                "source_kind":"knowledge_item",
+                "source_id":row.try_get::<String,_>("native_id").unwrap_or_default(),
+                "namespace":row.try_get::<String,_>("namespace").unwrap_or_default(),
+                "generation_id":row.try_get::<String,_>("namespace").unwrap_or_default(),
+                "title":row.try_get::<String,_>("display_label").unwrap_or_default(),
+                "source_path":metadata.get("source_path"),
+                "snippet":metadata.get("source_path")
+            }));
+        }
+    }
+
     if source_enabled(&request, "knowledge") {
         let retriever = state.retriever.read().await.clone();
         let knowledge_hits = retriever
