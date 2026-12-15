@@ -418,9 +418,11 @@ async fn build_agent_role_state_context(
             if let Some(encoded) = encoded {
                 if let Ok(details) = serde_json::from_str::<Value>(&encoded) {
                     if let Some(workspace) = details.get("_agent_workspace") {
+                        let compact_workspace = compact_agent_workspace_context(workspace);
                         entries.push(format!(
-                            "{{\"scope\":\"shared_workspace\",\"document\":{}}}",
-                            serde_json::to_string(workspace).unwrap_or_else(|_| "null".into())
+                            "{{\\\"scope\\\":\\\"shared_workspace\\\",\\\"document\\\":{}}}",
+                            serde_json::to_string(&compact_workspace)
+                                .unwrap_or_else(|_| "null".into())
                         ));
                     }
                 }
@@ -4177,21 +4179,23 @@ fn dispatch_action(
                 )
                 .await?;
                 if let Some(execution_id) = query_execution_id.as_deref() {
+                    // Navigation is an on-demand read, not a reason to preload the
+                    // whole workspace into every subsequent Agent prompt.
                     let context_limit = limit
-                        .unwrap_or(10)
-                        .saturating_add(workspace_query.chars().count() / 160)
-                        .clamp(5, 30);
+                        .unwrap_or(6)
+                        .saturating_add(workspace_query.chars().count() / 240)
+                        .clamp(3, 12);
                     match state
                         .workspace_manager
                         .search_context_for_execution(execution_id, &workspace_query, context_limit)
                         .await
                     {
                         Ok(records) if !records.is_empty() => {
-                            let context_budget = 8_000usize
-                                .saturating_add(workspace_query.chars().count().saturating_mul(32))
-                                .clamp(8_000, 24_000);
+                            let context_budget = 4_000usize
+                                .saturating_add(workspace_query.chars().count().saturating_mul(16))
+                                .clamp(4_000, 8_000);
                             let records = bound_workspace_context(records, context_budget);
-                            let evidence = records
+                            let evidence_refs = records
                                 .iter()
                                 .filter(|record| {
                                     record
@@ -4199,9 +4203,9 @@ fn dispatch_action(
                                         .and_then(Value::as_str)
                                         .is_some_and(|index| index.ends_with("-evidence"))
                                 })
-                                .cloned()
+                                .filter_map(|record| record.get("source_id").cloned())
                                 .collect::<Vec<_>>();
-                            let prior_results = records
+                            let prior_result_refs = records
                                 .iter()
                                 .filter(|record| {
                                     record
@@ -4209,16 +4213,17 @@ fn dispatch_action(
                                         .and_then(Value::as_str)
                                         .is_some_and(|index| index.ends_with("-agent-results"))
                                 })
-                                .cloned()
+                                .filter_map(|record| record.get("source_id").cloned())
                                 .collect::<Vec<_>>();
                             if let Some(object) = result.as_object_mut() {
+                                // Bodies are included once, in the bounded context list.
+                                // Specialized collections carry IDs only, avoiding copies.
                                 object.insert("workspace_context".into(), json!(records));
-                                if !evidence.is_empty() {
-                                    object.insert("workspace_evidence".into(), json!(evidence));
+                                if !evidence_refs.is_empty() {
+                                    object.insert("workspace_evidence_refs".into(), json!(evidence_refs));
                                 }
-                                if !prior_results.is_empty() {
-                                    object
-                                        .insert("prior_agent_results".into(), json!(prior_results));
+                                if !prior_result_refs.is_empty() {
+                                    object.insert("prior_agent_result_refs".into(), json!(prior_result_refs));
                                 }
                             }
                         }
@@ -4753,9 +4758,20 @@ fn dispatch_action(
 }
 
 fn bound_workspace_context(records: Vec<Value>, max_chars: usize) -> Vec<Value> {
+    const MAX_RECORD_CONTENT_CHARS: usize = 2_000;
     let mut used = 0usize;
     let mut bounded = Vec::new();
-    for record in records {
+    for mut record in records {
+        if let Some(content) = record
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            if content.chars().count() > MAX_RECORD_CONTENT_CHARS {
+                record["content"] = json!(truncate_text(&content, MAX_RECORD_CONTENT_CHARS));
+                record["content_truncated_by_workspace_budget"] = json!(true);
+            }
+        }
         let size = record.to_string().len();
         if !bounded.is_empty() && used.saturating_add(size) > max_chars {
             break;
@@ -4767,6 +4783,46 @@ fn bound_workspace_context(records: Vec<Value>, max_chars: usize) -> Vec<Value> 
         }
     }
     bounded
+}
+
+fn compact_agent_workspace_context(workspace: &Value) -> Value {
+    let sections = workspace
+        .get("sections")
+        .and_then(Value::as_array)
+        .map(|sections| {
+            sections
+                .iter()
+                .rev()
+                .take(8)
+                .rev()
+                .map(|section| {
+                    let evidence_refs = section
+                        .get("evidence_refs")
+                        .and_then(Value::as_array)
+                        .map(|items| items.iter().take(8).cloned().collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    json!({
+                        "section_id": section.get("section_id"),
+                        "owner": section.get("owner"),
+                        "stage": section.get("stage"),
+                        "cycle": section.get("cycle"),
+                        "status": section.get("status"),
+                        "summary": section.get("summary")
+                            .and_then(Value::as_str)
+                            .map(|summary| truncate_text(summary, 400)),
+                        "evidence_refs": evidence_refs,
+                        "next_action": section.get("next_action")
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    json!({
+        "version": workspace.get("version"),
+        "revision": workspace.get("revision"),
+        "sections": sections
+    })
 }
 
 fn action_name(action: &AgentAction) -> &'static str {
