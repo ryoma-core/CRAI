@@ -18,6 +18,7 @@ mod asset_research;
 mod bm25;
 mod capability_router;
 mod cognitive_core;
+mod cognitive_workspace;
 mod cognitive_memory;
 mod cold_archive;
 mod compiler_check;
@@ -125,6 +126,7 @@ pub struct AppState {
     // Serializes local Asset Vision QA completion so duplicate worker callbacks cannot race report writes.
     pub(crate) asset_vision_qa_lock: lock_order::TrackedMutex<()>,
     pub(crate) sync_jobs: knowledge_sync_job::SyncJobManager,
+    pub(crate) workspace_manager: Arc<cognitive_workspace::WorkspaceManager>,
 }
 
 #[derive(Deserialize)]
@@ -325,6 +327,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(&legacy_database_path),
     )
     .await?;
+    let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
+    match workspace_manager.initialize().await {
+        Ok(()) if workspace_manager.is_enabled() => {
+            println!("CRAI Elasticsearch Cognitive Workspace initialized.");
+        }
+        Ok(()) => println!("CRAI Elasticsearch Cognitive Workspace disabled; existing retrieval remains active."),
+        Err(error) if workspace_manager.is_required() => {
+            return Err(std::io::Error::other(format!("Required Elasticsearch workspace initialization failed: {error}")).into());
+        }
+        Err(error) => eprintln!("Elasticsearch workspace unavailable; continuing in degraded retrieval mode: {error}"),
+    }
+
     engineering_intelligence::initialize(&databases.agent).await?;
     native_runtime_telemetry::initialize(&databases.agent).await?;
     asset_research::initialize(&databases.agent).await?;
@@ -435,6 +449,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sync_jobs: knowledge_sync_job::SyncJobManager::open(&knowledge_root).map_err(|error| {
             std::io::Error::other(format!("Sync job state initialization failed: {error}"))
         })?,
+        workspace_manager: workspace_manager.clone(),
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
@@ -8084,6 +8099,7 @@ async fn chat(
     let mut retrieval_run_metadata: Option<Value> = None;
     let mut query_execution_guard: Option<database::QueryExecutionGuard> = None;
     let mut query_ledger_event_id: Option<String> = None;
+    let mut cognitive_workspace_lease: Option<cognitive_workspace::WorkspaceLease> = None;
 
     if let Some(query) = user_query.clone() {
         query_execution_id = Some(Uuid::new_v4().to_string());
@@ -8138,6 +8154,32 @@ async fn chat(
             execution_owner_id,
             fencing_token,
         ));
+        cognitive_workspace_lease = match state
+            .workspace_manager
+            .create_workspace(
+                query_execution_id
+                    .as_deref()
+                    .expect("QueryExecution ID was initialized")
+                    .to_owned(),
+            )
+            .await
+        {
+            Ok(workspace) => Some(workspace),
+            Err(error) if state.workspace_manager.is_required() => {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": "Cognitive Workspace creation failed",
+                        "details": error
+                    })),
+                ));
+            }
+            Err(error) => {
+                eprintln!("Cognitive Workspace unavailable for this execution: {error}");
+                None
+            }
+        };
+
         // Keep only the assembled system context as run-scoped working memory.
         // Conversation messages remain authoritative in the conversation store.
         let working_context = payload
@@ -8304,6 +8346,53 @@ async fn chat(
                     }
                 }
                 Err(error) => eprintln!("Cold Archive retrieval deferred: {error}"),
+            }
+        }
+
+        if let Some(workspace) = cognitive_workspace_lease.as_ref() {
+            let document_records = chunks
+                .iter()
+                .enumerate()
+                .map(|(rank, chunk)| json!({
+                    "record_kind": "retrieved_chunk",
+                    "title": chunk.source_path,
+                    "content": chunk.content,
+                    "source_id": chunk.chunk_id,
+                    "project_id": payload.get("project_id").and_then(Value::as_str),
+                    "metadata": {
+                        "document_id": chunk.document_id,
+                        "category": chunk.category,
+                        "subcategory": chunk.subcategory,
+                        "generation_id": chunk.generation_id,
+                        "rank": rank + 1,
+                        "score": chunk.score
+                    }
+                }))
+                .collect::<Vec<_>>();
+            if let Err(error) = workspace
+                .index_records(cognitive_workspace::WorkspaceIndex::Documents, document_records)
+                .await
+            {
+                eprintln!("Cognitive Workspace retrieval staging skipped: {error}");
+            }
+            let plan_record = json!({
+                "record_kind": "query_plan",
+                "title": "Query execution plan",
+                "content": query,
+                "metadata": {
+                    "queries": queries,
+                    "retrieval_top_k": retrieval_top_k,
+                    "query_execution_id": query_execution_id
+                }
+            });
+            if let Err(error) = workspace
+                .index_records(
+                    cognitive_workspace::WorkspaceIndex::Reasoning,
+                    vec![plan_record],
+                )
+                .await
+            {
+                eprintln!("Cognitive Workspace reasoning staging skipped: {error}");
             }
         }
 

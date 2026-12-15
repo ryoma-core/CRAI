@@ -1,0 +1,551 @@
+//! Ephemeral, execution-scoped cognitive workspaces backed by Elasticsearch.
+//!
+//! SQLite remains the source of truth for durable CRAI state. This module stores
+//! only temporary retrieval/reasoning material and deletes it when its execution
+//! lease ends. Shared indices are partitioned by workspace_id; we never create an
+//! Elasticsearch index per user request.
+
+use reqwest::{Client, RequestBuilder, StatusCode};
+use serde_json::{json, Value};
+use std::{
+    env,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+const WORKSPACE_INDEX_KINDS: [WorkspaceIndex; 7] = [
+    WorkspaceIndex::Documents,
+    WorkspaceIndex::Evidence,
+    WorkspaceIndex::Problems,
+    WorkspaceIndex::AgentResults,
+    WorkspaceIndex::Reasoning,
+    WorkspaceIndex::Relationships,
+    WorkspaceIndex::Metadata,
+];
+const MAX_BULK_BATCH: usize = 500;
+const MAX_SEARCH_SIZE: usize = 50;
+
+#[derive(Debug, Clone, Copy)]
+pub enum WorkspaceIndex {
+    Documents,
+    Evidence,
+    Problems,
+    AgentResults,
+    Reasoning,
+    Relationships,
+    Metadata,
+}
+
+impl WorkspaceIndex {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Documents => "documents",
+            Self::Evidence => "evidence",
+            Self::Problems => "problems",
+            Self::AgentResults => "agent-results",
+            Self::Reasoning => "reasoning",
+            Self::Relationships => "relationships",
+            Self::Metadata => "metadata",
+        }
+    }
+}
+
+pub struct WorkspaceManager {
+    client: Client,
+    endpoint: Option<String>,
+    api_key: Option<String>,
+    basic_auth: Option<(String, String)>,
+    index_prefix: String,
+    ttl: Duration,
+    required: bool,
+}
+
+impl WorkspaceManager {
+    pub fn from_env() -> Result<Self, String> {
+        let endpoint = env::var("CRAI_ELASTICSEARCH_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty());
+        if let Some(value) = endpoint.as_deref() {
+            if !(value.starts_with("http://") || value.starts_with("https://")) {
+                return Err("CRAI_ELASTICSEARCH_URL must use http:// or https://".into());
+            }
+        }
+        let required = env_flag("CRAI_ELASTICSEARCH_REQUIRED");
+        if required && endpoint.is_none() {
+            return Err(
+                "CRAI_ELASTICSEARCH_REQUIRED is enabled but CRAI_ELASTICSEARCH_URL is unset"
+                    .into(),
+            );
+        }
+        let timeout_secs = env::var("CRAI_ELASTICSEARCH_TIMEOUT_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| (1..=60).contains(value))
+            .unwrap_or(5);
+        let ttl_secs = env::var("CRAI_COGNITIVE_WORKSPACE_TTL_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| (60..=604_800).contains(value))
+            .unwrap_or(21_600);
+        let index_prefix = env::var("CRAI_ELASTICSEARCH_INDEX_PREFIX")
+            .unwrap_or_else(|_| "crai-workspace-v1".to_string())
+            .to_ascii_lowercase();
+        if index_prefix.is_empty()
+            || !index_prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        {
+            return Err("CRAI_ELASTICSEARCH_INDEX_PREFIX contains invalid characters".into());
+        }
+        let basic_auth = match (
+            env::var("CRAI_ELASTICSEARCH_USERNAME").ok(),
+            env::var("CRAI_ELASTICSEARCH_PASSWORD").ok(),
+        ) {
+            (Some(username), Some(password)) if !username.is_empty() => {
+                Some((username, password))
+            }
+            (None, None) => None,
+            _ => {
+                return Err(
+                    "Set both CRAI_ELASTICSEARCH_USERNAME and CRAI_ELASTICSEARCH_PASSWORD"
+                        .into(),
+                )
+            }
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(timeout_secs))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|error| format!("Elasticsearch HTTP client initialization failed: {error}"))?;
+
+        Ok(Self {
+            client,
+            endpoint,
+            api_key: env::var("CRAI_ELASTICSEARCH_API_KEY").ok(),
+            basic_auth,
+            index_prefix,
+            ttl: Duration::from_secs(ttl_secs),
+            required,
+        })
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.endpoint.is_some()
+    }
+
+    pub fn is_required(&self) -> bool {
+        self.required
+    }
+
+    fn index_name(&self, kind: WorkspaceIndex) -> String {
+        format!("{}-{}", self.index_prefix, kind.suffix())
+    }
+
+    fn authenticated(&self, request: RequestBuilder) -> RequestBuilder {
+        if let Some(api_key) = self.api_key.as_deref() {
+            request.header("Authorization", format!("ApiKey {api_key}"))
+        } else if let Some((username, password)) = self.basic_auth.as_ref() {
+            request.basic_auth(username, Some(password))
+        } else {
+            request
+        }
+    }
+
+    fn url(&self, path: &str) -> Result<String, String> {
+        let endpoint = self
+            .endpoint
+            .as_deref()
+            .ok_or_else(|| "Elasticsearch workspace is disabled".to_string())?;
+        Ok(format!("{endpoint}/{}", path.trim_start_matches('/')))
+    }
+
+    async fn ensure_index(&self, kind: WorkspaceIndex) -> Result<(), String> {
+        let index = self.index_name(kind);
+        let url = self.url(&index)?;
+        let head = self
+            .authenticated(self.client.head(&url))
+            .send()
+            .await
+            .map_err(|error| format!("Elasticsearch index probe failed ({index}): {error}"))?;
+        if head.status().is_success() {
+            return Ok(());
+        }
+        if head.status() != StatusCode::NOT_FOUND {
+            return Err(format!(
+                "Elasticsearch index probe failed ({index}): HTTP {}",
+                head.status()
+            ));
+        }
+        let response = self
+            .authenticated(self.client.put(&url))
+            .json(&json!({
+                "settings": {
+                    "number_of_shards": 1,
+                    "number_of_replicas": 0,
+                    "refresh_interval": "5s"
+                },
+                "mappings": {
+                    "dynamic": true,
+                    "properties": {
+                        "workspace_id": { "type": "keyword" },
+                        "execution_id": { "type": "keyword" },
+                        "record_kind": { "type": "keyword" },
+                        "created_at_unix": { "type": "long" },
+                        "content": { "type": "text" },
+                        "title": { "type": "text" },
+                        "source_id": { "type": "keyword" },
+                        "project_id": { "type": "keyword" },
+                        "metadata": { "type": "object", "dynamic": true }
+                    }
+                }
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Elasticsearch index creation failed ({index}): {error}"))?;
+        if response.status().is_success() {
+            return Ok(());
+        }
+        // Another CRAI process may have created the shared index after our HEAD.
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if status == StatusCode::BAD_REQUEST
+            && body.contains("resource_already_exists_exception")
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "Elasticsearch index creation failed ({index}): HTTP {status}: {body}"
+        ))
+    }
+
+    pub async fn initialize(&self) -> Result<(), String> {
+        if !self.is_enabled() {
+            if self.required {
+                return Err("Elasticsearch is required but no endpoint is configured".into());
+            }
+            return Ok(());
+        }
+        let health_url = self.url("_cluster/health")?;
+        let health = self
+            .authenticated(self.client.get(&health_url))
+            .send()
+            .await
+            .map_err(|error| format!("Elasticsearch is unavailable: {error}"))?;
+        if !health.status().is_success() {
+            return Err(format!(
+                "Elasticsearch health check failed: HTTP {}",
+                health.status()
+            ));
+        }
+        for kind in WORKSPACE_INDEX_KINDS {
+            self.ensure_index(kind).await?;
+        }
+        let reclaimed = self.reclaim_expired().await?;
+        if reclaimed > 0 {
+            eprintln!("Cognitive Workspace recovery reclaimed {reclaimed} expired records.");
+        }
+        Ok(())
+    }
+
+    pub async fn create_workspace(self: &Arc<Self>, execution_id: String) -> Result<WorkspaceLease, String> {
+        let workspace_id = Uuid::new_v4().to_string();
+        if self.is_enabled() {
+            self.index_records(
+                WorkspaceIndex::Metadata,
+                &workspace_id,
+                &execution_id,
+                vec![json!({
+                    "record_kind": "workspace_created",
+                    "title": "Ephemeral Cognitive Workspace",
+                    "content": "Execution-scoped temporary workspace",
+                    "metadata": { "state": "active" }
+                })],
+            )
+            .await?;
+        }
+        Ok(WorkspaceLease {
+            manager: self.clone(),
+            workspace_id,
+            execution_id,
+            active: true,
+        })
+    }
+
+    async fn index_records(
+        &self,
+        kind: WorkspaceIndex,
+        workspace_id: &str,
+        execution_id: &str,
+        records: Vec<Value>,
+    ) -> Result<usize, String> {
+        if records.is_empty() || !self.is_enabled() {
+            return Ok(0);
+        }
+        let index = self.index_name(kind);
+        let url = self.url("_bulk")?;
+        let mut indexed = 0usize;
+        for batch in records.chunks(MAX_BULK_BATCH) {
+            let mut body = String::new();
+            for record in batch {
+                let id = Uuid::new_v4().to_string();
+                body.push_str(&serde_json::to_string(&json!({
+                    "index": { "_index": index, "_id": id }
+                })).map_err(|error| error.to_string())?);
+                body.push('\n');
+                let mut source = record.clone();
+                if !source.is_object() {
+                    source = json!({ "content": source.to_string() });
+                }
+                let object = source.as_object_mut().expect("workspace record is an object");
+                object.insert("workspace_id".into(), json!(workspace_id));
+                object.insert("execution_id".into(), json!(execution_id));
+                object.insert("created_at_unix".into(), json!(unix_time()));
+                body.push_str(
+                    &serde_json::to_string(&source)
+                        .map_err(|error| format!("Workspace record serialization failed: {error}"))?,
+                );
+                body.push('\n');
+            }
+            let response = self
+                .authenticated(self.client.post(&url))
+                .header("Content-Type", "application/x-ndjson")
+                .body(body)
+                .send()
+                .await
+                .map_err(|error| format!("Elasticsearch bulk indexing failed: {error}"))?;
+            let status = response.status();
+            let payload: Value = response
+                .json()
+                .await
+                .map_err(|error| format!("Elasticsearch bulk response was invalid: {error}"))?;
+            if !status.is_success() || payload.get("errors").and_then(Value::as_bool) == Some(true) {
+                return Err(format!(
+                    "Elasticsearch bulk indexing failed: HTTP {status}: {}",
+                    payload
+                ));
+            }
+            indexed += batch.len();
+        }
+        Ok(indexed)
+    }
+
+    async fn search(
+        &self,
+        kind: WorkspaceIndex,
+        workspace_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        if !self.is_enabled() || query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let url = self.url(&format!("{}/_search", self.index_name(kind)))?;
+        let response = self
+            .authenticated(self.client.post(&url))
+            .json(&json!({
+                "size": limit.clamp(1, MAX_SEARCH_SIZE),
+                "track_total_hits": false,
+                "query": {
+                    "bool": {
+                        "filter": [{ "term": { "workspace_id": workspace_id } }],
+                        "must": [{
+                            "multi_match": {
+                                "query": query,
+                                "fields": ["title^2", "content", "metadata.*"],
+                                "type": "best_fields"
+                            }
+                        }]
+                    }
+                },
+                "_source": true
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Elasticsearch workspace search failed: {error}"))?;
+        let status = response.status();
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|error| format!("Elasticsearch search response was invalid: {error}"))?;
+        if !status.is_success() {
+            return Err(format!(
+                "Elasticsearch workspace search failed: HTTP {status}: {payload}"
+            ));
+        }
+        Ok(payload
+            .pointer("/hits/hits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|hit| hit.get("_source").cloned())
+            .collect())
+    }
+
+    async fn delete_workspace(&self, workspace_id: &str) -> Result<usize, String> {
+        if !self.is_enabled() {
+            return Ok(0);
+        }
+        let mut deleted = 0usize;
+        for kind in WORKSPACE_INDEX_KINDS {
+            let url = self.url(&format!(
+                "{}/_delete_by_query?conflicts=proceed&refresh=true",
+                self.index_name(kind)
+            ))?;
+            let response = self
+                .authenticated(self.client.post(&url))
+                .json(&json!({
+                    "query": { "term": { "workspace_id": workspace_id } }
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("Workspace cleanup request failed: {error}"))?;
+            let status = response.status();
+            let payload: Value = response
+                .json()
+                .await
+                .map_err(|error| format!("Workspace cleanup response was invalid: {error}"))?;
+            if !status.is_success() {
+                return Err(format!(
+                    "Workspace cleanup failed for {}: HTTP {status}: {payload}",
+                    kind.suffix()
+                ));
+            }
+            deleted += payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize;
+        }
+        Ok(deleted)
+    }
+
+    pub async fn reclaim_expired(&self) -> Result<usize, String> {
+        if !self.is_enabled() {
+            return Ok(0);
+        }
+        let ttl = self.ttl.as_secs().min(i64::MAX as u64) as i64;
+        let cutoff = unix_time().saturating_sub(ttl);
+        let mut deleted = 0usize;
+        for kind in WORKSPACE_INDEX_KINDS {
+            let url = self.url(&format!(
+                "{}/_delete_by_query?conflicts=proceed&refresh=true",
+                self.index_name(kind)
+            ))?;
+            let response = self
+                .authenticated(self.client.post(&url))
+                .json(&json!({
+                    "query": {
+                        "range": { "created_at_unix": { "lt": cutoff } }
+                    }
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("Expired workspace reclamation failed: {error}"))?;
+            let status = response.status();
+            let payload: Value = response
+                .json()
+                .await
+                .map_err(|error| format!("Expired workspace response was invalid: {error}"))?;
+            if !status.is_success() {
+                return Err(format!(
+                    "Expired workspace reclamation failed: HTTP {status}: {payload}"
+                ));
+            }
+            deleted += payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize;
+        }
+        Ok(deleted)
+    }
+}
+
+pub struct WorkspaceLease {
+    manager: Arc<WorkspaceManager>,
+    workspace_id: String,
+    execution_id: String,
+    active: bool,
+}
+
+impl WorkspaceLease {
+    pub fn id(&self) -> &str {
+        &self.workspace_id
+    }
+
+    pub async fn index_records(
+        &self,
+        kind: WorkspaceIndex,
+        records: Vec<Value>,
+    ) -> Result<usize, String> {
+        self.manager
+            .index_records(kind, &self.workspace_id, &self.execution_id, records)
+            .await
+    }
+
+    pub async fn search(
+        &self,
+        kind: WorkspaceIndex,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        self.manager
+            .search(kind, &self.workspace_id, query, limit)
+            .await
+    }
+
+    pub async fn close(mut self) -> Result<usize, String> {
+        self.active = false;
+        self.manager.delete_workspace(&self.workspace_id).await
+    }
+}
+
+impl Drop for WorkspaceLease {
+    fn drop(&mut self) {
+        if !self.active || !self.manager.is_enabled() {
+            return;
+        }
+        let manager = self.manager.clone();
+        let workspace_id = self.workspace_id.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = manager.delete_workspace(&workspace_id).await {
+                    eprintln!(
+                        "Cognitive Workspace cleanup deferred for {workspace_id}: {error}"
+                    );
+                }
+            });
+        }
+    }
+}
+
+fn env_flag(name: &str) -> bool {
+    env::var(name)
+        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+        .unwrap_or(false)
+}
+
+fn unix_time() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_indices_are_shared_and_stable() {
+        let names = WORKSPACE_INDEX_KINDS
+            .iter()
+            .map(|kind| kind.suffix())
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 7);
+        assert!(names.contains(&"documents"));
+        assert!(names.contains(&"relationships"));
+        assert!(!names.iter().any(|name| name.contains("workspace-id")));
+    }
+
+    #[test]
+    fn workspace_expiration_cutoff_is_bounded_by_unix_time() {
+        let ttl = Duration::from_secs(600);
+        let cutoff = unix_time().saturating_sub(ttl.as_secs() as i64);
+        assert!(cutoff <= unix_time());
+    }
+}
