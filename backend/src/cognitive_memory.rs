@@ -952,7 +952,7 @@ pub async fn update_profile(
             ));
         }
     }
-    state.agent_writer.execute(
+    let write_result = state.agent_writer.execute(
         "cognitive-profile-update",
         vec![crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO cognitive_profiles(id,personality_json,philosophy_json,communication_json,boundaries_json) VALUES ('default',?,?,?,?) ON CONFLICT(id) DO UPDATE SET personality_json=excluded.personality_json,philosophy_json=excluded.philosophy_json,communication_json=excluded.communication_json,boundaries_json=excluded.boundaries_json,updated_at=CURRENT_TIMESTAMP",
@@ -964,7 +964,11 @@ pub async fn update_profile(
             ],
         )],
     ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"saved":true,"configured":true})))
+    Ok(Json(json!({
+        "saved":true,
+        "configured":true,
+        "write_request_id":write_result.request_id
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1020,7 +1024,7 @@ pub async fn create_experience(
         ));
     }
     let id = Uuid::new_v4().to_string();
-    state.agent_writer.execute(
+    let write_result = state.agent_writer.execute(
         "cognitive-experience-create",
         vec![crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence) VALUES(?,?,?,?,?,?,?,?)",
@@ -1036,7 +1040,12 @@ pub async fn create_experience(
             ],
         )],
     ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"id":id,"saved":true,"confidence":confidence})))
+    Ok(Json(json!({
+        "id":id,
+        "saved":true,
+        "confidence":confidence,
+        "write_request_id":write_result.request_id
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1315,7 +1324,7 @@ pub async fn create_verified_experience(
     .map_err(|error| err(StatusCode::CONFLICT, error))?;
 
     let id = Uuid::new_v4().to_string();
-    state
+    let write_result = state
         .agent_writer
         .execute(
             "cognitive-verified-experience-create",
@@ -1359,7 +1368,8 @@ pub async fn create_verified_experience(
         "artifact_sha256":payload.artifact_sha256.to_ascii_lowercase(),
         "verifier_identity":payload.verifier_identity,
         "verified_at_unix":payload.verified_at_unix,
-        "confidence":confidence
+        "confidence":confidence,
+        "write_request_id":write_result.request_id
     })))
 }
 
