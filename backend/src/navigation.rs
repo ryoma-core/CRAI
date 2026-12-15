@@ -75,27 +75,6 @@ fn source_enabled(request: &SearchRequest, source: &str) -> bool {
 
 fn like_pattern(query: &str) -> String { query.to_lowercase() }
 
-async fn record_trace(
-    pool: &SqlitePool,
-    id: &str,
-    query: &str,
-    project_id: Option<&str>,
-    strategy: &Value,
-    refs: &Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO navigation_traces(id,query_text,project_id,strategy_json,result_refs_json) VALUES(?,?,?,?,?)",
-    )
-    .bind(id)
-    .bind(query)
-    .bind(project_id)
-    .bind(strategy.to_string())
-    .bind(refs.to_string())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<SearchRequest>) -> ApiResult {
     let query = request.query.trim();
     if query.is_empty() || query.len() > MAX_QUERY_BYTES {
