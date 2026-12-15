@@ -6,8 +6,8 @@
 //! Elasticsearch index per user request.
 
 use reqwest::{Client, RequestBuilder, StatusCode};
-use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     env,
     sync::Arc,
