@@ -8115,6 +8115,8 @@ async fn chat(
     let mut query_execution_id: Option<String> = None;
     let mut retrieval_run_id: Option<String> = None;
     let mut retrieval_run_metadata: Option<Value> = None;
+    let mut llm_intent_analysis_metadata: Option<Value> = None;
+    let mut evidence_selection_metadata: Option<Value> = None;
     let mut query_execution_guard: Option<database::QueryExecutionGuard> = None;
     let mut query_ledger_event_id: Option<String> = None;
     let cognitive_workspace_lease: Option<cognitive_workspace::WorkspaceLease>;
@@ -8193,6 +8195,7 @@ async fn chat(
                 fallback_reason: None,
             }
         };
+        llm_intent_analysis_metadata = Some(llm_intent_analysis.as_json());
         let mut queries = query_plan.queries.clone();
         let mut seen_queries = queries
             .iter()
@@ -8616,6 +8619,7 @@ async fn chat(
             "retrieval_route_plan": retrieval_route_plan.as_json(),
             "symbol_search": symbol_search_context,
             "dynamic_reasoning_plan": dynamic_reasoning_plan,
+            "llm_intent_analysis": llm_intent_analysis.as_json(),
             "query_plan": {
                 "decomposed": query_decomposed,
                 "queries": queries,
@@ -8841,6 +8845,13 @@ async fn chat(
                 fallback_reason: None,
             }
         };
+        evidence_selection_metadata = Some(json!({
+            "selected_chunk_ids": evidence_selection.selected_chunk_ids,
+            "reasoning_summary": evidence_selection.reasoning_summary,
+            "source": evidence_selection.source,
+            "fallback_reason": evidence_selection.fallback_reason,
+            "candidate_count": retrieval_candidate_count
+        }));
         let selected_chunks = evidence_selection
             .selected_chunk_ids
             .iter()
@@ -9860,6 +9871,8 @@ async fn chat(
             query_execution_id.clone(),
             json!({
                 "answer_gate": body.get("crai_answer_gate"),
+                "intent_analysis": llm_intent_analysis_metadata,
+                "evidence_selection": evidence_selection_metadata,
                 "semantic_verification": body.pointer("/crai_grounding/semantic_verification"),
                 "evidence_status": body.pointer("/crai_evidence_flow/status"),
                 "evidence_contract_validation": evidence_contract_validation,
