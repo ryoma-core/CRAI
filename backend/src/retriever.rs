@@ -597,7 +597,7 @@ impl Retriever {
         Ok(loaded_count)
     }
 
-    fn load_chunk(&self, chunk_id: &str) -> Option<RetrievedChunk> {
+    pub fn load_chunk(&self, chunk_id: &str) -> Option<RetrievedChunk> {
         let record = self.index.as_ref()?.load_chunk(chunk_id)?;
         Some(RetrievedChunk {
             chunk_id: record.chunk_id,
