@@ -9354,6 +9354,7 @@ async fn chat(
         // This is control-plane metadata and is added only after the model request.
         payload["crai_cognitive_intent"] = json!(cognitive_plan.intent.as_str());
         payload["crai_parent_execution_id"] = json!(parent_execution_id);
+        payload["crai_query_execution_id"] = json!(query_execution_id);
         payload["crai_prompt_policy"] = prompt_policy_metadata.clone();
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
         body = agent_execution::process_chat_response_owned(
