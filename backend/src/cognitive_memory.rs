@@ -1735,60 +1735,78 @@ pub async fn delete_experience(
     if experience_id.trim().is_empty() || experience_id.len() > 128 {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
     }
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query("SELECT category FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Cognitive experience not found"))?;
-    let category: String = row.get("category");
-    let lifecycle_event_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cognitive_experience_lifecycle_events WHERE experience_id=?",
+
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)",
     )
     .bind(&experience_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let deleted = sqlx::query("DELETE FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if deleted.rows_affected() != 1 {
+    if !exists {
         return Err(err(
-            StatusCode::CONFLICT,
-            "Cognitive experience changed during deletion",
+            StatusCode::NOT_FOUND,
+            "Cognitive experience not found",
         ));
     }
+
+    let audit_id = Uuid::new_v4().to_string();
     let deleted_at_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    sqlx::query(
-        "INSERT INTO cognitive_experience_deletion_audit
-         (id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix)
-         VALUES(?,?,?,?, 'control_operator',?)",
+    let write_result = state
+        .agent_writer
+        .execute(
+            "cognitive-experience-delete",
+            vec![
+                crate::sqlite_writer::WriteStatement::new(
+                    "INSERT INTO cognitive_experience_deletion_audit
+                     (id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix)
+                     SELECT ?,id,category,
+                         (SELECT COUNT(*) FROM cognitive_experience_lifecycle_events
+                          WHERE experience_id=cognitive_experiences.id),
+                         'control_operator',?
+                     FROM cognitive_experiences WHERE id=?",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(audit_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Integer(deleted_at_unix),
+                        crate::sqlite_writer::SqliteValue::Text(experience_id.clone()),
+                    ],
+                )
+                .expect_rows_affected(1),
+                crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM cognitive_experiences WHERE id=?",
+                    vec![crate::sqlite_writer::SqliteValue::Text(
+                        experience_id.clone(),
+                    )],
+                )
+                .expect_rows_affected(1),
+            ],
+        )
+        .await
+        .map_err(|error| {
+            let status = if error.contains("expected 1 affected row") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            err(status, error)
+        })?;
+
+    let lifecycle_event_count: i64 = sqlx::query_scalar(
+        "SELECT lifecycle_event_count FROM cognitive_experience_deletion_audit WHERE id=?",
     )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&experience_id)
-    .bind(&category)
-    .bind(lifecycle_event_count)
-    .bind(deleted_at_unix)
-    .execute(&mut *tx)
+    .bind(&audit_id)
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     Ok(Json(json!({
         "id":experience_id,
         "deleted":true,
         "lifecycle_events_retained":lifecycle_event_count,
+        "write_request_id":write_result.request_id,
         "policy":"The source experience and cascading memory projection are deleted; append-only lifecycle history is retained as audit evidence."
     })))
 }
