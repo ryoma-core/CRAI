@@ -3097,6 +3097,14 @@ enum AgentAction {
         query: String,
         limit: Option<usize>,
     },
+    Navigate {
+        query: String,
+        #[serde(default)]
+        sources: Vec<String>,
+        limit: Option<usize>,
+        #[serde(default)]
+        include_archived: bool,
+    },
     SearchProjectSymbols {
         query: String,
         limit: Option<usize>,
@@ -3623,6 +3631,19 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 );
             }
         }
+        AgentAction::Navigate { query, sources, limit, .. } => {
+            if query.trim().is_empty()
+                || query.len() > 512
+                || limit.unwrap_or(20) == 0
+                || limit.unwrap_or(20) > 100
+                || sources.len() > 8
+                || sources.iter().any(|source| !matches!(source.as_str(),
+                    "all" | "conversation" | "agent_run" | "cognitive_memory" |
+                    "knowledge" | "workspace" | "asset" | "archive"))
+            {
+                return Err("navigate query, source filters or result limit are outside allowed bounds".into());
+            }
+        }
         AgentAction::SearchProjectSymbols { query, limit } => {
             if query.trim().is_empty()
                 || query.len() > 256
@@ -3887,6 +3908,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
     let (action_name, approval_gate_present) = match action {
         AgentAction::InspectProjectFile { .. } => ("inspect_project_file", false),
         AgentAction::SearchProject { .. } => ("search_project", false),
+        AgentAction::Navigate { .. } => ("navigate", false),
         AgentAction::SearchProjectSymbols { .. } => ("search_project_symbols", false),
         AgentAction::AnalyzeSymbolImpact { .. } => ("analyze_symbol_impact", false),
         AgentAction::InspectProjectArchitecture {} => ("inspect_project_architecture", false),
@@ -4104,6 +4126,19 @@ fn dispatch_action(
                     &project_id,
                     &query,
                     limit.unwrap_or(10),
+                )
+                .await
+            }
+            AgentAction::Navigate { query, sources, limit, include_archived } => {
+                crate::navigation::search_for_agent(
+                    state.clone(),
+                    crate::navigation::SearchRequest {
+                        query,
+                        project_id: Some(project_id.clone()),
+                        sources,
+                        limit,
+                        include_archived,
+                    },
                 )
                 .await
             }
@@ -4597,6 +4632,7 @@ fn action_name(action: &AgentAction) -> &'static str {
     match action {
         AgentAction::InspectProjectFile { .. } => "inspect_project_file",
         AgentAction::SearchProject { .. } => "search_project",
+        AgentAction::Navigate { .. } => "navigate",
         AgentAction::SearchProjectSymbols { .. } => "search_project_symbols",
         AgentAction::AnalyzeSymbolImpact { .. } => "analyze_symbol_impact",
         AgentAction::InspectProjectArchitecture {} => "inspect_project_architecture",
