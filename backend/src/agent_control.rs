@@ -654,77 +654,6 @@ pub async fn revoke_grant(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
 }
-pub async fn verify_audit(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult {
-    require_control_auth(&headers)?;
-    require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query(
-        "SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix
-         FROM project_execution_audit WHERE project_id=? ORDER BY rowid ASC",
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let mut expected_previous: Option<String> = None;
-    let mut invalid_event: Option<String> = None;
-    let mut legacy_unbound_events = 0usize;
-    let mut v2_events = 0usize;
-    for row in &rows {
-        let id: String = row.get("id");
-        let event_type: String = row.get("event_type");
-        let resource_id: Option<String> = row.get("resource_id");
-        let actor: String = row.get("actor");
-        let details_json: String = row.get("details_json");
-        let previous_hash: Option<String> = row.get("previous_hash");
-        let event_hash: String = row.get("event_hash");
-        let created_at: i64 = row.get("created_at_unix");
-        let v2 = audit_event_hash_v2(
-            &id,
-            &project_id,
-            &event_type,
-            resource_id.as_deref(),
-            &actor,
-            expected_previous.as_deref(),
-            created_at,
-            &details_json,
-        );
-        if previous_hash != expected_previous {
-            invalid_event = Some(id);
-            break;
-        }
-        if event_hash == v2 {
-            v2_events += 1;
-        } else {
-            let legacy = audit_event_hash_v1(
-                &project_id,
-                &event_type,
-                resource_id.as_deref(),
-                expected_previous.as_deref(),
-                created_at,
-                &details_json,
-            );
-            if event_hash == legacy {
-                legacy_unbound_events += 1;
-            } else {
-                invalid_event = Some(id);
-                break;
-            }
-        }
-        expected_previous = Some(event_hash);
-    }
-    Ok(Json(
-        json!({"project_id":project_id,"valid":invalid_event.is_none(),
-        "checked_events":rows.len(),"first_invalid_event_id":invalid_event,
-        "hash_versions":{"v2_identity_and_actor_bound":v2_events,"v1_legacy_unbound":legacy_unbound_events},
-        "legacy_identity_actor_tamper_protection":"unavailable_for_pre_v2_events",
-        "algorithm":"SHA-256 chained event digest; v2 hashes canonical JSON fields including event ID and actor"}),
-    ))
-}
-
 pub fn record_event(
     state: &AppState,
     project_id: &str,
@@ -1425,57 +1354,6 @@ pub async fn list_system_permission_audit(
         })
         .collect();
     Ok(Json(json!({"events":events,"limit":500})))
-}
-
-pub async fn verify_system_permission_audit(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> ApiResult {
-    require_control_auth(&headers)?;
-    let rows = sqlx::query(
-        "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
-         FROM system_permission_audit ORDER BY rowid ASC",
-    )
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let mut expected_previous: Option<String> = None;
-    let mut invalid_event: Option<String> = None;
-    for row in &rows {
-        let id: String = row.get("id");
-        let grant_id: String = row.get("grant_id");
-        let event_type: String = row.get("event_type");
-        let actor: String = row.get("actor");
-        let details_json: String = row.get("details_json");
-        let previous_hash: Option<String> = row.get("previous_hash");
-        let event_hash: String = row.get("event_hash");
-        let created_at_unix: i64 = row.get("created_at_unix");
-        if previous_hash != expected_previous {
-            invalid_event = Some(id);
-            break;
-        }
-        let expected_hash = system_permission_audit_hash(
-            &id,
-            &grant_id,
-            &event_type,
-            &actor,
-            expected_previous.as_deref(),
-            created_at_unix,
-            &details_json,
-        );
-        if event_hash != expected_hash {
-            invalid_event = Some(id);
-            break;
-        }
-        expected_previous = Some(event_hash);
-    }
-    Ok(Json(json!({
-        "valid": invalid_event.is_none(),
-        "checked_events": rows.len(),
-        "first_invalid_event_id": invalid_event,
-        "hash_chain": "SHA-256, event identity and actor bound",
-        "append_only": true
-    })))
 }
 
 pub async fn create_system_grant(
