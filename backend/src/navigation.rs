@@ -824,6 +824,10 @@ pub async fn search_workspace(
     if query.is_empty() || query.len() > 256 {
         return Err("workspace navigation query must contain 1..256 bytes".into());
     }
+    crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
+        .await
+        .map_err(|(_, Json(value))| value.get("error").and_then(Value::as_str).unwrap_or("Workspace access denied").to_string())?;
+
     let limit = limit.clamp(1, 100);
     let scan_id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC LIMIT 1"
@@ -946,7 +950,11 @@ mod tests {
             "trace-1",
             "find example",
             Some("project-1"),
-            &json!({"searched_sources":["agent_run"]}),
+            &json!({
+                "searched_sources":["agent_run"],
+                "query_execution_id":"query-1",
+                "parent_execution_id":"parent-1"
+            }),
             &refs,
         )
         .await
@@ -966,9 +974,23 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        let linked_query: String = sqlx::query_scalar(
+            "SELECT query_execution_id FROM navigation_query_links WHERE trace_id='trace-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let linked_parent: Option<String> = sqlx::query_scalar(
+            "SELECT parent_execution_id FROM navigation_query_links WHERE trace_id='trace-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(trace_count, 1);
         assert_eq!(catalog_count, 1);
         assert_eq!(native_id, "run-1");
+        assert_eq!(linked_query, "query-1");
+        assert_eq!(linked_parent.as_deref(), Some("parent-1"));
         pool.close().await;
     }
 }
