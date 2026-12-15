@@ -332,16 +332,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
-    let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("User DB writer initialization failed: {error}"))
-        })?;
-    let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
-        })?;
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     match workspace_manager.initialize().await {
         Ok(()) if workspace_manager.is_enabled() => {
@@ -361,14 +351,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     }
 
-    engineering_intelligence::initialize(&databases.agent, &agent_writer).await?;
+    engineering_intelligence::initialize(&databases.agent).await?;
     native_runtime_telemetry::initialize(&databases.agent).await?;
     asset_research::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
     navigation::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
-    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer).await {
+    match memory_lifecycle::reconcile_terminal_runs(&databases.user).await {
         Ok(reclaimed) if reclaimed > 0 => {
             println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
         }
@@ -400,6 +390,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) => {}
         Err(error) => eprintln!("Unregistered Snapshot blob cleanup deferred: {error}"),
     }
+
+    let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!("User DB writer initialization failed: {error}"))
+        })?;
+    let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
+        })?;
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
