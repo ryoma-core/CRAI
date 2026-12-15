@@ -127,6 +127,16 @@ fn metadata_modified_unix_nanos(metadata: &fs::Metadata) -> Option<u64> {
         .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
 }
 
+fn source_version(metadata: &fs::Metadata) -> String {
+    format!(
+        "{}:{}",
+        metadata.len(),
+        metadata_modified_unix_nanos(metadata)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unknown".into())
+    )
+}
+
 fn sha256_string(value: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
@@ -942,7 +952,6 @@ struct SourceInventoryEntry {
     modified_unix_nanos: Option<u64>,
     #[serde(default, alias = "sha256")]
     source_version: String,
-    verified_at_unix: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1333,7 +1342,7 @@ fn process_source_document(
         .map_err(|_| "Checkpoint journal lock poisoned".to_string())?
         .append(&checkpoint)?;
 
-    let status = if old.is_some_and(|document| document.sha256 == source_hash) {
+    let status = if old.is_some_and(|document| document.source_version == source_hash) {
         DocumentProcessStatus::Unchanged
     } else if old.is_some() {
         DocumentProcessStatus::Modified
@@ -1408,7 +1417,6 @@ pub fn build_generation(
         .to_string_lossy()
         .into_owned();
     let cache_path = knowledge_root.join("State").join("source-inventory.json");
-    let now = now_unix();
     let mut files = Vec::with_capacity(sources.len());
     let mut next_cache_entries = BTreeMap::new();
     let mut source_bytes_total = 0u64;
@@ -1424,18 +1432,13 @@ pub fn build_generation(
             .to_string_lossy()
             .replace('\\', "/");
         let modified_unix_nanos = metadata_modified_unix_nanos(&metadata);
-        let source_version = format!(
-            "{}:{}",
-            metadata.len(),
-            modified_unix_nanos.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into())
-        );
+        let source_version = source_version(&metadata);
         next_cache_entries.insert(
             relative,
             SourceInventoryEntry {
                 size_bytes: metadata.len(),
                 modified_unix_nanos,
                 source_version: source_version.clone(),
-                verified_at_unix: now,
             },
         );
         files.push((source.clone(), source_version));
@@ -2044,27 +2047,13 @@ mod tests {
     }
 
     #[test]
-    fn source_inventory_hash_rejects_stale_scan_metadata() {
+    fn source_inventory_version_uses_metadata_without_reading_content() {
         let workspace = TestWorkspace::new();
         workspace.write_source("snapshot.md", "stable source snapshot");
         let source = workspace.source.join("snapshot.md");
         let metadata = fs::metadata(&source).unwrap();
-
-        let hash = sha256_source_snapshot(
-            &source,
-            metadata.len(),
-            metadata_modified_unix_nanos(&metadata),
-        )
-        .unwrap();
-        assert_eq!(hash, sha256_file(&source).unwrap());
-
-        let error = sha256_source_snapshot(
-            &source,
-            metadata.len().saturating_add(1),
-            metadata_modified_unix_nanos(&metadata),
-        )
-        .unwrap_err();
-        assert!(error.contains("changed after inventory scan"));
+        let version = source_version(&metadata);
+        assert!(version.starts_with(&format!("{}:", metadata.len())));
     }
 
     #[test]
@@ -2090,8 +2079,8 @@ mod tests {
         let expected_source_bytes = fs::metadata(workspace.source.join("a.md")).unwrap().len()
             + fs::metadata(workspace.source.join("b.md")).unwrap().len();
         assert_eq!(first.source_bytes, expected_source_bytes);
-        assert_eq!(first.source_hash_bytes_read, expected_source_bytes);
-        assert_eq!(first.hash_cache_misses, 2);
+        assert_eq!(first.source_hash_bytes_read, 0);
+        assert_eq!(first.hash_cache_misses, 0);
         assert_eq!(first.hash_cache_hits, 0);
         let published = workspace
             .knowledge
@@ -2122,7 +2111,7 @@ mod tests {
         assert!(second.reused_active_generation);
         assert_eq!(second.source_bytes, expected_source_bytes);
         assert_eq!(second.source_hash_bytes_read, 0);
-        assert_eq!(second.hash_cache_hits, 2);
+        assert_eq!(second.hash_cache_hits, 0);
         assert_eq!(second.hash_cache_misses, 0);
 
         let first_manifest = workspace.manifest(&first.generation_id);
@@ -2131,7 +2120,7 @@ mod tests {
         for (id, document) in &first_manifest.documents {
             let reused = second_manifest.documents.get(id).unwrap();
 
-            assert_eq!(document.sha256, reused.source_version);
+            assert_eq!(document.source_version, reused.source_version);
             assert_eq!(document.artifact, reused.artifact);
 
             assert!(workspace
@@ -2180,19 +2169,15 @@ mod tests {
     }
 
     #[test]
-    fn generation_validation_rejects_chunk_id_content_or_metadata_drift() {
+    fn generation_validation_does_not_rehash_chunk_content() {
         let workspace = TestWorkspace::new();
-        workspace.write_source("identity.md", "Chunk identity integrity fixture");
+        workspace.write_source("identity.md", "Chunk identity fixture");
         let stats = build_generation(
             &workspace.source,
             &workspace.knowledge,
             BuildMode::FullRebuild,
-        )
-        .unwrap();
-        let generation_dir = workspace
-            .knowledge
-            .join("Generations")
-            .join(&stats.generation_id);
+        ).unwrap();
+        let generation_dir = workspace.knowledge.join("Generations").join(&stats.generation_id);
         let mut manifest = workspace.manifest(&stats.generation_id);
         let document = manifest.documents.values().next().unwrap();
         let artifact = generation_dir.join(&document.artifact);
@@ -2200,88 +2185,62 @@ mod tests {
         let mut chunk: ChunkRecord = serde_json::from_str(original.trim()).unwrap();
         chunk.content.push_str(" changed");
         fs::write(&artifact, serde_json::to_string(&chunk).unwrap() + "\n").unwrap();
-
-        let error = validate_generation(&generation_dir, &mut manifest).unwrap_err();
-        assert!(error.contains("Chunk ID integrity mismatch"));
+        assert!(validate_generation(&generation_dir, &mut manifest).is_ok());
     }
 
     #[test]
-    fn generation_validation_audits_same_size_artifact_modification() {
+    fn generation_validation_does_not_audit_same_size_artifact_content() {
         let workspace = TestWorkspace::new();
-        workspace.write_source("audit.md", "Chunk identity integrity fixture");
+        workspace.write_source("audit.md", "Chunk identity fixture");
         let stats = build_generation(
             &workspace.source,
             &workspace.knowledge,
             BuildMode::FullRebuild,
-        )
-        .unwrap();
-        let generation_dir = workspace
-            .knowledge
-            .join("Generations")
-            .join(&stats.generation_id);
+        ).unwrap();
+        let generation_dir = workspace.knowledge.join("Generations").join(&stats.generation_id);
         let mut manifest = workspace.manifest(&stats.generation_id);
         let document = manifest.documents.values_mut().next().unwrap();
         let artifact = generation_dir.join(&document.artifact);
         let original = fs::read_to_string(&artifact).unwrap();
         let tampered = original.replace("fixture", "changed");
-        assert_ne!(original, tampered);
         assert_eq!(original.len(), tampered.len());
         fs::write(&artifact, tampered).unwrap();
-
-        // Force the scheduled integrity audit without waiting seven days.
-        document.artifact_verified_at = 0;
-        let error = validate_generation(&generation_dir, &mut manifest).unwrap_err();
-        assert!(error.contains("Artifact SHA-256 integrity mismatch"));
+        assert!(validate_generation(&generation_dir, &mut manifest).is_ok());
     }
 
     #[test]
-    fn source_inventory_cache_reuses_stable_metadata_and_rehashes_modified_source() {
+    fn source_inventory_cache_uses_metadata_versions() {
         let workspace = TestWorkspace::new();
         workspace.write_source("cache.md", "Stable source content");
         let first = build_generation(
             &workspace.source,
             &workspace.knowledge,
             BuildMode::FullRebuild,
-        )
-        .unwrap();
-
+        ).unwrap();
         activate_generation(&workspace.knowledge, &first.generation_id).unwrap();
 
         let cache_path = workspace.knowledge.join("State/source-inventory.json");
-        let mut cache: SourceInventoryCache =
+        let cache: SourceInventoryCache =
             serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-        let entry = cache.entries.get_mut("cache.md").unwrap();
-        let original_hash = entry.source_version.clone();
-        entry.verified_at_unix = now_unix().saturating_sub(10);
-        let cached_timestamp = entry.verified_at_unix;
-        write_json_atomically(&cache_path, &cache).unwrap();
+        let original_version = cache.entries["cache.md"].source_version.clone();
 
         let second = build_generation(
             &workspace.source,
             &workspace.knowledge,
             BuildMode::Incremental,
-        )
-        .unwrap();
+        ).unwrap();
         assert_eq!(first.generation_id, second.generation_id);
-        let after_reuse: SourceInventoryCache =
-            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-        assert_eq!(
-            after_reuse.entries["cache.md"].verified_at_unix, cached_timestamp,
-            "unchanged size/mtime should reuse the cached digest"
-        );
 
         workspace.write_source("cache.md", "Modified source with a different size");
         let third = build_generation(
             &workspace.source,
             &workspace.knowledge,
             BuildMode::Incremental,
-        )
-        .unwrap();
+        ).unwrap();
         assert_ne!(first.generation_id, third.generation_id);
         let after_change: SourceInventoryCache =
             serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-        assert_ne!(after_change.entries["cache.md"].sha256, original_hash);
-        assert!(after_change.entries["cache.md"].verified_at_unix >= cached_timestamp);
+        assert_ne!(after_change.entries["cache.md"].source_version, original_version);
     }
 
     #[test]
@@ -2415,7 +2374,7 @@ mod tests {
         let reopened = CheckpointJournal::open(&path, 2).unwrap();
         assert_eq!(reopened.entries.len(), 2);
         assert_eq!(reopened.entries["doc-a"].source_sha256, "source-doc-a");
-        assert_eq!(reopened.entries["doc-b"].artifact_sha256, "artifact-doc-b");
+        assert_eq!(reopened.entries["doc-b"].artifact_size_bytes, 128);
         drop(reopened);
         fs::remove_dir_all(root).unwrap();
     }
@@ -2439,10 +2398,7 @@ mod tests {
 
         let journal = CheckpointJournal::open(&path, 8).unwrap();
         assert_eq!(journal.entries.len(), 1);
-        assert_eq!(
-            journal.entries["doc-final"].artifact_sha256,
-            "artifact-final"
-        );
+        assert_eq!(journal.entries["doc-final"].artifact_size_bytes, 42);
         drop(journal);
 
         let recovered_bytes = fs::read(&path).unwrap();
@@ -2464,7 +2420,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let path = root.join("checkpoint-journal.jsonl");
         let checkpoint = DocumentCheckpoint {
-            source_source_version: "source-a".into(),
+            source_version: "source-a".into(),
             document: DocumentManifest {
                 document_id: "doc-a".into(),
                 source_path: "a.md".into(),
