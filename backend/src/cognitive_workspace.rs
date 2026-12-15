@@ -854,7 +854,7 @@ mod tests {
             json!({"record_kind":"retrieved_chunk","source_id":"chunk-1","_workspace_index":"evidence"}),
             json!({"record_kind":"retrieved_chunk","source_id":"chunk-2"}),
             json!({"record_kind":"agent_result","source_id":"chunk-1"}),
-            json!({"record_kind":"retrieved_chunk","content":"no stable identity"})
+            json!({"record_kind":"retrieved_chunk","content":"no stable identity"}),
         ];
         let unique = deduplicate_workspace_hits(hits);
         assert_eq!(unique.len(), 4);
