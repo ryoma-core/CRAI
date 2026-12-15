@@ -299,12 +299,13 @@ pub async fn consolidate_memories(
         request.after_id.as_deref(),
     )
     .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    // Hold the shared Agent DB writer gate across lifecycle evaluation and
+    // projection consolidation so queued writes and direct atomic transactions
+    // cannot overlap this snapshot-to-projection transition.
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, limit as i64)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    // Acquire the SQLite writer slot before selecting source experiences. Lifecycle
-    // changes and concurrent consolidation must not race between the active-row
-    // snapshot and the projection writes derived from that snapshot.
     let mut tx = state
         .agent_db
         .begin_with("BEGIN IMMEDIATE")
