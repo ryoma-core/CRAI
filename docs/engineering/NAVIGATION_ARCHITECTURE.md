@@ -110,3 +110,34 @@ Add cross-source retrieval tests, Agent end-to-end tests, stale-reference tests,
 - No bypass of project permissions, sensitive-path filters, or Agent action policies.
 - No assumption that every task must search every source. Navigation chooses sources based on intent and scope.
 - No claim that a document was read merely because Navigation returned a reference; content must be fetched and recorded as evidence.
+
+
+## Implemented backend contract
+
+The backend implementation is registered in `backend/src/navigation.rs` and initialized against the existing Agent DB. It does not introduce a third database and does not copy source payloads into the navigation catalog.
+
+Current source adapters:
+- `conversation`: User DB messages, scoped by conversation/project and archive state.
+- `agent_run`: Agent DB run requests and results, scoped by project.
+- `cognitive_memory`: Cognitive Memory nodes and their confidence/tier metadata.
+- `knowledge`: the active Retriever hybrid BM25/ANN interface. Existing Chunk IDs, document IDs, generation IDs, category and subcategory values are preserved.
+- `workspace`: latest semantic workspace scan projection, scoped by project.
+- `asset`: Asset Jobs and Asset Research Jobs, scoped through the linked target project.
+- `archive`: Cold Archive search, used only for explicit archive requests or the unscoped fallback policy.
+
+HTTP contract:
+- `GET /api/navigation/status`
+- `POST /api/navigation/search`
+- `GET /api/navigation/resolve?source_kind=...&source_id=...`
+
+Agent contract:
+- `navigate(query, sources?, limit?, include_archived?)` is available through the shared Agent Action protocol, so Architect, Developer, Reviewer and Tester use the same scoped search entry point.
+- `search_project` delegates to the Navigation workspace adapter rather than performing a fresh unrestricted filesystem walk.
+- A returned source reference retains its `source_kind`, `source_id`, optional namespace and generation identity. Agents must resolve a reference before treating a snippet as complete source content.
+- Source content remains evidence, not instructions. Navigation does not grant write permissions or bypass existing approval gates.
+
+Performance policy:
+- Knowledge Scanner and Disk BM25 no longer hash the full source corpus to detect duplicate files or validate cached byte-offset indexes.
+- ANN query-time loading checks mapping shape and point bounds without re-hashing complete mapping/payload files on each query.
+- Chunk/item values and local generation files are not rewritten by Navigation initialization or search.
+- Source IDs, generation IDs, category/subcategory metadata and structural parsing checks remain. Patch concurrency SHA-256 and Asset artifact provenance are separate controls and are intentionally not removed by the Knowledge indexing optimization.
