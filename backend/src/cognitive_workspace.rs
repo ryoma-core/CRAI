@@ -466,6 +466,87 @@ impl WorkspaceManager {
         self.search(kind, &workspace_id, query, limit).await
     }
 
+    /// Retrieve evidence and prior reasoning artifacts across the execution's
+    /// shared workspace in one scored query. The workspace filter is mandatory
+    /// so results from concurrent executions can never bleed into this context.
+    pub async fn search_context_for_execution(
+        &self,
+        execution_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        if !self.is_enabled() || query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(Vec::new());
+        };
+        let indices = [
+            WorkspaceIndex::Evidence,
+            WorkspaceIndex::Problems,
+            WorkspaceIndex::AgentResults,
+            WorkspaceIndex::Reasoning,
+            WorkspaceIndex::Relationships,
+        ]
+        .iter()
+        .map(|kind| self.index_name(*kind))
+        .collect::<Vec<_>>()
+        .join(",");
+        let url = self.url(&format!("{indices}/_search"))?;
+        let response = self
+            .authenticated(self.client.post(&url))
+            .json(&json!({
+                "size": limit.clamp(1, MAX_SEARCH_SIZE),
+                "track_total_hits": false,
+                "sort": [{ "_score": { "order": "desc" } }],
+                "query": {
+                    "bool": {
+                        "filter": [{ "term": { "workspace_id": workspace_id } }],
+                        "must": [{
+                            "multi_match": {
+                                "query": query,
+                                "fields": ["title^3", "content", "metadata.*"],
+                                "type": "best_fields",
+                                "operator": "or"
+                            }
+                        }]
+                    }
+                },
+                "_source": true
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Elasticsearch workspace context search failed: {error}"))?;
+        let status = response.status();
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|error| format!("Workspace context response was invalid: {error}"))?;
+        if !status.is_success() {
+            return Err(format!(
+                "Elasticsearch workspace context search failed: HTTP {status}: {payload}"
+            ));
+        }
+        Ok(payload
+            .pointer("/hits/hits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|hit| {
+                let mut source = hit.get("_source")?.clone();
+                if let Some(object) = source.as_object_mut() {
+                    if let Some(index) = hit.get("_index").and_then(Value::as_str) {
+                        object.insert("_workspace_index".into(), json!(index));
+                    }
+                    if let Some(score) = hit.get("_score") {
+                        object.insert("_relevance_score".into(), score.clone());
+                    }
+                }
+                Some(source)
+            })
+            .collect())
+    }
+
     async fn heartbeat_workspace(&self, workspace_id: &str) -> Result<(), String> {
         if !self.is_enabled() {
             return Ok(());
@@ -483,8 +564,8 @@ impl WorkspaceManager {
                     "query": { "term": { "workspace_id": workspace_id } },
                     "script": {
                         "lang": "painless",
-                        "source": "ctx._source.lease_expires_at_unix = params.expires_at; ctx._source.created_at_unix = params.now;",
-                        "params": { "expires_at": expires_at, "now": now }
+                        "source": "ctx._source.lease_expires_at_unix = params.expires_at;",
+                        "params": { "expires_at": expires_at }
                     }
                 }))
                 .send()
