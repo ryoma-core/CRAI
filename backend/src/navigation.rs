@@ -1298,7 +1298,7 @@ pub async fn resolve(
     }
     if matches!(
         request.source_kind.as_str(),
-        "agent_run" | "workspace_file" | "workspace_symbol" | "asset_job" | "asset_research_job"
+        "agent_run" | "workspace_file" | "workspace_symbol" | "asset_job" | "asset_artifact" | "asset_research_job"
     ) && request.project_id.is_none()
     {
         return Err(error(
@@ -1729,7 +1729,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(Json(json!({
         "status":"ready","catalog_database":"agent_db","source_databases":["user_db","agent_db"],
         "trace_count":traces,"catalog_reference_count":catalog,
-        "available_adapters":["conversation","agent_run","project_catalog","knowledge_item_catalog","knowledge_bm25_ann","workspace_file","workspace_symbol","asset_work","asset_research","cognitive_memory","cold_archive"],
+        "available_adapters":["conversation","agent_run","project_catalog","knowledge_item_catalog","knowledge_bm25_ann","workspace_file","workspace_symbol","asset_work","asset_artifact","asset_research","cognitive_memory","cold_archive"],
         "deferred_adapters":[]
     })))
 }
