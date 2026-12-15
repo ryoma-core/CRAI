@@ -39,6 +39,14 @@ impl WriteStatement {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WriteRequestStatus {
+    pub request_id: String,
+    pub status: String,
+    pub result: Option<WriteResult>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WriteResult {
     pub request_id: String,
     pub statements_executed: usize,
@@ -63,6 +71,7 @@ struct Enqueue {
 pub struct SqliteWriteQueue {
     sender: mpsc::Sender<Enqueue>,
     database_name: Arc<str>,
+    pool: SqlitePool,
 }
 
 pub struct WriteTicket {
@@ -162,6 +171,9 @@ impl SqliteWriteQueue {
 
                 let _ = envelope.accepted.send(Ok(()));
                 let result = process_request(&worker_pool, &envelope.request).await;
+                if let Err(error) = prune_terminal_requests(&worker_pool).await {
+                    eprintln!("SQLite writer could not prune terminal request history: {error}");
+                }
                 let _ = envelope.completed.send(result);
             }
         });
@@ -169,11 +181,34 @@ impl SqliteWriteQueue {
         Ok(Self {
             sender,
             database_name: database_name.into(),
+            pool,
         })
     }
 
     pub fn database_name(&self) -> &str {
         &self.database_name
+    }
+
+    /// Retrieve a request's durable outcome after a caller disconnects or a
+    /// process restart. Terminal records are retained for a bounded period.
+    pub async fn status(&self, request_id: &str) -> Result<Option<WriteRequestStatus>, String> {
+        let row = sqlx::query(
+            "SELECT status,result_json,error_text FROM sqlite_write_requests WHERE request_id=?",
+        )
+        .bind(request_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        row.map(|row| {
+            let result_json: Option<String> = row.try_get("result_json").map_err(|error| error.to_string())?;
+            let error: Option<String> = row.try_get("error_text").map_err(|error| error.to_string())?;
+            Ok(WriteRequestStatus {
+                request_id: request_id.to_owned(),
+                status: row.try_get("status").map_err(|error| error.to_string())?,
+                result: result_json.map(|value| serde_json::from_str(&value).map_err(|error| error.to_string())).transpose()?,
+                error,
+            })
+        }).transpose()
     }
 
     /// Persists admission before returning the ticket. Sending to a full
@@ -303,6 +338,25 @@ async fn process_request(
     .map_err(|error| error.to_string())?;
     transaction.commit().await.map_err(|error| error.to_string())?;
     Ok(result)
+}
+
+async fn prune_terminal_requests(pool: &SqlitePool) -> Result<(), String> {
+    sqlx::query(
+        "DELETE FROM sqlite_write_requests
+         WHERE status IN ('completed','failed')
+           AND (
+             completed_at_unix < unixepoch() - 604800
+             OR sequence NOT IN (
+               SELECT sequence FROM sqlite_write_requests
+               WHERE status IN ('completed','failed')
+               ORDER BY sequence DESC LIMIT 10000
+             )
+           )",
+    )
+    .execute(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 async fn mark_failed(pool: &SqlitePool, request_id: &str, error: &str) -> Result<(), String> {
