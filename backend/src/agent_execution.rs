@@ -4135,7 +4135,7 @@ fn dispatch_action(
             return Err("Compiler execution and Toolchain Job requests are only allowed after the initial read-only evidence round".into());
         }
         validate_action(&action)?;
-        match action.clone() {
+        let action_result = match action.clone() {
             AgentAction::InspectProjectFile {
                 path,
                 offset,
@@ -4162,7 +4162,8 @@ fn dispatch_action(
                 limit,
                 include_archived,
             } => {
-                crate::navigation::search_for_agent(
+                let workspace_query = query.clone();
+                let mut result = crate::navigation::search_for_agent(
                     state.clone(),
                     crate::navigation::SearchRequest {
                         query,
@@ -4174,7 +4175,50 @@ fn dispatch_action(
                         parent_execution_id: parent_execution_id.clone(),
                     },
                 )
-                .await
+                .await?;
+                if let Some(execution_id) = query_execution_id.as_deref() {
+                    match state
+                        .workspace_manager
+                        .search_for_execution(
+                            crate::cognitive_workspace::WorkspaceIndex::Evidence,
+                            execution_id,
+                            &workspace_query,
+                            limit.unwrap_or(10),
+                        )
+                        .await
+                    {
+                        Ok(records) if !records.is_empty() => {
+                            if let Some(object) = result.as_object_mut() {
+                                object.insert("workspace_evidence".into(), json!(records));
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            eprintln!("Agent Navigation workspace evidence lookup skipped: {error}");
+                        }
+                    }
+                    match state
+                        .workspace_manager
+                        .search_for_execution(
+                            crate::cognitive_workspace::WorkspaceIndex::AgentResults,
+                            execution_id,
+                            &workspace_query,
+                            5,
+                        )
+                        .await
+                    {
+                        Ok(records) if !records.is_empty() => {
+                            if let Some(object) = result.as_object_mut() {
+                                object.insert("prior_agent_results".into(), json!(records));
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            eprintln!("Agent Navigation prior-result lookup skipped: {error}");
+                        }
+                    }
+                }
+                Ok(result)
             }
             AgentAction::SearchProjectSymbols { query, limit } => {
                 crate::navigation::search_workspace(
@@ -4659,7 +4703,42 @@ fn dispatch_action(
                 "execution_started": false,
                 "note": "Verification is a user-controlled action. No command was executed."
             })),
+        };
+
+        if let Some(execution_id) = query_execution_id.as_deref() {
+            let result_content = match &action_result {
+                Ok(value) => value.to_string(),
+                Err(error) => error.clone(),
+            };
+            let record = json!({
+                "record_kind": if action_result.is_ok() { "agent_action_result" } else { "agent_action_problem" },
+                "title": action_name(&action),
+                "content": result_content,
+                "source_id": format!("{run_id}:{action_round}:{action_index}"),
+                "project_id": project_id,
+                "metadata": {
+                    "run_id": run_id,
+                    "action_round": action_round,
+                    "action_index": action_index,
+                    "action_name": action_name(&action),
+                    "status": if action_result.is_ok() { "succeeded" } else { "failed" }
+                }
+            });
+            let index = if action_result.is_ok() {
+                crate::cognitive_workspace::WorkspaceIndex::AgentResults
+            } else {
+                crate::cognitive_workspace::WorkspaceIndex::Problems
+            };
+            if let Err(error) = state
+                .workspace_manager
+                .index_for_execution(index, execution_id, vec![record])
+                .await
+            {
+                eprintln!("Agent result workspace staging skipped: {error}");
+            }
         }
+
+        action_result
     }
 }
 

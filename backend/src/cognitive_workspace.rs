@@ -387,6 +387,61 @@ impl WorkspaceManager {
             .collect())
     }
 
+    async fn find_workspace_id(&self, execution_id: &str) -> Result<Option<String>, String> {
+        if !self.is_enabled() {
+            return Ok(None);
+        }
+        let url = self.url(&format!("{}/_search", self.index_name(WorkspaceIndex::Metadata)))?;
+        let response = self
+            .authenticated(self.client.post(&url))
+            .json(&json!({
+                "size": 1,
+                "query": { "term": { "execution_id": execution_id } },
+                "_source": ["workspace_id"]
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Workspace lookup failed: {error}"))?;
+        let status = response.status();
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|error| format!("Workspace lookup response was invalid: {error}"))?;
+        if !status.is_success() {
+            return Err(format!("Workspace lookup failed: HTTP {status}: {payload}"));
+        }
+        Ok(payload
+            .pointer("/hits/hits/0/_source/workspace_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
+    pub async fn index_for_execution(
+        &self,
+        kind: WorkspaceIndex,
+        execution_id: &str,
+        records: Vec<Value>,
+    ) -> Result<usize, String> {
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(0);
+        };
+        self.index_records(kind, &workspace_id, execution_id, records)
+            .await
+    }
+
+    pub async fn search_for_execution(
+        &self,
+        kind: WorkspaceIndex,
+        execution_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(Vec::new());
+        };
+        self.search(kind, &workspace_id, query, limit).await
+    }
+
     async fn delete_workspace(&self, workspace_id: &str) -> Result<usize, String> {
         if !self.is_enabled() {
             return Ok(0);
