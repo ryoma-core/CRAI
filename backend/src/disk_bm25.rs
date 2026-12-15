@@ -2,11 +2,10 @@ use crate::bm25::{
     is_explicit_identifier, is_query_stopword, normalize_phrase, tokenize, SearchResult,
 };
 use rusqlite::{params, Connection, OpenFlags};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek},
+    io::{BufRead, BufReader, Seek},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -131,112 +130,40 @@ pub struct DiskBm25Index {
 }
 
 impl DiskBm25Index {
-    /// Builds an immutable SQLite lexical index beside the source JSONL.
-    /// A content fingerprint is part of the artifact name, so a generation
-    /// rebuild never overwrites an index belonging to another source revision.
-    fn ensure_source_hash_unchanged(
-        source_path: &Path,
-        expected_hash: &str,
-        stage: &str,
-    ) -> Result<(), String> {
-        let current_hash = sha256_file(source_path)?;
-        if current_hash != expected_hash {
-            return Err(format!(
-                "BM25 Chunk source changed {stage}; refusing to use a stale byte-offset index"
-            ));
-        }
-        Ok(())
-    }
-
+    /// Generation directories are immutable after publication. Avoid full-file
+    /// fingerprints and repeated source reads during index initialization.
     pub fn build_for_chunks(chunks_path: &Path) -> Result<Self, String> {
-        let source_hash = sha256_file(chunks_path)?;
-        // Each immutable Generation owns its Chunk source, so the artifact is
-        // already content-scoped by its parent directory. The full source digest
-        // remains validated in SQLite metadata; omit it from the filename to keep
-        // Windows paths below MAX_PATH for temporary Knowledge generations.
-        let file_name = "bm25-v4.sqlite";
-        let artifact_path = chunks_path
-            .parent()
-            .ok_or("Chunk source has no parent directory")?
-            .join(file_name);
-
-        let parent = artifact_path
-            .parent()
-            .ok_or("BM25 artifact has no parent")?;
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
+        let artifact_path = chunks_path.parent().ok_or("Chunk source has no parent directory")?.join("bm25-v4.sqlite");
+        let parent = artifact_path.parent().ok_or("BM25 artifact has no parent")?;
+        fs::create_dir_all(parent).map_err(|e| format!("BM25 artifact directory create failed: {e}"))?;
         recover_stale_bm25_staging(parent, std::time::Duration::from_secs(7 * 24 * 60 * 60))?;
-
         if artifact_path.exists() {
-            match Self::open_validated(&artifact_path, &source_hash, chunks_path) {
-                Ok(index) => {
-                    // The SQLite index stores byte ranges into the source JSONL.
-                    // Recheck after opening so a concurrent source replacement
-                    // cannot pair a valid old index with a new source file.
-                    Self::ensure_source_hash_unchanged(
-                        chunks_path,
-                        &source_hash,
-                        "while the cached disk index was opening",
-                    )?;
-                    return Ok(index);
-                }
+            match Self::open_validated(&artifact_path, chunks_path) {
+                Ok(index) => return Ok(index),
                 Err(error) => {
-                    // Keep the failed immutable artifact for diagnosis. Move it
-                    // aside so a clean staging build can publish the same
-                    // content-addressed path without overwriting the old file.
-                    let quarantine =
-                        parent.join(format!(".bm25-corrupt-{}.sqlite", Uuid::new_v4()));
-                    fs::rename(&artifact_path, &quarantine)
-                        .map_err(|rename_error| format!(
-                            "BM25 artifact validation failed ({error}); quarantine failed: {rename_error}"
-                        ))?;
-                    eprintln!(
-                        "Quarantined invalid BM25 artifact at {}: {error}",
-                        quarantine.display()
-                    );
+                    let quarantine = parent.join(format!(".bm25-unreadable-{}.sqlite", Uuid::new_v4()));
+                    fs::rename(&artifact_path, &quarantine).map_err(|rename_error| format!("BM25 artifact open failed ({error}); quarantine failed: {rename_error}"))?;
+                    eprintln!("Quarantined unreadable BM25 artifact at {}: {error}", quarantine.display());
                 }
             }
         }
         let staging = parent.join(format!(".bm25-{}.sqlite.tmp", Uuid::new_v4()));
-        let result = Self::build_staging(chunks_path, &staging, &source_hash);
-        if let Err(error) = result {
+        if let Err(error) = Self::build_staging(chunks_path, &staging) {
             let _ = fs::remove_file(&staging);
             return Err(error);
         }
-        // Detect source mutation between the initial fingerprint and the streamed
-        // build. Never publish an index whose recorded provenance is stale.
-        if let Err(error) = Self::ensure_source_hash_unchanged(
-            chunks_path,
-            &source_hash,
-            "while the disk index was being built",
-        ) {
-            let _ = fs::remove_file(&staging);
-            return Err(error);
-        }
-        // Hard-link publication is no-clobber and atomic on the same volume.
         match fs::hard_link(&staging, &artifact_path) {
-            Ok(()) => {
-                let _ = fs::remove_file(&staging);
-            }
-            Err(_error) if artifact_path.exists() => {
-                let _ = fs::remove_file(&staging);
-            }
+            Ok(()) => { let _ = fs::remove_file(&staging); }
+            Err(_error) if artifact_path.exists() => { let _ = fs::remove_file(&staging); }
             Err(error) => {
                 let _ = fs::remove_file(&staging);
                 return Err(format!("BM25 artifact publication failed: {error}"));
             }
         }
-        let index = Self::open_validated(&artifact_path, &source_hash, chunks_path)?;
-        // Include the open/validation window in the source consistency check.
-        Self::ensure_source_hash_unchanged(
-            chunks_path,
-            &source_hash,
-            "while the newly built disk index was opening",
-        )?;
-        Ok(index)
+        Self::open_validated(&artifact_path, chunks_path)
     }
 
-    fn build_staging(chunks_path: &Path, staging: &Path, source_hash: &str) -> Result<(), String> {
+    fn build_staging(chunks_path: &Path, staging: &Path) -> Result<(), String> {
         let mut connection = Connection::open(staging)
             .map_err(|e| format!("BM25 staging database open failed: {e}"))?;
         connection
@@ -409,12 +336,6 @@ impl DiskBm25Index {
             .map_err(|e| format!("BM25 metadata schema write failed: {e}"))?;
         transaction
             .execute(
-                "INSERT INTO metadata(key,value) VALUES('source_sha256',?1)",
-                [source_hash],
-            )
-            .map_err(|e| format!("BM25 metadata fingerprint write failed: {e}"))?;
-        transaction
-            .execute(
                 "INSERT INTO metadata(key,value) VALUES('document_count',?1)",
                 [total_documents.to_string()],
             )
@@ -474,14 +395,8 @@ impl DiskBm25Index {
             .map_err(|_| "BM25 query connection lock poisoned".to_string())
     }
 
-    fn open_validated(path: &Path, source_hash: &str, source_path: &Path) -> Result<Self, String> {
+    fn open_validated(path: &Path, source_path: &Path) -> Result<Self, String> {
         let connection = Self::open_query_connection(path)?;
-        let integrity: String = connection
-            .query_row("PRAGMA quick_check", [], |row| row.get(0))
-            .map_err(|e| format!("BM25 integrity check failed: {e}"))?;
-        if integrity != "ok" {
-            return Err(format!("BM25 artifact integrity check failed: {integrity}"));
-        }
         let read_meta = |key: &str| -> Result<String, String> {
             connection
                 .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
@@ -489,10 +404,8 @@ impl DiskBm25Index {
                 })
                 .map_err(|e| format!("BM25 metadata '{key}' unavailable: {e}"))
         };
-        if read_meta("schema_version")? != SCHEMA_VERSION
-            || read_meta("source_sha256")? != source_hash
-        {
-            return Err("BM25 artifact schema or source fingerprint mismatch".into());
+        if read_meta("schema_version")? != SCHEMA_VERSION {
+            return Err("BM25 artifact schema mismatch".into());
         }
         let document_count = read_meta("document_count")?
             .parse::<usize>()
@@ -1022,21 +935,7 @@ pub fn recover_stale_bm25_staging(
     Ok(recovered)
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("BM25 source open failed: {e}"))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0u8; 1024 * 1024];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|e| format!("BM25 source hash failed: {e}"))?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
-    Ok(hex::encode(hash.finalize()))
-}
+
 
 #[cfg(test)]
 mod tests {
@@ -1328,22 +1227,6 @@ mod tests {
         );
 
         drop(rebuilt);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_hash_guard_rejects_changed_chunk_file() {
-        let root = std::env::temp_dir().join(format!("crai-bm25-source-guard-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let source = root.join("chunks.jsonl");
-        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"before\"}\\n").unwrap();
-        let expected = sha256_file(&source).unwrap();
-
-        fs::write(&source, "{\"chunk_id\":\"one\",\"content\":\"after\"}\\n").unwrap();
-
-        let error = DiskBm25Index::ensure_source_hash_unchanged(&source, &expected, "during test")
-            .unwrap_err();
-        assert!(error.contains("refusing to use a stale byte-offset index"));
         fs::remove_dir_all(root).unwrap();
     }
 
