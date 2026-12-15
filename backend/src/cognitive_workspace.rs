@@ -327,7 +327,7 @@ impl WorkspaceManager {
         for batch in records.chunks(MAX_BULK_BATCH) {
             let mut body = String::new();
             for record in batch {
-                let id = Uuid::new_v4().to_string();
+                let id = workspace_record_id(workspace_id, &record);
                 body.push_str(
                     &serde_json::to_string(&json!({
                         "index": { "_index": index, "_id": id }
@@ -553,7 +553,7 @@ impl WorkspaceManager {
                 "Elasticsearch workspace context search failed: HTTP {status}: {payload}"
             ));
         }
-        Ok(payload
+        let hits = payload
             .pointer("/hits/hits")
             .and_then(Value::as_array)
             .into_iter()
@@ -570,7 +570,8 @@ impl WorkspaceManager {
                 }
                 Some(source)
             })
-            .collect())
+            .collect::<Vec<_>>();
+        Ok(deduplicate_workspace_hits(hits))
     }
 
     async fn heartbeat_workspace(&self, workspace_id: &str) -> Result<(), String> {
@@ -759,6 +760,39 @@ impl Drop for WorkspaceLease {
     }
 }
 
+fn workspace_record_id(workspace_id: &str, record: &Value) -> String {
+    let record_kind = record.get("record_kind").and_then(Value::as_str);
+    let source_id = record.get("source_id").and_then(Value::as_str);
+    match (record_kind, source_id) {
+        (Some(kind), Some(source)) if !kind.is_empty() && !source.is_empty() => {
+            let identity = format!("{workspace_id}\\0{kind}\\0{source}");
+            Uuid::new_v5(&Uuid::NAMESPACE_OID, identity.as_bytes()).to_string()
+        }
+        _ => Uuid::new_v4().to_string(),
+    }
+}
+
+fn deduplicate_workspace_hits(hits: Vec<Value>) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let identity = hit
+            .get("record_kind")
+            .and_then(Value::as_str)
+            .zip(hit.get("source_id").and_then(Value::as_str))
+            .filter(|(kind, source)| !kind.is_empty() && !source.is_empty())
+            .map(|(kind, source)| format!("{kind}\\0{source}"));
+        if identity
+            .as_ref()
+            .is_some_and(|key| !seen.insert(key.clone()))
+        {
+            continue;
+        }
+        unique.push(hit);
+    }
+    unique
+}
+
 fn env_flag(name: &str) -> bool {
     env::var(name)
         .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
@@ -790,6 +824,43 @@ mod tests {
         assert!(names.contains(&"documents"));
         assert!(names.contains(&"relationships"));
         assert!(!names.iter().any(|name| name.contains("workspace-id")));
+    }
+
+    #[test]
+    fn workspace_record_ids_are_stable_and_scoped() {
+        let record = json!({
+            "record_kind": "retrieved_chunk",
+            "source_id": "chunk-123",
+            "content": "first version"
+        });
+        let first = workspace_record_id("workspace-a", &record);
+        let second = workspace_record_id("workspace-a", &record);
+        let other_workspace = workspace_record_id("workspace-b", &record);
+        assert_eq!(first, second);
+        assert_ne!(first, other_workspace);
+
+        let updated = json!({
+            "record_kind": "retrieved_chunk",
+            "source_id": "chunk-123",
+            "content": "updated version"
+        });
+        assert_eq!(first, workspace_record_id("workspace-a", &updated));
+    }
+
+    #[test]
+    fn workspace_hits_deduplicate_by_record_kind_and_source_id() {
+        let hits = vec![
+            json!({"record_kind":"retrieved_chunk","source_id":"chunk-1","_workspace_index":"documents"}),
+            json!({"record_kind":"retrieved_chunk","source_id":"chunk-1","_workspace_index":"evidence"}),
+            json!({"record_kind":"retrieved_chunk","source_id":"chunk-2"}),
+            json!({"record_kind":"agent_result","source_id":"chunk-1"}),
+            json!({"record_kind":"retrieved_chunk","content":"no stable identity"})
+        ];
+        let unique = deduplicate_workspace_hits(hits);
+        assert_eq!(unique.len(), 4);
+        assert_eq!(unique[0]["_workspace_index"], "documents");
+        assert_eq!(unique[1]["source_id"], "chunk-2");
+        assert_eq!(unique[2]["record_kind"], "agent_result");
     }
 
     #[test]
