@@ -29,6 +29,9 @@ jobs:
         run: |
           git fetch origin master
           git reset --hard origin/master
+      - name: Confirm refreshed HEAD
+        shell: pwsh
+        run: git rev-parse HEAD
       - name: Format backend workspace
         run: cargo fmt --manifest-path backend/Cargo.toml --all
       - name: Commit formatting and remove one-shot workflow
