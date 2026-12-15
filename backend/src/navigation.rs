@@ -74,6 +74,20 @@ async fn record_trace(
     .execute(&mut *transaction)
     .await?;
 
+    if let Some(query_execution_id) = strategy.get("query_execution_id").and_then(Value::as_str) {
+        sqlx::query(
+            "INSERT INTO navigation_query_links
+             (trace_id, query_execution_id, parent_execution_id, project_id)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(trace_id)
+        .bind(query_execution_id)
+        .bind(strategy.get("parent_execution_id").and_then(Value::as_str))
+        .bind(project_id)
+        .execute(&mut *transaction)
+        .await?;
+    }
+
     if let Some(items) = refs.as_array() {
         for item in items {
             let source_kind = item
@@ -121,6 +135,8 @@ pub struct SearchRequest {
     pub include_archived: bool,
     #[serde(default)]
     pub query_execution_id: Option<String>,
+    #[serde(default)]
+    pub parent_execution_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -518,7 +534,8 @@ pub async fn search(
         "archive_policy": if request.include_archived {"explicitly_enabled"} else {"active_only"},
         "knowledge_chunks":"hybrid_bm25_ann_adapter", "workspace":"latest_semantic_scan_adapter", "asset":"asset_job_catalog", "archive":"cold_archive_search_when_explicit",
         "ranking":"unified_relevance_and_source_confidence_v2",
-        "query_execution_id":request.query_execution_id
+        "query_execution_id":request.query_execution_id,
+        "parent_execution_id":request.parent_execution_id
     });
     record_trace(
         &state.agent_db,
@@ -868,6 +885,7 @@ mod tests {
             limit: None,
             include_archived: false,
             query_execution_id: None,
+            parent_execution_id: None,
         };
         assert!(source_enabled(&request, "conversation"));
         assert!(source_enabled(&request, "knowledge"));
