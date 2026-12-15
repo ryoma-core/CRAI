@@ -195,8 +195,8 @@ pub async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
     };
     let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
         .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
-    // A status poll must not parse/hash a multi-gigabyte embedding JSONL.
-    // Full provenance validation is deferred to explicit build/benchmark actions.
+    // A status poll reads filesystem metadata only; corpus and payload hashing
+    // are not part of ANN readiness or artifact loading.
     let chunk_bytes = fs::metadata(&chunks_path).map(|m| m.len()).unwrap_or(0);
     let embedding_bytes = fs::metadata(&embeddings_path).map(|m| m.len()).unwrap_or(0);
     let artifact_count = fs::read_dir(state.knowledge_root.join("ANNArtifacts"))
@@ -217,7 +217,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "default_retrieval":if ann_enabled {"hybrid_if_prebuilt_artifact_valid_else_bm25"} else {"bm25"},
         "ann_is_opt_in":true,"ann_enabled":ann_enabled,
         "ann_build_policy":"explicit_endpoint_only_no_automatic_build_during_retriever_load",
-        "status_scope":"file_presence_only_full_fingerprint_validation_runs_on_explicit_build_or_benchmark"
+        "status_scope":"filesystem_presence_and_generation_metadata_only"
     }))
 }
 
