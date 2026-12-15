@@ -554,6 +554,7 @@ pub async fn create_grant(
     let id = Uuid::new_v4().to_string();
     let created = now();
     let expires = created + ttl;
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -609,6 +610,7 @@ pub async fn revoke_grant(
     headers: HeaderMap,
 ) -> ApiResult {
     require_control_auth(&headers)?;
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -713,12 +715,14 @@ pub fn record_event_as(
     details: Value,
 ) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
     let pool = state.agent_db.clone();
+    let writer = state.agent_writer.clone();
     let project_id = project_id.to_owned();
     let event_type = event_type.to_owned();
     let resource_id = resource_id.map(str::to_owned);
     let actor = actor.trim().to_owned();
 
     async move {
+        let _writer_guard = writer.lock_transaction().await;
         if actor.is_empty() || actor.len() > 128 {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -780,10 +784,14 @@ pub fn require_permission(
     resource: &str,
 ) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
     let pool = state.agent_db.clone();
+    let writer = state.agent_writer.clone();
     let project_id = project_id.to_owned();
     let capability = capability.to_owned();
     let resource = resource.to_owned();
-    async move { require_permission_with_pool(pool, project_id, capability, resource).await }
+    async move {
+        let _writer_guard = writer.lock_transaction().await;
+        require_permission_with_pool(pool, project_id, capability, resource).await
+    }
 }
 
 pub fn require_permission_with_pool(
@@ -1217,8 +1225,12 @@ pub fn require_system_permission(
     capability: &str,
 ) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
     let pool = state.agent_db.clone();
+    let writer = state.agent_writer.clone();
     let capability = capability.to_owned();
-    async move { require_system_permission_with_pool(pool, capability).await }
+    async move {
+        let _writer_guard = writer.lock_transaction().await;
+        require_system_permission_with_pool(pool, capability).await
+    }
 }
 
 async fn require_system_permission_with_pool(
@@ -1378,6 +1390,7 @@ pub async fn create_system_grant(
     let created = now();
     let expires = created.saturating_add(ttl);
     let id = Uuid::new_v4().to_string();
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -1419,6 +1432,7 @@ pub async fn revoke_system_grant(
 ) -> ApiResult {
     require_control_auth(&headers)?;
     let revoked = now();
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
