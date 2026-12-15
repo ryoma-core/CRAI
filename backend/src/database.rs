@@ -2561,12 +2561,10 @@ mod tests {
         .await
         .expect("initialize split databases");
 
-        let user_writer = crate::sqlite_writer::SqliteWriteQueue::start(
-            databases.user.clone(),
-            "test-user",
-        )
-        .await
-        .expect("initialize User DB writer");
+        let user_writer =
+            crate::sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "test-user")
+                .await
+                .expect("initialize User DB writer");
 
         let planned = vec!["Rust ownership".to_string(), "borrow checker".to_string()];
         let fencing_token = create_query_execution(
