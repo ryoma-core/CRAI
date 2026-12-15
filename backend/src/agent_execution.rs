@@ -20853,7 +20853,9 @@ mod workspace_context_budget_tests {
         let bounded = bound_workspace_context(records, 1);
         assert_eq!(bounded.len(), 1);
         assert_eq!(
-            bounded[0].get("content").and_then(serde_json::Value::as_str),
+            bounded[0]
+                .get("content")
+                .and_then(serde_json::Value::as_str),
             Some("a very large result")
         );
     }
