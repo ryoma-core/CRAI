@@ -249,7 +249,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         }
     }
 
-    if source_enabled(&request, "archive") && request.include_archived {
+    if source_enabled(&request, "archive") && (request.include_archived || hits.is_empty()) {
         let archive_hits = crate::cold_archive::search_archives(
             state.user_db.clone(),
             state.archive_root.clone(),
@@ -329,6 +329,32 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                 "tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),
                 "confidence":r.get::<f64,_>("confidence"),"content":serde_json::from_str::<Value>(&r.get::<String,_>("content_json")).unwrap_or(Value::Null),
                 "updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
+        },
+        "knowledge_chunk" => {
+            let retriever = state.retriever.read().await.clone();
+            retriever.load_chunk(&request.source_id).map(|chunk| json!({
+                "source_kind":"knowledge_chunk","source_id":chunk.chunk_id,
+                "document_id":chunk.document_id,"generation_id":chunk.generation_id,
+                "source_path":chunk.source_path,"category":chunk.category,
+                "subcategory":chunk.subcategory,"content":chunk.content
+            }))
+        },
+        "asset_job" => {
+            let row = sqlx::query(
+                "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,p.target_project_id
+                 FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
+                 WHERE j.id=? AND (? IS NULL OR p.target_project_id=?)"
+            )
+            .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|r| json!({
+                "source_kind":"asset_job","source_id":r.get::<String,_>("id"),
+                "asset_project_id":r.get::<String,_>("asset_project_id"),
+                "project_id":r.get::<Option<String>,_>("target_project_id"),
+                "job_type":r.get::<String,_>("job_type"),"title":r.get::<String,_>("title"),
+                "brief":r.get::<String,_>("brief"),"status":r.get::<String,_>("status"),
+                "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok())
+            }))
         },
         _ => return Err(error(StatusCode::BAD_REQUEST,"unsupported source_kind")),
     };
