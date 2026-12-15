@@ -2373,7 +2373,7 @@ mod tests {
 
         let reopened = CheckpointJournal::open(&path, 2).unwrap();
         assert_eq!(reopened.entries.len(), 2);
-        assert_eq!(reopened.entries["doc-a"].source_sha256, "source-doc-a");
+        assert_eq!(reopened.entries["doc-a"].source_version, "source-doc-a");
         assert_eq!(reopened.entries["doc-b"].artifact_size_bytes, 128);
         drop(reopened);
         fs::remove_dir_all(root).unwrap();
@@ -2611,11 +2611,11 @@ mod tests {
         let mut files = vec![
             (
                 workspace.source.join("a.md"),
-                sha256_file(&workspace.source.join("a.md")).unwrap(),
+                source_version(&fs::metadata(workspace.source.join("a.md")).unwrap()),
             ),
             (
                 workspace.source.join("b.md"),
-                sha256_file(&workspace.source.join("b.md")).unwrap(),
+                source_version(&fs::metadata(workspace.source.join("b.md")).unwrap()),
             ),
         ];
         files.sort_by(|left, right| left.0.cmp(&right.0));
@@ -2705,7 +2705,7 @@ mod tests {
         fs::create_dir_all(&checkpoint_dir).unwrap();
         let source = workspace.source.join("checkpoint.md");
 
-        let first_hash = sha256_file(&source).unwrap();
+        let first_hash = source_version(&fs::metadata(&source).unwrap());
         let journal = Arc::new(Mutex::new(
             CheckpointJournal::open(
                 &generation_dir
