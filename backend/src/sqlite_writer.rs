@@ -29,6 +29,7 @@ pub enum SqliteValue {
 pub struct WriteStatement {
     pub sql: String,
     pub binds: Vec<SqliteValue>,
+    pub expected_rows_affected: Option<u64>,
 }
 
 impl WriteStatement {
@@ -37,7 +38,13 @@ impl WriteStatement {
         Self {
             sql: sql.to_owned(),
             binds,
+            expected_rows_affected: None,
         }
+    }
+
+    pub fn expect_rows_affected(mut self, expected: u64) -> Self {
+        self.expected_rows_affected = Some(expected);
+        self
     }
 }
 
@@ -327,11 +334,8 @@ async fn process_request(
                 SqliteValue::Blob(value) => query.bind(value.clone()),
             };
         }
-        match query.execute(&mut *transaction).await {
-            Ok(result) => {
-                rows_affected = rows_affected.saturating_add(result.rows_affected());
-                last_insert_rowid = result.last_insert_rowid();
-            }
+        let result = match query.execute(&mut *transaction).await {
+            Ok(result) => result,
             Err(error) => {
                 let message = format!(
                     "SQLite write request {} failed: {error}",
@@ -344,7 +348,26 @@ async fn process_request(
                 mark_failed(pool, &request.request_id, &message).await?;
                 return Err(message);
             }
+        };
+        if statement
+            .expected_rows_affected
+            .is_some_and(|expected| result.rows_affected() != expected)
+        {
+            let expected = statement.expected_rows_affected.unwrap_or_default();
+            let message = format!(
+                "SQLite write request {} expected {expected} affected row(s), received {}",
+                request.request_id,
+                result.rows_affected()
+            );
+            transaction
+                .rollback()
+                .await
+                .map_err(|rollback| format!("{message}; rollback also failed: {rollback}"))?;
+            mark_failed(pool, &request.request_id, &message).await?;
+            return Err(message);
         }
+        rows_affected = rows_affected.saturating_add(result.rows_affected());
+        last_insert_rowid = result.last_insert_rowid();
     }
 
     let result = WriteResult {
@@ -509,6 +532,30 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stored_payload, "[]", "executed SQL payload must be discarded");
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn expected_row_count_mismatch_rolls_back_request() {
+        let (pool, writer) = queue().await;
+        let failed = writer
+            .execute(
+                "row-count-guard",
+                vec![
+                    WriteStatement::new(
+                        "INSERT INTO queue_test(value) VALUES(?)",
+                        vec![SqliteValue::Text("guarded".into())],
+                    )
+                    .expect_rows_affected(2),
+                ],
+            )
+            .await;
+        assert!(failed.unwrap_err().contains("expected 2 affected row(s)"));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
         pool.close().await;
     }
 
