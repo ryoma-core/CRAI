@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
-use std::sync::Arc;
+use std::{fs, io::{BufRead, BufReader}, sync::Arc};
 use uuid::Uuid;
 
 const DEFAULT_LIMIT: usize = 20;
@@ -156,6 +156,8 @@ pub struct ResolveRequest {
     pub namespace: Option<String>,
     #[serde(default)]
     pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub generation_id: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
 }
@@ -654,6 +656,54 @@ pub async fn search(
     })))
 }
 
+fn load_generation_chunk(
+    knowledge_root: &std::path::Path,
+    generation_id: &str,
+    document_id: &str,
+    chunk_id: &str,
+) -> Result<Option<Value>, String> {
+    let generation_suffix = generation_id
+        .strip_prefix("generation-")
+        .ok_or_else(|| "invalid generation_id".to_string())?;
+    if generation_suffix.len() != 64 || !generation_suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid generation_id".into());
+    }
+    if document_id.len() != 64 || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid document namespace".into());
+    }
+    let generation_dir = knowledge_root.join("Generations").join(generation_id);
+    let manifest_path = generation_dir.join("manifest.json");
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(&manifest_path).map_err(|error| format!("Knowledge manifest read failed: {error}"))?,
+    )
+    .map_err(|error| format!("Knowledge manifest parse failed: {error}"))?;
+    if manifest.get("generation_id").and_then(Value::as_str) != Some(generation_id) {
+        return Err("Knowledge generation reference mismatch".into());
+    }
+    let document = manifest
+        .get("documents")
+        .and_then(|documents| documents.get(document_id))
+        .ok_or_else(|| "Knowledge document reference not found in generation".to_string())?;
+    let expected_artifact = format!("documents/{document_id}.jsonl");
+    if document.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
+        return Err("Knowledge document artifact path is invalid".into());
+    }
+    let artifact_path = generation_dir.join(expected_artifact);
+    let file = fs::File::open(&artifact_path)
+        .map_err(|error| format!("Knowledge document artifact open failed: {error}"))?;
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|error| format!("Knowledge document artifact read failed: {error}"))?;
+        let chunk: Value = serde_json::from_str(&line)
+            .map_err(|error| format!("Knowledge chunk parse failed: {error}"))?;
+        if chunk.get("chunk_id").and_then(Value::as_str) == Some(chunk_id)
+            && chunk.get("document_id").and_then(Value::as_str) == Some(document_id)
+        {
+            return Ok(Some(chunk));
+        }
+    }
+    Ok(None)
+}
+
 pub async fn resolve(
     State(state): State<Arc<AppState>>,
     Query(request): Query<ResolveRequest>,
@@ -727,26 +777,33 @@ pub async fn resolve(
                 "updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
         }
         "knowledge_chunk" => {
-            let retriever = state.retriever.read().await.clone();
-            retriever
-                .load_chunk(&request.source_id)
-                .ok()
-                .and_then(|chunk| {
-                    if request
-                        .namespace
-                        .as_deref()
-                        .is_some_and(|namespace| namespace != chunk.document_id)
-                    {
-                        return None;
-                    }
-                    Some(json!({
-                        "source_kind":"knowledge_chunk","source_id":chunk.chunk_id,
-                        "namespace":chunk.document_id,"document_id":chunk.document_id,
-                        "generation_id":chunk.generation_id,
-                        "source_path":chunk.source_path,"category":chunk.category,
-                        "subcategory":chunk.subcategory,"content":chunk.content
-                    }))
-                })
+            let (Some(document_id), Some(generation_id)) = (
+                request.namespace.as_deref(),
+                request.generation_id.as_deref(),
+            ) else {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "knowledge_chunk resolution requires namespace=document_id and generation_id",
+                ));
+            };
+            load_generation_chunk(
+                &state.knowledge_root,
+                generation_id,
+                document_id,
+                &request.source_id,
+            )
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .map(|chunk| json!({
+                "source_kind":"knowledge_chunk",
+                "source_id":request.source_id,
+                "namespace":document_id,
+                "generation_id":generation_id,
+                "source_path":chunk.get("source_path"),
+                "extension":chunk.get("extension"),
+                "chunk_index":chunk.get("chunk_index"),
+                "content":chunk.get("content"),
+                "chunk":chunk
+            }))
         }
         "workspace_file" => {
             let Some(scan_id) = request.namespace.as_deref() else {
