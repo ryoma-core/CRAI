@@ -297,7 +297,7 @@ pub fn build_incremental_artifact(
         return Err("Incremental HNSW delta dimensions do not match the base graph".into());
     }
     // The caller supplies the delta for the active generation. Do not rescan
-    // the full current Embeddings JSONL to fingerprint its prefix/suffix.
+    // the full current Embeddings JSONL to compare its prefix/suffix.
     let current_count = base_count
         .checked_add(delta_count)
         .ok_or("Incremental HNSW vector count overflow")?;
@@ -365,13 +365,12 @@ pub fn build_incremental_artifact(
 
         let offsets_path = staging.join("chunk_id_offsets.bin");
         let mut parameters = base_manifest.parameters.clone();
+        parameters.remove("chunk_ids_sha256");
+        parameters.remove("chunk_id_offsets_sha256");
+        parameters.remove("incremental_delta_fingerprint");
         parameters.insert(
             "incremental_parent_generation".into(),
             base_manifest.generation_id.clone(),
-        );
-        parameters.insert(
-            "incremental_delta_fingerprint".into(),
-            "not_computed".into(),
         );
         parameters.insert(
             "incremental_delta_vector_count".into(),
