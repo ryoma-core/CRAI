@@ -1506,12 +1506,14 @@ pub async fn search_workspace(
                         .unwrap_or_default();
                     let content = format!("{name} in {source_id}");
                     crate::memory_lifecycle::RetrievalMemoryItem {
-                        source_kind: "workspace_file".into(),
-                        source_id,
+                        source_kind: "workspace_symbol".into(),
+                        source_id: item.get("qualified_name").or_else(|| item.get("name"))
+                            .and_then(Value::as_str).unwrap_or(&source_id).to_string(),
                         content,
                         metadata: json!({
                             "trace_id":trace_id,
                             "scan_id":scan_id,
+                            "path":source_id,
                             "project_id":project_id,
                             "language":item.get("language"),
                             "relevance_score":item.get("relevance_score")
