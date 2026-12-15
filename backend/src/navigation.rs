@@ -65,6 +65,280 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Reconcile the metadata-only Navigation catalog with the currently published
+/// Knowledge Generation and the latest project/workspace/asset projections.
+/// Source payloads remain in their owning stores; this table only stores locators.
+pub async fn synchronize_catalog(
+    pool: &SqlitePool,
+    knowledge_root: &std::path::Path,
+) -> Result<Value, String> {
+    use sqlx::Sqlite;
+
+    let generation_id = fs::read_to_string(
+        knowledge_root.join("State").join("active-generation.txt"),
+    )
+    .map_err(|error| format!("Active Knowledge Generation pointer is unavailable: {error}"))?
+    .trim()
+    .to_string();
+    if generation_id.is_empty() || generation_id.contains(['/', '\\']) || generation_id == "." || generation_id == ".." {
+        return Err("Active Knowledge Generation ID is invalid".into());
+    }
+
+    let generation_dir = knowledge_root.join("Generations").join(&generation_id);
+    let chunks_path = generation_dir.join("chunks.jsonl");
+    let manifest_path = generation_dir.join("manifest.json");
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(&manifest_path)
+            .map_err(|error| format!("Knowledge manifest read failed: {error}"))?,
+    )
+    .map_err(|error| format!("Knowledge manifest parse failed: {error}"))?;
+    let documents = manifest
+        .get("documents")
+        .and_then(Value::as_object)
+        .ok_or("Knowledge manifest has no documents map")?;
+
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut projects_indexed = 0usize;
+    let mut items_indexed = 0usize;
+    let mut chunks_indexed = 0usize;
+    let mut workspace_files_indexed = 0usize;
+    let mut asset_projects_indexed = 0usize;
+    let mut asset_jobs_indexed = 0usize;
+    let mut research_jobs_indexed = 0usize;
+
+    for (document_id, document) in documents {
+        let source_path = document.get("source_path").and_then(Value::as_str).unwrap_or("");
+        let metadata = json!({
+            "document_id": document_id,
+            "source_path": source_path,
+            "generation_id": generation_id,
+            "chunk_count": document.get("chunk_count"),
+            "source_version": document.get("source_version")
+        });
+        sqlx::query(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('knowledge_item',?,?,NULL,?,?)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               display_label=excluded.display_label,metadata_json=excluded.metadata_json,
+               updated_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&generation_id)
+        .bind(document_id)
+        .bind(source_path)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
+        items_indexed += 1;
+    }
+
+    let file = fs::File::open(&chunks_path)
+        .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
+    let reader = BufReader::new(file);
+    let mut batch: Vec<(String, String, String, String, String)> = Vec::with_capacity(100);
+    let mut flush_chunks = |tx: &mut sqlx::Transaction<'_, Sqlite>,
+                            rows: &mut Vec<(String, String, String, String, String)>|
+     -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut query = String::from(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json) VALUES ",
+        );
+        for index in 0..rows.len() {
+            if index > 0 { query.push(','); }
+            query.push_str("( 'knowledge_chunk', ?, ?, NULL, ?, ? )");
+        }
+        query.push_str(
+            " ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+              display_label=excluded.display_label,metadata_json=excluded.metadata_json,
+              updated_at=CURRENT_TIMESTAMP",
+        );
+        let mut statement = sqlx::query(&query);
+        for (document_id, chunk_id, source_path, generation, metadata) in rows.iter() {
+            statement = statement
+                .bind(document_id)
+                .bind(chunk_id)
+                .bind(source_path)
+                .bind(json!({
+                    "document_id": document_id,
+                    "source_path": source_path,
+                    "generation_id": generation,
+                    "locator": {"namespace": document_id, "generation_id": generation}
+                }).to_string() + metadata);
+        }
+        statement.execute(&mut **tx).await.map_err(|error| format!("Knowledge Chunk catalog batch failed: {error}"))?;
+        rows.clear();
+        Ok(())
+    };
+
+    for (line_number, line) in reader.lines().enumerate() {
+        let line = line.map_err(|error| format!("Knowledge chunks read failed at line {}: {error}", line_number + 1))?;
+        if line.trim().is_empty() { continue; }
+        let chunk: Value = serde_json::from_str(&line)
+            .map_err(|error| format!("Knowledge chunk parse failed at line {}: {error}", line_number + 1))?;
+        let chunk_id = chunk.get("chunk_id").and_then(Value::as_str).unwrap_or("");
+        let document_id = chunk.get("document_id").and_then(Value::as_str).unwrap_or("");
+        let source_path = chunk.get("source_path").and_then(Value::as_str).unwrap_or("");
+        if chunk_id.is_empty() || document_id.is_empty() {
+            return Err(format!("Knowledge chunk at line {} has no stable ID", line_number + 1));
+        }
+        batch.push((
+            document_id.to_string(),
+            chunk_id.to_string(),
+            source_path.to_string(),
+            generation_id.clone(),
+            String::new(),
+        ));
+        if batch.len() == 100 {
+            flush_chunks(&mut tx, &mut batch).await?;
+            chunks_indexed += 100;
+        }
+    }
+    let remaining = batch.len();
+    flush_chunks(&mut tx, &mut batch).await?;
+    chunks_indexed += remaining;
+
+    let projects = sqlx::query("SELECT id,name,description,root_path FROM projects")
+        .fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    for row in projects {
+        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let name: String = row.try_get("name").unwrap_or_default();
+        let metadata = json!({
+            "description": row.try_get::<Option<String>,_>("description").unwrap_or(None),
+            "root_path": row.try_get::<Option<String>,_>("root_path").unwrap_or(None)
+        });
+        sqlx::query(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('project','',?,?,?,?)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               project_id=excluded.project_id,display_label=excluded.display_label,
+               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&id).bind(&id).bind(&name).bind(metadata.to_string())
+        .execute(&mut *tx).await.map_err(|error| format!("Project catalog upsert failed: {error}"))?;
+        projects_indexed += 1;
+    }
+
+    let workspace_rows = sqlx::query(
+        "SELECT s.project_id,s.id AS scan_id,f.path,f.language,f.analysis_json
+         FROM workspace_scan_runs s
+         JOIN workspace_semantic_files f ON f.scan_id=s.id
+         JOIN (
+           SELECT project_id,MAX(scanned_at_unix) AS latest_scan
+           FROM workspace_scan_runs GROUP BY project_id
+         ) latest ON latest.project_id=s.project_id AND latest.latest_scan=s.scanned_at_unix",
+    ).fetch_all(&mut *tx).await.map_err(|error| format!("Workspace catalog query failed: {error}"))?;
+    for row in workspace_rows {
+        let project_id: String = row.try_get("project_id").map_err(|error| error.to_string())?;
+        let scan_id: String = row.try_get("scan_id").map_err(|error| error.to_string())?;
+        let path: String = row.try_get("path").map_err(|error| error.to_string())?;
+        let language: String = row.try_get("language").unwrap_or_default();
+        let metadata = json!({
+            "scan_id": scan_id, "language": language,
+            "analysis": row.try_get::<Option<String>,_>("analysis_json").unwrap_or(None)
+        });
+        sqlx::query(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('workspace_file',?,?,?, ?,?)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               project_id=excluded.project_id,display_label=excluded.display_label,
+               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&scan_id).bind(&path).bind(&project_id).bind(&path).bind(metadata.to_string())
+        .execute(&mut *tx).await.map_err(|error| format!("Workspace catalog upsert failed: {error}"))?;
+        workspace_files_indexed += 1;
+    }
+
+    let asset_projects = sqlx::query("SELECT id,name,target_project_id,description FROM asset_projects")
+        .fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    for row in asset_projects {
+        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let name: String = row.try_get("name").unwrap_or_default();
+        let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
+        let metadata = json!({"description":row.try_get::<Option<String>,_>("description").unwrap_or(None)});
+        sqlx::query(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('asset_project','',?,?,?,?)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               project_id=excluded.project_id,display_label=excluded.display_label,
+               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&id).bind(project_id).bind(&name).bind(metadata.to_string())
+        .execute(&mut *tx).await.map_err(|error| format!("Asset Project catalog upsert failed: {error}"))?;
+        asset_projects_indexed += 1;
+    }
+
+    let jobs = sqlx::query(
+        "SELECT j.id,j.asset_project_id,j.title,j.job_type,j.status,p.target_project_id
+         FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id",
+    ).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    for row in jobs {
+        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let namespace: String = row.try_get("asset_project_id").map_err(|error| error.to_string())?;
+        let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
+        let title: String = row.try_get("title").unwrap_or_default();
+        let metadata = json!({
+            "job_type":row.try_get::<String,_>("job_type").unwrap_or_default(),
+            "status":row.try_get::<String,_>("status").unwrap_or_default()
+        });
+        sqlx::query(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('asset_job',?,?,?, ?,?)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               project_id=excluded.project_id,display_label=excluded.display_label,
+               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&namespace).bind(&id).bind(project_id).bind(&title).bind(metadata.to_string())
+        .execute(&mut *tx).await.map_err(|error| format!("Asset Job catalog upsert failed: {error}"))?;
+        asset_jobs_indexed += 1;
+    }
+
+    let research = sqlx::query(
+        "SELECT r.id,r.asset_project_id,r.query,r.status,p.target_project_id
+         FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id",
+    ).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    for row in research {
+        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let namespace: String = row.try_get("asset_project_id").map_err(|error| error.to_string())?;
+        let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
+        let query_text: String = row.try_get("query").unwrap_or_default();
+        let metadata = json!({"status":row.try_get::<String,_>("status").unwrap_or_default()});
+        sqlx::query(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('asset_research_job',?,?,?, ?,?)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               project_id=excluded.project_id,display_label=excluded.display_label,
+               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&namespace).bind(&id).bind(project_id).bind(&query_text).bind(metadata.to_string())
+        .execute(&mut *tx).await.map_err(|error| format!("Asset Research catalog upsert failed: {error}"))?;
+        research_jobs_indexed += 1;
+    }
+
+    tx.commit().await.map_err(|error| format!("Navigation catalog transaction commit failed: {error}"))?;
+    Ok(json!({
+        "success": true,
+        "generation_id": generation_id,
+        "projects_indexed": projects_indexed,
+        "knowledge_items_indexed": items_indexed,
+        "knowledge_chunks_indexed": chunks_indexed,
+        "workspace_files_indexed": workspace_files_indexed,
+        "asset_projects_indexed": asset_projects_indexed,
+        "asset_jobs_indexed": asset_jobs_indexed,
+        "asset_research_jobs_indexed": research_jobs_indexed,
+        "catalog_mode": "incremental_upsert",
+        "payload_policy": "metadata_and_locators_only"
+    }))
+}
+
 async fn record_trace(
     pool: &SqlitePool,
     trace_id: &str,
