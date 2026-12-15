@@ -93,7 +93,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         let rows = sqlx::query(
             "SELECT m.id AS message_id,m.conversation_id,m.role,m.content,m.created_at,c.title,c.project_id
              FROM messages m JOIN conversations c ON c.id=m.conversation_id
-             WHERE m.content LIKE ?' AND (? IS NULL OR c.project_id=?)
+             WHERE lower(m.content) LIKE ? AND (? IS NULL OR c.project_id=?)
                AND (?=1 OR c.is_archived=0)
              ORDER BY m.created_at DESC LIMIT ?",
         )
@@ -123,7 +123,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         let rows = sqlx::query(
             "SELECT r.id,r.project_id,r.status,r.request_text,r.final_answer,r.started_at_unix,p.name AS project_name
              FROM agent_runs r JOIN projects p ON p.id=r.project_id
-             WHERE (r.request_text LIKE ?' OR r.final_answer LIKE ?')
+             WHERE (lower(r.request_text) LIKE ? OR lower(r.final_answer) LIKE ?)
                AND (? IS NULL OR r.project_id=?)
              ORDER BY r.updated_at_unix DESC LIMIT ?",
         )
@@ -151,7 +151,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         let rows = sqlx::query(
             "SELECT n.id,n.tier,n.category,n.confidence,n.content_json,n.updated_at_unix
              FROM cognitive_memory_nodes n
-             WHERE n.content_json LIKE ?'
+             WHERE lower(n.content_json) LIKE ?
              ORDER BY n.confidence DESC,n.updated_at_unix DESC LIMIT ?",
         )
         .bind(&pattern).bind(limit as i64)
@@ -198,7 +198,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         if let Some(scan_id) = latest_scan {
             let rows = sqlx::query(
                 "SELECT path,language,analysis_json FROM workspace_semantic_files
-                 WHERE scan_id=? AND analysis_json LIKE ?'
+                 WHERE scan_id=? AND lower(analysis_json) LIKE ?
                  ORDER BY path LIMIT ?"
             )
             .bind(&scan_id).bind(&pattern).bind(limit as i64)
@@ -306,7 +306,7 @@ pub async fn search_workspace(
     let pattern = like_pattern(query);
     let rows = sqlx::query(
         "SELECT path,language,analysis_json,analysis_error FROM workspace_semantic_files
-         WHERE scan_id=? AND (path LIKE ?' OR analysis_json LIKE ?')
+         WHERE scan_id=? AND (lower(path) LIKE ? OR lower(analysis_json) LIKE ?)
          ORDER BY path LIMIT ?"
     )
     .bind(&scan_id).bind(&pattern).bind(&pattern).bind(limit as i64)
