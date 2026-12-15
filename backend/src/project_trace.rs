@@ -67,22 +67,6 @@ pub async fn project_trace(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let Json(audit_integrity) = agent_control::verify_audit(
-        State(state.clone()),
-        Path(project_id.clone()),
-        headers.clone(),
-    )
-    .await?;
-    let cross_system_integrity =
-        crate::cross_system_ledger::verify_project_ledger(&state.agent_db, &project_id)
-            .await
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":error})),
-                )
-            })?;
-
     let limit = 100_i64;
     let audit_rows = sqlx::query(
         "SELECT id,event_type,resource_id,actor,details_json,event_hash,created_at_unix
@@ -619,8 +603,6 @@ pub async fn project_trace(
         "project_id": project_id,
         "generated_at_unix": now_unix(),
         "event_count": events.len(),
-        "audit_integrity": audit_integrity,
-        "cross_system_integrity": cross_system_integrity,
         "sources": ["project_execution_audit", "cross_system_events", "agent_runs", "agent_run_role_states", "agent_task_dispatches", "asset_jobs", "asset_promotions", "query_executions", "retrieval_runs", "project_patch_batches", "workspace_scan_runs", "snapshots", "agent_run_repair_attempts", "agent_repair_runs", "cognitive_experiences"],
         "events": events,
         "replay_contract": {
