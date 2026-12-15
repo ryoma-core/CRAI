@@ -1226,6 +1226,21 @@ mod tests {
         assert!(source_enabled(&request, "knowledge"));
     }
 
+    #[test]
+    fn asset_research_can_be_selected_without_asset_jobs() {
+        let request = SearchRequest {
+            query: "asset research".into(),
+            project_id: Some("project-1".into()),
+            sources: vec!["asset_research".into()],
+            limit: None,
+            include_archived: false,
+            query_execution_id: None,
+            parent_execution_id: None,
+        };
+        assert!(!source_enabled(&request, "asset"));
+        assert!(source_enabled(&request, "asset_research"));
+    }
+
     #[tokio::test]
     async fn navigation_catalog_and_trace_are_persisted_without_source_copies() {
         let pool = SqlitePoolOptions::new()
