@@ -7,7 +7,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
-use std::{fs, io::{BufRead, BufReader}, sync::Arc};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 const DEFAULT_LIMIT: usize = 20;
@@ -665,7 +669,11 @@ fn load_generation_chunk(
     let generation_suffix = generation_id
         .strip_prefix("generation-")
         .ok_or_else(|| "invalid generation_id".to_string())?;
-    if generation_suffix.len() != 64 || !generation_suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if generation_suffix.len() != 64
+        || !generation_suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
         return Err("invalid generation_id".into());
     }
     if document_id.len() != 64 || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -674,7 +682,8 @@ fn load_generation_chunk(
     let generation_dir = knowledge_root.join("Generations").join(generation_id);
     let manifest_path = generation_dir.join("manifest.json");
     let manifest: Value = serde_json::from_slice(
-        &fs::read(&manifest_path).map_err(|error| format!("Knowledge manifest read failed: {error}"))?,
+        &fs::read(&manifest_path)
+            .map_err(|error| format!("Knowledge manifest read failed: {error}"))?,
     )
     .map_err(|error| format!("Knowledge manifest parse failed: {error}"))?;
     if manifest.get("generation_id").and_then(Value::as_str) != Some(generation_id) {
@@ -692,7 +701,8 @@ fn load_generation_chunk(
     let file = fs::File::open(&artifact_path)
         .map_err(|error| format!("Knowledge document artifact open failed: {error}"))?;
     for line in BufReader::new(file).lines() {
-        let line = line.map_err(|error| format!("Knowledge document artifact read failed: {error}"))?;
+        let line =
+            line.map_err(|error| format!("Knowledge document artifact read failed: {error}"))?;
         let chunk: Value = serde_json::from_str(&line)
             .map_err(|error| format!("Knowledge chunk parse failed: {error}"))?;
         if chunk.get("chunk_id").and_then(Value::as_str) == Some(chunk_id)
@@ -793,17 +803,19 @@ pub async fn resolve(
                 &request.source_id,
             )
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .map(|chunk| json!({
-                "source_kind":"knowledge_chunk",
-                "source_id":request.source_id,
-                "namespace":document_id,
-                "generation_id":generation_id,
-                "source_path":chunk.get("source_path"),
-                "extension":chunk.get("extension"),
-                "chunk_index":chunk.get("chunk_index"),
-                "content":chunk.get("content"),
-                "chunk":chunk
-            }))
+            .map(|chunk| {
+                json!({
+                    "source_kind":"knowledge_chunk",
+                    "source_id":request.source_id,
+                    "namespace":document_id,
+                    "generation_id":generation_id,
+                    "source_path":chunk.get("source_path"),
+                    "extension":chunk.get("extension"),
+                    "chunk_index":chunk.get("chunk_index"),
+                    "content":chunk.get("content"),
+                    "chunk":chunk
+                })
+            })
         }
         "workspace_file" => {
             let Some(scan_id) = request.namespace.as_deref() else {
@@ -923,22 +935,27 @@ pub async fn search_workspace(
     crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
         .await
         .map_err(|(_, Json(value))| {
-            value.get("error").and_then(Value::as_str).unwrap_or("Workspace access denied").to_string()
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Workspace access denied")
+                .to_string()
         })?;
 
     if let Some(query_execution_id) = query_execution_id.as_deref() {
-        let row = sqlx::query(
-            "SELECT project_id,parent_execution_id FROM query_executions WHERE id=?",
-        )
-        .bind(query_execution_id)
-        .fetch_optional(&state.user_db)
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "query_execution_id does not exist".to_string())?;
+        let row =
+            sqlx::query("SELECT project_id,parent_execution_id FROM query_executions WHERE id=?")
+                .bind(query_execution_id)
+                .fetch_optional(&state.user_db)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "query_execution_id does not exist".to_string())?;
         let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
         let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
         if execution_project.as_deref() != Some(project_id)
-            || parent_execution_id.as_deref().is_some_and(|parent| Some(parent) != execution_parent.as_deref())
+            || parent_execution_id
+                .as_deref()
+                .is_some_and(|parent| Some(parent) != execution_parent.as_deref())
         {
             return Err("Navigation execution context does not match QueryExecution scope".into());
         }
@@ -951,18 +968,31 @@ pub async fn search_workspace(
         limit,
     )
     .await?;
-    let scan_id = result.get("scan_id").and_then(Value::as_str).unwrap_or_default().to_string();
-    let items = result.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-    let refs = Value::Array(items.iter().map(|item| {
-        json!({
-            "source_kind":"workspace_file",
-            "source_id":item.get("path"),
-            "namespace":scan_id,
-            "project_id":project_id,
-            "title":item.get("qualified_name").or_else(|| item.get("name")),
-            "snippet":item
-        })
-    }).collect());
+    let scan_id = result
+        .get("scan_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let items = result
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let refs = Value::Array(
+        items
+            .iter()
+            .map(|item| {
+                json!({
+                    "source_kind":"workspace_file",
+                    "source_id":item.get("path"),
+                    "namespace":scan_id,
+                    "project_id":project_id,
+                    "title":item.get("qualified_name").or_else(|| item.get("name")),
+                    "snippet":item
+                })
+            })
+            .collect(),
+    );
 
     let trace_id = Uuid::new_v4().to_string();
     let strategy = json!({
@@ -993,24 +1023,34 @@ pub async fn search_workspace(
         .await
         .map_err(|error| error.to_string())?;
         if active != 0 {
-            let evidence = items.iter().map(|item| {
-                let source_id = item.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
-                let name = item.get("qualified_name").or_else(|| item.get("name"))
-                    .and_then(Value::as_str).unwrap_or_default();
-                let content = format!("{name} in {source_id}");
-                crate::memory_lifecycle::RetrievalMemoryItem {
-                    source_kind: "workspace_file".into(),
-                    source_id,
-                    content,
-                    metadata: json!({
-                        "trace_id":trace_id,
-                        "scan_id":scan_id,
-                        "project_id":project_id,
-                        "language":item.get("language"),
-                        "relevance_score":item.get("relevance_score")
-                    }),
-                }
-            }).collect::<Vec<_>>();
+            let evidence = items
+                .iter()
+                .map(|item| {
+                    let source_id = item
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let name = item
+                        .get("qualified_name")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let content = format!("{name} in {source_id}");
+                    crate::memory_lifecycle::RetrievalMemoryItem {
+                        source_kind: "workspace_file".into(),
+                        source_id,
+                        content,
+                        metadata: json!({
+                            "trace_id":trace_id,
+                            "scan_id":scan_id,
+                            "project_id":project_id,
+                            "language":item.get("language"),
+                            "relevance_score":item.get("relevance_score")
+                        }),
+                    }
+                })
+                .collect::<Vec<_>>();
             working_memory_stored = crate::memory_lifecycle::store_retrieval_items(
                 state.user_db.clone(),
                 query_execution_id.to_string(),
@@ -1070,8 +1110,10 @@ mod tests {
             json!({
                 "generation_id":generation_id,
                 "documents":documents
-            }).to_string(),
-        ).unwrap();
+            })
+            .to_string(),
+        )
+        .unwrap();
         let chunk_id = format!("{document_id}:0");
         let chunk = json!({
             "chunk_id":chunk_id,
@@ -1082,15 +1124,18 @@ mod tests {
         fs::write(
             documents_dir.join(format!("{document_id}.jsonl")),
             format!("{}\n", chunk),
-        ).unwrap();
+        )
+        .unwrap();
 
         let resolved = load_generation_chunk(&root, &generation_id, &document_id, &chunk_id)
             .unwrap()
             .unwrap();
         assert_eq!(resolved["content"], "fn main() {}");
-        assert!(load_generation_chunk(&root, &generation_id, &"c".repeat(64), &chunk_id)
-            .unwrap()
-            .is_none());
+        assert!(
+            load_generation_chunk(&root, &generation_id, &"c".repeat(64), &chunk_id)
+                .unwrap()
+                .is_none()
+        );
         assert!(load_generation_chunk(&root, "../outside", &document_id, &chunk_id).is_err());
         let _ = fs::remove_dir_all(root);
     }
