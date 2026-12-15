@@ -3330,7 +3330,7 @@ async fn latest_semantic_scan_id(
     Ok(row.get("id"))
 }
 
-async fn search_project_symbols(
+pub(crate) async fn search_project_symbols(
     state: Arc<AppState>,
     project_id: String,
     query: String,
@@ -4170,12 +4170,13 @@ fn dispatch_action(
                 .await
             }
             AgentAction::SearchProjectSymbols { query, limit } => {
-                let query = query.clone();
-                search_project_symbols(
+                crate::navigation::search_workspace(
                     state.clone(),
-                    project_id.clone(),
+                    &project_id,
                     query,
                     limit.unwrap_or(20),
+                    query_execution_id.clone(),
+                    parent_execution_id.clone(),
                 )
                 .await
             }
