@@ -1419,7 +1419,9 @@ pub async fn search(
                     "metadata": {
                         "trace_id": trace_id,
                         "target_source_id": record.get("source_id"),
-                        "target_source_kind": record.get("metadata").and_then(|metadata| metadata.get("source_kind")),
+                        "target_source_kind": record
+                            .get("metadata")
+                            .and_then(|metadata| metadata.get("source_kind")),
                         "relationship": "retrieved_by"
                     }
                 })
