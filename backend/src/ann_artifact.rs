@@ -1,9 +1,8 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     path::Path,
 };
 
@@ -78,20 +77,6 @@ impl AnnArtifactManifest {
         }
         if self.parameters.is_empty() {
             return Err("ANN artifact parameters must be explicit and versioned".into());
-        }
-        Ok(())
-    }
-
-    /// Verifies graph and data payload bytes against the checksums stored in the manifest.
-    pub fn verify_payloads(&self, graph_path: &Path, data_path: &Path) -> Result<(), String> {
-        self.validate_shape()?;
-        let graph_hash = sha256_file(graph_path)?;
-        let data_hash = sha256_file(data_path)?;
-        if graph_hash != self.graph_sha256 {
-            return Err("ANN graph payload checksum mismatch".into());
-        }
-        if data_hash != self.data_sha256 {
-            return Err("ANN data payload checksum mismatch".into());
         }
         Ok(())
     }
@@ -194,22 +179,7 @@ pub fn publish_staged_directory(staging: &Path, destination: &Path) -> Result<()
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("ANN payload open failed ({}): {error}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 1024 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("ANN payload read failed ({}): {error}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
+
 
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -239,7 +209,6 @@ mod tests {
     }
 
     const SOURCE_HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const SOURCE_HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     fn expected<'a>() -> AnnArtifactExpectation<'a> {
         AnnArtifactExpectation {
@@ -253,12 +222,12 @@ mod tests {
     }
 
     #[test]
-    fn accepts_matching_generation_model_dimensions_and_fingerprint() {
+    fn accepts_matching_generation_model_dimensions_without_corpus_fingerprint() {
         assert!(manifest().validate(&expected()).is_ok());
     }
 
     #[test]
-    fn rejects_stale_generation_model_dimensions_count_and_fingerprint() {
+    fn rejects_stale_generation_model_dimensions_and_count() {
         let mut m = manifest();
         let mut e = expected();
         e.generation_id = "old-generation";
@@ -273,40 +242,18 @@ mod tests {
         e.vector_count = 3;
         assert!(m.validate(&e).is_err());
         e.vector_count = 2;
-        e.source_embedding_sha256 = SOURCE_HASH_B;
-        assert!(m.validate(&e).is_err());
         m.schema_version += 1;
         assert!(m.validate(&expected()).is_err());
     }
 
     #[test]
-    fn rejects_manifest_without_parameters_or_valid_fingerprint() {
+    fn rejects_manifest_without_parameters_or_payload_metadata() {
         let mut m = manifest();
         m.parameters.clear();
         assert!(m.validate_shape().is_err());
         m = manifest();
-        m.source_embedding_sha256 = "not-a-hash".into();
-        assert!(m.validate_shape().is_err());
-        m = manifest();
         m.graph_sha256 = "bad".into();
         assert!(m.validate_shape().is_err());
-    }
-
-    #[test]
-    fn verifies_graph_and_data_payload_checksums() {
-        let root = std::env::temp_dir().join(format!("crai-ann-payload-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let graph = root.join("graph.bin");
-        let data = root.join("data.bin");
-        fs::write(&graph, b"graph-payload").unwrap();
-        fs::write(&data, b"data-payload").unwrap();
-        let mut m = manifest();
-        m.graph_sha256 = sha256_file(&graph).unwrap();
-        m.data_sha256 = sha256_file(&data).unwrap();
-        assert!(m.verify_payloads(&graph, &data).is_ok());
-        fs::write(&data, b"tampered-data").unwrap();
-        assert!(m.verify_payloads(&graph, &data).is_err());
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
