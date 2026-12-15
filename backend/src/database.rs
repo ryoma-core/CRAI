@@ -2354,7 +2354,7 @@ pub async fn complete_query_execution(
     backend_instance_id: String,
     owner_instance_id: String,
     fencing_token: i64,
-) -> Result<(), String> {
+) -> Result<crate::sqlite_writer::WriteResult, String> {
     writer
         .execute(
             "query-execution-complete",
