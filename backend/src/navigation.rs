@@ -1450,8 +1450,15 @@ pub async fn resolve(
             .await?;
     }
     if request.source_kind == "project" {
-        if request.project_id.as_deref().is_some_and(|project_id| project_id != request.source_id) {
-            return Err(error(StatusCode::FORBIDDEN, "Project resolution scope does not match source_id"));
+        if request
+            .project_id
+            .as_deref()
+            .is_some_and(|project_id| project_id != request.source_id)
+        {
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "Project resolution scope does not match source_id",
+            ));
         }
         crate::agent_control::require_permission(
             &state,
@@ -1463,7 +1470,12 @@ pub async fn resolve(
     }
     if matches!(
         request.source_kind.as_str(),
-        "agent_run" | "workspace_file" | "workspace_symbol" | "asset_job" | "asset_artifact" | "asset_research_job"
+        "agent_run"
+            | "workspace_file"
+            | "workspace_symbol"
+            | "asset_job"
+            | "asset_artifact"
+            | "asset_research_job"
     ) && request.project_id.is_none()
     {
         return Err(error(
@@ -1473,9 +1485,13 @@ pub async fn resolve(
     }
     let result = match request.source_kind.as_str() {
         "project" => {
-            let row = sqlx::query("SELECT id,name,description,root_path,created_at,updated_at FROM projects WHERE id=?")
-                .bind(&request.source_id).fetch_optional(&state.agent_db).await
-                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            let row = sqlx::query(
+                "SELECT id,name,description,root_path,created_at,updated_at FROM projects WHERE id=?",
+            )
+            .bind(&request.source_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|row| json!({
                 "source_kind":"project","source_id":row.get::<String,_>("id"),
                 "name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),
@@ -1484,10 +1500,15 @@ pub async fn resolve(
             }))
         }
         "asset_project" => {
-            let row = sqlx::query("SELECT id,name,description,target_project_id FROM asset_projects WHERE id=? AND (? IS NULL OR target_project_id=?)")
-                .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
-                .fetch_optional(&state.agent_db).await
-                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            let row = sqlx::query(
+                "SELECT id,name,description,target_project_id FROM asset_projects WHERE id=? AND (? IS NULL OR target_project_id=?)",
+            )
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|row| json!({
                 "source_kind":"asset_project","source_id":row.get::<String,_>("id"),
                 "name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),
@@ -1538,17 +1559,35 @@ pub async fn resolve(
                 "updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
         }
         "knowledge_item" => {
-            let generation_id = request.namespace.as_deref().or(request.generation_id.as_deref())
-                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "knowledge_item resolution requires namespace=generation_id"))?;
-            let manifest_path = state.knowledge_root.join("Generations").join(generation_id).join("manifest.json");
-            let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path)
-                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
-                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            manifest.get("documents").and_then(|documents| documents.get(&request.source_id))
-                .map(|document| json!({
-                    "source_kind":"knowledge_item","source_id":request.source_id,
-                    "namespace":generation_id,"generation_id":generation_id,"document":document
-                }))
+            let generation_id = request
+                .namespace
+                .as_deref()
+                .or(request.generation_id.as_deref())
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::BAD_REQUEST,
+                        "knowledge_item resolution requires namespace=generation_id",
+                    )
+                })?;
+            let manifest_path = state
+                .knowledge_root
+                .join("Generations")
+                .join(generation_id)
+                .join("manifest.json");
+            let manifest: Value = serde_json::from_slice(
+                &fs::read(&manifest_path)
+                    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+            )
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            manifest
+                .get("documents")
+                .and_then(|documents| documents.get(&request.source_id))
+                .map(|document| {
+                    json!({
+                        "source_kind":"knowledge_item","source_id":request.source_id,
+                        "namespace":generation_id,"generation_id":generation_id,"document":document
+                    })
+                })
         }
         "knowledge_chunk" => {
             let (Some(document_id), Some(generation_id)) = (
@@ -1582,24 +1621,43 @@ pub async fn resolve(
             })
         }
         "workspace_symbol" => {
-            let Some((scan_id, path)) = request.namespace.as_deref().and_then(|value| value.split_once('|')) else {
-                return Err(error(StatusCode::BAD_REQUEST, "workspace_symbol resolution requires namespace=scan_id|path"));
+            let Some((scan_id, path)) = request
+                .namespace
+                .as_deref()
+                .and_then(|value| value.split_once('|'))
+            else {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "workspace_symbol resolution requires namespace=scan_id|path",
+                ));
             };
             let row = sqlx::query(
                 "SELECT f.analysis_json,s.project_id FROM workspace_semantic_files f
                  JOIN workspace_scan_runs s ON s.id=f.scan_id
                  WHERE f.scan_id=? AND f.path=? AND (? IS NULL OR s.project_id=?)",
             )
-            .bind(scan_id).bind(path).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
-            .fetch_optional(&state.agent_db).await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .bind(scan_id)
+            .bind(path)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.and_then(|row| {
                 let raw: Option<String> = row.try_get("analysis_json").unwrap_or(None);
                 let analysis = raw.and_then(|value| serde_json::from_str::<Value>(&value).ok())?;
-                let symbol = analysis.get("symbols")?.as_array()?.iter().find(|symbol| {
-                    symbol.get("qualified_name").or_else(|| symbol.get("name"))
-                        .and_then(Value::as_str) == Some(request.source_id.as_str())
-                })?.clone();
+                let symbol = analysis
+                    .get("symbols")?
+                    .as_array()?
+                    .iter()
+                    .find(|symbol| {
+                        symbol
+                            .get("qualified_name")
+                            .or_else(|| symbol.get("name"))
+                            .and_then(Value::as_str)
+                            == Some(request.source_id.as_str())
+                    })?
+                    .clone();
                 Some(json!({
                     "source_kind":"workspace_symbol","source_id":request.source_id,
                     "namespace":request.namespace,"project_id":row.get::<String,_>("project_id"),
@@ -1647,9 +1705,12 @@ pub async fn resolve(
                  FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id
                  WHERE a.id=? AND (? IS NULL OR p.target_project_id=?)",
             )
-            .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
-            .fetch_optional(&state.agent_db).await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|row| json!({
                 "source_kind":"asset_artifact","source_id":row.get::<String,_>("id"),
                 "asset_project_id":row.get::<String,_>("asset_project_id"),
@@ -1849,8 +1910,12 @@ pub async fn search_workspace(
                     let content = format!("{name} in {source_id}");
                     crate::memory_lifecycle::RetrievalMemoryItem {
                         source_kind: "workspace_symbol".into(),
-                        source_id: item.get("qualified_name").or_else(|| item.get("name"))
-                            .and_then(Value::as_str).unwrap_or(&source_id).to_string(),
+                        source_id: item
+                            .get("qualified_name")
+                            .or_else(|| item.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(&source_id)
+                            .to_string(),
                         content,
                         metadata: json!({
                             "trace_id":trace_id,
