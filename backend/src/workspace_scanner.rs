@@ -6,11 +6,10 @@ use axum::{
 use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::{
-    fs::{self, File},
-    io::{self, Read},
+    fs,
+
     path::{Path as FsPath, PathBuf},
     sync::Arc,
     time::UNIX_EPOCH,
@@ -21,8 +20,6 @@ use crate::agent_control;
 use crate::AppState;
 
 const MAX_FILES: usize = 50_000;
-const MAX_HASH_FILE_BYTES: u64 = 25 * 1024 * 1024;
-const MAX_TOTAL_HASH_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_SEMANTIC_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_SEMANTIC_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SEMANTIC_FILES: usize = 200;
@@ -122,24 +119,6 @@ fn detect_source_language(extension: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn calculate_sha256(path: &FsPath) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-
-    loop {
-        let read_bytes = file.read(&mut buffer)?;
-
-        if read_bytes == 0 {
-            break;
-        }
-
-        hasher.update(&buffer[..read_bytes]);
-    }
-
-    Ok(hex::encode(hasher.finalize()))
-}
-
 fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport, String> {
     let root =
         fs::canonicalize(&root).map_err(|e| format!("Cannot access project directory: {e}"))?;
@@ -178,10 +157,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
     let mut max_depth = 0usize;
     let mut scan_error_samples = Vec::new();
     let mut total_bytes = 0u64;
-    let mut hashed_files = 0usize;
-    let mut skipped_hash_files = 0usize;
     let mut scan_errors = 0usize;
-    let mut total_hashed_bytes = 0u64;
     let mut truncated = false;
     let mut semantic_analyzed_files = 0usize;
     let mut semantic_error_files = 0usize;
@@ -277,32 +253,9 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_secs());
 
-        let can_hash = size_bytes <= MAX_HASH_FILE_BYTES
-            && total_hashed_bytes.saturating_add(size_bytes) <= MAX_TOTAL_HASH_BYTES;
-
-        let (sha256, hash_skipped) = if can_hash {
-            match calculate_sha256(entry.path()) {
-                Ok(hash) => {
-                    hashed_files += 1;
-                    total_hashed_bytes = total_hashed_bytes.saturating_add(size_bytes);
-                    (Some(hash), false)
-                }
-                Err(error) => {
-                    scan_errors += 1;
-                    if scan_error_samples.len() < 20 {
-                        scan_error_samples.push(format!(
-                            "Unable to hash {}: {error}",
-                            entry.path().display()
-                        ));
-                    }
-                    skipped_hash_files += 1;
-                    (None, true)
-                }
-            }
-        } else {
-            skipped_hash_files += 1;
-            (None, true)
-        };
+        // Metadata-only inventory avoids reading every project file for hashes.
+        let sha256 = None;
+        let hash_skipped = true;
 
         if matches!(
             extension.as_deref(),
@@ -436,8 +389,8 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
             .as_secs(),
         total_files,
         total_bytes,
-        hashed_files,
-        skipped_hash_files,
+        hashed_files: 0,
+        skipped_hash_files: 0,
         scan_errors,
         scan_error_samples,
         directories_visited,
@@ -478,15 +431,15 @@ async fn persist_scan_report(
         row.get::<i64, _>("truncated") == 0 && row.get::<i64, _>("scan_errors") == 0
     });
 
-    let mut previous = HashMap::<String, (Option<String>, i64)>::new();
+    let mut previous = HashMap::<String, (i64, Option<i64>)>::new();
     if let Some(previous_id) = previous_scan.as_deref() {
         let rows =
-            sqlx::query("SELECT path, sha256, size_bytes FROM workspace_files WHERE scan_id = ?")
+            sqlx::query("SELECT path, size_bytes, modified_unix FROM workspace_files WHERE scan_id = ?")
                 .bind(previous_id)
                 .fetch_all(&mut *tx)
                 .await?;
         for row in rows {
-            previous.insert(row.get("path"), (row.get("sha256"), row.get("size_bytes")));
+            previous.insert(row.get("path"), (row.get("size_bytes"), row.get("modified_unix")));
         }
     }
 
@@ -541,42 +494,27 @@ async fn persist_scan_report(
         .bind(file.sha256.as_deref()).bind(i64::from(file.hash_skipped))
         .execute(&mut *tx).await?;
 
-        if let Some((before_hash, before_size)) = previous.get(&file.path) {
-            let change = match (before_hash.as_deref(), file.sha256.as_deref()) {
-                (Some(before), Some(after)) if before != after => {
-                    modified += 1;
-                    Some("modified")
-                }
-                (Some(_), Some(_)) => {
-                    unchanged += 1;
-                    None
-                }
-                _ if *before_size != size => {
-                    modified += 1;
-                    Some("modified_unverified")
-                }
-                _ => {
-                    unverified += 1;
-                    None
-                }
-            };
-            if let Some(change_type) = change {
+        if let Some((before_size, before_modified)) = previous.get(&file.path) {
+            let current_modified = file.modified_unix.map(|value| value.min(i64::MAX as u64) as i64);
+            if *before_size != size || *before_modified != current_modified {
+                modified += 1;
                 sqlx::query(
-                    "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, before_sha256, after_sha256, origin)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, 'observed')"
+                    "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, origin)
+                     VALUES (?, ?, ?, ?, 'modified_unverified', 'observed')"
                 )
                 .bind(Uuid::new_v4().to_string()).bind(project_id).bind(&report.scan_id)
-                .bind(&file.path).bind(change_type).bind(before_hash).bind(file.sha256.as_deref())
-                .execute(&mut *tx).await?;
+                .bind(&file.path).execute(&mut *tx).await?;
+            } else {
+                unchanged += 1;
             }
         } else if previous_complete {
             added += 1;
             sqlx::query(
-                "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, after_sha256, origin)
-                 VALUES (?, ?, ?, ?, 'added', ?, 'observed')"
+                "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, origin)
+                 VALUES (?, ?, ?, ?, 'added', 'observed')"
             )
             .bind(Uuid::new_v4().to_string()).bind(project_id).bind(&report.scan_id)
-            .bind(&file.path).bind(file.sha256.as_deref()).execute(&mut *tx).await?;
+            .bind(&file.path).execute(&mut *tx).await?;
         } else if previous_scan.is_some() {
             // A partial previous scan cannot prove that this path is newly added.
             unverified += 1;
@@ -584,14 +522,14 @@ async fn persist_scan_report(
     }
 
     if previous_complete && !report.truncated && report.scan_errors == 0 {
-        for (path, (before_hash, _)) in &previous {
+        for (path, (_before_size, _before_modified)) in &previous {
             if !current_paths.contains(path.as_str()) {
                 sqlx::query(
-                    "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, before_sha256, origin)
-                     VALUES (?, ?, ?, ?, 'deleted', ?, 'observed')"
+                    "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, origin)
+                     VALUES (?, ?, ?, ?, 'deleted', 'observed')"
                 )
                 .bind(Uuid::new_v4().to_string()).bind(project_id).bind(&report.scan_id)
-                .bind(path).bind(before_hash.as_deref()).execute(&mut *tx).await?;
+                .bind(path).execute(&mut *tx).await?;
             }
         }
     }
