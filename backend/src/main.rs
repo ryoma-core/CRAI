@@ -7988,30 +7988,6 @@ async fn chat(
         "hook_plan": hook_plan,
         "lifecycle_dispatch": lifecycle_dispatch
     });
-    if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
-        if let Some(system_message) = messages
-            .iter_mut()
-            .find(|message| message.get("role").and_then(Value::as_str) == Some("system"))
-        {
-            let existing = system_message["content"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            system_message["content"] = json!(format!(
-                "{existing}\n[CRAI_DYNAMIC_REASONING_PLAN]\n{}\nTreat this as bounded planning guidance. Do not claim a step ran unless execution evidence exists.\n[/CRAI_DYNAMIC_REASONING_PLAN]\n",
-                dynamic_reasoning_plan
-            ));
-        } else {
-            messages.insert(0, json!({
-                "role":"system",
-                "content":format!(
-                    "[CRAI_DYNAMIC_REASONING_PLAN]\n{}\nDo not claim a step ran unless execution evidence exists.\n[/CRAI_DYNAMIC_REASONING_PLAN]",
-                    dynamic_reasoning_plan
-                )
-            }));
-        }
-    }
-
     // Apply permanent configuration.
     let prompt_policy_context = context_builder::PromptPolicyContext {
         intent: cognitive_plan
@@ -8187,35 +8163,45 @@ async fn chat(
             }
         };
 
-        // Keep only the assembled system context as run-scoped working memory.
-        // Conversation messages remain authoritative in the conversation store.
-        let working_context = payload
-            .get("messages")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
-            .filter_map(|message| message.get("content").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if let Err(error) = memory_lifecycle::store_context(
-            user_db.clone(),
-            query_execution_id
-                .clone()
-                .expect("QueryExecution ID was initialized"),
-            payload
-                .get("conversation_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            json!({
-                "system_context": working_context,
-                "reasoning_plan": dynamic_reasoning_plan
-            }),
-        )
-        .await
-        {
-            eprintln!("Working Memory persistence skipped: {error}");
+        // Plans and intent live in the execution-scoped Elasticsearch workspace.
+        // SQLite Working Memory stores no copied prompt, plan, or retrieved document bodies.
+        if let Some(workspace) = cognitive_workspace_lease.as_ref() {
+            let intent_record = json!({
+                "record_kind": "intent_analysis",
+                "title": "Cognitive intent analysis",
+                "content": query,
+                "metadata": {
+                    "query_execution_id": query_execution_id,
+                    "parent_execution_id": parent_execution_id,
+                    "intent": cognitive_plan.as_ref()
+                        .map(|plan| plan.intent.as_str())
+                        .unwrap_or("general_conversation"),
+                    "reasoning_plan": dynamic_reasoning_plan.clone()
+                }
+            });
+            let query_plan_record = json!({
+                "record_kind": "query_plan",
+                "title": "Query execution plan",
+                "content": queries.join("\n"),
+                "metadata": {
+                    "query_execution_id": query_execution_id,
+                    "queries": queries,
+                    "decomposed": query_plan.decomposed,
+                    "truncated": query_plan.truncated,
+                    "retrieval_top_k": retrieval_top_k
+                }
+            });
+            if let Err(error) = workspace
+                .index_records(
+                    cognitive_workspace::WorkspaceIndex::Reasoning,
+                    vec![intent_record, query_plan_record],
+                )
+                .await
+            {
+                eprintln!("Cognitive Workspace intent/plan staging skipped: {error}");
+            }
         }
+
         if let Some(project_id) = payload
             .get("project_id")
             .and_then(Value::as_str)
@@ -8387,27 +8373,6 @@ async fn chat(
             {
                 eprintln!("Cognitive Workspace retrieval staging skipped: {error}");
             }
-            let plan_record = json!({
-                "record_kind": "query_plan",
-                "title": "Query execution plan",
-                "content": query,
-                "metadata": {
-                    "workspace_id": workspace.id(),
-                    "queries": queries,
-                    "retrieval_top_k": retrieval_top_k,
-                    "query_execution_id": query_execution_id
-                }
-            });
-            if let Err(error) = workspace
-                .index_records(
-                    cognitive_workspace::WorkspaceIndex::Reasoning,
-                    vec![plan_record],
-                )
-                .await
-            {
-                eprintln!("Cognitive Workspace reasoning staging skipped: {error}");
-            }
-
             // Re-query the staged candidates inside this execution's namespace.
             // This is a second-stage workspace lookup, not a replacement for the
             // authoritative Knowledge BM25/ANN retrieval path.
@@ -8463,52 +8428,6 @@ async fn chat(
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
         // are temporary execution context and are cascade-deleted on release.
-        let working_retrieval_items = chunks
-            .iter()
-            .map(|chunk| memory_lifecycle::RetrievalMemoryItem {
-                source_kind: if chunk.source_path.starts_with("cold-archive://") {
-                    "archive_message".to_string()
-                } else {
-                    "knowledge_chunk".to_string()
-                },
-                source_id: chunk.chunk_id.clone(),
-                content: chunk.content.clone(),
-                metadata: json!({
-                    "document_id": chunk.document_id,
-                    "retrieval_source": if chunk.source_path.starts_with("cold-archive://") { "cold_archive" } else { "active_knowledge" },
-                    "archive_id": archive_fallback_hits.iter()
-                        .find(|hit| chunk.chunk_id == format!("cold-archive:{}:{}", hit.archive_id, hit.message_id))
-                        .map(|hit| hit.archive_id.clone()),
-                    "archive_sha256": archive_fallback_hits.iter()
-                        .find(|hit| chunk.chunk_id == format!("cold-archive:{}:{}", hit.archive_id, hit.message_id))
-                        .map(|hit| hit.archive_sha256.clone()),
-                    "archive_content_truncated": archive_fallback_hits.iter()
-                        .find(|hit| chunk.chunk_id == format!("cold-archive:{}:{}", hit.archive_id, hit.message_id))
-                        .map(|hit| hit.content_truncated),
-                    "source_path": chunk.source_path,
-                    "extension": chunk.extension,
-                    "source_size_bytes": chunk.source_size_bytes,
-                    "chunk_index": chunk.chunk_index,
-                    "score": chunk.score,
-                    "generation_id": chunk.generation_id,
-                    "source_sha256": chunk.source_sha256
-                }),
-            })
-            .collect::<Vec<_>>();
-        if let Some(run_id) = query_execution_id.as_deref() {
-            if let Err(error) = memory_lifecycle::store_retrieval_items(
-                user_db.clone(),
-                run_id.to_owned(),
-                working_retrieval_items,
-            )
-            .await
-            {
-                eprintln!(
-                    "Working Memory retrieval evidence persistence deferred for {run_id}: {error}"
-                );
-            }
-        }
-
         let primary_vector_usable = retriever.vector_index_usable();
         let secondary_vector_usable = retriever.secondary_vector_index_usable();
         let vector_usable = primary_vector_usable || secondary_vector_usable;
@@ -9460,12 +9379,17 @@ async fn chat(
         payload["crai_query_execution_id"] = json!(query_execution_id);
         payload["crai_prompt_policy"] = prompt_policy_metadata.clone();
         let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
+        // The first Architect response has already consumed its bounded Knowledge
+        // excerpts. Do not carry those document bodies into every Agent follow-up;
+        // subsequent roles retrieve only the evidence they request from Elasticsearch.
+        let mut agent_payload = payload.clone();
+        context_builder::strip_retrieved_knowledge_context(&mut agent_payload);
         body = agent_execution::process_chat_response_owned(
             state.clone(),
             project_id.clone(),
             conversation_id.map(str::to_owned),
             question.clone(),
-            payload.clone(),
+            agent_payload,
             body,
         )
         .await?;
