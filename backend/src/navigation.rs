@@ -45,6 +45,31 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+async fn record_trace(
+    pool: &SqlitePool,
+    trace_id: &str,
+    query_text: &str,
+    project_id: Option<&str>,
+    strategy: &Value,
+    refs: &Value,
+) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO navigation_traces
+         (id, query_text, project_id, strategy_json, result_refs_json)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(trace_id)
+    .bind(query_text)
+    .bind(project_id)
+    .bind(strategy.to_string())
+    .bind(refs.to_string())
+    .execute(&mut *transaction)
+    .await?;
+
     if let Some(items) = refs.as_array() {
         for item in items {
             let source_kind = item.get("source_kind").and_then(Value::as_str).unwrap_or("");
@@ -55,13 +80,13 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             }
             sqlx::query(
                 "INSERT INTO navigation_source_catalog
-                 (source_kind,namespace,native_id,project_id,display_label,metadata_json)
-                 VALUES (?,?,?,?,?,?)
-                 ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
-                   project_id=excluded.project_id,
-                   display_label=excluded.display_label,
-                   metadata_json=excluded.metadata_json,
-                   updated_at=CURRENT_TIMESTAMP"
+                 (source_kind, namespace, native_id, project_id, display_label, metadata_json)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(source_kind, namespace, native_id) DO UPDATE SET
+                   project_id = excluded.project_id,
+                   display_label = excluded.display_label,
+                   metadata_json = excluded.metadata_json,
+                   updated_at = CURRENT_TIMESTAMP",
             )
             .bind(source_kind)
             .bind(namespace)
@@ -69,11 +94,11 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .bind(project_id)
             .bind(item.get("title").and_then(Value::as_str).unwrap_or(""))
             .bind(item.to_string())
-            .execute(pool)
+            .execute(&mut *transaction)
             .await?;
         }
     }
-    Ok(())
+    transaction.commit().await
 }
 
 #[derive(Debug, Deserialize)]
