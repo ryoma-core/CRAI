@@ -164,6 +164,7 @@ pub async fn synchronize_catalog(
     let mut workspace_symbols_indexed = 0usize;
     let mut asset_projects_indexed = 0usize;
     let mut asset_jobs_indexed = 0usize;
+    let mut asset_artifacts_indexed = 0usize;
     let mut research_jobs_indexed = 0usize;
 
     for (document_id, document) in documents {
@@ -400,6 +401,35 @@ pub async fn synchronize_catalog(
         asset_jobs_indexed += 1;
     }
 
+    let artifacts = sqlx::query(
+        "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,a.created_at_unix,
+                p.target_project_id
+         FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id",
+    ).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+    for row in artifacts {
+        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let namespace: String = row.try_get("asset_project_id").map_err(|error| error.to_string())?;
+        let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
+        let filename: String = row.try_get("filename").unwrap_or_default();
+        let metadata = json!({
+            "job_id":row.try_get::<String,_>("job_id").unwrap_or_default(),
+            "content_type":row.try_get::<String,_>("content_type").unwrap_or_default(),
+            "size_bytes":row.try_get::<i64,_>("size_bytes").unwrap_or_default(),
+            "created_at_unix":row.try_get::<i64,_>("created_at_unix").unwrap_or_default()
+        });
+        sqlx::query(
+            "INSERT INTO navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('asset_artifact',?,?,?, ?,?)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               project_id=excluded.project_id,display_label=excluded.display_label,
+               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&namespace).bind(&id).bind(project_id).bind(&filename).bind(metadata.to_string())
+        .execute(&mut *tx).await.map_err(|error| format!("Asset Artifact catalog upsert failed: {error}"))?;
+        asset_artifacts_indexed += 1;
+    }
+
     let research = sqlx::query(
         "SELECT r.id,r.asset_project_id,r.query,r.status,p.target_project_id
          FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id",
@@ -426,12 +456,14 @@ pub async fn synchronize_catalog(
     for (source_kind, source_table) in [
         ("asset_job", "asset_jobs"),
         ("asset_research_job", "asset_research_jobs"),
+        ("asset_artifact", "asset_artifacts"),
         ("asset_project", "asset_projects"),
         ("project", "projects"),
     ] {
         let cleanup = match source_table {
             "asset_jobs" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_jobs j WHERE j.id=native_id AND j.asset_project_id=namespace)",
             "asset_research_jobs" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_research_jobs j WHERE j.id=native_id AND j.asset_project_id=namespace)",
+            "asset_artifacts" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_artifacts a WHERE a.id=native_id AND a.asset_project_id=namespace)",
             "asset_projects" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_projects p WHERE p.id=native_id)",
             _ => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=native_id)",
         };
@@ -449,6 +481,7 @@ pub async fn synchronize_catalog(
         "workspace_symbols_indexed": workspace_symbols_indexed,
         "asset_projects_indexed": asset_projects_indexed,
         "asset_jobs_indexed": asset_jobs_indexed,
+        "asset_artifacts_indexed": asset_artifacts_indexed,
         "asset_research_jobs_indexed": research_jobs_indexed,
         "catalog_mode": "incremental_upsert",
         "payload_policy": "metadata_and_locators_only"
@@ -975,6 +1008,33 @@ pub async fn search(
 
         // Research jobs are a separate adapter collection. Search them even when
         // the project has no matching Asset Job rows.
+        if search_assets {
+            let artifact_rows = sqlx::query(
+                "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,
+                        p.target_project_id
+                 FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id
+                 WHERE (lower(a.filename) LIKE ? OR lower(a.content_type) LIKE ?)
+                   AND (? IS NULL OR p.target_project_id=?)
+                 ORDER BY a.created_at_unix DESC LIMIT ?",
+            )
+            .bind(&pattern).bind(&pattern)
+            .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+            .bind(limit as i64).fetch_all(&state.agent_db).await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            for row in artifact_rows {
+                hits.push(json!({
+                    "source_kind":"asset_artifact",
+                    "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                    "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                    "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                    "job_id":row.try_get::<String,_>("job_id").unwrap_or_default(),
+                    "title":row.try_get::<String,_>("filename").unwrap_or_default(),
+                    "content_type":row.try_get::<String,_>("content_type").unwrap_or_default(),
+                    "size_bytes":row.try_get::<i64,_>("size_bytes").unwrap_or_default()
+                }));
+            }
+        }
+
         if search_asset_research {
             let research_rows = sqlx::query(
                 "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
@@ -1414,6 +1474,25 @@ pub async fn resolve(
                     "analysis_error":r.get::<Option<String>,_>("analysis_error")
                 })
             })
+        }
+        "asset_artifact" => {
+            let row = sqlx::query(
+                "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,
+                        a.created_at_unix,p.target_project_id
+                 FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id
+                 WHERE a.id=? AND (? IS NULL OR p.target_project_id=?)",
+            )
+            .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db).await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|row| json!({
+                "source_kind":"asset_artifact","source_id":row.get::<String,_>("id"),
+                "asset_project_id":row.get::<String,_>("asset_project_id"),
+                "project_id":row.get::<Option<String>,_>("target_project_id"),
+                "job_id":row.get::<String,_>("job_id"),"filename":row.get::<String,_>("filename"),
+                "content_type":row.get::<String,_>("content_type"),"size_bytes":row.get::<i64,_>("size_bytes"),
+                "created_at_unix":row.get::<i64,_>("created_at_unix")
+            }))
         }
         "asset_job" => {
             let row = sqlx::query(
