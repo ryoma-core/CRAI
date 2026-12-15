@@ -2781,7 +2781,7 @@ mod tests {
         let temp = TestDatabaseDir::new();
         let user_path = temp.0.join("crai_user.db");
         let agent_path = temp.0.join("crai_agent.db");
-        let legacy_user = open_pool(&user_path).await.expect("open legacy User DB");
+        let legacy_user = open_pool(&user_path, 4).await.expect("open legacy User DB");
         sqlx::raw_sql(
             r#"
             CREATE TABLE conversations (
@@ -3242,7 +3242,7 @@ mod tests {
         let user_path = temp.0.join("crai_user.db");
         let agent_path = temp.0.join("crai_agent.db");
 
-        let old_user = open_pool(&user_path).await.expect("open prior User DB");
+        let old_user = open_pool(&user_path, 4).await.expect("open prior User DB");
         sqlx::raw_sql(
             r#"
             CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -3270,7 +3270,7 @@ mod tests {
         ).execute(&old_user).await.expect("seed previous split User DB");
         old_user.close().await;
 
-        let old_agent = open_pool(&agent_path).await.expect("open prior Agent DB");
+        let old_agent = open_pool(&agent_path, 6).await.expect("open prior Agent DB");
         initialize_agent_schema(&old_agent)
             .await
             .expect("initialize Agent schema");
@@ -3340,7 +3340,7 @@ mod tests {
     async fn existing_patch_batch_schema_adds_agent_idempotency_columns() {
         let temp = TestDatabaseDir::new();
         let agent_path = temp.0.join("old_agent.db");
-        let agent = open_pool(&agent_path).await.expect("open prior Agent DB");
+        let agent = open_pool(&agent_path, 6).await.expect("open prior Agent DB");
         sqlx::raw_sql(
             r#"
             CREATE TABLE projects (
