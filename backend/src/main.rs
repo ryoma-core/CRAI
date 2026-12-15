@@ -1157,7 +1157,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(snapshot::get_snapshot),
         )
         .route(
-        .route(
             "/api/projects/{project_id}/snapshots/{snapshot_id}/restore",
             post(snapshot::restore_snapshot),
         )
