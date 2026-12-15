@@ -119,6 +119,8 @@ pub struct ResolveRequest {
     pub source_kind: String,
     pub source_id: String,
     #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
     pub project_id: Option<String>,
 }
 
@@ -421,6 +423,36 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                 "source_path":chunk.source_path,"category":chunk.category,
                 "subcategory":chunk.subcategory,"content":chunk.content
             }))
+        },
+        "workspace_file" => {
+            let Some(scan_id) = request.namespace.as_deref() else {
+                return Err(error(StatusCode::BAD_REQUEST, "workspace_file resolution requires namespace=scan_id"));
+            };
+            let row = sqlx::query(
+                "SELECT f.path,f.language,f.analysis_json,f.analysis_error,s.project_id
+                 FROM workspace_semantic_files f
+                 JOIN workspace_scan_runs s ON s.id=f.scan_id
+                 WHERE f.scan_id=? AND f.path=? AND (? IS NULL OR s.project_id=?)"
+            )
+            .bind(scan_id)
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            row.map(|r| {
+                let raw: Option<String> = r.try_get("analysis_json").unwrap_or(None);
+                json!({
+                    "source_kind":"workspace_file",
+                    "source_id":r.get::<String,_>("path"),
+                    "namespace":scan_id,
+                    "project_id":r.get::<String,_>("project_id"),
+                    "language":r.get::<String,_>("language"),
+                    "analysis":raw.and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or(Value::Null),
+                    "analysis_error":r.get::<Option<String>,_>("analysis_error")
+                })
+            })
         },
         "asset_job" => {
             let row = sqlx::query(
