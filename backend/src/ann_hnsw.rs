@@ -1431,12 +1431,10 @@ pub fn inspect_source(
     embeddings_path: &Path,
     expected_model: &str,
 ) -> Result<(usize, usize, String), String> {
-    // Status/bootstrap inspection is streaming: never retain the complete
-    // embedding corpus in RAM just to report dimensions, count and fingerprint.
+    // Status/bootstrap inspection streams records to obtain count and dimensions only.
     let file = File::open(embeddings_path)
         .map_err(|error| format!("Embedding source open failed: {error}"))?;
     let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
     let mut count = 0usize;
     let mut dimensions = None;
     let mut line_number = 0usize;
