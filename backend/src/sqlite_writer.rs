@@ -395,19 +395,71 @@ mod tests {
     #[tokio::test]
     async fn requests_are_processed_in_fifo_admission_order() {
         let (pool, writer) = queue().await;
+        let mut tickets = Vec::new();
         for value in ["first", "second", "third"] {
-            writer.execute(
+            tickets.push(writer.submit(
                 "fifo-test",
                 vec![WriteStatement::new(
                     "INSERT INTO queue_test(value) VALUES(?)",
                     vec![SqliteValue::Text(value.into())],
                 )],
-            ).await.unwrap();
+            ).await.unwrap());
+        }
+        for ticket in tickets {
+            ticket.wait().await.unwrap();
         }
         let values: Vec<String> = sqlx::query_scalar(
             "SELECT value FROM queue_test ORDER BY id",
         ).fetch_all(&pool).await.unwrap();
         assert_eq!(values, vec!["first", "second", "third"]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn multi_statement_failure_rolls_back_and_status_is_queryable() {
+        let (pool, writer) = queue().await;
+        let ticket = writer.submit(
+            "atomicity-test",
+            vec![
+                WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("must-rollback".into())],
+                ),
+                WriteStatement::new(
+                    "INSERT INTO missing_table(value) VALUES(?)",
+                    vec![SqliteValue::Text("failure".into())],
+                ),
+            ],
+        ).await.unwrap();
+        let request_id = ticket.request_id().to_owned();
+        assert!(ticket.wait().await.is_err());
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0, "the whole request must roll back atomically");
+
+        let status = writer.status(&request_id).await.unwrap().unwrap();
+        assert_eq!(status.status, "failed");
+        assert!(status.error.is_some());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn completed_request_status_survives_ticket_consumption() {
+        let (pool, writer) = queue().await;
+        let ticket = writer.submit(
+            "status-test",
+            vec![WriteStatement::new(
+                "INSERT INTO queue_test(value) VALUES(?)",
+                vec![SqliteValue::Text("durable".into())],
+            )],
+        ).await.unwrap();
+        let request_id = ticket.request_id().to_owned();
+        ticket.wait().await.unwrap();
+
+        let status = writer.status(&request_id).await.unwrap().unwrap();
+        assert_eq!(status.status, "completed");
+        assert_eq!(status.result.unwrap().rows_affected, 1);
         pool.close().await;
     }
 
