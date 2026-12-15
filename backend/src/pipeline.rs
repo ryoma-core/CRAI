@@ -1272,7 +1272,7 @@ fn process_source_document(
         generation_dir,
         journal_entries,
     )? {
-        let status = if old.is_some_and(|document| document.sha256 == source_hash) {
+        let status = if old.is_some_and(|document| document.source_version == source_hash) {
             DocumentProcessStatus::Unchanged
         } else if old.is_some() {
             DocumentProcessStatus::Modified
@@ -1288,7 +1288,7 @@ fn process_source_document(
         ));
     }
 
-    let (document, lossy) = if let Some(old) = old.filter(|document| document.sha256 == source_hash)
+    let (document, lossy) = if let Some(old) = old.filter(|document| document.source_version == source_hash)
     {
         let old_dir = previous_dir.ok_or("Previous generation directory unavailable")?;
         let old_artifact = old_dir.join(&old.artifact);
@@ -1401,59 +1401,21 @@ pub fn build_generation(
     }
     sources.sort();
 
-    // Reuse cached source digests only while size and modification timestamp
-    // are unchanged. Every entry is forcibly rehashed at least once per week.
-    // Set CRAI_KNOWLEDGE_FORCE_HASH=1 to bypass this optimization for an audit.
+    // Knowledge inventory uses filesystem metadata only. No source-content
+    // fingerprints or periodic full-file rehashes are performed.
     let canonical_source_root = fs::canonicalize(source_root)
         .map_err(|error| format!("Knowledge source root canonicalization failed: {error}"))?
         .to_string_lossy()
         .into_owned();
     let cache_path = knowledge_root.join("State").join("source-inventory.json");
-    let mut source_cache = if cache_path.is_file() {
-        match fs::read(&cache_path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                serde_json::from_slice::<SourceInventoryCache>(&bytes)
-                    .map_err(|error| error.to_string())
-            }) {
-            Ok(cache) if cache.version == 1 && cache.source_root == canonical_source_root => cache,
-            Ok(_) => SourceInventoryCache {
-                version: 1,
-                source_root: canonical_source_root.clone(),
-                entries: BTreeMap::new(),
-            },
-            Err(error) => {
-                eprintln!("Ignoring invalid Source Inventory Cache: {error}");
-                SourceInventoryCache {
-                    version: 1,
-                    source_root: canonical_source_root.clone(),
-                    entries: BTreeMap::new(),
-                }
-            }
-        }
-    } else {
-        SourceInventoryCache {
-            version: 1,
-            source_root: canonical_source_root.clone(),
-            entries: BTreeMap::new(),
-        }
-    };
-    let force_hash = matches!(mode, BuildMode::FullRebuild)
-        || std::env::var("CRAI_KNOWLEDGE_FORCE_HASH")
-            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
     let now = now_unix();
     let mut files = Vec::with_capacity(sources.len());
-    let mut sources_to_hash = Vec::new();
     let mut next_cache_entries = BTreeMap::new();
-    let mut reused_hashes = 0usize;
     let mut source_bytes_total = 0u64;
 
     for source in &sources {
         let metadata = fs::metadata(source).map_err(|error| {
-            format!(
-                "Source metadata read failed for {}: {error}",
-                source.display()
-            )
+            format!("Source metadata read failed for {}: {error}", source.display())
         })?;
         source_bytes_total = source_bytes_total.saturating_add(metadata.len());
         let relative = source
@@ -1462,111 +1424,39 @@ pub fn build_generation(
             .to_string_lossy()
             .replace('\\', "/");
         let modified_unix_nanos = metadata_modified_unix_nanos(&metadata);
-        let cached = source_cache.entries.get(&relative);
-        let reusable = !force_hash
-            && modified_unix_nanos.is_some()
-            && cached.is_some_and(|entry| {
-                entry.size_bytes == metadata.len()
-                    && entry.modified_unix_nanos == modified_unix_nanos
-                    && !entry.source_version.is_empty()
-                    && now.saturating_sub(entry.verified_at_unix) < ARTIFACT_AUDIT_INTERVAL_SECS
-            });
-
-        if reusable {
-            let entry = cached.expect("reusable cache entry must exist").clone();
-            files.push((source.clone(), entry.sha256.clone()));
-            next_cache_entries.insert(relative, entry);
-            reused_hashes += 1;
-        } else {
-            sources_to_hash.push((
-                source.clone(),
-                relative,
-                metadata.len(),
-                modified_unix_nanos,
-            ));
-        }
-    }
-
-    let source_hash_bytes_read = sources_to_hash
-        .iter()
-        .fold(0u64, |total, (_, _, size, _)| total.saturating_add(*size));
-    let hash_cache_misses = sources_to_hash.len();
-    let hash_workers = knowledge_worker_count().min(sources_to_hash.len().max(1));
-    let next_hash = AtomicUsize::new(0);
-    let mut hashed_sources = Vec::with_capacity(sources_to_hash.len());
-    std::thread::scope(|scope| -> Result<(), String> {
-        let mut workers = Vec::with_capacity(hash_workers);
-        for _ in 0..hash_workers {
-            workers.push(scope.spawn(
-                || -> Result<Vec<(usize, Result<String, String>)>, String> {
-                    let mut local_results = Vec::new();
-                    loop {
-                        let index = next_hash.fetch_add(1, Ordering::Relaxed);
-                        let Some((source, _, size_bytes, modified_unix_nanos)) =
-                            sources_to_hash.get(index)
-                        else {
-                            break;
-                        };
-                        local_results.push((
-                            index,
-                            sha256_source_snapshot(source, *size_bytes, *modified_unix_nanos),
-                        ));
-                    }
-                    Ok(local_results)
-                },
-            ));
-        }
-        for worker in workers {
-            let mut local_results = worker
-                .join()
-                .map_err(|_| "Knowledge hash worker panicked".to_string())??;
-            hashed_sources.append(&mut local_results);
-        }
-        Ok(())
-    })?;
-
-    // Worker-local result buffers avoid one contended Mutex acquisition and
-    // PathBuf/String clone pair per file. Restore inventory order before pairing
-    // hashes with their owned source metadata.
-    hashed_sources.sort_unstable_by_key(|(index, _)| *index);
-    let hashes_computed = sources_to_hash.len();
-    if hashed_sources.len() != sources_to_hash.len() {
-        return Err("Knowledge hash worker result count mismatch".into());
-    }
-    for (
-        expected_index,
-        ((source, relative, size_bytes, modified_unix_nanos), (actual_index, hash_result)),
-    ) in sources_to_hash.into_iter().zip(hashed_sources).enumerate()
-    {
-        if expected_index != actual_index {
-            return Err("Knowledge hash worker result index mismatch".into());
-        }
-        let sha256 = hash_result?;
+        let source_version = format!(
+            "{}:{}",
+            metadata.len(),
+            modified_unix_nanos.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into())
+        );
         next_cache_entries.insert(
             relative,
             SourceInventoryEntry {
-                size_bytes,
+                size_bytes: metadata.len(),
                 modified_unix_nanos,
-                source_version: sha256.clone(),
+                source_version: source_version.clone(),
                 verified_at_unix: now,
             },
         );
-        files.push((source, sha256));
+        files.push((source.clone(), source_version));
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
-    let cache_changed =
-        hashes_computed != 0 || source_cache.entries.len() != next_cache_entries.len();
-    source_cache.entries = next_cache_entries;
-    if cache_changed {
-        write_json_atomically(&cache_path, &source_cache)?;
-    }
+    let source_cache = SourceInventoryCache {
+        version: 2,
+        source_root: canonical_source_root,
+        entries: next_cache_entries,
+    };
+    write_json_atomically(&cache_path, &source_cache)?;
+
+    // Retain legacy telemetry fields as zero so existing UI/API consumers remain compatible.
+    let source_hash_bytes_read = 0u64;
+    let hash_cache_hits = 0usize;
+    let hash_cache_misses = 0usize;
     let inventory_elapsed_ms = inventory_started.elapsed().as_millis() as u64;
     eprintln!(
-        "Knowledge inventory complete: files={}, hashes_computed={}, hashes_reused={}, elapsed_ms={}",
+        "Knowledge metadata inventory complete: files={}, content_hash_bytes_read=0, elapsed_ms={}",
         files.len(),
-        hashes_computed,
-        reused_hashes,
-        inventory_started.elapsed().as_millis()
+        inventory_elapsed_ms
     );
 
     if matches!(mode, BuildMode::Incremental) {
@@ -1580,7 +1470,7 @@ pub fn build_generation(
                             let relative = relative.to_string_lossy().replace('\\', "/");
                             let id = document_id(&relative);
                             active_manifest.documents.get(&id).is_some_and(|document| {
-                                document.source_path == relative && document.sha256 == *source_hash
+                                document.source_path == relative && document.source_version == *source_hash
                             })
                         })
                         .unwrap_or(false)
@@ -2361,7 +2251,7 @@ mod tests {
         let mut cache: SourceInventoryCache =
             serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
         let entry = cache.entries.get_mut("cache.md").unwrap();
-        let original_hash = entry.sha256.clone();
+        let original_hash = entry.source_version.clone();
         entry.verified_at_unix = now_unix().saturating_sub(10);
         let cached_timestamp = entry.verified_at_unix;
         write_json_atomically(&cache_path, &cache).unwrap();
@@ -2540,7 +2430,7 @@ mod tests {
         let path = root.join("checkpoint-journal.jsonl");
         let entry = CheckpointJournalEntry {
             document_id: "doc-final".into(),
-            source_source_version: "source-final".into(),
+            source_version: "source-final".into(),
             
             artifact_size_bytes: 42,
             committed_at_unix: now_unix(),
@@ -2609,7 +2499,7 @@ mod tests {
         // Appending after recovery must start on a fresh JSONL record. Without
         // repairing the torn tail, this record would be concatenated to "{partial".
         let mut second = checkpoint.clone();
-        second.source_sha256 = "source-b".into();
+        second.source_version = "source-b".into();
         second.document.document_id = "doc-b".into();
         second.document.source_path = "b.md".into();
         second.document.source_version = "source-b".into();
