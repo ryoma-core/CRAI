@@ -2046,6 +2046,207 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn synchronize_catalog_upserts_existing_sources_and_reconciles_stale_knowledge() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        initialize(&pool).await.unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                root_path TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE workspace_scan_runs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                scanned_at_unix INTEGER NOT NULL
+            );
+            CREATE TABLE workspace_semantic_files (
+                scan_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                language TEXT NOT NULL,
+                analysis_json TEXT
+            );
+            CREATE TABLE asset_projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                target_project_id TEXT
+            );
+            CREATE TABLE asset_jobs (
+                id TEXT PRIMARY KEY,
+                asset_project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                job_type TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE asset_research_jobs (
+                id TEXT PRIMARY KEY,
+                asset_project_id TEXT NOT NULL,
+                query TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE asset_artifacts (
+                id TEXT PRIMARY KEY,
+                asset_project_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO projects (id,name,description,root_path,created_at,updated_at)
+             VALUES ('project-1','CRAI','Project fixture','C:/work/CRAI','now','now')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_scan_runs (id,project_id,scanned_at_unix)
+             VALUES ('scan-1','project-1',100)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_semantic_files (scan_id,path,language,analysis_json)
+             VALUES ('scan-1','src/lib.rs','rust',?)",
+        )
+        .bind(
+            json!({"symbols":[{"name":"Widget","qualified_name":"crate::Widget"}]}).to_string(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_projects (id,name,description,target_project_id)
+             VALUES ('asset-project-1','Assets','Fixture assets','project-1')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_jobs (id,asset_project_id,title,job_type,status)
+             VALUES ('job-1','asset-project-1','Create Widget','model','completed')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_research_jobs (id,asset_project_id,query,status)
+             VALUES ('research-1','asset-project-1','Widget research','completed')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO asset_artifacts
+             (id,asset_project_id,job_id,filename,content_type,size_bytes,created_at_unix)
+             VALUES ('artifact-1','asset-project-1','job-1','widget.glb','model/gltf-binary',128,100)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let root = std::env::temp_dir().join(format!("crai-navigation-sync-{}", Uuid::new_v4()));
+        let generation_id = format!("generation-{}", "a".repeat(64));
+        let document_id = "b".repeat(64);
+        let generation_dir = root.join("Generations").join(&generation_id);
+        fs::create_dir_all(&generation_dir).unwrap();
+        fs::create_dir_all(root.join("State")).unwrap();
+        let mut documents = serde_json::Map::new();
+        documents.insert(
+            document_id.clone(),
+            json!({
+                "source_path":"docs/readme.md",
+                "chunk_count":1,
+                "source_version":"source-v1"
+            }),
+        );
+        fs::write(
+            generation_dir.join("manifest.json"),
+            json!({"generation_id":generation_id,"documents":documents}).to_string(),
+        )
+        .unwrap();
+        let chunk = json!({
+            "chunk_id":format!("{document_id}:0"),
+            "document_id":document_id,
+            "source_path":"docs/readme.md",
+            "content":"Navigation fixture content"
+        });
+        fs::write(generation_dir.join("chunks.jsonl"), format!("{chunk}\n")).unwrap();
+        fs::write(
+            root.join("State").join("active-generation.txt"),
+            &generation_id,
+        )
+        .unwrap();
+
+        let first = synchronize_catalog(&pool, &root).await.unwrap();
+        assert_eq!(first["projects_indexed"], 1);
+        assert_eq!(first["knowledge_items_indexed"], 1);
+        assert_eq!(first["knowledge_chunks_indexed"], 1);
+        assert_eq!(first["workspace_files_indexed"], 1);
+        assert_eq!(first["workspace_symbols_indexed"], 1);
+        assert_eq!(first["asset_projects_indexed"], 1);
+        assert_eq!(first["asset_jobs_indexed"], 1);
+        assert_eq!(first["asset_artifacts_indexed"], 1);
+        assert_eq!(first["asset_research_jobs_indexed"], 1);
+
+        let repeated = synchronize_catalog(&pool, &root).await.unwrap();
+        assert_eq!(repeated["knowledge_chunks_indexed"], 1);
+        let catalog_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM navigation_source_catalog")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(catalog_count, 8);
+
+        let next_generation = format!("generation-{}", "c".repeat(64));
+        let next_generation_dir = root.join("Generations").join(&next_generation);
+        fs::create_dir_all(&next_generation_dir).unwrap();
+        fs::write(
+            next_generation_dir.join("manifest.json"),
+            json!({"generation_id":next_generation,"documents":{}}).to_string(),
+        )
+        .unwrap();
+        fs::write(next_generation_dir.join("chunks.jsonl"), "").unwrap();
+        fs::write(
+            root.join("State").join("active-generation.txt"),
+            &next_generation,
+        )
+        .unwrap();
+
+        let reconciled = synchronize_catalog(&pool, &root).await.unwrap();
+        assert_eq!(reconciled["knowledge_items_indexed"], 0);
+        assert_eq!(reconciled["knowledge_chunks_indexed"], 0);
+        let stale_knowledge_refs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM navigation_source_catalog
+             WHERE source_kind IN ('knowledge_item','knowledge_chunk')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_knowledge_refs, 0);
+
+        pool.close().await;
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn search_pattern_is_case_insensitive_substring() {
         assert_eq!(like_pattern("Rust Internals"), "%rust internals%");
