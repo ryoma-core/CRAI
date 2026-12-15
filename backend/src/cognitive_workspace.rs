@@ -507,6 +507,7 @@ impl WorkspaceManager {
             return Ok(Vec::new());
         };
         let indices = [
+            WorkspaceIndex::Documents,
             WorkspaceIndex::Evidence,
             WorkspaceIndex::Problems,
             WorkspaceIndex::AgentResults,
