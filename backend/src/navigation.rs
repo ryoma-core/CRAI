@@ -67,7 +67,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
 async fn flush_navigation_chunk_batch(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    rows: &mut Vec<(String, String, String, String, String)>,
+    rows: &mut Vec<(String, String, String, String)>,
 ) -> Result<(), String> {
     if rows.is_empty() {
         return Ok(());
@@ -88,7 +88,7 @@ async fn flush_navigation_chunk_batch(
           updated_at=CURRENT_TIMESTAMP",
     );
     let mut statement = sqlx::query(&query);
-    for (document_id, chunk_id, source_path, generation, _) in rows.iter() {
+    for (document_id, chunk_id, source_path, generation) in rows.iter() {
         statement = statement
             .bind(document_id)
             .bind(chunk_id)
@@ -115,7 +115,7 @@ async fn flush_navigation_chunk_batch(
         seen_query.push_str("(?,?)");
     }
     let mut seen_statement = sqlx::query(&seen_query);
-    for (document_id, chunk_id, _, _, _) in rows.iter() {
+    for (document_id, chunk_id, _, _) in rows.iter() {
         seen_statement = seen_statement.bind(document_id).bind(chunk_id);
     }
     seen_statement
@@ -197,7 +197,9 @@ pub async fn synchronize_catalog(
     let file = fs::File::open(&chunks_path)
         .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
     let reader = BufReader::new(file);
-    sqlx::query("CREATE TEMP TABLE navigation_sync_seen_chunks (document_id TEXT NOT NULL, native_id TEXT NOT NULL, PRIMARY KEY(document_id,native_id))")
+    sqlx::query("CREATE TEMP TABLE IF NOT EXISTS navigation_sync_seen_chunks (document_id TEXT NOT NULL, native_id TEXT NOT NULL, PRIMARY KEY(document_id,native_id))")
+        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    sqlx::query("DELETE FROM navigation_sync_seen_chunks")
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     let mut batch: Vec<(String, String, String, String, String)> = Vec::with_capacity(100);
     for (line_number, line) in reader.lines().enumerate() {
@@ -216,7 +218,6 @@ pub async fn synchronize_catalog(
             chunk_id.to_string(),
             source_path.to_string(),
             generation_id.clone(),
-            String::new(),
         ));
         if batch.len() == 100 {
             flush_navigation_chunk_batch(&mut tx, &mut batch).await?;
