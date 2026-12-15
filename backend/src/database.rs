@@ -2377,7 +2377,6 @@ pub async fn complete_query_execution(
             .expect_rows_affected(1)],
         )
         .await
-        .map(|_| ())
 }
 
 /// Owns a QueryExecution lease. Heartbeats extend the lease while this request
