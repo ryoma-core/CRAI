@@ -970,6 +970,49 @@ async fn list_archives(pool: &SqlitePool) -> Result<Vec<ArchiveSummary>, String>
         .collect()
 }
 
+pub(crate) async fn resolve_archived_message(
+    pool: SqlitePool,
+    root: PathBuf,
+    archive_id: String,
+    conversation_id: String,
+    message_id: String,
+) -> Result<Option<Value>, String> {
+    let (payload, _) = load_archive_bytes(pool, root, archive_id.clone()).await?;
+    let records = parse_records(&payload)?;
+    let title = records.iter().find_map(|record| match record {
+        ArchiveRecord::Conversation { id, title, .. } if id == &conversation_id => Some(title.clone()),
+        _ => None,
+    });
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    let message = records.iter().find_map(|record| match record {
+        ArchiveRecord::Message {
+            id,
+            conversation_id: archived_conversation_id,
+            role,
+            content,
+            evidence_envelope_json,
+            created_at,
+        } if id == &message_id && archived_conversation_id == &conversation_id => {
+            Some(json!({
+                "source_kind": "archive_message",
+                "source_id": id,
+                "namespace": archive_id,
+                "conversation_id": archived_conversation_id,
+                "title": title,
+                "role": role,
+                "content": content,
+                "evidence_envelope": evidence_envelope_json.as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
+                "created_at": created_at,
+            }))
+        }
+        _ => None,
+    });
+    Ok(message)
+}
+
 pub(crate) async fn search_archives(
     pool: SqlitePool,
     root: PathBuf,
