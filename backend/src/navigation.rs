@@ -577,8 +577,15 @@ pub async fn search(
     }
 
     Ok(Json(json!({
-        "trace_id":trace_id,"query":query,"project_id":request.project_id,
-        "count":hits.len(),"searched_sources":searched,"strategy":strategy,"results":hits
+        "trace_id":trace_id,
+        "query_execution_id":request.query_execution_id,
+        "working_memory_stored":working_memory_stored,
+        "query":query,
+        "project_id":request.project_id,
+        "count":hits.len(),
+        "searched_sources":searched,
+        "strategy":strategy,
+        "results":hits
     })))
 }
 
