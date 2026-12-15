@@ -2309,7 +2309,7 @@ pub fn complete_query_execution(
     async move {
         let mut connection = pool.acquire().await?;
         let result = sqlx::query(
-            "UPDATE query_executions SET status='answered', outcome_json=?, generation_completed_at=COALESCE(generation_completed_at,CURRENT_TIMESTAMP), completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+            "UPDATE query_executions SET status='answered', outcome_json=?, planned_queries_json='[]', generation_completed_at=COALESCE(generation_completed_at,CURRENT_TIMESTAMP), completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND status='retrieved' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
         )
         .bind(outcome.to_string())
         .bind(id)
@@ -2437,7 +2437,7 @@ impl Drop for QueryExecutionGuard {
                     }
                 };
                 if let Err(error) = sqlx::query(
-                    "UPDATE query_executions SET status='failed', outcome_json=?, completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved')"
+                    "UPDATE query_executions SET status='failed', outcome_json=?, planned_queries_json='[]', completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status IN ('planned','retrieved')"
                 )
                 .bind(outcome)
                 .bind(id.clone())
