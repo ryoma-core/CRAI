@@ -885,10 +885,7 @@ pub fn search_batch_after_reload(
         source_embedding_sha256: &source_hash,
     };
     manifest.validate(&expected)?;
-    manifest.verify_payloads(
-        &artifact_path.join("index.hnsw.graph"),
-        &artifact_path.join("index.hnsw.data"),
-    )?;
+
     let ids_path = artifact_path.join("chunk_ids.jsonl");
     let offsets_path = artifact_path.join("chunk_id_offsets.bin");
     // Query-time loading checks mapping shape and point bounds only. Re-hashing
@@ -1007,10 +1004,6 @@ pub fn paired_search_after_reload_with_ef(
         source_embedding_sha256: &source_hash,
     };
     manifest.validate(&expected)?;
-    manifest.verify_payloads(
-        &artifact_path.join("index.hnsw.graph"),
-        &artifact_path.join("index.hnsw.data"),
-    )?;
 
     let mut exact = VectorIndex::new();
     exact.add_documents(
@@ -1118,10 +1111,7 @@ pub fn paired_search_after_reload_ef_sweep(
         source_embedding_sha256: &source_hash,
     };
     manifest.validate(&expected)?;
-    manifest.verify_payloads(
-        &artifact_path.join("index.hnsw.graph"),
-        &artifact_path.join("index.hnsw.data"),
-    )?;
+
     let mut exact = VectorIndex::new();
     exact.add_documents(
         vectors
