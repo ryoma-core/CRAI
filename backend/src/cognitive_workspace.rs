@@ -808,7 +808,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod elasticsearch_workspace_e2e_tests {
     use super::*;
