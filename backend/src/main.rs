@@ -8181,6 +8181,7 @@ async fn chat(
                 queries.push(subquestion.clone());
             }
         }
+        let query_decomposed = query_plan.decomposed || !llm_intent_analysis.subquestions.is_empty();
         let query_count = queries.len();
 
         let execution_owner_id = Uuid::new_v4().to_string();
@@ -8193,7 +8194,7 @@ async fn chat(
             parent_execution_id.clone(),
             query.clone(),
             "query-planner/1.0.0".to_owned(),
-            query_plan.decomposed,
+            query_decomposed,
             queries.clone(),
             payload
                 .get("project_id")
@@ -8273,8 +8274,8 @@ async fn chat(
                     "queries": queries,
                     "deterministic_queries": query_plan.queries,
                     "llm_subquestion_count": llm_intent_analysis.subquestions.len(),
-                    "decomposed": query_plan.decomposed,
-                    "truncated": query_plan.truncated || queries.len() >= 12,
+                    "decomposed": query_decomposed,
+                    "truncated": query_plan.truncated,
                     "retrieval_top_k": retrieval_top_k
                 }
             });
@@ -8306,9 +8307,9 @@ async fn chat(
                 json!({
                     "parent_execution_id": parent_execution_id,
                     "planner_version": "query-planner/1.0.0",
-                    "decomposed": query_plan.decomposed,
+                    "decomposed": query_decomposed,
                     "planned_query_count": query_count,
-                    "subquery_budget": 3,
+                    "subquery_budget": 4,
                     "subqueries_truncated": query_plan.truncated,
                     "retrieval_top_k": retrieval_top_k
                 }),
@@ -8590,7 +8591,7 @@ async fn chat(
             "symbol_search": symbol_search_context,
             "dynamic_reasoning_plan": dynamic_reasoning_plan,
             "query_plan": {
-                "decomposed": query_plan.decomposed,
+                "decomposed": query_decomposed,
                 "queries": queries,
                 "query_count": query_count
             },
@@ -8835,7 +8836,7 @@ async fn chat(
 
         println!(
             "Query Planner: {} search queries, decomposed={}",
-            query_count, query_plan.decomposed
+            query_count, query_decomposed
         );
         println!(
             "Knowledge Retrieval: {} chunks found, {} citation sources injected",
