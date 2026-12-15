@@ -803,3 +803,114 @@ mod tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod elasticsearch_workspace_e2e_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context() {
+        if env::var("CRAI_ELASTICSEARCH_URL").is_err() {
+            eprintln!(
+                "Skipping Elasticsearch workspace E2E: CRAI_ELASTICSEARCH_URL is not configured."
+            );
+            return;
+        }
+
+        let manager = Arc::new(WorkspaceManager::from_env().unwrap());
+        for kind in WORKSPACE_INDEX_KINDS {
+            manager.ensure_index(kind).await.unwrap();
+        }
+
+        let execution_id = format!("workspace-e2e-{}", Uuid::new_v4());
+        let other_execution_id = format!("workspace-e2e-other-{}", Uuid::new_v4());
+        let lease = manager
+            .create_workspace(execution_id.clone())
+            .await
+            .unwrap();
+        let other_lease = manager
+            .create_workspace(other_execution_id.clone())
+            .await
+            .unwrap();
+
+        let evidence = json!({
+            "record_kind": "retrieval_evidence",
+            "title": "Navigation workspace evidence",
+            "content": "navigation workspace evidence for isolated retrieval",
+            "source_id": "e2e-source-1"
+        });
+        let agent_result = json!({
+            "record_kind": "agent_action_result",
+            "title": "Navigation workspace agent result",
+            "content": "navigation workspace evidence from a prior agent result",
+            "source_id": "e2e-agent-1"
+        });
+        let relationship = json!({
+            "record_kind": "evidence_relationship",
+            "title": "Navigation workspace relationship",
+            "content": "navigation workspace evidence relationship",
+            "source_id": "e2e-trace-1"
+        });
+
+        lease
+            .index_records(WorkspaceIndex::Evidence, vec![evidence])
+            .await
+            .unwrap();
+        lease
+            .index_records(WorkspaceIndex::AgentResults, vec![agent_result])
+            .await
+            .unwrap();
+        lease
+            .index_records(WorkspaceIndex::Relationships, vec![relationship])
+            .await
+            .unwrap();
+
+        let context = manager
+            .search_context_for_execution(&execution_id, "navigation workspace evidence", 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            context.len(),
+            3,
+            "multi-index retrieval must include evidence, agent results, and relationships"
+        );
+        assert!(
+            other_lease
+                .search(
+                    WorkspaceIndex::Evidence,
+                    "navigation workspace evidence",
+                    10
+                )
+                .await
+                .unwrap()
+                .is_empty(),
+            "another execution must not observe this workspace's evidence"
+        );
+
+        drop(lease);
+        let cleanup = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let remaining = manager
+                    .search_for_execution(
+                        WorkspaceIndex::Evidence,
+                        &execution_id,
+                        "navigation workspace evidence",
+                        10,
+                    )
+                    .await
+                    .unwrap();
+                if remaining.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        assert!(
+            cleanup.is_ok(),
+            "dropping the execution lease must eventually remove its workspace"
+        );
+        drop(other_lease);
+    }
+}
