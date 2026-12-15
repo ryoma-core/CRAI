@@ -68,6 +68,7 @@ mod scanner;
 mod semantic_analysis;
 mod semantic_repair_lineage;
 mod snapshot;
+mod sqlite_writer;
 mod source_filter;
 mod structured_cfg;
 mod studio_workflow;
@@ -120,6 +121,8 @@ pub struct AppState {
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
+    pub(crate) user_writer: sqlite_writer::SqliteWriteQueue,
+    pub(crate) agent_writer: sqlite_writer::SqliteWriteQueue,
     pipeline_lock: lock_order::TrackedMutex<()>,
     snapshot_storage_lock: lock_order::TrackedMutex<()>,
     // Serializes project creation/deletion with conversation persistence across the split databases.
@@ -329,6 +332,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
+    let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
+        .await
+        .map_err(|error| std::io::Error::other(format!("User DB writer initialization failed: {error}")))?;
+    let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
+        .await
+        .map_err(|error| std::io::Error::other(format!("Agent DB writer initialization failed: {error}")))?;
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     match workspace_manager.initialize().await {
         Ok(()) if workspace_manager.is_enabled() => {
@@ -451,6 +460,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         embedding_provider,
         user_db: databases.user,
         agent_db: databases.agent,
+        user_writer,
+        agent_writer,
         pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
         snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
         project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
