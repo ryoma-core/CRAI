@@ -607,7 +607,11 @@ impl WorkspaceManager {
                     kind.suffix()
                 ));
             }
-            if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
+            if payload
+                .get("failures")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+            {
                 return Err(format!(
                     "Workspace heartbeat reported update failures for {}: {payload}",
                     kind.suffix()
