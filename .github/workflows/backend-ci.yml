@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: crai-ci-${{ github.ref }}
+  group: crai-ci-windows-${{ github.ref }}
   cancel-in-progress: true
 
 # CRAI runtime validation targets Windows; Linux runner coverage is intentionally omitted.
