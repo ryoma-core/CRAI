@@ -7,12 +7,7 @@ use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::Row;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::Arc,
-    time::UNIX_EPOCH,
-};
+use std::{fs, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::agent_control;
