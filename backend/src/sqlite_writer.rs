@@ -1,0 +1,389 @@
+//! Bounded, per-database SQLite write queue.
+//!
+//! Only trusted backend code can construct write statements. SQL must be a
+//! compile-time string; LLM/Agent supplied SQL is never accepted. Each request
+//! is persisted to the target database before admission is acknowledged, then
+//! all statements execute atomically with the terminal outbox state.
+
+use serde::{Deserialize, Serialize};
+use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+const DEFAULT_QUEUE_CAPACITY: usize = 256;
+const MAX_STATEMENTS_PER_REQUEST: usize = 32;
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum SqliteValue {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WriteStatement {
+    pub sql: String,
+    pub binds: Vec<SqliteValue>,
+}
+
+impl WriteStatement {
+    /// Construct a statement from a trusted, compile-time SQL literal.
+    pub fn new(sql: &'static str, binds: Vec<SqliteValue>) -> Self {
+        Self { sql: sql.to_owned(), binds }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WriteResult {
+    pub request_id: String,
+    pub statements_executed: usize,
+    pub rows_affected: u64,
+    pub last_insert_rowid: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedRequest {
+    request_id: String,
+    requester: String,
+    statements: Vec<WriteStatement>,
+}
+
+struct Enqueue {
+    request: PersistedRequest,
+    accepted: oneshot::Sender<Result<(), String>>,
+    completed: oneshot::Sender<Result<WriteResult, String>>,
+}
+
+#[derive(Clone)]
+pub struct SqliteWriteQueue {
+    sender: mpsc::Sender<Enqueue>,
+    database_name: Arc<str>,
+}
+
+pub struct WriteTicket {
+    request_id: String,
+    completed: oneshot::Receiver<Result<WriteResult, String>>,
+}
+
+impl WriteTicket {
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    pub async fn wait(self) -> Result<WriteResult, String> {
+        self.completed
+            .await
+            .map_err(|_| format!("SQLite writer stopped before completing request {}", self.request_id))?
+    }
+}
+
+impl SqliteWriteQueue {
+    pub async fn start(
+        pool: SqlitePool,
+        database_name: impl Into<Arc<str>>,
+    ) -> Result<Self, sqlx::Error> {
+        let capacity = std::env::var("CRAI_SQLITE_WRITE_QUEUE_CAPACITY")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| (1..=4096).contains(value))
+            .unwrap_or(DEFAULT_QUEUE_CAPACITY);
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE IF NOT EXISTS sqlite_write_requests (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL UNIQUE,
+                requester TEXT NOT NULL,
+                statements_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('queued','completed','failed')),
+                result_json TEXT,
+                error_text TEXT,
+                created_at_unix INTEGER NOT NULL DEFAULT (unixepoch()),
+                completed_at_unix INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_sqlite_write_requests_pending
+                ON sqlite_write_requests(status, sequence);
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        let (sender, mut receiver) = mpsc::channel::<Enqueue>(capacity);
+        let worker_pool = pool.clone();
+        tokio::spawn(async move {
+            // Recover requests accepted before a prior process terminated.
+            let pending = load_pending(&worker_pool).await;
+            match pending {
+                Ok(requests) => {
+                    for request in requests {
+                        if let Err(error) = process_request(&worker_pool, &request).await {
+                            eprintln!("SQLite writer recovery failed for {}: {error}", request.request_id);
+                        }
+                    }
+                }
+                Err(error) => eprintln!("SQLite writer could not load pending requests: {error}"),
+            }
+
+            while let Some(envelope) = receiver.recv().await {
+                let encoded = match serde_json::to_string(&envelope.request) {
+                    Ok(value) if value.len() <= MAX_REQUEST_BYTES => value,
+                    Ok(_) => {
+                        let _ = envelope.accepted.send(Err("SQLite write request exceeds the 1 MiB limit".into()));
+                        let _ = envelope.completed.send(Err("SQLite write request exceeds the 1 MiB limit".into()));
+                        continue;
+                    }
+                    Err(error) => {
+                        let message = format!("SQLite write request serialization failed: {error}");
+                        let _ = envelope.accepted.send(Err(message.clone()));
+                        let _ = envelope.completed.send(Err(message));
+                        continue;
+                    }
+                };
+
+                let inserted = sqlx::query(
+                    "INSERT INTO sqlite_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
+                )
+                .bind(&envelope.request.request_id)
+                .bind(&envelope.request.requester)
+                .bind(encoded)
+                .execute(&worker_pool)
+                .await;
+
+                if let Err(error) = inserted {
+                    let message = format!("SQLite write request admission failed: {error}");
+                    let _ = envelope.accepted.send(Err(message.clone()));
+                    let _ = envelope.completed.send(Err(message));
+                    continue;
+                }
+
+                let _ = envelope.accepted.send(Ok(()));
+                let result = process_request(&worker_pool, &envelope.request).await;
+                let _ = envelope.completed.send(result);
+            }
+        });
+
+        Ok(Self {
+            sender,
+            database_name: database_name.into(),
+        })
+    }
+
+    pub fn database_name(&self) -> &str {
+        &self.database_name
+    }
+
+    /// Persists admission before returning the ticket. Sending to a full
+    /// bounded channel waits, providing backpressure instead of dropping work.
+    pub async fn submit(
+        &self,
+        requester: impl Into<String>,
+        statements: Vec<WriteStatement>,
+    ) -> Result<WriteTicket, String> {
+        if statements.is_empty() || statements.len() > MAX_STATEMENTS_PER_REQUEST {
+            return Err(format!("SQLite write request must contain 1..={MAX_STATEMENTS_PER_REQUEST} statements"));
+        }
+        if statements.iter().any(|statement| {
+            statement.sql.trim().is_empty()
+                || statement.sql.len() > 16 * 1024
+                || statement.sql.contains(';')
+        }) {
+            return Err("SQLite write statements must be single, bounded SQL statements".into());
+        }
+        let requester = requester.into();
+        if requester.trim().is_empty() || requester.len() > 128 {
+            return Err("SQLite write requester must contain 1..=128 bytes".into());
+        }
+
+        let request_id = Uuid::new_v4().to_string();
+        let request = PersistedRequest {
+            request_id: request_id.clone(),
+            requester,
+            statements,
+        };
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+        let (completed_tx, completed_rx) = oneshot::channel();
+        self.sender
+            .send(Enqueue {
+                request,
+                accepted: accepted_tx,
+                completed: completed_tx,
+            })
+            .await
+            .map_err(|_| "SQLite writer queue is unavailable".to_string())?;
+        accepted_rx
+            .await
+            .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
+
+        Ok(WriteTicket {
+            request_id,
+            completed: completed_rx,
+        })
+    }
+
+    pub async fn execute(
+        &self,
+        requester: impl Into<String>,
+        statements: Vec<WriteStatement>,
+    ) -> Result<WriteResult, String> {
+        self.submit(requester, statements).await?.wait().await
+    }
+}
+
+async fn load_pending(pool: &SqlitePool) -> Result<Vec<PersistedRequest>, sqlx::Error> {
+    let rows: Vec<SqliteRow> = sqlx::query(
+        "SELECT request_id,requester,statements_json FROM sqlite_write_requests WHERE status='queued' ORDER BY sequence",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let encoded: String = row.try_get("statements_json")?;
+            let mut request: PersistedRequest = serde_json::from_str(&encoded)
+                .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+            request.request_id = row.try_get("request_id")?;
+            request.requester = row.try_get("requester")?;
+            Ok(request)
+        })
+        .collect()
+}
+
+async fn process_request(
+    pool: &SqlitePool,
+    request: &PersistedRequest,
+) -> Result<WriteResult, String> {
+    let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut rows_affected = 0u64;
+    let mut last_insert_rowid = 0i64;
+
+    for statement in &request.statements {
+        let mut query = sqlx::query(&statement.sql);
+        for value in &statement.binds {
+            query = match value {
+                SqliteValue::Null => query.bind(Option::<String>::None),
+                SqliteValue::Integer(value) => query.bind(*value),
+                SqliteValue::Real(value) => query.bind(*value),
+                SqliteValue::Text(value) => query.bind(value.clone()),
+                SqliteValue::Blob(value) => query.bind(value.clone()),
+            };
+        }
+        match query.execute(&mut *transaction).await {
+            Ok(result) => {
+                rows_affected = rows_affected.saturating_add(result.rows_affected());
+                last_insert_rowid = result.last_insert_rowid();
+            }
+            Err(error) => {
+                let message = format!("SQLite write request {} failed: {error}", request.request_id);
+                transaction.rollback().await.map_err(|rollback| {
+                    format!("{message}; rollback also failed: {rollback}")
+                })?;
+                mark_failed(pool, &request.request_id, &message).await?;
+                return Err(message);
+            }
+        }
+    }
+
+    let result = WriteResult {
+        request_id: request.request_id.clone(),
+        statements_executed: request.statements.len(),
+        rows_affected,
+        last_insert_rowid,
+    };
+    let encoded = serde_json::to_string(&result).map_err(|error| error.to_string())?;
+    sqlx::query(
+        "UPDATE sqlite_write_requests SET status='completed',result_json=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
+    )
+    .bind(encoded)
+    .bind(&request.request_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| error.to_string())?;
+    transaction.commit().await.map_err(|error| error.to_string())?;
+    Ok(result)
+}
+
+async fn mark_failed(pool: &SqlitePool, request_id: &str, error: &str) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE sqlite_write_requests SET status='failed',error_text=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
+    )
+    .bind(error.chars().take(2048).collect::<String>())
+    .bind(request_id)
+    .execute(pool)
+    .await
+    .map_err(|failure| failure.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn queue() -> (SqlitePool, SqliteWriteQueue) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE queue_test(id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let writer = SqliteWriteQueue::start(pool.clone(), "test")
+            .await
+            .unwrap();
+        (pool, writer)
+    }
+
+    #[tokio::test]
+    async fn requests_are_processed_in_fifo_admission_order() {
+        let (pool, writer) = queue().await;
+        for value in ["first", "second", "third"] {
+            writer.execute(
+                "fifo-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text(value.into())],
+                )],
+            ).await.unwrap();
+        }
+        let values: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM queue_test ORDER BY id",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(values, vec!["first", "second", "third"]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_request_is_reported_and_does_not_stop_later_requests() {
+        let (pool, writer) = queue().await;
+        let failed = writer.execute(
+            "failure-test",
+            vec![WriteStatement::new(
+                "INSERT INTO missing_table(value) VALUES(?)",
+                vec![SqliteValue::Text("bad".into())],
+            )],
+        ).await;
+        assert!(failed.is_err());
+
+        writer.execute(
+            "failure-test",
+            vec![WriteStatement::new(
+                "INSERT INTO queue_test(value) VALUES(?)",
+                vec![SqliteValue::Text("after-error".into())],
+            )],
+        ).await.unwrap();
+
+        let value: String = sqlx::query_scalar("SELECT value FROM queue_test")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(value, "after-error");
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM sqlite_write_requests ORDER BY sequence LIMIT 1",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(status, "failed");
+        pool.close().await;
+    }
+}
