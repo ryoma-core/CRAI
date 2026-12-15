@@ -1570,6 +1570,16 @@ pub async fn resolve(
                         "knowledge_item resolution requires namespace=generation_id",
                     )
                 })?;
+            let generation_suffix = generation_id
+                .strip_prefix("generation-")
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "invalid generation_id"))?;
+            if generation_suffix.len() != 64
+                || !generation_suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err(error(StatusCode::BAD_REQUEST, "invalid generation_id"));
+            }
             let manifest_path = state
                 .knowledge_root
                 .join("Generations")
