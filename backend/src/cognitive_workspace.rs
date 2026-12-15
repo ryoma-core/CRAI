@@ -6,6 +6,7 @@
 //! Elasticsearch index per user request.
 
 use reqwest::{Client, RequestBuilder, StatusCode};
+use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -765,8 +766,16 @@ fn workspace_record_id(workspace_id: &str, record: &Value) -> String {
     let source_id = record.get("source_id").and_then(Value::as_str);
     match (record_kind, source_id) {
         (Some(kind), Some(source)) if !kind.is_empty() && !source.is_empty() => {
+            // Use the already-required SHA-256 dependency for deterministic IDs.
+            // Mark the result as a custom name-based UUID (version 8) rather than
+            // enabling UUID v5's additional SHA-1 dependency and changing Cargo.lock.
             let identity = format!("{workspace_id}\\0{kind}\\0{source}");
-            Uuid::new_v5(&Uuid::NAMESPACE_OID, identity.as_bytes()).to_string()
+            let digest = Sha256::digest(identity.as_bytes());
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            bytes[6] = (bytes[6] & 0x0f) | 0x80;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            Uuid::from_bytes(bytes).to_string()
         }
         _ => Uuid::new_v4().to_string(),
     }
