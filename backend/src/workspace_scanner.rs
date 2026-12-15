@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::Row;
 use std::{
     fs,
-    path::{Path as FsPath, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::UNIX_EPOCH,
 };
