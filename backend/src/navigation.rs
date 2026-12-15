@@ -2214,7 +2214,7 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(catalog_count, 8);
+        assert_eq!(catalog_count, 9);
 
         let next_generation = format!("generation-{}", "c".repeat(64));
         let next_generation_dir = root.join("Generations").join(&next_generation);
