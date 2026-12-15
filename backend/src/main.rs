@@ -35,6 +35,7 @@ mod embedding_pipeline;
 mod engineering_intelligence;
 mod evaluation;
 mod evidence_envelope;
+mod evidence_reasoning;
 mod execution_risk;
 mod execution_trace;
 mod extractor;
@@ -8130,7 +8131,56 @@ async fn chat(
             query_planner::AdaptiveRetrievalProfile::for_question(&query, base_retrieval_top_k);
         let retrieval_top_k = adaptive_retrieval.recommended_top_k;
         let query_plan = query_planner::QueryPlan::from_question(&query);
-        let queries = query_plan.queries.clone();
+        let deterministic_intent = cognitive_plan
+            .as_ref()
+            .map(|plan| plan.intent.as_str())
+            .unwrap_or("general_conversation");
+        let reasoning_runtime_url = std::env::var("CRAI_REASONING_RUNTIME_URL")
+            .unwrap_or_else(|_| state.runtime_url.clone());
+        let reasoning_model = std::env::var("CRAI_REASONING_MODEL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| payload.get("model").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| "default".to_string());
+        let needs_llm_intent_analysis = cognitive_plan
+            .as_ref()
+            .is_some_and(|plan| plan.reasoning.complexity >= 2)
+            || query_plan.decomposed;
+        let llm_intent_analysis = if needs_llm_intent_analysis {
+            evidence_reasoning::analyze_intent(
+                &state.client,
+                &reasoning_runtime_url,
+                &reasoning_model,
+                &query,
+                deterministic_intent,
+            )
+            .await
+        } else {
+            evidence_reasoning::IntentAnalysis {
+                intent: deterministic_intent.to_string(),
+                subquestions: Vec::new(),
+                reasoning_summary: "Direct request; deterministic Cognitive Core plan retained.".into(),
+                verification_required: cognitive_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.reasoning.verification_required),
+                source: "deterministic_direct",
+                fallback_reason: None,
+            }
+        };
+        let mut queries = query_plan.queries.clone();
+        let mut seen_queries = queries
+            .iter()
+            .map(|value| value.to_lowercase())
+            .collect::<std::collections::HashSet<_>>();
+        for subquestion in &llm_intent_analysis.subquestions {
+            if queries.len() >= 12 {
+                break;
+            }
+            let normalized = subquestion.to_lowercase();
+            if seen_queries.insert(normalized) {
+                queries.push(subquestion.clone());
+            }
+        }
         let query_count = queries.len();
 
         let execution_owner_id = Uuid::new_v4().to_string();
@@ -8210,7 +8260,8 @@ async fn chat(
                     "intent": cognitive_plan.as_ref()
                         .map(|plan| plan.intent.as_str())
                         .unwrap_or("general_conversation"),
-                    "reasoning_plan": dynamic_reasoning_plan.clone()
+                    "reasoning_plan": dynamic_reasoning_plan.clone(),
+                    "llm_intent_analysis": llm_intent_analysis.as_json()
                 }
             });
             let query_plan_record = json!({
@@ -8220,8 +8271,10 @@ async fn chat(
                 "metadata": {
                     "query_execution_id": query_execution_id,
                     "queries": queries,
+                    "deterministic_queries": query_plan.queries,
+                    "llm_subquestion_count": llm_intent_analysis.subquestions.len(),
                     "decomposed": query_plan.decomposed,
-                    "truncated": query_plan.truncated,
+                    "truncated": query_plan.truncated || queries.len() >= 12,
                     "retrieval_top_k": retrieval_top_k
                 }
             });
@@ -8708,6 +8761,65 @@ async fn chat(
                     })),
                 )
             })?;
+        }
+
+        // Complex requests receive a bounded LLM evidence-selection pass.
+        // The model can select only chunk IDs already returned by authoritative retrieval.
+        let should_select_evidence = cognitive_plan
+            .as_ref()
+            .is_some_and(|plan| plan.reasoning.complexity >= 2)
+            || query_plan.decomposed;
+        let evidence_selection = if should_select_evidence && chunks.len() > 1 {
+            evidence_reasoning::select_evidence(
+                &state.client,
+                &reasoning_runtime_url,
+                &reasoning_model,
+                &query,
+                &chunks,
+            )
+            .await
+        } else {
+            evidence_reasoning::EvidenceSelection {
+                selected_chunk_ids: chunks.iter().take(8).map(|chunk| chunk.chunk_id.clone()).collect(),
+                reasoning_summary: "Direct retrieval path; retained highest-ranked candidates.".into(),
+                source: "retrieval_rank_direct",
+                fallback_reason: None,
+            }
+        };
+        let selected_chunks = evidence_selection
+            .selected_chunk_ids
+            .iter()
+            .filter_map(|selected_id| {
+                chunks.iter().find(|chunk| &chunk.chunk_id == selected_id).cloned()
+            })
+            .collect::<Vec<_>>();
+        if !selected_chunks.is_empty() {
+            chunks = selected_chunks;
+        }
+        if let Some(workspace) = cognitive_workspace_lease.as_ref() {
+            let selection_record = json!({
+                "record_kind": "evidence_selection",
+                "title": "Selected evidence for answer synthesis",
+                "content": evidence_selection.reasoning_summary,
+                "source_id": retrieval_run_id,
+                "metadata": {
+                    "query_execution_id": query_execution_id,
+                    "selected_chunk_ids": evidence_selection.selected_chunk_ids,
+                    "selection_source": evidence_selection.source,
+                    "fallback_reason": evidence_selection.fallback_reason,
+                    "candidate_count_before_selection": retrieval_trace.channel_hits.len(),
+                    "selected_count": chunks.len()
+                }
+            });
+            if let Err(error) = workspace
+                .index_records(
+                    cognitive_workspace::WorkspaceIndex::Reasoning,
+                    vec![selection_record],
+                )
+                .await
+            {
+                eprintln!("Cognitive Workspace evidence-selection staging skipped: {error}");
+            }
         }
 
         citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
