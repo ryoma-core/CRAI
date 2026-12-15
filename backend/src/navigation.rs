@@ -102,6 +102,7 @@ pub async fn synchronize_catalog(
     let mut items_indexed = 0usize;
     let mut chunks_indexed = 0usize;
     let mut workspace_files_indexed = 0usize;
+    let mut workspace_symbols_indexed = 0usize;
     let mut asset_projects_indexed = 0usize;
     let mut asset_jobs_indexed = 0usize;
     let mut research_jobs_indexed = 0usize;
@@ -252,6 +253,39 @@ pub async fn synchronize_catalog(
         .bind(&scan_id).bind(&path).bind(&project_id).bind(&path).bind(metadata.to_string())
         .execute(&mut *tx).await.map_err(|error| format!("Workspace catalog upsert failed: {error}"))?;
         workspace_files_indexed += 1;
+
+        if let Some(raw_analysis) = row.try_get::<Option<String>,_>("analysis_json").unwrap_or(None) {
+            if let Ok(analysis) = serde_json::from_str::<Value>(&raw_analysis) {
+                if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
+                    for symbol in symbols {
+                        let qualified_name = symbol.get("qualified_name")
+                            .or_else(|| symbol.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if qualified_name.is_empty() { continue; }
+                        let symbol_namespace = format!("{scan_id}|{path}");
+                        let symbol_label = symbol.get("name").and_then(Value::as_str).unwrap_or(qualified_name);
+                        let symbol_metadata = json!({
+                            "scan_id": scan_id, "path": path, "language": language,
+                            "symbol": symbol
+                        });
+                        sqlx::query(
+                            "INSERT INTO navigation_source_catalog
+                             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+                             VALUES ('workspace_symbol',?,?,?, ?,?)
+                             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+                               project_id=excluded.project_id,display_label=excluded.display_label,
+                               metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+                        )
+                        .bind(&symbol_namespace).bind(qualified_name).bind(&project_id)
+                        .bind(symbol_label).bind(symbol_metadata.to_string())
+                        .execute(&mut *tx).await
+                        .map_err(|error| format!("Workspace Symbol catalog upsert failed: {error}"))?;
+                        workspace_symbols_indexed += 1;
+                    }
+                }
+            }
+        }
     }
 
     let asset_projects = sqlx::query("SELECT id,name,target_project_id,description FROM asset_projects")
@@ -331,6 +365,7 @@ pub async fn synchronize_catalog(
         "knowledge_items_indexed": items_indexed,
         "knowledge_chunks_indexed": chunks_indexed,
         "workspace_files_indexed": workspace_files_indexed,
+        "workspace_symbols_indexed": workspace_symbols_indexed,
         "asset_projects_indexed": asset_projects_indexed,
         "asset_jobs_indexed": asset_jobs_indexed,
         "asset_research_jobs_indexed": research_jobs_indexed,
@@ -1085,6 +1120,19 @@ pub async fn resolve(
                 "confidence":r.get::<f64,_>("confidence"),"content":serde_json::from_str::<Value>(&r.get::<String,_>("content_json")).unwrap_or(Value::Null),
                 "updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
         }
+        "knowledge_item" => {
+            let generation_id = request.namespace.as_deref().or(request.generation_id.as_deref())
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "knowledge_item resolution requires namespace=generation_id"))?;
+            let manifest_path = state.knowledge_root.join("Generations").join(generation_id).join("manifest.json");
+            let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path)
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            manifest.get("documents").and_then(|documents| documents.get(&request.source_id))
+                .map(|document| json!({
+                    "source_kind":"knowledge_item","source_id":request.source_id,
+                    "namespace":generation_id,"generation_id":generation_id,"document":document
+                }))
+        }
         "knowledge_chunk" => {
             let (Some(document_id), Some(generation_id)) = (
                 request.namespace.as_deref(),
@@ -1114,6 +1162,32 @@ pub async fn resolve(
                     "content":chunk.get("content"),
                     "chunk":chunk
                 })
+            })
+        }
+        "workspace_symbol" => {
+            let Some((scan_id, path)) = request.namespace.as_deref().and_then(|value| value.split_once('|')) else {
+                return Err(error(StatusCode::BAD_REQUEST, "workspace_symbol resolution requires namespace=scan_id|path"));
+            };
+            let row = sqlx::query(
+                "SELECT f.analysis_json,s.project_id FROM workspace_semantic_files f
+                 JOIN workspace_scan_runs s ON s.id=f.scan_id
+                 WHERE f.scan_id=? AND f.path=? AND (? IS NULL OR s.project_id=?)",
+            )
+            .bind(scan_id).bind(path).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db).await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.and_then(|row| {
+                let raw: Option<String> = row.try_get("analysis_json").unwrap_or(None);
+                let analysis = raw.and_then(|value| serde_json::from_str::<Value>(&value).ok())?;
+                let symbol = analysis.get("symbols")?.as_array()?.iter().find(|symbol| {
+                    symbol.get("qualified_name").or_else(|| symbol.get("name"))
+                        .and_then(Value::as_str) == Some(request.source_id.as_str())
+                })?.clone();
+                Some(json!({
+                    "source_kind":"workspace_symbol","source_id":request.source_id,
+                    "namespace":request.namespace,"project_id":row.get::<String,_>("project_id"),
+                    "path":path,"symbol":symbol
+                }))
             })
         }
         "workspace_file" => {
@@ -1283,9 +1357,9 @@ pub async fn search_workspace(
             .iter()
             .map(|item| {
                 json!({
-                    "source_kind":"workspace_file",
-                    "source_id":item.get("path"),
-                    "namespace":scan_id,
+                    "source_kind":"workspace_symbol",
+                    "source_id":item.get("qualified_name").or_else(|| item.get("name")),
+                    "namespace":format!("{scan_id}|{}", item.get("path").and_then(Value::as_str).unwrap_or_default()),
                     "project_id":project_id,
                     "title":item.get("qualified_name").or_else(|| item.get("name")),
                     "snippet":item
