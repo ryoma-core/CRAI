@@ -579,7 +579,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/projects/{project_id}/events/verify",
-            get(cross_system_ledger::verify_ledger),
         )
         .route(
             "/api/projects/{project_id}/events/projection",
@@ -817,7 +816,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/system/permission-audit/verify",
-            get(agent_control::verify_system_permission_audit),
         )
         .route(
             "/api/system/permission-audit",
@@ -841,7 +839,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/projects/{id}/execution-audit/verify",
-            get(agent_control::verify_audit),
         )
         .route(
             "/api/projects/{id}/checks",
