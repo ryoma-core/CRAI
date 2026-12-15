@@ -189,6 +189,7 @@ impl WorkspaceManager {
                         "execution_id": { "type": "keyword" },
                         "record_kind": { "type": "keyword" },
                         "created_at_unix": { "type": "long" },
+                        "lease_expires_at_unix": { "type": "long" },
                         "content": { "type": "text" },
                         "title": { "type": "text" },
                         "source_id": { "type": "keyword" },
@@ -262,11 +263,26 @@ impl WorkspaceManager {
             )
             .await?;
         }
+        let heartbeat_interval = self.ttl.div_f32(3.0).max(Duration::from_secs(10));
+        let manager = self.clone();
+        let heartbeat_workspace_id = workspace_id.clone();
+        let heartbeat_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(heartbeat_interval);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if let Err(error) = manager.heartbeat_workspace(&heartbeat_workspace_id).await {
+                    eprintln!(
+                        "Cognitive Workspace heartbeat failed for {heartbeat_workspace_id}: {error}"
+                    );
+                }
+            }
+        });
         Ok(WorkspaceLease {
             manager: self.clone(),
             workspace_id,
             execution_id,
-            active: true,
+            heartbeat_task: Some(heartbeat_task),
         })
     }
 
@@ -303,7 +319,12 @@ impl WorkspaceManager {
                     .expect("workspace record is an object");
                 object.insert("workspace_id".into(), json!(workspace_id));
                 object.insert("execution_id".into(), json!(execution_id));
-                object.insert("created_at_unix".into(), json!(unix_time()));
+                let now = unix_time();
+                object.insert("created_at_unix".into(), json!(now));
+                object.insert(
+                    "lease_expires_at_unix".into(),
+                    json!(now.saturating_add(self.ttl.as_secs().min(i64::MAX as u64) as i64)),
+                );
                 body.push_str(
                     &serde_json::to_string(&source).map_err(|error| {
                         format!("Workspace record serialization failed: {error}")
@@ -445,6 +466,51 @@ impl WorkspaceManager {
         self.search(kind, &workspace_id, query, limit).await
     }
 
+    async fn heartbeat_workspace(&self, workspace_id: &str) -> Result<(), String> {
+        if !self.is_enabled() {
+            return Ok(());
+        }
+        let now = unix_time();
+        let expires_at = now.saturating_add(self.ttl.as_secs().min(i64::MAX as u64) as i64);
+        for kind in WORKSPACE_INDEX_KINDS {
+            let url = self.url(&format!(
+                "{}/_update_by_query?conflicts=proceed&refresh=false",
+                self.index_name(kind)
+            ))?;
+            let response = self
+                .authenticated(self.client.post(&url))
+                .json(&json!({
+                    "query": { "term": { "workspace_id": workspace_id } },
+                    "script": {
+                        "lang": "painless",
+                        "source": "ctx._source.lease_expires_at_unix = params.expires_at; ctx._source.created_at_unix = params.now;",
+                        "params": { "expires_at": expires_at, "now": now }
+                    }
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("Workspace heartbeat failed: {error}"))?;
+            let status = response.status();
+            let payload: Value = response
+                .json()
+                .await
+                .map_err(|error| format!("Workspace heartbeat response was invalid: {error}"))?;
+            if !status.is_success() {
+                return Err(format!(
+                    "Workspace heartbeat failed for {}: HTTP {status}: {payload}",
+                    kind.suffix()
+                ));
+            }
+            if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
+                return Err(format!(
+                    "Workspace heartbeat reported update failures for {}: {payload}",
+                    kind.suffix()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn delete_workspace(&self, workspace_id: &str) -> Result<usize, String> {
         if !self.is_enabled() {
             return Ok(0);
@@ -495,7 +561,18 @@ impl WorkspaceManager {
                 .authenticated(self.client.post(&url))
                 .json(&json!({
                     "query": {
-                        "range": { "created_at_unix": { "lt": cutoff } }
+                        "bool": {
+                            "should": [
+                                { "range": { "lease_expires_at_unix": { "lt": unix_time() } } },
+                                {
+                                    "bool": {
+                                        "must_not": [{ "exists": { "field": "lease_expires_at_unix" } }],
+                                        "filter": [{ "range": { "created_at_unix": { "lt": cutoff } } }]
+                                    }
+                                }
+                            ],
+                            "minimum_should_match": 1
+                        }
                     }
                 }))
                 .send()
@@ -521,7 +598,7 @@ pub struct WorkspaceLease {
     manager: Arc<WorkspaceManager>,
     workspace_id: String,
     execution_id: String,
-    active: bool,
+    heartbeat_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl WorkspaceLease {
@@ -553,7 +630,10 @@ impl WorkspaceLease {
 
 impl Drop for WorkspaceLease {
     fn drop(&mut self) {
-        if !self.active || !self.manager.is_enabled() {
+        if let Some(task) = self.heartbeat_task.take() {
+            task.abort();
+        }
+        if !self.manager.is_enabled() {
             return;
         }
         let manager = self.manager.clone();
