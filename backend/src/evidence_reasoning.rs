@@ -53,9 +53,14 @@ fn parse_model_json(content: &str) -> Result<Value, String> {
     } else {
         trimmed
     };
-    let start = unwrapped.find('{').ok_or_else(|| "model response contains no JSON object".to_string())?;
-    let end = unwrapped.rfind('}').ok_or_else(|| "model response contains no complete JSON object".to_string())?;
-    serde_json::from_str(&unwrapped[start..=end]).map_err(|error| format!("model JSON is invalid: {error}"))
+    let start = unwrapped
+        .find('{')
+        .ok_or_else(|| "model response contains no JSON object".to_string())?;
+    let end = unwrapped
+        .rfind('}')
+        .ok_or_else(|| "model response contains no complete JSON object".to_string())?;
+    serde_json::from_str(&unwrapped[start..=end])
+        .map_err(|error| format!("model JSON is invalid: {error}"))
 }
 
 async fn complete_json(
