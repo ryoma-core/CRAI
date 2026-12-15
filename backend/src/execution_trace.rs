@@ -609,7 +609,7 @@ pub async fn get_execution_trace(
     }
 
     Ok(Json(json!({
-        "schema": "cr-execution-trace/1.0.0",
+        "schema": "cr-execution-trace/1.1.0",
         "parent_execution_id": parent_execution_id,
         "integrity": integrity,
         "project_ids": project_ids,
@@ -1123,6 +1123,19 @@ mod tests {
         assert_eq!(report["status"], "consistent");
         assert_eq!(report["violation_count"], 0);
         assert_eq!(report["checked_links"], 4);
+    }
+
+    #[test]
+    fn navigation_traces_are_grouped_under_their_query_execution() {
+        let traces = vec![
+            json!({"navigation_trace_id":"nav-1","query_execution_id":"query-1"}),
+            json!({"navigation_trace_id":"nav-2","query_execution_id":"query-1"}),
+            json!({"navigation_trace_id":"nav-3","query_execution_id":"query-2"}),
+        ];
+        let grouped = group_navigation_traces_by_execution(&traces);
+        assert_eq!(grouped.get("query-1").map(Vec::len), Some(2));
+        assert_eq!(grouped.get("query-2").map(Vec::len), Some(1));
+        assert_eq!(grouped.get("query-1").unwrap()[0]["navigation_trace_id"], "nav-1");
     }
 
     #[test]
