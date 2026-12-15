@@ -4222,10 +4222,16 @@ fn dispatch_action(
                                 // Specialized collections carry IDs only, avoiding copies.
                                 object.insert("workspace_context".into(), json!(records));
                                 if !evidence_refs.is_empty() {
-                                    object.insert("workspace_evidence_refs".into(), json!(evidence_refs));
+                                    object.insert(
+                                        "workspace_evidence_refs".into(),
+                                        json!(evidence_refs),
+                                    );
                                 }
                                 if !prior_result_refs.is_empty() {
-                                    object.insert("prior_agent_result_refs".into(), json!(prior_result_refs));
+                                    object.insert(
+                                        "prior_agent_result_refs".into(),
+                                        json!(prior_result_refs),
+                                    );
                                 }
                             }
                         }
@@ -15912,15 +15918,12 @@ mod tests {
                     "workspace_context":[{"source_id":"new","content":"new evidence"}],
                     "workspace_evidence_refs":["new"]
                 }
-            })
+            }),
         ];
 
         let compacted = compact_action_results(&items);
         assert!(compacted[0].pointer("/result/workspace_context").is_none());
-        assert_eq!(
-            compacted[0]["result"]["workspace_evidence_refs"][0],
-            "old"
-        );
+        assert_eq!(compacted[0]["result"]["workspace_evidence_refs"][0], "old");
         assert_eq!(
             compacted[1]["result"]["workspace_context"][0]["content"],
             "new evidence"
@@ -21024,9 +21027,6 @@ mod workspace_context_budget_tests {
             bounded[0]["content"].as_str().unwrap().chars().count(),
             2_000
         );
-        assert_eq!(
-            bounded[0]["content_truncated_by_workspace_budget"],
-            true
-        );
+        assert_eq!(bounded[0]["content_truncated_by_workspace_budget"], true);
     }
 }
