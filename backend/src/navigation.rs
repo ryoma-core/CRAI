@@ -1,0 +1,271 @@
+use crate::AppState;
+use axum::{extract::{Query, State}, http::StatusCode, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const DEFAULT_LIMIT: usize = 20;
+const MAX_LIMIT: usize = 100;
+const MAX_QUERY_BYTES: usize = 512;
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({"error": message.to_string()})))
+}
+
+pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS navigation_traces (
+            id TEXT PRIMARY KEY,
+            query_text TEXT NOT NULL,
+            project_id TEXT,
+            strategy_json TEXT NOT NULL,
+            result_refs_json TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_navigation_traces_project_time
+            ON navigation_traces(project_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS navigation_source_catalog (
+            source_kind TEXT NOT NULL,
+            namespace TEXT NOT NULL DEFAULT '',
+            native_id TEXT NOT NULL,
+            project_id TEXT,
+            display_label TEXT NOT NULL DEFAULT '',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(source_kind, namespace, native_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_navigation_catalog_project
+            ON navigation_source_catalog(project_id, source_kind, updated_at DESC);
+        "#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchRequest {
+    pub query: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResolveRequest {
+    pub source_kind: String,
+    pub source_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+fn source_enabled(request: &SearchRequest, source: &str) -> bool {
+    request.sources.is_empty() || request.sources.iter().any(|item| item == source || item == "all")
+}
+
+fn like_pattern(query: &str) -> String {
+    let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+async fn record_trace(
+    pool: &SqlitePool,
+    id: &str,
+    query: &str,
+    project_id: Option<&str>,
+    strategy: &Value,
+    refs: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO navigation_traces(id,query_text,project_id,strategy_json,result_refs_json) VALUES(?,?,?,?,?)",
+    )
+    .bind(id)
+    .bind(query)
+    .bind(project_id)
+    .bind(strategy.to_string())
+    .bind(refs.to_string())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<SearchRequest>) -> ApiResult {
+    let query = request.query.trim();
+    if query.is_empty() || query.len() > MAX_QUERY_BYTES {
+        return Err(error(StatusCode::BAD_REQUEST, "query must contain 1..512 UTF-8 bytes"));
+    }
+    if request.project_id.as_deref().is_some_and(|id| id.trim().is_empty() || id.len() > 128) {
+        return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
+    }
+    let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let pattern = like_pattern(query);
+    let mut hits = Vec::<Value>::new();
+    let mut searched = Vec::<String>::new();
+
+    // User history remains owned by User DB. Project scoping is enforced in SQL.
+    if source_enabled(&request, "conversation") {
+        let rows = sqlx::query(
+            "SELECT m.id AS message_id,m.conversation_id,m.role,m.content,m.created_at,c.title,c.project_id
+             FROM messages m JOIN conversations c ON c.id=m.conversation_id
+             WHERE m.content LIKE ? ESCAPE '\\' AND (? IS NULL OR c.project_id=?)
+               AND (?=1 OR c.is_archived=0)
+             ORDER BY m.created_at DESC LIMIT ?",
+        )
+        .bind(&pattern)
+        .bind(request.project_id.as_deref())
+        .bind(request.project_id.as_deref())
+        .bind(request.include_archived as i64)
+        .bind(limit as i64)
+        .fetch_all(&state.user_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        searched.push("conversation".into());
+        for row in rows {
+            let content: String = row.try_get("content").unwrap_or_default();
+            hits.push(json!({
+                "source_kind":"conversation", "source_id":row.try_get::<String,_>("message_id").unwrap_or_default(),
+                "namespace":row.try_get::<String,_>("conversation_id").unwrap_or_default(),
+                "project_id":row.try_get::<Option<String>,_>("project_id").unwrap_or(None),
+                "title":row.try_get::<String,_>("title").unwrap_or_default(),
+                "role":row.try_get::<String,_>("role").unwrap_or_default(),
+                "created_at":row.try_get::<String,_>("created_at").unwrap_or_default(),
+                "snippet":content.chars().take(1200).collect::<String>(),
+                "locator":{"conversation_id":row.try_get::<String,_>("conversation_id").unwrap_or_default()}
+            }));
+        }
+    }
+
+    if source_enabled(&request, "agent_run") {
+        let rows = sqlx::query(
+            "SELECT r.id,r.project_id,r.status,r.request_text,r.final_answer,r.started_at_unix,p.name AS project_name
+             FROM agent_runs r JOIN projects p ON p.id=r.project_id
+             WHERE (r.request_text LIKE ? ESCAPE '\\' OR r.final_answer LIKE ? ESCAPE '\\')
+               AND (? IS NULL OR r.project_id=?)
+             ORDER BY r.updated_at_unix DESC LIMIT ?",
+        )
+        .bind(&pattern).bind(&pattern)
+        .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+        .bind(limit as i64)
+        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        searched.push("agent_run".into());
+        for row in rows {
+            let request_text: String = row.try_get("request_text").unwrap_or_default();
+            let answer: String = row.try_get("final_answer").unwrap_or_default();
+            let text = if request_text.to_lowercase().contains(&query.to_lowercase()) { request_text } else { answer };
+            hits.push(json!({
+                "source_kind":"agent_run", "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                "project_id":row.try_get::<String,_>("project_id").unwrap_or_default(),
+                "title":row.try_get::<String,_>("project_name").unwrap_or_default(),
+                "status":row.try_get::<String,_>("status").unwrap_or_default(),
+                "created_at_unix":row.try_get::<i64,_>("started_at_unix").unwrap_or_default(),
+                "snippet":text.chars().take(1200).collect::<String>()
+            }));
+        }
+    }
+
+    if source_enabled(&request, "cognitive_memory") {
+        let rows = sqlx::query(
+            "SELECT n.id,n.tier,n.category,n.confidence,n.content_json,n.updated_at_unix
+             FROM cognitive_memory_nodes n
+             WHERE n.content_json LIKE ? ESCAPE '\\'
+             ORDER BY n.confidence DESC,n.updated_at_unix DESC LIMIT ?",
+        )
+        .bind(&pattern).bind(limit as i64)
+        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        searched.push("cognitive_memory".into());
+        for row in rows {
+            let content: String = row.try_get("content_json").unwrap_or_default();
+            hits.push(json!({
+                "source_kind":"cognitive_memory", "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                "tier":row.try_get::<String,_>("tier").unwrap_or_default(),
+                "category":row.try_get::<String,_>("category").unwrap_or_default(),
+                "confidence":row.try_get::<f64,_>("confidence").unwrap_or(0.0),
+                "updated_at_unix":row.try_get::<i64,_>("updated_at_unix").unwrap_or_default(),
+                "snippet":content.chars().take(1200).collect::<String>()
+            }));
+        }
+    }
+
+    // Catalog references are metadata only; source content is never copied here.
+    let trace_id = Uuid::new_v4().to_string();
+    let refs = Value::Array(hits.iter().map(|hit| json!({
+        "source_kind":hit["source_kind"], "source_id":hit["source_id"], "namespace":hit["namespace"]
+    })).collect());
+    let strategy = json!({
+        "searched_sources":searched,
+        "archive_policy": if request.include_archived {"explicitly_enabled"} else {"active_only"},
+        "knowledge_chunks":"deferred_until_local_generation_is_available",
+        "ranking":"source_recency_and_memory_confidence_v1"
+    });
+    record_trace(&state.agent_db,&trace_id,query,request.project_id.as_deref(),&strategy,&refs)
+        .await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+
+    Ok(Json(json!({
+        "trace_id":trace_id,"query":query,"project_id":request.project_id,
+        "count":hits.len(),"searched_sources":searched,"strategy":strategy,"results":hits
+    })))
+}
+
+pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<ResolveRequest>) -> ApiResult {
+    if request.source_id.trim().is_empty() || request.source_id.len() > 256 {
+        return Err(error(StatusCode::BAD_REQUEST,"invalid source_id"));
+    }
+    let result = match request.source_kind.as_str() {
+        "conversation" => {
+            let row = sqlx::query(
+                "SELECT m.id,m.conversation_id,m.role,m.content,m.created_at,c.project_id,c.title
+                 FROM messages m JOIN conversations c ON c.id=m.conversation_id
+                 WHERE m.id=? AND (? IS NULL OR c.project_id=?)",
+            ).bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+             .fetch_optional(&state.user_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|r| json!({"source_kind":"conversation","source_id":r.get::<String,_>("id"),
+                "conversation_id":r.get::<String,_>("conversation_id"),"project_id":r.get::<Option<String>,_>("project_id"),
+                "title":r.get::<String,_>("title"),"role":r.get::<String,_>("role"),
+                "content":r.get::<String,_>("content"),"created_at":r.get::<String,_>("created_at")}))
+        },
+        "agent_run" => {
+            let row = sqlx::query(
+                "SELECT id,project_id,status,request_text,final_answer,actions_json,result_json
+                 FROM agent_runs WHERE id=? AND (? IS NULL OR project_id=?)",
+            ).bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+             .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|r| json!({"source_kind":"agent_run","source_id":r.get::<String,_>("id"),
+                "project_id":r.get::<String,_>("project_id"),"status":r.get::<String,_>("status"),
+                "request_text":r.get::<String,_>("request_text"),"final_answer":r.get::<String,_>("final_answer"),
+                "actions":serde_json::from_str::<Value>(&r.get::<String,_>("actions_json")).unwrap_or(Value::Array(vec![])),
+                "result":serde_json::from_str::<Value>(&r.get::<String,_>("result_json")).unwrap_or(Value::Array(vec![]))}))
+        },
+        "cognitive_memory" => {
+            let row = sqlx::query("SELECT id,tier,category,confidence,content_json,updated_at_unix FROM cognitive_memory_nodes WHERE id=?")
+                .bind(&request.source_id).fetch_optional(&state.agent_db).await
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|r| json!({"source_kind":"cognitive_memory","source_id":r.get::<String,_>("id"),
+                "tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),
+                "confidence":r.get::<f64,_>("confidence"),"content":serde_json::from_str::<Value>(&r.get::<String,_>("content_json")).unwrap_or(Value::Null),
+                "updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
+        },
+        _ => return Err(error(StatusCode::BAD_REQUEST,"unsupported source_kind")),
+    };
+    result.map(Json).ok_or_else(|| error(StatusCode::NOT_FOUND,"source reference not found in requested scope"))
+}
+
+pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
+    let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
+        .fetch_one(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let catalog: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_source_catalog")
+        .fetch_one(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({
+        "status":"ready","catalog_database":"agent_db","source_databases":["user_db","agent_db"],
+        "trace_count":traces,"catalog_reference_count":catalog,
+        "available_adapters":["conversation","agent_run","cognitive_memory"],
+        "deferred_adapters":["knowledge_bm25_ann","cold_archive","workspace_index","asset_work"]
+    })))
+}
