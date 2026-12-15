@@ -103,6 +103,13 @@ fn source_enabled(request: &SearchRequest, source: &str) -> bool {
 
 fn like_pattern(query: &str) -> String { format!("%{}%", query.to_lowercase()) }
 
+pub async fn search_for_agent(state: Arc<AppState>, request: SearchRequest) -> Result<Value, String> {
+    match search(State(state), Json(request)).await {
+        Ok(Json(value)) => Ok(value),
+        Err((_, Json(value))) => Err(value.get("error").and_then(Value::as_str).unwrap_or("Navigation search failed").to_string()),
+    }
+}
+
 pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<SearchRequest>) -> ApiResult {
     let query = request.query.trim();
     if query.is_empty() || query.len() > MAX_QUERY_BYTES {
