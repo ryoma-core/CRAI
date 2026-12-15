@@ -687,6 +687,41 @@ pub fn apply_knowledge_context(
     Ok(citations)
 }
 
+
+/// Remove the one-shot retrieved-document block before handing the request to
+/// Agent follow-ups. The citation registry remains in Backend memory for final
+/// validation; Agents re-fetch evidence from their execution-scoped workspace.
+pub fn strip_retrieved_knowledge_context(payload: &mut Value) -> bool {
+    const OPEN: &str = "[CRAI_CONTEXT:KNOWLEDGE]";
+    const CLOSE: &str = "[/CRAI_CONTEXT:KNOWLEDGE]";
+
+    let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else {
+        return false;
+    };
+
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) != Some("system") {
+            continue;
+        }
+        let Some(content) = message.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(start) = content.find(OPEN) else {
+            continue;
+        };
+        let Some(relative_end) = content[start..].find(CLOSE) else {
+            continue;
+        };
+        let end = start + relative_end + CLOSE.len();
+        let mut compacted = String::with_capacity(content.len().saturating_sub(end - start));
+        compacted.push_str(&content[..start]);
+        compacted.push_str(&content[end..]);
+        message["content"] = json!(compacted);
+        return true;
+    }
+    false
+}
+
 fn extract_citation_ids(sentence: &str) -> Vec<String> {
     let mut ids = Vec::new();
     let mut remaining = sentence;
@@ -1788,5 +1823,37 @@ mod provenance_response_tests {
         assert_eq!(metadata["provenance_completeness"], "chunk_locator_only");
         assert!(metadata["source_sha256"].is_null());
         assert!(metadata["generation_id"].is_null());
+    }
+}
+
+
+#[cfg(test)]
+mod externalized_context_tests {
+    use super::strip_retrieved_knowledge_context;
+    use serde_json::json;
+
+    #[test]
+    fn strips_only_the_first_retrieval_block_before_agent_handoff() {
+        let mut payload = json!({
+            "messages": [{
+                "role": "system",
+                "content": "base\\n[CRAI_CONTEXT:KNOWLEDGE]large retrieved documents[/CRAI_CONTEXT:KNOWLEDGE]\\n[CRAI_CONTEXT:KNOWLEDGE]later acquisition evidence[/CRAI_CONTEXT:KNOWLEDGE]"
+            }]
+        });
+
+        assert!(strip_retrieved_knowledge_context(&mut payload));
+        let content = payload["messages"][0]["content"].as_str().unwrap();
+        assert!(!content.contains("large retrieved documents"));
+        assert!(content.contains("later acquisition evidence"));
+        assert!(content.starts_with("base"));
+    }
+
+    #[test]
+    fn leaves_payload_unchanged_when_no_retrieval_block_exists() {
+        let mut payload = json!({
+            "messages": [{ "role": "system", "content": "small prompt" }]
+        });
+        assert!(!strip_retrieved_knowledge_context(&mut payload));
+        assert_eq!(payload["messages"][0]["content"], "small prompt");
     }
 }
