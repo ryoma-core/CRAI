@@ -355,7 +355,7 @@ async fn process_request(
     };
     let encoded = serde_json::to_string(&result).map_err(|error| error.to_string())?;
     sqlx::query(
-        "UPDATE sqlite_write_requests SET status='completed',result_json=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
+        "UPDATE sqlite_write_requests SET status='completed',statements_json='[]',result_json=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
     )
     .bind(encoded)
     .bind(&request.request_id)
@@ -390,7 +390,7 @@ async fn prune_terminal_requests(pool: &SqlitePool) -> Result<(), String> {
 
 async fn mark_failed(pool: &SqlitePool, request_id: &str, error: &str) -> Result<(), String> {
     sqlx::query(
-        "UPDATE sqlite_write_requests SET status='failed',error_text=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
+        "UPDATE sqlite_write_requests SET status='failed',statements_json='[]',error_text=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
     )
     .bind(error.chars().take(2048).collect::<String>())
     .bind(request_id)
@@ -501,6 +501,14 @@ mod tests {
         let status = writer.status(&request_id).await.unwrap().unwrap();
         assert_eq!(status.status, "completed");
         assert_eq!(status.result.unwrap().rows_affected, 1);
+        let stored_payload: String = sqlx::query_scalar(
+            "SELECT statements_json FROM sqlite_write_requests WHERE request_id=?",
+        )
+        .bind(&request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_payload, "[]", "executed SQL payload must be discarded");
         pool.close().await;
     }
 
