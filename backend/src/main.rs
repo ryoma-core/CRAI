@@ -9584,6 +9584,30 @@ async fn chat(
         }
     }
 
+    let semantic_future = verify_knowledge_answer_semantics(
+        state.clone(),
+        &mut body,
+        &citation_sources,
+        &payload,
+        &chat_runtime_url,
+        query_execution_id.is_some(),
+    );
+    assert_send_future(&semantic_future);
+    semantic_future.await;
+    let answer_gate_future = enforce_answer_gate(
+        state.clone(),
+        &mut body,
+        &payload,
+        &chat_runtime_url,
+        &citation_sources,
+        &acquisition_citations,
+        project_evidence_metadata.as_ref(),
+        &question,
+        effective_tokens,
+    );
+    assert_send_future(&answer_gate_future);
+    answer_gate_future.await;
+
     // Keep the final synthesis and its validated provenance links in the
     // execution-scoped workspace. SQLite conversation/message records remain
     // the durable user-facing history; this record is temporary reasoning context.
@@ -9629,29 +9653,6 @@ async fn chat(
         }
     }
 
-    let semantic_future = verify_knowledge_answer_semantics(
-        state.clone(),
-        &mut body,
-        &citation_sources,
-        &payload,
-        &chat_runtime_url,
-        query_execution_id.is_some(),
-    );
-    assert_send_future(&semantic_future);
-    semantic_future.await;
-    let answer_gate_future = enforce_answer_gate(
-        state.clone(),
-        &mut body,
-        &payload,
-        &chat_runtime_url,
-        &citation_sources,
-        &acquisition_citations,
-        project_evidence_metadata.as_ref(),
-        &question,
-        effective_tokens,
-    );
-    assert_send_future(&answer_gate_future);
-    answer_gate_future.await;
     if let (Some(execution_id), Some(guard)) =
         (query_execution_id.clone(), query_execution_guard.as_ref())
     {
