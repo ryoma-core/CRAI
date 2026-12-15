@@ -1268,6 +1268,7 @@ async fn claim_ready_tasks_impl(
     // Claim cycles read the current lease set before inserting new dispatches.
     // Reserve SQLite's writer slot up front so concurrent workers cannot both
     // build decisions from the same deferred read snapshot and fail on upgrade.
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = agent_db
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -1696,6 +1697,7 @@ async fn claim_ready_tasks_impl(
                     .unwrap_or_else(|| {
                         "DAG task Agent Run failed before a terminal response".to_owned()
                     });
+                let _writer_guard = state_for_task.agent_writer.lock_transaction().await;
                 let mut failure_connection = match acquire_scheduler_connection(
                     state_for_task.agent_db.clone(),
                 )
@@ -2197,6 +2199,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs() as i64;
+                    let _writer_guard = state.agent_writer.lock_transaction().await;
                     let failed = match acquire_scheduler_connection(worker_db.clone()).await {
                         Ok(mut connection) => {
                             let mut transaction = match (&mut *connection).begin().await {
