@@ -166,6 +166,15 @@ pub struct ResolveRequest {
     pub project_id: Option<String>,
 }
 
+fn execution_scope_matches(
+    execution_project: Option<&str>,
+    execution_parent: Option<&str>,
+    requested_project: Option<&str>,
+    requested_parent: Option<&str>,
+) -> bool {
+    execution_project == requested_project && execution_parent == requested_parent
+}
+
 fn source_enabled(request: &SearchRequest, source: &str) -> bool {
     request.sources.is_empty()
         || request
@@ -290,9 +299,12 @@ pub async fn search(
                 })?;
         let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
         let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
-        if execution_project.as_deref() != request.project_id.as_deref()
-            || execution_parent.as_deref() != request.parent_execution_id.as_deref()
-        {
+        if !execution_scope_matches(
+            execution_project.as_deref(),
+            execution_parent.as_deref(),
+            request.project_id.as_deref(),
+            request.parent_execution_id.as_deref(),
+        ) {
             return Err(error(
                 StatusCode::FORBIDDEN,
                 "Navigation execution context does not match QueryExecution scope",
@@ -959,11 +971,12 @@ pub async fn search_workspace(
                 .ok_or_else(|| "query_execution_id does not exist".to_string())?;
         let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
         let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
-        if execution_project.as_deref() != Some(project_id)
-            || parent_execution_id
-                .as_deref()
-                .is_some_and(|parent| Some(parent) != execution_parent.as_deref())
-        {
+        if !execution_scope_matches(
+            execution_project.as_deref(),
+            execution_parent.as_deref(),
+            Some(project_id),
+            parent_execution_id.as_deref(),
+        ) {
             return Err("Navigation execution context does not match QueryExecution scope".into());
         }
     }
@@ -1135,6 +1148,34 @@ mod tests {
         );
         assert!(load_generation_chunk(&root, "../outside", &document_id, &chunk_id).is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn execution_scope_requires_exact_project_and_parent_match() {
+        assert!(execution_scope_matches(
+            Some("project-1"),
+            Some("parent-1"),
+            Some("project-1"),
+            Some("parent-1"),
+        ));
+        assert!(!execution_scope_matches(
+            Some("project-1"),
+            Some("parent-1"),
+            Some("project-1"),
+            None,
+        ));
+        assert!(!execution_scope_matches(
+            Some("project-1"),
+            None,
+            Some("project-1"),
+            Some("parent-1"),
+        ));
+        assert!(!execution_scope_matches(
+            Some("project-1"),
+            Some("parent-1"),
+            Some("project-2"),
+            Some("parent-1"),
+        ));
     }
 
     #[test]
