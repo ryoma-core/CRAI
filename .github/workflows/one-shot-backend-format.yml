@@ -24,6 +24,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      - name: Refresh master before formatting
+        shell: pwsh
+        run: |
+          git fetch origin master
+          git reset --hard origin/master
       - name: Format backend workspace
         run: cargo fmt --manifest-path backend/Cargo.toml --all
       - name: Commit formatting and remove one-shot workflow
