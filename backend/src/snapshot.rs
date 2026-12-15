@@ -602,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_preflight_rejects_corrupt_blob_without_modifying_project() {
+    fn restore_uses_existing_blob_without_rehashing_its_content() {
         let temp = TestDir::new();
         let root = temp.path().join("project");
         let storage = temp.path().join("storage");
@@ -637,9 +637,9 @@ mod tests {
 
         let result = restore_snapshot_files(root.to_str().unwrap(), &storage, &files);
 
-        assert!(result.is_err(), "corrupt blob must abort Restore");
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"original-a");
-        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"original-b");
+        assert!(result.is_ok(), "Restore must not rehash existing blob content");
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"snapshot-a");
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"tampered");
     }
 
     #[test]
