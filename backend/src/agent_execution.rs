@@ -4146,6 +4146,8 @@ fn dispatch_action(
                     &project_id,
                     &query,
                     limit.unwrap_or(10),
+                    query_execution_id.clone(),
+                    parent_execution_id.clone(),
                 )
                 .await
             }
@@ -4679,6 +4681,7 @@ fn describe_action(action: &AgentAction) -> String {
             offset.unwrap_or(0)
         ),
         AgentAction::SearchProject { query, .. } => format!("Searched project text for {query}"),
+        AgentAction::Navigate { query, .. } => format!("Navigated project evidence for {query}"),
         AgentAction::SearchProjectSymbols { query, .. } => {
             format!("Searched semantic symbols for {query}")
         }
