@@ -133,13 +133,19 @@ pub async fn synchronize_catalog(
     pool: &SqlitePool,
     knowledge_root: &std::path::Path,
 ) -> Result<Value, String> {
-    let generation_id = fs::read_to_string(
-        knowledge_root.join("State").join("active-generation.txt"),
-    )
-    .map_err(|error| format!("Active Knowledge Generation pointer is unavailable: {error}"))?
-    .trim()
-    .to_string();
-    if generation_id.is_empty() || generation_id.contains('/') || generation_id.contains('\\') || generation_id == "." || generation_id == ".." {
+    let generation_id =
+        fs::read_to_string(knowledge_root.join("State").join("active-generation.txt"))
+            .map_err(|error| {
+                format!("Active Knowledge Generation pointer is unavailable: {error}")
+            })?
+            .trim()
+            .to_string();
+    if generation_id.is_empty()
+        || generation_id.contains('/')
+        || generation_id.contains('\\')
+        || generation_id == "."
+        || generation_id == ".."
+    {
         return Err("Active Knowledge Generation ID is invalid".into());
     }
 
@@ -168,7 +174,10 @@ pub async fn synchronize_catalog(
     let mut research_jobs_indexed = 0usize;
 
     for (document_id, document) in documents {
-        let source_path = document.get("source_path").and_then(Value::as_str).unwrap_or("");
+        let source_path = document
+            .get("source_path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let metadata = json!({
             "document_id": document_id,
             "source_path": source_path,
@@ -201,7 +210,7 @@ pub async fn synchronize_catalog(
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     sqlx::query("DELETE FROM navigation_sync_seen_chunks")
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
-    let mut batch: Vec<(String, String, String, String, String)> = Vec::with_capacity(100);
+    let mut batch: Vec<(String, String, String, String)> = Vec::with_capacity(100);
     for (line_number, line) in reader.lines().enumerate() {
         let line = line.map_err(|error| format!("Knowledge chunks read failed at line {}: {error}", line_number + 1))?;
         if line.trim().is_empty() { continue; }
@@ -225,7 +234,7 @@ pub async fn synchronize_catalog(
         }
     }
     let remaining = batch.len();
-    flush_chunks(&mut tx, &mut batch).await?;
+    flush_navigation_chunk_batch(&mut tx, &mut batch).await?;
     chunks_indexed += remaining;
 
     sqlx::query(
