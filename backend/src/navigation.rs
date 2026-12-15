@@ -557,10 +557,14 @@ pub async fn synchronize_catalog(
     .map_err(|error| error.to_string())?;
     for row in research {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-        let namespace: String = row.try_get("asset_project_id").map_err(|error| error.to_string())?;
+        let namespace: String = row
+            .try_get("asset_project_id")
+            .map_err(|error| error.to_string())?;
         let project_id: Option<String> = row.try_get("target_project_id").unwrap_or(None);
         let query_text: String = row.try_get("query").unwrap_or_default();
-        let metadata = json!({"status":row.try_get::<String,_>("status").unwrap_or_default()});
+        let metadata = json!({
+            "status": row.try_get::<String, _>("status").unwrap_or_default()
+        });
         sqlx::query(
             "INSERT INTO navigation_source_catalog
              (source_kind,namespace,native_id,project_id,display_label,metadata_json)
@@ -569,8 +573,14 @@ pub async fn synchronize_catalog(
                project_id=excluded.project_id,display_label=excluded.display_label,
                metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
         )
-        .bind(&namespace).bind(&id).bind(project_id).bind(&query_text).bind(metadata.to_string())
-        .execute(&mut *tx).await.map_err(|error| format!("Asset Research catalog upsert failed: {error}"))?;
+        .bind(&namespace)
+        .bind(&id)
+        .bind(project_id)
+        .bind(&query_text)
+        .bind(metadata.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Asset Research catalog upsert failed: {error}"))?;
         research_jobs_indexed += 1;
     }
 
@@ -588,10 +598,15 @@ pub async fn synchronize_catalog(
             "asset_projects" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_projects p WHERE p.id=native_id)",
             _ => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=native_id)",
         };
-        sqlx::query(cleanup).bind(source_kind).execute(&mut *tx).await
+        sqlx::query(cleanup)
+            .bind(source_kind)
+            .execute(&mut *tx)
+            .await
             .map_err(|error| format!("Stale {source_kind} catalog cleanup failed: {error}"))?;
     }
-    tx.commit().await.map_err(|error| format!("Navigation catalog transaction commit failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("Navigation catalog transaction commit failed: {error}"))?;
     Ok(json!({
         "success": true,
         "generation_id": generation_id,
