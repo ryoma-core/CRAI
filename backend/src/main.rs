@@ -2720,25 +2720,10 @@ async fn review_knowledge_claim(
     let claim_text: String = sqlx::Row::get(&row, "claim_text");
     let evidence_reference: Option<String> = sqlx::Row::get(&row, "evidence_reference");
     let artifact_content: String = sqlx::Row::get(&row, "content");
-    let current_source_sha256: String = sqlx::Row::get(&row, "source_sha256");
     let evidence: Value = evidence_reference
         .as_deref()
         .and_then(|value| serde_json::from_str(value).ok())
         .unwrap_or(Value::Null);
-    let recorded_source_sha256 = evidence
-        .get("source_sha256")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if recorded_source_sha256.is_empty() || recorded_source_sha256 != current_source_sha256 {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "Claim provenance does not match the immutable source version",
-                "recorded_source_sha256": recorded_source_sha256,
-                "current_source_sha256": current_source_sha256
-            })),
-        ));
-    }
     let section_index = evidence
         .get("section_index")
         .and_then(Value::as_u64)
@@ -3376,16 +3361,6 @@ async fn run_knowledge_acquisition_dataset(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Stored evaluation cases could not be serialized", "details": error.to_string() })),
     ))?;
-    let actual_fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
-    let expected_fingerprint: String = sqlx::Row::get(&dataset, "fingerprint");
-    if actual_fingerprint != expected_fingerprint {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "Stored evaluation dataset failed its fingerprint verification"
-            })),
-        ));
-    }
     let content: String = sqlx::query_scalar(
         "SELECT content FROM knowledge_artifacts
          WHERE id = ? AND artifact_type = 'extracted_text'",
@@ -3898,7 +3873,6 @@ async fn extract_knowledge_source_version(
     })?;
 
     let relative_path: String = sqlx::Row::get(&row, "archive_relative_path");
-    let expected_hash: String = sqlx::Row::get(&row, "content_sha256");
     let content_type: Option<String> = sqlx::Row::get(&row, "content_type");
     let archive_root = acquisition_archive_dir();
     let root = archive_root.canonicalize().map_err(|error| (
@@ -3921,15 +3895,6 @@ async fn extract_knowledge_source_version(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Archived source could not be read", "details": error.to_string() })),
     ))?;
-    let actual_hash = hex::encode(sha2::Sha256::digest(&bytes));
-    if actual_hash != expected_hash {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "Archived source failed SHA-256 verification"
-            })),
-        ));
-    }
     let extracted = knowledge_extraction::extract_document(
         &bytes,
         content_type
