@@ -4819,7 +4819,7 @@ pub async fn build_project_code_context(
             Err(_) => return String::new(),
         };
         sqlx::query(
-        "SELECT s.path,s.language,s.analysis_json,w.sha256,w.size_bytes
+        "SELECT s.path,s.language,s.analysis_json,w.size_bytes
          FROM workspace_semantic_files s
          LEFT JOIN workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
          WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(CAST(s.analysis_json AS BLOB)) <= 32768
@@ -4832,7 +4832,7 @@ pub async fn build_project_code_context(
 
     let semantic_record_count = rows.len();
     let mut metadata =
-        BTreeMap::<String, (String, Value, Option<String>, i64, std::sync::Arc<str>)>::new();
+        BTreeMap::<String, (String, Value, i64, std::sync::Arc<str>)>::new();
     let mut bm25_documents = Vec::<Bm25Document>::new();
     for row in rows {
         let path: String = row.get("path");
@@ -4841,7 +4841,6 @@ pub async fn build_project_code_context(
         }
         let language: String = row.get("language");
         let raw: String = row.get("analysis_json");
-        let sha256: Option<String> = row.get("sha256");
         let size_bytes: i64 = row.get::<Option<i64>, _>("size_bytes").unwrap_or(0);
         let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
             continue;
@@ -4897,7 +4896,7 @@ pub async fn build_project_code_context(
         });
         metadata.insert(
             path,
-            (language, compact_analysis, sha256, size_bytes, searchable),
+            (language, compact_analysis, size_bytes, searchable),
         );
     }
 
@@ -4915,7 +4914,7 @@ pub async fn build_project_code_context(
     if let Some(provider) = embedding_provider {
         let mut embedding_inputs = vec![retrieval_query.clone()];
         for path in lexical_ranked.iter().take(24) {
-            if let Some((_, _, _, _, searchable)) = metadata.get(path) {
+            if let Some((_, _, _, searchable)) = metadata.get(path) {
                 embedding_inputs.push(searchable.to_string());
             }
         }
@@ -4951,9 +4950,9 @@ pub async fn build_project_code_context(
     }
 
     let fused = reciprocal_rank_fusion(&ranked_lists, 8, 60);
-    let mut candidates = Vec::<(f64, String, String, Value, Option<String>, i64)>::new();
+    let mut candidates = Vec::<(f64, String, String, Value, i64)>::new();
     for item in fused {
-        if let Some((language, analysis, sha256, size_bytes, _)) =
+        if let Some((language, analysis, size_bytes, _)) =
             metadata.remove(&item.document_id)
         {
             candidates.push((
@@ -4961,7 +4960,6 @@ pub async fn build_project_code_context(
                 item.document_id,
                 language,
                 analysis,
-                sha256,
                 size_bytes,
             ));
         }
@@ -4976,7 +4974,7 @@ pub async fn build_project_code_context(
     );
     let mut remaining = (48 * 1024usize).saturating_sub(output.len());
     let mut included = 0usize;
-    for (score, path, language, analysis, sha256, size_bytes) in candidates {
+    for (score, path, language, analysis, size_bytes) in candidates {
         if remaining < 1024 {
             break;
         }
@@ -5004,10 +5002,8 @@ pub async fn build_project_code_context(
         let Ok(bytes) = file_read_future.await else {
             continue;
         };
-        let current_sha256 = hex::encode(Sha256::digest(&bytes));
-        let index_stale = sha256
-            .as_deref()
-            .is_some_and(|indexed| indexed != current_sha256);
+        // Cheap metadata freshness check replaces full-file hashing.
+        let index_stale = size_bytes > 0 && metadata.len() as i64 != size_bytes;
         let current_analysis = if index_stale {
             crate::semantic_analysis::analyze_source(&path, &bytes)
                 .ok()
@@ -5094,8 +5090,8 @@ pub async fn build_project_code_context(
             "language":language,
             "relevance_score":score,
             "indexed_bytes":size_bytes,
-            "indexed_sha256":sha256,
-            "current_sha256":current_sha256,
+            
+            
             "index_stale":index_stale,
             "symbols":symbols,
             "dependencies":dependencies,
@@ -5113,7 +5109,7 @@ pub async fn build_project_code_context(
     if included == 0 {
         String::new()
     } else {
-        output.push_str("\nUse the file path and line numbers as evidence. The index can be stale if files changed after the scan; inspect current source before proposing edits.\n");
+        output.push_str("\nUse the file path and line numbers as evidence. The index can be stale if file size changed after the scan; inspect current source before proposing edits.\n");
         output
     }
 }
