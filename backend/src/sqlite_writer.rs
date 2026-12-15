@@ -29,6 +29,7 @@ pub enum SqliteValue {
 pub struct WriteStatement {
     pub sql: String,
     pub binds: Vec<SqliteValue>,
+    #[serde(default)]
     pub expected_rows_affected: Option<u64>,
 }
 
