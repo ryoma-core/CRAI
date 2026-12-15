@@ -3641,7 +3641,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 || query.len() > 512
                 || limit.unwrap_or(20) == 0
                 || limit.unwrap_or(20) > 100
-                || sources.len() > 8
+                || sources.len() > 9
                 || sources.iter().any(|source| {
                     !matches!(
                         source.as_str(),
@@ -3652,6 +3652,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                             | "knowledge"
                             | "workspace"
                             | "asset"
+                            | "asset_research"
                             | "archive"
                     )
                 })
