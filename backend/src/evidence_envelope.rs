@@ -220,6 +220,134 @@ pub fn validate_envelope(envelope: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Produce deterministic grounding diagnostics from the persisted evidence envelope.
+/// This is an observational score, not a truth claim: it measures whether extracted
+/// claims are connected to the evidence/citation graph carried by this execution.
+pub fn evaluate_grounding(envelope: &Value) -> Value {
+    let evidence_ids = envelope
+        .get("evidence_ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .collect::<HashSet<_>>();
+    let citation_map = envelope
+        .get("citation_to_evidence")
+        .and_then(Value::as_object);
+    let claims = envelope
+        .get("claims")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut grounded_claims = 0usize;
+    let mut referenced_evidence = HashSet::new();
+    let mut citation_references = 0usize;
+    let mut valid_citation_references = 0usize;
+
+    for claim in &claims {
+        let mut claim_evidence = HashSet::new();
+        if let Some(ids) = claim.get("evidence_ids").and_then(Value::as_array) {
+            for id in ids.iter().filter_map(Value::as_str) {
+                let normalized = id.to_ascii_lowercase();
+                if evidence_ids.contains(&normalized) {
+                    claim_evidence.insert(normalized);
+                }
+            }
+        }
+        if let Some(aliases) = claim.get("citation_ids").and_then(Value::as_array) {
+            for alias in aliases.iter().filter_map(Value::as_str) {
+                citation_references += 1;
+                if let Some(id) = citation_map
+                    .and_then(|mapping| mapping.get(alias))
+                    .and_then(Value::as_str)
+                {
+                    let normalized = id.to_ascii_lowercase();
+                    if evidence_ids.contains(&normalized) {
+                        valid_citation_references += 1;
+                        claim_evidence.insert(normalized);
+                    }
+                }
+            }
+        }
+        if !claim_evidence.is_empty() {
+            grounded_claims += 1;
+            referenced_evidence.extend(claim_evidence);
+        }
+    }
+
+    let claim_count = claims.len();
+    let evidence_count = evidence_ids.len();
+    let orphan_evidence_count = evidence_ids
+        .iter()
+        .filter(|id| !referenced_evidence.contains(*id))
+        .count();
+    let grounded_claim_ratio = if claim_count == 0 {
+        0.0
+    } else {
+        grounded_claims as f64 / claim_count as f64
+    };
+    let citation_resolution_ratio = if citation_references == 0 {
+        1.0
+    } else {
+        valid_citation_references as f64 / citation_references as f64
+    };
+
+    json!({
+        "schema": "cr-grounding-evaluation/1.0.0",
+        "status": if claim_count == 0 { "insufficient_data" } else if grounded_claims == claim_count && citation_resolution_ratio == 1.0 { "grounded" } else { "needs_review" },
+        "claim_count": claim_count,
+        "grounded_claim_count": grounded_claims,
+        "ungrounded_claim_count": claim_count.saturating_sub(grounded_claims),
+        "grounded_claim_ratio": grounded_claim_ratio,
+        "evidence_count": evidence_count,
+        "referenced_evidence_count": referenced_evidence.len(),
+        "orphan_evidence_count": orphan_evidence_count,
+        "citation_reference_count": citation_references,
+        "resolved_citation_reference_count": valid_citation_references,
+        "citation_resolution_ratio": citation_resolution_ratio,
+        "interpretation": "Structural evidence linkage only; does not establish semantic entailment or factual correctness."
+    })
+}
+
+#[cfg(test)]
+mod grounding_evaluation_tests {
+    use super::*;
+
+    #[test]
+    fn grounding_metrics_measure_claim_coverage_and_orphan_evidence() {
+        let envelope = json!({
+            "evidence_ids": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+            "citation_to_evidence": {
+                "K1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "claims": [
+                {"claim_id":"c1","citation_ids":["K1"]},
+                {"claim_id":"c2","evidence_ids":[]}
+            ]
+        });
+        let metrics = evaluate_grounding(&envelope);
+        assert_eq!(metrics["status"], "needs_review");
+        assert_eq!(metrics["claim_count"], 2);
+        assert_eq!(metrics["grounded_claim_count"], 1);
+        assert_eq!(metrics["orphan_evidence_count"], 1);
+        assert_eq!(metrics["citation_resolution_ratio"], 1.0);
+    }
+
+    #[test]
+    fn grounding_metrics_report_insufficient_data_without_claims() {
+        let metrics = evaluate_grounding(&json!({
+            "evidence_ids": [],
+            "citation_to_evidence": {},
+            "claims": []
+        }));
+        assert_eq!(metrics["status"], "insufficient_data");
+        assert_eq!(metrics["grounded_claim_ratio"], 0.0);
+    }
+}
+
 fn validate_hook_lifecycle_event(
     event: &Value,
     parent_execution_id: &str,
