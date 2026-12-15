@@ -121,6 +121,8 @@ pub struct ResolveRequest {
     #[serde(default)]
     pub namespace: Option<String>,
     #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
     pub project_id: Option<String>,
 }
 
@@ -487,6 +489,23 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                 "error":r.get::<Option<String>,_>("error"),
                 "created_at_unix":r.get::<i64,_>("created_at_unix")
             }))
+        },
+        "archive_message" => {
+            let (Some(archive_id), Some(conversation_id)) = (
+                request.namespace.as_deref(),
+                request.conversation_id.as_deref(),
+            ) else {
+                return Err(error(StatusCode::BAD_REQUEST, "archive_message resolution requires namespace and conversation_id"));
+            };
+            crate::cold_archive::resolve_archived_message(
+                state.user_db.clone(),
+                state.archive_root.clone(),
+                archive_id.to_string(),
+                conversation_id.to_string(),
+                request.source_id.clone(),
+            )
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
         },
         _ => return Err(error(StatusCode::BAD_REQUEST,"unsupported source_kind")),
     };
