@@ -328,6 +328,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(&legacy_database_path),
     )
     .await?;
+    database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     match workspace_manager.initialize().await {
         Ok(()) if workspace_manager.is_enabled() => {
