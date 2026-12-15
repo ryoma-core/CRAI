@@ -157,7 +157,7 @@ fn rank_hit(query: &str, hit: &Value) -> f64 {
     let tokens = query.split_whitespace().filter(|token| token.len() > 1).collect::<Vec<_>>();
     if !tokens.is_empty() {
         let searchable = format!("{title} {snippet} {source_path} {category}");
-        let matched = tokens.iter().filter(|token| searchable.contains(**token)).count();
+        let matched = tokens.iter().filter(|token| searchable.contains(*token)).count();
         score += (matched as f64 / tokens.len() as f64) * 2.0;
     }
     match hit.get("source_kind").and_then(Value::as_str).unwrap_or("") {
