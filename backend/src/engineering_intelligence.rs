@@ -50,7 +50,10 @@ fn is_allowlisted_integration_test_ref(command: &str) -> bool {
 }
 
 /// Idempotent schema initialization for the five engineering-intelligence subsystems.
-pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+pub async fn initialize(
+    pool: &SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS engineering_resource_policies (
@@ -275,7 +278,9 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .await?;
         }
     }
-    let _ = evaluate_pending_experiences(pool, 1000).await?;
+    let _ = evaluate_pending_experiences_queued(pool, writer, 1000)
+        .await
+        .map_err(sqlx::Error::Protocol)?;
     Ok(())
 }
 
@@ -533,16 +538,33 @@ pub async fn evaluate_pending_experiences(
     Ok(evaluated)
 }
 
+/// Run lifecycle evaluation while holding the same fair writer gate used
+/// by queued mutations. The underlying operation retains its atomic BEGIN IMMEDIATE
+/// transaction and its read-to-write consistency guarantees.
+pub async fn evaluate_pending_experiences_queued(
+    pool: &SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    limit: i64,
+) -> Result<usize, String> {
+    let _writer_guard = writer.lock_transaction().await;
+    evaluate_pending_experiences(pool, limit)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Lifecycle evaluation is maintenance work, not part of the chat request path.
 /// The cursor and due-work probe make each pass incremental and avoid repeated
 /// full experience scans when no lifecycle work is pending.
-pub fn spawn_experience_evaluation_worker(pool: SqlitePool) {
+pub fn spawn_experience_evaluation_worker(
+    pool: SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
+) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            match evaluate_pending_experiences(&pool, 128).await {
+            match evaluate_pending_experiences_queued(&pool, &writer, 128).await {
                 Ok(evaluated) if evaluated > 0 => {
                     eprintln!("Cognitive experience lifecycle worker evaluated {evaluated} experience(s).");
                 }
@@ -2848,9 +2870,9 @@ pub async fn memory_lifecycle_status(
     if exists != 1 {
         return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
     }
-    evaluate_pending_experiences(&state.agent_db, 1000)
+    evaluate_pending_experiences_queued(&state.agent_db, &state.agent_writer, 1000)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
         .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(match row {
