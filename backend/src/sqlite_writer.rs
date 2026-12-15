@@ -27,10 +27,12 @@ pub enum SqliteValue {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WriteStatement {
-    pub sql: String,
-    pub binds: Vec<SqliteValue>,
+    // Keep the SQL and bind payload private. Callers must use new(), whose
+    // &'static str parameter restricts statements to trusted compiled-in SQL.
+    sql: String,
+    binds: Vec<SqliteValue>,
     #[serde(default)]
-    pub expected_rows_affected: Option<u64>,
+    expected_rows_affected: Option<u64>,
 }
 
 impl WriteStatement {
