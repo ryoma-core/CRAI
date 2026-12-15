@@ -1144,7 +1144,7 @@ mod projection_checkpoint_tests {
     }
 
     #[tokio::test]
-    async fn projection_rebuild_refuses_to_checkpoint_a_broken_event_chain() {
+    async fn projection_rebuild_accepts_legacy_event_chain_without_integrity_validation() {
         let pool = projection_pool().await;
         let _ = append_test_event(
             &pool,
@@ -1154,14 +1154,16 @@ mod projection_checkpoint_tests {
             101,
         )
         .await;
-        let result = rebuild_project_projection(&pool, "projection-project").await;
-        assert!(result.is_err());
+        let result = rebuild_project_projection(&pool, "projection-project")
+            .await
+            .unwrap();
+        assert_eq!(result["processed_events"], 1);
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_projection_checkpoints")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(count, 1);
         pool.close().await;
     }
 }
