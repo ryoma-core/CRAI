@@ -821,6 +821,28 @@ mod tests {
     }
 
     #[test]
+    fn unified_ranking_prefers_exact_title_and_semantic_confidence() {
+        let exact = json!({
+            "source_kind":"agent_run",
+            "title":"Rust Internals",
+            "snippet":"A related implementation note"
+        });
+        let partial = json!({
+            "source_kind":"agent_run",
+            "title":"Engineering notes",
+            "snippet":"Rust Internals are discussed here"
+        });
+        let memory = json!({
+            "source_kind":"cognitive_memory",
+            "title":"Engineering notes",
+            "snippet":"Related",
+            "confidence":0.95
+        });
+        assert!(rank_hit("Rust Internals", &exact) > rank_hit("Rust Internals", &partial));
+        assert!(rank_hit("Rust Internals", &memory) > 0.0);
+    }
+
+    #[test]
     fn source_filter_defaults_to_all_adapters() {
         let request = SearchRequest {
             query: "navigation".into(),
