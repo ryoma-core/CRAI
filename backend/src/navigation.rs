@@ -137,6 +137,8 @@ pub async fn synchronize_catalog(
     let file = fs::File::open(&chunks_path)
         .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
     let reader = BufReader::new(file);
+    sqlx::query("CREATE TEMP TABLE navigation_sync_seen_chunks (document_id TEXT NOT NULL, native_id TEXT NOT NULL, PRIMARY KEY(document_id,native_id))")
+        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     let mut batch: Vec<(String, String, String, String, String)> = Vec::with_capacity(100);
     let mut flush_chunks = |tx: &mut sqlx::Transaction<'_, Sqlite>,
                             rows: &mut Vec<(String, String, String, String, String)>|
@@ -171,6 +173,19 @@ pub async fn synchronize_catalog(
                 }).to_string() + metadata);
         }
         statement.execute(&mut **tx).await.map_err(|error| format!("Knowledge Chunk catalog batch failed: {error}"))?;
+        let mut seen_query = String::from(
+            "INSERT OR IGNORE INTO navigation_sync_seen_chunks (document_id,native_id) VALUES ",
+        );
+        for index in 0..rows.len() {
+            if index > 0 { seen_query.push(','); }
+            seen_query.push_str("(?,?)");
+        }
+        let mut seen_statement = sqlx::query(&seen_query);
+        for (document_id, chunk_id, _, _, _) in rows.iter() {
+            seen_statement = seen_statement.bind(document_id).bind(chunk_id);
+        }
+        seen_statement.execute(&mut **tx).await
+            .map_err(|error| format!("Navigation Chunk reconciliation staging failed: {error}"))?;
         rows.clear();
         Ok(())
     };
@@ -201,6 +216,21 @@ pub async fn synchronize_catalog(
     let remaining = batch.len();
     flush_chunks(&mut tx, &mut batch).await?;
     chunks_indexed += remaining;
+
+    sqlx::query(
+        "DELETE FROM navigation_source_catalog
+         WHERE source_kind='knowledge_chunk'
+           AND NOT EXISTS (
+             SELECT 1 FROM navigation_sync_seen_chunks seen
+             WHERE seen.document_id=navigation_source_catalog.namespace
+               AND seen.native_id=navigation_source_catalog.native_id
+           )",
+    )
+    .execute(&mut *tx).await
+    .map_err(|error| format!("Stale Knowledge Chunk catalog cleanup failed: {error}"))?;
+    sqlx::query("DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_item' AND namespace<>?")
+        .bind(&generation_id).execute(&mut *tx).await
+        .map_err(|error| format!("Stale Knowledge Item catalog cleanup failed: {error}"))?;
 
     let projects = sqlx::query("SELECT id,name,description,root_path FROM projects")
         .fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
@@ -288,6 +318,33 @@ pub async fn synchronize_catalog(
         }
     }
 
+    sqlx::query(
+        "DELETE FROM navigation_source_catalog
+         WHERE source_kind='workspace_file'
+           AND NOT EXISTS (
+             SELECT 1 FROM workspace_scan_runs s
+             WHERE s.id=navigation_source_catalog.namespace
+               AND s.project_id=navigation_source_catalog.project_id
+               AND s.id=(SELECT latest.id FROM workspace_scan_runs latest
+                         WHERE latest.project_id=s.project_id
+                         ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
+           )",
+    ).execute(&mut *tx).await
+      .map_err(|error| format!("Stale Workspace File catalog cleanup failed: {error}"))?;
+    sqlx::query(
+        "DELETE FROM navigation_source_catalog
+         WHERE source_kind='workspace_symbol'
+           AND NOT EXISTS (
+             SELECT 1 FROM workspace_scan_runs s
+             WHERE s.id=substr(navigation_source_catalog.namespace,1,instr(navigation_source_catalog.namespace,'|')-1)
+               AND s.project_id=navigation_source_catalog.project_id
+               AND s.id=(SELECT latest.id FROM workspace_scan_runs latest
+                         WHERE latest.project_id=s.project_id
+                         ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
+           )",
+    ).execute(&mut *tx).await
+      .map_err(|error| format!("Stale Workspace Symbol catalog cleanup failed: {error}"))?;
+
     let asset_projects = sqlx::query("SELECT id,name,target_project_id,description FROM asset_projects")
         .fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
     for row in asset_projects {
@@ -357,6 +414,21 @@ pub async fn synchronize_catalog(
         research_jobs_indexed += 1;
     }
 
+    for (source_kind, source_table) in [
+        ("asset_job", "asset_jobs"),
+        ("asset_research_job", "asset_research_jobs"),
+        ("asset_project", "asset_projects"),
+        ("project", "projects"),
+    ] {
+        let cleanup = match source_table {
+            "asset_jobs" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_jobs j WHERE j.id=native_id AND j.asset_project_id=namespace)",
+            "asset_research_jobs" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_research_jobs j WHERE j.id=native_id AND j.asset_project_id=namespace)",
+            "asset_projects" => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM asset_projects p WHERE p.id=native_id)",
+            _ => "DELETE FROM navigation_source_catalog WHERE source_kind=? AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=native_id)",
+        };
+        sqlx::query(cleanup).bind(source_kind).execute(&mut *tx).await
+            .map_err(|error| format!("Stale {source_kind} catalog cleanup failed: {error}"))?;
+    }
     tx.commit().await.map_err(|error| format!("Navigation catalog transaction commit failed: {error}"))?;
     Ok(json!({
         "success": true,
@@ -1068,7 +1140,7 @@ pub async fn resolve(
     }
     if matches!(
         request.source_kind.as_str(),
-        "agent_run" | "workspace_file" | "asset_job" | "asset_research_job"
+        "agent_run" | "workspace_file" | "workspace_symbol" | "asset_job" | "asset_research_job"
     ) && request.project_id.is_none()
     {
         return Err(error(
@@ -1077,6 +1149,28 @@ pub async fn resolve(
         ));
     }
     let result = match request.source_kind.as_str() {
+        "project" => {
+            let row = sqlx::query("SELECT id,name,description,root_path,created_at,updated_at FROM projects WHERE id=?")
+                .bind(&request.source_id).fetch_optional(&state.agent_db).await
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|row| json!({
+                "source_kind":"project","source_id":row.get::<String,_>("id"),
+                "name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),
+                "root_path":row.get::<Option<String>,_>("root_path"),
+                "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at")
+            }))
+        }
+        "asset_project" => {
+            let row = sqlx::query("SELECT id,name,description,target_project_id FROM asset_projects WHERE id=? AND (? IS NULL OR target_project_id=?)")
+                .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+                .fetch_optional(&state.agent_db).await
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|row| json!({
+                "source_kind":"asset_project","source_id":row.get::<String,_>("id"),
+                "name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),
+                "project_id":row.get::<Option<String>,_>("target_project_id")
+            }))
+        }
         "conversation" => {
             let row = sqlx::query(
                 "SELECT m.id,m.conversation_id,m.role,m.content,m.created_at,c.project_id,c.title
