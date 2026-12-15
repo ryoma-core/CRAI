@@ -218,6 +218,60 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         }
     }
 
+    if source_enabled(&request, "asset") {
+        let rows = sqlx::query(
+            "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,
+                    p.target_project_id
+             FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
+             WHERE (lower(j.title) LIKE ? OR lower(j.brief) LIKE ? OR lower(COALESCE(j.result_json,'')) LIKE ?)
+               AND (? IS NULL OR p.target_project_id=?)
+             ORDER BY j.updated_at_unix DESC LIMIT ?"
+        )
+        .bind(&pattern).bind(&pattern).bind(&pattern)
+        .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+        .bind(limit as i64)
+        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        searched.push("asset".into());
+        for row in rows {
+            let brief: String = row.try_get("brief").unwrap_or_default();
+            let result: Option<String> = row.try_get("result_json").unwrap_or(None);
+            let snippet = if brief.to_lowercase().contains(&query.to_lowercase()) { brief } else { result.unwrap_or_default() };
+            hits.push(json!({
+                "source_kind":"asset_job",
+                "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                "job_type":row.try_get::<String,_>("job_type").unwrap_or_default(),
+                "title":row.try_get::<String,_>("title").unwrap_or_default(),
+                "status":row.try_get::<String,_>("status").unwrap_or_default(),
+                "snippet":snippet.chars().take(1200).collect::<String>()
+            }));
+        }
+    }
+
+    if source_enabled(&request, "archive") && request.include_archived {
+        let archive_hits = crate::cold_archive::search_archives(
+            state.user_db.clone(),
+            state.archive_root.clone(),
+            query.to_string(),
+            8,
+        ).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        searched.push("archive".into());
+        for hit in archive_hits.into_iter().take(limit) {
+            hits.push(json!({
+                "source_kind":"archive_message",
+                "source_id":hit.message_id,
+                "namespace":hit.archive_id,
+                "conversation_id":hit.conversation_id,
+                "title":hit.conversation_title,
+                "role":hit.role,
+                "created_at":hit.created_at,
+                "score":hit.score,
+                "snippet":hit.content.chars().take(1200).collect::<String>()
+            }));
+        }
+    }
+
     // Catalog references are metadata only; source content is never copied here.
     let trace_id = Uuid::new_v4().to_string();
     let refs = Value::Array(hits.iter().map(|hit| json!({
@@ -226,7 +280,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
     let strategy = json!({
         "searched_sources":searched,
         "archive_policy": if request.include_archived {"explicitly_enabled"} else {"active_only"},
-        "knowledge_chunks":"hybrid_bm25_ann_adapter", "workspace":"latest_semantic_scan_adapter",
+        "knowledge_chunks":"hybrid_bm25_ann_adapter", "workspace":"latest_semantic_scan_adapter", "asset":"asset_job_catalog", "archive":"cold_archive_search_when_explicit",
         "ranking":"source_recency_and_memory_confidence_v1"
     });
     record_trace(&state.agent_db,&trace_id,query,request.project_id.as_deref(),&strategy,&refs)
@@ -332,7 +386,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(Json(json!({
         "status":"ready","catalog_database":"agent_db","source_databases":["user_db","agent_db"],
         "trace_count":traces,"catalog_reference_count":catalog,
-        "available_adapters":["conversation","agent_run","cognitive_memory","knowledge_bm25_ann","workspace_index"],
-        "deferred_adapters":["cold_archive","asset_work"]
+        "available_adapters":["conversation","agent_run","cognitive_memory","knowledge_bm25_ann","workspace_index","asset_work","cold_archive"],
+        "deferred_adapters":[]
     })))
 }
