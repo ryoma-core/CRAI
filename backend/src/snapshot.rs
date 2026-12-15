@@ -157,7 +157,7 @@ fn store_blob(source: &FsPath, root: &FsPath, expected_size: u64) -> Result<Stri
         } else {
             match fs::hard_link(&temp_path, &destination) {
                 Ok(()) => {}
-                Err(_) if destination.exists() => {},
+                Err(_) if destination.exists() => {}
                 Err(error) => return Err(format!("Blob finalization failed: {error}")),
             }
         }
