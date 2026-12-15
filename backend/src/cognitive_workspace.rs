@@ -215,7 +215,7 @@ impl WorkspaceManager {
         ))
     }
 
-    pub async fn initialize(&self) -> Result<(), String> {
+    pub async fn initialize(self: &Arc<Self>) -> Result<(), String> {
         if !self.is_enabled() {
             if self.required {
                 return Err("Elasticsearch is required but no endpoint is configured".into());
@@ -241,6 +241,31 @@ impl WorkspaceManager {
         if reclaimed > 0 {
             eprintln!("Cognitive Workspace recovery reclaimed {reclaimed} expired records.");
         }
+
+        // Startup recovery handles records left by a previous crash. The
+        // periodic pass also reclaims leases abandoned while this process stays up.
+        let manager = self.clone();
+        let reclaimer_interval = (self.ttl / 2)
+            .max(Duration::from_secs(30))
+            .min(Duration::from_secs(3_600));
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(reclaimer_interval);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                match manager.reclaim_expired().await {
+                    Ok(reclaimed) if reclaimed > 0 => {
+                        eprintln!(
+                            "Cognitive Workspace background reclaimer removed {reclaimed} expired records."
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("Cognitive Workspace background reclaimer failed: {error}");
+                    }
+                }
+            }
+        });
         Ok(())
     }
 
