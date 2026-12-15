@@ -281,7 +281,7 @@ where
 /// and point-to-Chunk mapping are published as a new immutable generation.
 pub fn build_incremental_artifact(
     base_artifact: &Path,
-    current_embeddings_path: &Path,
+    _current_embeddings_path: &Path,
     delta_embeddings_path: &Path,
     artifact_root: &Path,
     generation_id: &str,
@@ -466,7 +466,6 @@ where
         .map_err(|error| format!("ANN delta offsets open failed: {error}"))?;
     let mut line = String::new();
     let mut count = 0usize;
-    let mut hasher = Sha256::new();
     loop {
         line.clear();
         if reader
@@ -476,7 +475,6 @@ where
         {
             break;
         }
-        hasher.update(line.as_bytes());
         if line.trim().is_empty() {
             continue;
         }
@@ -514,7 +512,7 @@ where
     offsets
         .sync_all()
         .map_err(|error| format!("ANN delta offsets sync failed: {error}"))?;
-    Ok((count, hex::encode(hasher.finalize())))
+    Ok((count, String::new()))
 }
 
 /// Removes abandoned ANN staging directories left by a process crash.
