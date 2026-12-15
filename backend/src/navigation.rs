@@ -1119,8 +1119,7 @@ pub async fn search(
     }
 
     let search_assets = source_enabled(&request, "asset");
-    let search_asset_artifacts =
-        search_assets || source_enabled(&request, "asset_artifact");
+    let search_asset_artifacts = search_assets || source_enabled(&request, "asset_artifact");
     let search_asset_research = search_assets || source_enabled(&request, "asset_research");
     if request.project_id.is_some()
         && (search_assets || search_asset_artifacts || search_asset_research)
