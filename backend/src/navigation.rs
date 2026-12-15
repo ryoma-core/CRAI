@@ -970,9 +970,13 @@ pub async fn search(
              WHERE id=? AND (lower(name) LIKE ? OR lower(COALESCE(description,'')) LIKE ?)
              ORDER BY updated_at DESC LIMIT ?",
         )
-        .bind(request.project_id.as_deref()).bind(&pattern).bind(&pattern).bind(limit as i64)
-        .fetch_all(&state.agent_db).await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .bind(request.project_id.as_deref())
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(limit as i64)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         searched.push("project".into());
         for row in rows {
             let id: String = row.try_get("id").unwrap_or_default();
@@ -994,9 +998,12 @@ pub async fn search(
                AND (lower(display_label) LIKE ? OR lower(metadata_json) LIKE ?)
              ORDER BY updated_at DESC LIMIT ?",
         )
-        .bind(&pattern).bind(&pattern).bind(limit as i64)
-        .fetch_all(&state.agent_db).await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(limit as i64)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         searched.push("knowledge_item".into());
         for row in rows {
             let metadata_raw: String = row.try_get("metadata_json").unwrap_or_default();
@@ -1076,15 +1083,27 @@ pub async fn search(
             limit,
         )
         .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let scan_id = symbol_result.get("scan_id").and_then(Value::as_str).unwrap_or_default();
-        let items = symbol_result.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let scan_id = symbol_result
+            .get("scan_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let items = symbol_result
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         searched.push("workspace_symbol".into());
         for item in items {
             let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
-            let symbol_id = item.get("qualified_name").or_else(|| item.get("name"))
-                .and_then(Value::as_str).unwrap_or_default();
-            if symbol_id.is_empty() { continue; }
+            let symbol_id = item
+                .get("qualified_name")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if symbol_id.is_empty() {
+                continue;
+            }
             hits.push(json!({
                 "source_kind":"workspace_symbol",
                 "source_id":symbol_id,
@@ -1100,6 +1119,8 @@ pub async fn search(
     }
 
     let search_assets = source_enabled(&request, "asset");
+    let search_asset_artifacts =
+        search_assets || source_enabled(&request, "asset_artifact");
     let search_asset_research = search_assets || source_enabled(&request, "asset_research");
     if request.project_id.is_some() && (search_assets || search_asset_research) {
         if search_assets {
@@ -1144,7 +1165,7 @@ pub async fn search(
 
         // Research jobs are a separate adapter collection. Search them even when
         // the project has no matching Asset Job rows.
-        if search_assets {
+        if search_asset_artifacts {
             let artifact_rows = sqlx::query(
                 "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,
                         p.target_project_id
@@ -1153,10 +1174,14 @@ pub async fn search(
                    AND (? IS NULL OR p.target_project_id=?)
                  ORDER BY a.created_at_unix DESC LIMIT ?",
             )
-            .bind(&pattern).bind(&pattern)
-            .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
-            .bind(limit as i64).fetch_all(&state.agent_db).await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .bind(limit as i64)
+            .fetch_all(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             for row in artifact_rows {
                 hits.push(json!({
                     "source_kind":"asset_artifact",
