@@ -65,6 +65,67 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+async fn flush_navigation_chunk_batch(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    rows: &mut Vec<(String, String, String, String, String)>,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut query = String::from(
+        "INSERT INTO navigation_source_catalog
+         (source_kind,namespace,native_id,project_id,display_label,metadata_json) VALUES ",
+    );
+    for index in 0..rows.len() {
+        if index > 0 {
+            query.push(',');
+        }
+        query.push_str("( 'knowledge_chunk', ?, ?, NULL, ?, ? )");
+    }
+    query.push_str(
+        " ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+          display_label=excluded.display_label,metadata_json=excluded.metadata_json,
+          updated_at=CURRENT_TIMESTAMP",
+    );
+    let mut statement = sqlx::query(&query);
+    for (document_id, chunk_id, source_path, generation, _) in rows.iter() {
+        statement = statement
+            .bind(document_id)
+            .bind(chunk_id)
+            .bind(source_path)
+            .bind(json!({
+                "document_id": document_id,
+                "source_path": source_path,
+                "generation_id": generation,
+                "locator": {"namespace": document_id, "generation_id": generation}
+            }).to_string());
+    }
+    statement
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| format!("Knowledge Chunk catalog batch failed: {error}"))?;
+
+    let mut seen_query = String::from(
+        "INSERT OR IGNORE INTO navigation_sync_seen_chunks (document_id,native_id) VALUES ",
+    );
+    for index in 0..rows.len() {
+        if index > 0 {
+            seen_query.push(',');
+        }
+        seen_query.push_str("(?,?)");
+    }
+    let mut seen_statement = sqlx::query(&seen_query);
+    for (document_id, chunk_id, _, _, _) in rows.iter() {
+        seen_statement = seen_statement.bind(document_id).bind(chunk_id);
+    }
+    seen_statement
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| format!("Navigation Chunk reconciliation staging failed: {error}"))?;
+    rows.clear();
+    Ok(())
+}
+
 /// Reconcile the metadata-only Navigation catalog with the currently published
 /// Knowledge Generation and the latest project/workspace/asset projections.
 /// Source payloads remain in their owning stores; this table only stores locators.
@@ -140,56 +201,6 @@ pub async fn synchronize_catalog(
     sqlx::query("CREATE TEMP TABLE navigation_sync_seen_chunks (document_id TEXT NOT NULL, native_id TEXT NOT NULL, PRIMARY KEY(document_id,native_id))")
         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     let mut batch: Vec<(String, String, String, String, String)> = Vec::with_capacity(100);
-    let mut flush_chunks = |tx: &mut sqlx::Transaction<'_, Sqlite>,
-                            rows: &mut Vec<(String, String, String, String, String)>|
-     -> Result<(), String> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut query = String::from(
-            "INSERT INTO navigation_source_catalog
-             (source_kind,namespace,native_id,project_id,display_label,metadata_json) VALUES ",
-        );
-        for index in 0..rows.len() {
-            if index > 0 { query.push(','); }
-            query.push_str("( 'knowledge_chunk', ?, ?, NULL, ?, ? )");
-        }
-        query.push_str(
-            " ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
-              display_label=excluded.display_label,metadata_json=excluded.metadata_json,
-              updated_at=CURRENT_TIMESTAMP",
-        );
-        let mut statement = sqlx::query(&query);
-        for (document_id, chunk_id, source_path, generation, metadata) in rows.iter() {
-            statement = statement
-                .bind(document_id)
-                .bind(chunk_id)
-                .bind(source_path)
-                .bind(json!({
-                    "document_id": document_id,
-                    "source_path": source_path,
-                    "generation_id": generation,
-                    "locator": {"namespace": document_id, "generation_id": generation}
-                }).to_string() + metadata);
-        }
-        statement.execute(&mut **tx).await.map_err(|error| format!("Knowledge Chunk catalog batch failed: {error}"))?;
-        let mut seen_query = String::from(
-            "INSERT OR IGNORE INTO navigation_sync_seen_chunks (document_id,native_id) VALUES ",
-        );
-        for index in 0..rows.len() {
-            if index > 0 { seen_query.push(','); }
-            seen_query.push_str("(?,?)");
-        }
-        let mut seen_statement = sqlx::query(&seen_query);
-        for (document_id, chunk_id, _, _, _) in rows.iter() {
-            seen_statement = seen_statement.bind(document_id).bind(chunk_id);
-        }
-        seen_statement.execute(&mut **tx).await
-            .map_err(|error| format!("Navigation Chunk reconciliation staging failed: {error}"))?;
-        rows.clear();
-        Ok(())
-    };
-
     for (line_number, line) in reader.lines().enumerate() {
         let line = line.map_err(|error| format!("Knowledge chunks read failed at line {}: {error}", line_number + 1))?;
         if line.trim().is_empty() { continue; }
@@ -209,7 +220,7 @@ pub async fn synchronize_catalog(
             String::new(),
         ));
         if batch.len() == 100 {
-            flush_chunks(&mut tx, &mut batch).await?;
+            flush_navigation_chunk_batch(&mut tx, &mut batch).await?;
             chunks_indexed += 100;
         }
     }
