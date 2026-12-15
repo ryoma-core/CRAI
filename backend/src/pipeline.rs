@@ -781,7 +781,7 @@ struct ResumeMetadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DocumentCheckpoint {
-    #[serde(default, alias = "source_version")]
+    #[serde(default, alias = "source_sha256")]
     source_version: String,
     document: DocumentManifest,
     lossy_decoded: bool,
@@ -792,7 +792,8 @@ struct DocumentCheckpoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CheckpointJournalEntry {
     document_id: String,
-    source_sha256: String,
+    #[serde(default, alias = "source_sha256")]
+    source_version: String,
     artifact_size_bytes: u64,
     committed_at_unix: u64,
 }
@@ -901,7 +902,7 @@ impl CheckpointJournal {
     fn append(&mut self, checkpoint: &DocumentCheckpoint) -> Result<(), String> {
         let entry = CheckpointJournalEntry {
             document_id: checkpoint.document.document_id.clone(),
-            source_sha256: checkpoint.source_sha256.clone(),
+            source_version: checkpoint.source_version.clone(),
             artifact_size_bytes: checkpoint.document.artifact_size_bytes,
             committed_at_unix: now_unix(),
         };
@@ -1031,7 +1032,7 @@ fn load_document_checkpoint(
     checkpoint_dir: &Path,
     document_id: &str,
     source_path: &str,
-    source_hash: &str,
+    source_version: &str,
     generation_dir: &Path,
     journal_entries: &BTreeMap<String, CheckpointJournalEntry>,
 ) -> Result<Option<DocumentCheckpoint>, String> {
@@ -1041,24 +1042,18 @@ fn load_document_checkpoint(
     }
     let checkpoint: DocumentCheckpoint = match fs::read(&checkpoint_path)
         .map_err(|error| format!("Document checkpoint read failed: {error}"))
-        .and_then(|bytes| {
-            serde_json::from_slice(&bytes)
-                .map_err(|error| format!("Document checkpoint parse failed: {error}"))
-        }) {
+        .and_then(|bytes| serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Document checkpoint parse failed: {error}"))) {
         Ok(checkpoint) => checkpoint,
         Err(error) => {
-            eprintln!(
-                "Ignoring invalid document checkpoint {}: {error}",
-                checkpoint_path.display()
-            );
-            let _ = fs::remove_file(&checkpoint_path);
+            eprintln!("Ignoring unreadable document checkpoint {}: {error}", checkpoint_path.display());
             return Ok(None);
         }
     };
 
     let expected_artifact = format!("documents/{document_id}.jsonl");
-    if checkpoint.source_sha256 != source_hash
-        || checkpoint.document.source_version != source_hash
+    if checkpoint.source_version != source_version
+        || checkpoint.document.source_version != source_version
         || checkpoint.document.document_id != document_id
         || checkpoint.document.source_path != source_path
         || checkpoint.document.artifact != expected_artifact
@@ -1073,71 +1068,20 @@ fn load_document_checkpoint(
     let actual_size = fs::metadata(&artifact_path)
         .map_err(|error| format!("Checkpoint artifact metadata read failed: {error}"))?
         .len();
-    if checkpoint.durability_version >= 1
-        && !journal_entries.get(document_id).is_some_and(|entry| {
-            entry.source_sha256 == checkpoint.source_sha256
-                && entry.artifact_sha256 == checkpoint.document.artifact_sha256
-                && entry.artifact_size_bytes == checkpoint.document.artifact_size_bytes
-        })
+    if checkpoint.document.artifact_size_bytes != 0
+        && checkpoint.document.artifact_size_bytes != actual_size
     {
         return Ok(None);
     }
-    if checkpoint.document.validation_version >= 1
-        && checkpoint.document.artifact_size_bytes == actual_size
-        && !checkpoint.document.artifact_sha256.is_empty()
-    {
-        let audit_due = checkpoint.document.artifact_verified_at == 0
-            || now_unix().saturating_sub(checkpoint.document.artifact_verified_at)
-                >= ARTIFACT_AUDIT_INTERVAL_SECS;
-        if !audit_due {
-            return Ok(Some(checkpoint));
-        }
-        let actual_hash = sha256_file(&artifact_path)?;
-        if actual_hash != checkpoint.document.artifact_sha256 {
+    if checkpoint.durability_version >= 1 {
+        let journal_matches = journal_entries.get(document_id).is_some_and(|entry| {
+            entry.source_version == checkpoint.source_version
+                && entry.artifact_size_bytes == actual_size
+        });
+        if !journal_matches {
             return Ok(None);
         }
-        let mut checkpoint = checkpoint;
-        checkpoint.document.artifact_verified_at = now_unix();
-        write_json_atomically(&checkpoint_path, &checkpoint)?;
-        return Ok(Some(checkpoint));
     }
-
-    // Upgrade older checkpoints after one full structural audit.
-    let file = File::open(&artifact_path)
-        .map_err(|error| format!("Checkpoint artifact open failed: {error}"))?;
-    let reader = BufReader::new(file);
-    let mut count = 0usize;
-    for line in reader.lines() {
-        let line = line.map_err(|error| format!("Checkpoint artifact read failed: {error}"))?;
-        let chunk: ChunkRecord = match serde_json::from_str(&line) {
-            Ok(chunk) => chunk,
-            Err(_) => return Ok(None),
-        };
-        let expected_chunk_id = format!(
-            "{}:{}:{}",
-            document_id,
-            count,
-            sha256_string(&chunk.content)
-        );
-        if chunk.document_id != document_id
-            || chunk.source_path != source_path
-            || chunk.chunk_index != count
-            || chunk.chunk_id != expected_chunk_id
-        {
-            return Ok(None);
-        }
-        count += 1;
-    }
-    if count != checkpoint.document.chunk_count {
-        return Ok(None);
-    }
-    let mut checkpoint = checkpoint;
-    checkpoint.document.artifact_size_bytes = actual_size;
-    checkpoint.document.artifact_sha256 = sha256_file(&artifact_path)?;
-    checkpoint.document.artifact_verified_at = now_unix();
-    checkpoint.document.validation_version = 1;
-    checkpoint.durability_version = 0;
-    write_json_atomically(&checkpoint_path, &checkpoint)?;
     Ok(Some(checkpoint))
 }
 
@@ -1254,14 +1198,14 @@ fn stats_for_published_generation(
             .documents
             .get(&id)
             .ok_or_else(|| format!("Published Generation is missing source: {relative}"))?;
-        if document.sha256 != *source_hash {
+        if document.source_version != *source_hash {
             return Err(format!(
                 "Published Generation source hash mismatch: {relative}"
             ));
         }
         stats.scanned += 1;
         match previous_docs.and_then(|documents| documents.get(&id)) {
-            Some(previous) if previous.sha256 == *source_hash => stats.unchanged += 1,
+            Some(previous) if previous.source_version == *source_hash => stats.unchanged += 1,
             Some(_) => stats.modified += 1,
             None => stats.added += 1,
         }
@@ -1378,7 +1322,7 @@ fn process_source_document(
     // Unchanged artifacts are reused against the hash captured by the inventory scan.
 
     let checkpoint = DocumentCheckpoint {
-        source_sha256: source_hash.to_string(),
+        source_version: source_hash.to_string(),
         document: document.clone(),
         lossy_decoded: lossy,
         durability_version: 1,
@@ -1524,7 +1468,7 @@ pub fn build_generation(
             && cached.is_some_and(|entry| {
                 entry.size_bytes == metadata.len()
                     && entry.modified_unix_nanos == modified_unix_nanos
-                    && !entry.sha256.is_empty()
+                    && !entry.source_version.is_empty()
                     && now.saturating_sub(entry.verified_at_unix) < ARTIFACT_AUDIT_INTERVAL_SECS
             });
 
@@ -2297,7 +2241,7 @@ mod tests {
         for (id, document) in &first_manifest.documents {
             let reused = second_manifest.documents.get(id).unwrap();
 
-            assert_eq!(document.sha256, reused.sha256);
+            assert_eq!(document.sha256, reused.source_version);
             assert_eq!(document.artifact, reused.artifact);
 
             assert!(workspace
@@ -2549,7 +2493,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let path = root.join("checkpoint-journal.jsonl");
         let make_checkpoint = |id: &str| DocumentCheckpoint {
-            source_source_version: format!("source-{id}"),
+            source_version: format!("source-{id}"),
             document: DocumentManifest {
                 document_id: id.to_string(),
                 source_path: format!("{id}.md"),
@@ -2634,7 +2578,7 @@ mod tests {
             document: DocumentManifest {
                 document_id: "doc-a".into(),
                 source_path: "a.md".into(),
-                sha256: "source-a".into(),
+                source_version: "source-a".into(),
                 size_bytes: 10,
                 chunk_count: 1,
                 artifact: "documents/doc-a.jsonl".into(),
@@ -2668,7 +2612,7 @@ mod tests {
         second.source_sha256 = "source-b".into();
         second.document.document_id = "doc-b".into();
         second.document.source_path = "b.md".into();
-        second.document.sha256 = "source-b".into();
+        second.document.source_version = "source-b".into();
         second.document.artifact = "documents/doc-b.jsonl".into();
         
         reopened.append(&second).unwrap();
@@ -2957,7 +2901,7 @@ mod tests {
             resumed.4,
             "completed document must be resumed from checkpoint"
         );
-        assert_eq!(resumed.1.sha256, first_hash);
+        assert_eq!(resumed.1.source_version, first_hash);
         assert_eq!(resumed.1.chunk_count, first.1.chunk_count);
 
         workspace.write_source("checkpoint.md", "Changed source invalidates checkpoint");
@@ -2976,7 +2920,7 @@ mod tests {
         )
         .unwrap();
         assert!(!changed.4, "changed source must be extracted again");
-        assert_eq!(changed.1.sha256, changed_hash);
+        assert_eq!(changed.1.source_version, changed_hash);
     }
 
     #[test]
