@@ -364,7 +364,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cognitive_memory::initialize(&databases.agent).await?;
     navigation::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
-    match memory_lifecycle::reconcile_terminal_runs(&databases.user).await {
+    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer).await {
         Ok(reclaimed) if reclaimed > 0 => {
             println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
         }
@@ -473,7 +473,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
-    memory_lifecycle::spawn_cleanup_worker(state.user_db.clone());
+    memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(), state.user_db.clone());
     engineering_intelligence::spawn_experience_evaluation_worker(state.agent_db.clone());
     cold_archive::spawn_auto_worker(state.user_db.clone(), cold_archive_root.clone());
     studio_workflow::spawn_persistent_dag_worker(state.clone());
@@ -9934,7 +9934,7 @@ async fn chat(
             guard.disarm();
         }
         if let Err(error) =
-            memory_lifecycle::release_run(user_db.clone(), query_execution_id.clone()).await
+            memory_lifecycle::release_run_queued(&state.user_writer, query_execution_id.clone()).await
         {
             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
         }
