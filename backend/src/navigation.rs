@@ -194,6 +194,54 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
         }
     }
 
+    if source_enabled(&request, "knowledge") {
+        let retriever = state.retriever.read().await.clone();
+        let knowledge_hits = retriever.search_hybrid_queries(vec![query.to_string()], limit).await;
+        searched.push("knowledge".into());
+        for chunk in knowledge_hits {
+            hits.push(json!({
+                "source_kind":"knowledge_chunk",
+                "source_id":chunk.chunk_id,
+                "namespace":chunk.document_id,
+                "generation_id":chunk.generation_id,
+                "source_path":chunk.source_path,
+                "category":chunk.category,
+                "subcategory":chunk.subcategory,
+                "score":chunk.score,
+                "snippet":chunk.content.chars().take(1200).collect::<String>()
+            }));
+        }
+    }
+
+    if source_enabled(&request, "workspace") {
+        let latest_scan: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC LIMIT 1"
+        )
+        .bind(request.project_id.as_deref().unwrap_or(""))
+        .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if let Some(scan_id) = latest_scan {
+            let rows = sqlx::query(
+                "SELECT path,language,analysis_json FROM workspace_semantic_files
+                 WHERE scan_id=? AND analysis_json LIKE ? ESCAPE '\\'
+                 ORDER BY path LIMIT ?"
+            )
+            .bind(&scan_id).bind(&pattern).bind(limit as i64)
+            .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            searched.push("workspace".into());
+            for row in rows {
+                let analysis: String = row.try_get("analysis_json").unwrap_or_default();
+                hits.push(json!({
+                    "source_kind":"workspace_file",
+                    "source_id":row.try_get::<String,_>("path").unwrap_or_default(),
+                    "namespace":scan_id,
+                    "language":row.try_get::<String,_>("language").unwrap_or_default(),
+                    "snippet":analysis.chars().take(1200).collect::<String>(),
+                    "locator":{"scan_id":scan_id}
+                }));
+            }
+        }
+    }
+
     // Catalog references are metadata only; source content is never copied here.
     let trace_id = Uuid::new_v4().to_string();
     let refs = Value::Array(hits.iter().map(|hit| json!({
@@ -202,7 +250,7 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
     let strategy = json!({
         "searched_sources":searched,
         "archive_policy": if request.include_archived {"explicitly_enabled"} else {"active_only"},
-        "knowledge_chunks":"deferred_until_local_generation_is_available",
+        "knowledge_chunks":"hybrid_bm25_ann_adapter", "workspace":"latest_semantic_scan_adapter",
         "ranking":"source_recency_and_memory_confidence_v1"
     });
     record_trace(&state.agent_db,&trace_id,query,request.project_id.as_deref(),&strategy,&refs)
@@ -265,7 +313,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(Json(json!({
         "status":"ready","catalog_database":"agent_db","source_databases":["user_db","agent_db"],
         "trace_count":traces,"catalog_reference_count":catalog,
-        "available_adapters":["conversation","agent_run","cognitive_memory"],
-        "deferred_adapters":["knowledge_bm25_ann","cold_archive","workspace_index","asset_work"]
+        "available_adapters":["conversation","agent_run","cognitive_memory","knowledge_bm25_ann","workspace_index"],
+        "deferred_adapters":["cold_archive","asset_work"]
     })))
 }
