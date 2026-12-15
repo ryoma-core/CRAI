@@ -5663,6 +5663,7 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
                 let allowed_bytes = (*content_budget).min(1_500);
                 let content = truncate_text_bytes(source_content, allowed_bytes);
                 *content_budget = (*content_budget).saturating_sub(content.len());
+                let content_truncated = content.len() < source_content.len();
                 compact_records.push(json!({
                     "source_id": record.get("source_id"),
                     "title": record.get("title"),
@@ -5670,7 +5671,7 @@ fn compact_action_result(item: &Value, content_budget: &mut usize) -> Value {
                     "workspace_index": record.get("_workspace_index"),
                     "relevance_score": record.get("_relevance_score"),
                     "content": content,
-                    "content_truncated": content.len() < source_content.len()
+                    "content_truncated": content_truncated
                 }));
             }
             details.insert("workspace_context".to_string(), json!(compact_records));
@@ -20970,7 +20971,7 @@ mod parent_execution_id_validation_tests {
 
 #[cfg(test)]
 mod workspace_context_budget_tests {
-    use super::bound_workspace_context;
+    use super::{bound_workspace_context, truncate_text_bytes};
     use serde_json::json;
 
     #[test]
