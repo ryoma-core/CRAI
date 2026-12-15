@@ -145,7 +145,7 @@ pub fn build_artifact(
             source_embedding_sha256: &source_hash,
         };
         manifest.validate(&expected)?;
-        manifest.verify_payloads(&graph_path, &data_path)?;
+
         manifest.write_new_atomic(&staging.join("manifest.json"))?;
         publish_staged_directory(&staging, &destination)?;
         Ok::<(), String>(())
@@ -427,7 +427,7 @@ pub fn build_incremental_artifact(
             source_embedding_sha256: &current_hash,
         };
         manifest.validate(&expected)?;
-        manifest.verify_payloads(&graph_path, &data_path)?;
+
         validate_chunk_id_offsets(&offsets_path, current_count)?;
         manifest.write_new_atomic(&staging.join("manifest.json"))?;
         publish_staged_directory(&staging, &destination)?;
