@@ -1089,41 +1089,44 @@ mod projection_checkpoint_tests {
     }
 
     #[tokio::test]
-    async fn projection_checkpoint_supports_incremental_rebuild_and_full_recovery() {
+    async fn projection_rebuild_scans_ledger_without_checkpoint_integrity_checks() {
         let pool = projection_pool().await;
         let first_hash = append_test_event(&pool, "event-1", "external-1", None, 101).await;
 
-        let first = rebuild_project_projection(&pool, "projection-project")
-            .await
-            .unwrap();
-        assert_eq!(first["mode"], "full_initial");
+        let first = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(first["mode"], "full_rebuild_integrity_checks_disabled");
         assert_eq!(first["processed_events"], 1);
         assert_eq!(first["source_counts"]["game"], 1);
 
-        let unchanged = rebuild_project_projection(&pool, "projection-project")
-            .await
-            .unwrap();
-        assert_eq!(unchanged["mode"], "incremental");
-        assert_eq!(unchanged["processed_events"], 0);
-
         sqlx::query("UPDATE cross_system_projection_checkpoints SET checkpoint_hash='tampered' WHERE project_id=?")
             .bind("projection-project").execute(&pool).await.unwrap();
-        let recovered = rebuild_project_projection(&pool, "projection-project")
-            .await
-            .unwrap();
-        assert_eq!(recovered["mode"], "full_recovery");
-        assert_eq!(recovered["processed_events"], 1);
-        assert_eq!(recovered["source_counts"]["game"], 1);
+        let repeated = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(repeated["processed_events"], 1);
+        assert_eq!(repeated["source_counts"]["game"], 1);
 
-        let _second_hash =
-            append_test_event(&pool, "event-2", "external-2", Some(&first_hash), 102).await;
-        let incremental = rebuild_project_projection(&pool, "projection-project")
-            .await
-            .unwrap();
-        assert_eq!(incremental["mode"], "incremental");
-        assert_eq!(incremental["processed_events"], 1);
-        assert_eq!(incremental["source_counts"]["game"], 2);
-        assert_eq!(incremental["ledger_mutated"], false);
+        let _second_hash = append_test_event(&pool, "event-2", "external-2", Some(&first_hash), 102).await;
+        let appended = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(appended["processed_events"], 2);
+        assert_eq!(appended["source_counts"]["game"], 2);
+        assert_eq!(appended["ledger_mutated"], false);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn projection_rebuild_does_not_reject_legacy_event_chain_mismatch() {
+        let pool = projection_pool().await;
+        let _ = append_test_event(
+            &pool,
+            "event-1",
+            "external-1",
+            Some("wrong-parent-hash"),
+            101,
+        ).await;
+        let result = rebuild_project_projection(&pool, "projection-project").await.unwrap();
+        assert_eq!(result["processed_events"], 1);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_projection_checkpoints")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
         pool.close().await;
     }
 
