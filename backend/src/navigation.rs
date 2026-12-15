@@ -407,6 +407,23 @@ pub async fn resolve(State(state): State<Arc<AppState>>, Query(request): Query<R
                 "result":r.get::<Option<String>,_>("result_json").and_then(|v|serde_json::from_str::<Value>(&v).ok())
             }))
         },
+        "asset_research_job" => {
+            let row = sqlx::query(
+                "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
+                 FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id
+                 WHERE r.id=? AND (? IS NULL OR p.target_project_id=?)"
+            )
+            .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+            .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            row.map(|r| json!({
+                "source_kind":"asset_research_job","source_id":r.get::<String,_>("id"),
+                "asset_project_id":r.get::<String,_>("asset_project_id"),
+                "project_id":r.get::<Option<String>,_>("target_project_id"),
+                "query":r.get::<String,_>("query"),"status":r.get::<String,_>("status"),
+                "error":r.get::<Option<String>,_>("error"),
+                "created_at_unix":r.get::<i64,_>("created_at_unix")
+            }))
+        },
         _ => return Err(error(StatusCode::BAD_REQUEST,"unsupported source_kind")),
     };
     result.map(Json).ok_or_else(|| error(StatusCode::NOT_FOUND,"source reference not found in requested scope"))
