@@ -138,6 +138,6 @@ Agent contract:
 
 Performance policy:
 - Knowledge Scanner and Disk BM25 no longer hash the full source corpus to detect duplicate files or validate cached byte-offset indexes.
-- ANN query-time loading checks mapping shape and point bounds without re-hashing complete mapping/payload files on each query.
+- ANN query-time loading checks mapping shape and point bounds without re-hashing complete mapping/payload files on each query. ANN source/append paths no longer compute full-corpus SHA-256 fingerprints or reread the active Embeddings JSONL solely to compare prefix/suffix hashes.
 - Chunk/item values and local generation files are not rewritten by Navigation initialization or search.
 - Source IDs, generation IDs, category/subcategory metadata and structural parsing checks remain. Patch concurrency SHA-256 and Asset artifact provenance are separate controls and are intentionally not removed by the Knowledge indexing optimization.
