@@ -103,7 +103,6 @@ pub struct Retriever {
     document_count: usize,
     source_path: Option<PathBuf>,
     generation_id: Option<String>,
-    source_hashes_by_document: HashMap<String, String>,
     vector_index_state: &'static str,
     vector_index_error: Option<String>,
     embedding_records: usize,
@@ -132,7 +131,6 @@ impl Retriever {
             document_count: 0,
             source_path: None,
             generation_id: None,
-            source_hashes_by_document: HashMap::new(),
             vector_index_state: "provider_unconfigured",
             vector_index_error: None,
             embedding_records: 0,
@@ -546,7 +544,6 @@ impl Retriever {
         self.index = Some(index);
         self.source_path = Some(path.to_path_buf());
         self.generation_id = None;
-        self.source_hashes_by_document.clear();
         let manifest_path = path.parent().map(|parent| parent.join("manifest.json"));
         if let Some(manifest_path) = manifest_path.filter(|candidate| candidate.is_file()) {
             let manifest_bytes = std::fs::read(&manifest_path)
@@ -585,27 +582,15 @@ impl Retriever {
                 .get("documents")
                 .and_then(serde_json::Value::as_object)
                 .ok_or("Generation manifest documents must be an object")?;
+            let mut document_ids = HashSet::new();
             for document in documents.values() {
                 let document_id = document
                     .get("document_id")
                     .and_then(serde_json::Value::as_str)
                     .filter(|value| !value.trim().is_empty())
                     .ok_or("Generation manifest document has no valid document_id")?;
-                let source_sha256 = document
-                    .get("sha256")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|value| {
-                        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-                    .ok_or("Generation manifest document has no valid source SHA-256")?;
-                if self
-                    .source_hashes_by_document
-                    .insert(document_id.to_owned(), source_sha256.to_ascii_lowercase())
-                    .is_some()
-                {
-                    return Err(format!(
-                        "Duplicate document_id in Generation manifest: {document_id}"
-                    ));
+                if !document_ids.insert(document_id.to_owned()) {
+                    return Err(format!("Duplicate document_id in Generation manifest: {document_id}"));
                 }
             }
         }
@@ -614,10 +599,6 @@ impl Retriever {
 
     fn load_chunk(&self, chunk_id: &str) -> Option<RetrievedChunk> {
         let record = self.index.as_ref()?.load_chunk(chunk_id)?;
-        let source_sha256 = self
-            .source_hashes_by_document
-            .get(&record.document_id)
-            .cloned();
         Some(RetrievedChunk {
             chunk_id: record.chunk_id,
             document_id: record.document_id,
@@ -630,7 +611,7 @@ impl Retriever {
             content: record.content,
             score: 0.0,
             generation_id: self.generation_id.clone(),
-            source_sha256,
+            source_sha256: None,
         })
     }
 
