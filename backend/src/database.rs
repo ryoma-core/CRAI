@@ -3270,7 +3270,9 @@ mod tests {
         ).execute(&old_user).await.expect("seed previous split User DB");
         old_user.close().await;
 
-        let old_agent = open_pool(&agent_path, 6).await.expect("open prior Agent DB");
+        let old_agent = open_pool(&agent_path, 6)
+            .await
+            .expect("open prior Agent DB");
         initialize_agent_schema(&old_agent)
             .await
             .expect("initialize Agent schema");
