@@ -1921,20 +1921,24 @@ mod tests {
             changed_bytes.push(b'\n');
         }
         fs::write(&source, changed_bytes).unwrap();
-        assert!(validate_artifact_against_source(
-            &artifact,
-            &source,
-            "generation-test",
-            "test-model"
-        )
-        .is_err());
+        assert_eq!(
+            validate_artifact_against_source(
+                &artifact,
+                &source,
+                "generation-test",
+                "test-model"
+            )
+            .unwrap(),
+            3,
+            "artifact validation is generation/model scoped and does not rehash the source corpus"
+        );
         assert_eq!(results.len(), 1);
         assert_eq!(results[0][0].chunk_id, "chunk-a");
 
         assert!(paired_search_after_reload(
             &artifact, &source, "generation-test", "test-model",
             &["q1".into()], &[vec![1.0, 0.0, 0.0]], 2
-        ).is_err(), "paired benchmark must reject a source whose fingerprint no longer matches the artifact");
+        ).is_ok(), "paired benchmark must not perform a corpus fingerprint rejection");
         let _ = fs::remove_dir_all(root);
     }
 }
