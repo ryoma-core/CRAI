@@ -3641,7 +3641,7 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                 || query.len() > 512
                 || limit.unwrap_or(20) == 0
                 || limit.unwrap_or(20) > 100
-                || sources.len() > 9
+                || sources.len() > 13
                 || sources.iter().any(|source| {
                     !matches!(
                         source.as_str(),
@@ -3650,8 +3650,12 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
                             | "agent_run"
                             | "cognitive_memory"
                             | "knowledge"
+                            | "knowledge_item"
+                            | "project"
                             | "workspace"
+                            | "workspace_symbol"
                             | "asset"
+                            | "asset_artifact"
                             | "asset_research"
                             | "archive"
                     )
@@ -15469,7 +15473,7 @@ mod tests {
 
     #[test]
     fn accepts_navigation_action_with_scoped_source_filters() {
-        let input = r#"<crai_actions>{"version":1,"actions":[{"type":"navigate","query":"DAG lease recovery","sources":["knowledge","agent_run"],"limit":12,"include_archived":false}]}</crai_actions>"#;
+        let input = r#"<crai_actions>{"version":1,"actions":[{"type":"navigate","query":"DAG lease recovery","sources":["knowledge","knowledge_item","project","workspace_symbol","asset_artifact","asset_research","agent_run"],"limit":12,"include_archived":false}]}</crai_actions>"#;
         let (parsed, _) = parse_action_envelope(input)
             .expect("valid Navigation action")
             .expect("Navigation action envelope");
