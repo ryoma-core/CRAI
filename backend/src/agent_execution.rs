@@ -20831,7 +20831,7 @@ mod workspace_context_budget_tests {
             json!({"_relevance_score": 2.0, "content": "low"}),
         ];
 
-        let bounded = bound_workspace_context(records, 60);
+        let bounded = bound_workspace_context(records, 100);
         assert_eq!(bounded.len(), 2);
         assert_eq!(
             bounded[0].get("content").and_then(serde_json::Value::as_str),
