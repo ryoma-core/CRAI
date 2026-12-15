@@ -9,7 +9,19 @@ use std::{
     time::Duration,
 };
 
-async fn open_pool(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+const MIN_SQLITE_POOL_CONNECTIONS: u32 = 1;
+const MAX_SQLITE_POOL_CONNECTIONS: u32 = 32;
+
+fn configured_pool_limit(value: Option<&str>, default: u32) -> u32 {
+    value
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|value| {
+            (MIN_SQLITE_POOL_CONNECTIONS..=MAX_SQLITE_POOL_CONNECTIONS).contains(value)
+        })
+        .unwrap_or(default)
+}
+
+async fn open_pool(path: &Path, max_connections: u32) -> Result<SqlitePool, sqlx::Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(sqlx::Error::Io)?;
     }
@@ -20,9 +32,30 @@ async fn open_pool(path: &Path) -> Result<SqlitePool, sqlx::Error> {
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(Duration::from_secs(5));
     SqlitePoolOptions::new()
-        .max_connections(1)
+        .min_connections(1)
+        .max_connections(max_connections)
+        .acquire_timeout(Duration::from_secs(10))
         .connect_with(options)
         .await
+}
+
+pub fn spawn_pool_telemetry(user: SqlitePool, agent: SqlitePool) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            for (name, pool) in [("user", &user), ("agent", &agent)] {
+                let size = pool.size();
+                let idle = pool.num_idle();
+                let active = (size as usize).saturating_sub(idle);
+                eprintln!(
+                    "SQLite pool [{name}]: active={active}, idle={idle}, size={size}, max={}",
+                    pool.options().get_max_connections()
+                );
+            }
+        }
+    });
 }
 
 async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
@@ -2039,8 +2072,22 @@ pub async fn initialize_split(
 ) -> Result<DatabasePools, sqlx::Error> {
     let user_file = PathBuf::from(user_path);
     let agent_file = PathBuf::from(agent_path);
-    let user = open_pool(&user_file).await?;
-    let agent = open_pool(&agent_file).await?;
+    // User traffic is interactive; Agent DB also serves background workers.
+    // Keep both pools bounded and independently tunable. SQLite still serializes
+    // writers per database file, while WAL permits concurrent readers.
+    let user_limit = configured_pool_limit(
+        std::env::var("CRAI_USER_DB_MAX_CONNECTIONS").ok().as_deref(),
+        4,
+    );
+    let agent_limit = configured_pool_limit(
+        std::env::var("CRAI_AGENT_DB_MAX_CONNECTIONS").ok().as_deref(),
+        6,
+    );
+    let user = open_pool(&user_file, user_limit).await?;
+    let agent = open_pool(&agent_file, agent_limit).await?;
+    eprintln!(
+        "SQLite pools initialized: user max_connections={user_limit}, agent max_connections={agent_limit}"
+    );
 
     let user_canonical = std::fs::canonicalize(&user_file).map_err(sqlx::Error::Io)?;
     let agent_canonical = std::fs::canonicalize(&agent_file).map_err(sqlx::Error::Io)?;
