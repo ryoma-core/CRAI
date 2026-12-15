@@ -132,6 +132,43 @@ fn source_enabled(request: &SearchRequest, source: &str) -> bool {
 
 fn like_pattern(query: &str) -> String { format!("%{}%", query.to_lowercase()) }
 
+fn rank_hit(query: &str, hit: &Value) -> f64 {
+    let query = query.to_lowercase();
+    let title = hit.get("title").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let snippet = hit.get("snippet").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let source_path = hit.get("source_path").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let category = hit.get("category").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let mut score = hit.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+    score += hit.get("confidence").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) * 1.5;
+    if title == query {
+        score += 8.0;
+    } else if !title.is_empty() && title.contains(&query) {
+        score += 5.0;
+    }
+    if !snippet.is_empty() && snippet.contains(&query) {
+        score += 2.0;
+    }
+    if !source_path.is_empty() && source_path.contains(&query) {
+        score += 1.5;
+    }
+    if !category.is_empty() && category.contains(&query) {
+        score += 0.5;
+    }
+    let tokens = query.split_whitespace().filter(|token| token.len() > 1).collect::<Vec<_>>();
+    if !tokens.is_empty() {
+        let searchable = format!("{title} {snippet} {source_path} {category}");
+        let matched = tokens.iter().filter(|token| searchable.contains(**token)).count();
+        score += (matched as f64 / tokens.len() as f64) * 2.0;
+    }
+    match hit.get("source_kind").and_then(Value::as_str).unwrap_or("") {
+        "knowledge_chunk" => score += 0.5,
+        "workspace_file" => score += 0.4,
+        "agent_run" => score += 0.2,
+        _ => {}
+    }
+    score
+}
+
 pub async fn search_for_agent(state: Arc<AppState>, request: SearchRequest) -> Result<Value, String> {
     match search(State(state), Json(request)).await {
         Ok(Json(value)) => Ok(value),
@@ -358,6 +395,20 @@ pub async fn search(State(state): State<Arc<AppState>>, Json(request): Json<Sear
             }));
         }
     }
+
+    // Rank all adapters together instead of returning results in adapter iteration order.
+    for hit in &mut hits {
+        if let Some(object) = hit.as_object_mut() {
+            object.insert("relevance_score".into(), json!(rank_hit(query, hit)));
+        }
+    }
+    hits.sort_by(|left, right| {
+        right.get("relevance_score").and_then(Value::as_f64).unwrap_or(0.0)
+            .total_cmp(&left.get("relevance_score").and_then(Value::as_f64).unwrap_or(0.0))
+            .then_with(|| left.get("source_kind").and_then(Value::as_str).cmp(&right.get("source_kind").and_then(Value::as_str)))
+            .then_with(|| left.get("source_id").and_then(Value::as_str).cmp(&right.get("source_id").and_then(Value::as_str)))
+    });
+    hits.truncate(limit);
 
     // Catalog references are metadata only; source content is never copied here.
     let trace_id = Uuid::new_v4().to_string();
