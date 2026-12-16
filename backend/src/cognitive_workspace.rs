@@ -531,6 +531,122 @@ impl WorkspaceManager {
         self.search(kind, &workspace_id, query, limit).await
     }
 
+    /// Traverse the execution-scoped relationship graph from one or more
+    /// source IDs. Edges are treated as undirected so callers can start from
+    /// either the navigation trace or the evidence node.
+    pub async fn traverse_relationships_for_execution(
+        &self,
+        execution_id: &str,
+        seed_source_ids: &[String],
+        max_depth: usize,
+        limit: usize,
+    ) -> Result<Value, String> {
+        if !self.is_enabled() || seed_source_ids.is_empty() {
+            return Ok(json!({
+                "relationships": [],
+                "source_ids": seed_source_ids,
+                "depth_reached": 0
+            }));
+        }
+        if seed_source_ids.iter().any(|id| id.trim().is_empty() || id.len() > 512) {
+            return Err("Relationship traversal source IDs must contain 1 to 512 bytes".into());
+        }
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(json!({
+                "relationships": [],
+                "source_ids": seed_source_ids,
+                "depth_reached": 0
+            }));
+        };
+
+        let mut visited = seed_source_ids.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+        let mut frontier = visited.clone();
+        let mut relationships = Vec::<Value>::new();
+        let mut relationship_keys = std::collections::HashSet::<String>::new();
+        let mut depth_reached = 0usize;
+        let depth_limit = max_depth.clamp(1, 8);
+        let result_limit = limit.clamp(1, 100);
+
+        for depth in 1..=depth_limit {
+            if frontier.is_empty() || relationships.len() >= result_limit {
+                break;
+            }
+            let ids = frontier.iter().cloned().collect::<Vec<_>>();
+            let url = self.url(&format!("{}/_search", self.index_name(WorkspaceIndex::Relationships)))?;
+            let response = self
+                .authenticated(self.client.post(&url))
+                .json(&json!({
+                    "size": result_limit.saturating_sub(relationships.len()).max(1),
+                    "track_total_hits": false,
+                    "query": {
+                        "bool": {
+                            "filter": [{ "term": { "workspace_id": workspace_id } }],
+                            "should": [
+                                { "terms": { "source_id.keyword": ids } },
+                                { "terms": { "metadata.target_source_id.keyword": ids } }
+                            ],
+                            "minimum_should_match": 1
+                        }
+                    },
+                    "_source": true
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("Relationship traversal search failed: {error}"))?;
+            let status = response.status();
+            let payload: Value = response
+                .json()
+                .await
+                .map_err(|error| format!("Relationship traversal response was invalid: {error}"))?;
+            if !status.is_success() {
+                return Err(format!("Relationship traversal failed: HTTP {status}: {payload}"));
+            }
+
+            let mut next_frontier = std::collections::BTreeSet::new();
+            let hits = payload.pointer("/hits/hits").and_then(Value::as_array);
+            for hit in hits.into_iter().flatten() {
+                let Some(record) = hit.get("_source") else { continue };
+                let source_id = record.get("source_id").and_then(Value::as_str).unwrap_or_default();
+                let target_id = record.pointer("/metadata/target_source_id")
+                    .and_then(Value::as_str).unwrap_or_default();
+                if source_id.is_empty() || target_id.is_empty() {
+                    continue;
+                }
+                let key = if source_id <= target_id {
+                    format!("{source_id}\u{1f}{target_id}")
+                } else {
+                    format!("{target_id}\u{1f}{source_id}")
+                };
+                if relationship_keys.insert(key) {
+                    let mut enriched = record.clone();
+                    if let Some(object) = enriched.as_object_mut() {
+                        object.insert("_traversal_depth".into(), json!(depth));
+                    }
+                    relationships.push(enriched);
+                }
+                for candidate in [source_id, target_id] {
+                    if !visited.contains(candidate) {
+                        visited.insert(candidate.to_owned());
+                        next_frontier.insert(candidate.to_owned());
+                    }
+                }
+                if relationships.len() >= result_limit {
+                    break;
+                }
+            }
+            if !next_frontier.is_empty() {
+                depth_reached = depth;
+            }
+            frontier = next_frontier;
+        }
+
+        Ok(json!({
+            "relationships": relationships,
+            "source_ids": visited,
+            "depth_reached": depth_reached
+        }))
+    }
+
     /// Retrieve evidence and prior reasoning artifacts across the execution's
     /// shared workspace in one scored query. The workspace filter is mandatory
     /// so results from concurrent executions can never bleed into this context.
@@ -1039,7 +1155,11 @@ mod elasticsearch_workspace_e2e_tests {
             "record_kind": "evidence_relationship",
             "title": "Navigation workspace relationship",
             "content": "navigation workspace evidence relationship",
-            "source_id": "e2e-trace-1"
+            "source_id": "e2e-trace-1",
+            "metadata": {
+                "target_source_id": "e2e-source-1",
+                "relationship": "retrieved_by"
+            }
         });
 
         lease
@@ -1082,6 +1202,28 @@ mod elasticsearch_workspace_e2e_tests {
             context.len(),
             3,
             "multi-index retrieval must include evidence, agent results, and relationships"
+        );
+        let traversal = manager
+            .traverse_relationships_for_execution(
+                &execution_id,
+                &["e2e-trace-1".to_string()],
+                2,
+                10,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            traversal["relationships"].as_array().unwrap().len(),
+            1,
+            "traversal must resolve the relationship edge from the navigation trace"
+        );
+        assert!(
+            traversal["source_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "e2e-source-1"),
+            "traversal must discover the linked evidence source"
         );
         assert!(
             other_lease
