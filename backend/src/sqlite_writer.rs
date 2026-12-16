@@ -67,6 +67,19 @@ pub struct WriteResult {
     pub last_insert_rowid: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SqliteWriterMetrics {
+    pub database_name: String,
+    pub queue_capacity: usize,
+    pub queue_available_slots: usize,
+    pub queued_requests: i64,
+    pub completed_requests: i64,
+    pub failed_requests: i64,
+    pub pool_active_connections: usize,
+    pub pool_idle_connections: usize,
+    pub pool_max_connections: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedRequest {
     request_id: String,
@@ -225,6 +238,33 @@ impl SqliteWriteQueue {
         self.write_lock.clone().lock_owned().await
     }
 
+    /// Snapshot queue journal and SQLx pool pressure without exposing SQL payloads.
+    pub async fn metrics(&self) -> Result<SqliteWriterMetrics, String> {
+        let row = sqlx::query(
+            "SELECT
+                COALESCE(SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END),0) AS queued,
+                COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0) AS completed,
+                COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),0) AS failed
+             FROM sqlite_write_requests",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| format!("SQLite writer metrics query failed: {error}"))?;
+        let size = self.pool.size();
+        let idle = self.pool.num_idle();
+        Ok(SqliteWriterMetrics {
+            database_name: self.database_name.to_string(),
+            queue_capacity: self.sender.max_capacity(),
+            queue_available_slots: self.sender.capacity(),
+            queued_requests: row.try_get("queued").map_err(|error| error.to_string())?,
+            completed_requests: row.try_get("completed").map_err(|error| error.to_string())?,
+            failed_requests: row.try_get("failed").map_err(|error| error.to_string())?,
+            pool_active_connections: (size as usize).saturating_sub(idle),
+            pool_idle_connections: idle,
+            pool_max_connections: self.pool.options().get_max_connections(),
+        })
+    }
+
     /// Retrieve a request's durable outcome after a caller disconnects or a
     /// process restart. Terminal records are retained for a bounded period.
     pub async fn status(&self, request_id: &str) -> Result<Option<WriteRequestStatus>, String> {
@@ -284,6 +324,11 @@ impl SqliteWriteQueue {
             requester,
             statements,
         };
+        let encoded = serde_json::to_vec(&request)
+            .map_err(|error| format!("SQLite write request serialization failed: {error}"))?;
+        if encoded.len() > MAX_REQUEST_BYTES {
+            return Err("SQLite write request exceeds the 1 MiB limit".into());
+        }
         let (accepted_tx, accepted_rx) = oneshot::channel();
         let (completed_tx, completed_rx) = oneshot::channel();
         self.sender
@@ -335,7 +380,10 @@ async fn process_request(
     pool: &SqlitePool,
     request: &PersistedRequest,
 ) -> Result<WriteResult, String> {
-    let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("SQLite writer transaction begin failed: {error}"))?;
     let mut rows_affected = 0u64;
     let mut last_insert_rowid = 0i64;
 
@@ -544,6 +592,41 @@ mod tests {
         let status = writer.status(&request_id).await.unwrap().unwrap();
         assert_eq!(status.status, "failed");
         assert!(status.error.is_some());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn metrics_report_queue_and_pool_pressure_without_sql_payloads() {
+        let (pool, writer) = queue().await;
+        writer
+            .execute(
+                "metrics-success",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("visible".into())],
+                )],
+            )
+            .await
+            .unwrap();
+        let failed = writer
+            .execute(
+                "metrics-failure",
+                vec![WriteStatement::new(
+                    "INSERT INTO missing_table(value) VALUES(?)",
+                    vec![SqliteValue::Text("not-visible".into())],
+                )],
+            )
+            .await;
+        assert!(failed.is_err());
+
+        let metrics = writer.metrics().await.unwrap();
+        assert_eq!(metrics.database_name, "test");
+        assert_eq!(metrics.queued_requests, 0);
+        assert_eq!(metrics.completed_requests, 1);
+        assert_eq!(metrics.failed_requests, 1);
+        assert_eq!(metrics.queue_capacity, DEFAULT_QUEUE_CAPACITY);
+        assert!(metrics.queue_available_slots <= metrics.queue_capacity);
+        assert!(metrics.pool_max_connections >= 1);
         pool.close().await;
     }
 
