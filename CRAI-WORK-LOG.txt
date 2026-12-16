@@ -2973,3 +2973,56 @@ Next Agent Execution targets:
   cancellation follow-up operations.
 - Continue distinguishing read-only Pool queries from production writes and
   retain Pool-backed implementations only for cfg(test) fixtures.
+
+
+2026-12-16 — Agent Execution Writer integration: stale recovery + run/job creation
+---------------------------------------------------------------------------------
+- Migrated stale Agent Run recovery to typed Writer operation
+  AgentStaleRunsRecover and Task IPC route agent.run.stale.recover.
+  All three production recovery call sites now use state.agent_writer.
+- The stale-run transition, execution-span interruption, dispatch epoch
+  invalidation/retry scheduling, linked Project Task failure transition and
+  stale-recovery audit event now execute in one Writer transaction. The
+  recovery cutoff and timestamp are captured once in the command.
+- Migrated Toolchain Job and Asset Job creation initiated by Agent Actions to
+  AgentRunAssetJobCreate / Task IPC route agent.run.asset_job.create.
+  Asset Job creation, Agent Run-to-job idempotency mapping and Agent Control
+  audit event now share one Writer transaction. Existing policy checks,
+  permission checks, linked-project/directory validation and action idempotency
+  lookup remain in the action handler.
+- Migrated initial Agent Run creation to AgentRunCreate / Task IPC route
+  agent.run.create. Agent Run row, initial execution-state plan, fenced
+  Task Dispatch binding and agent_run.started audit event now commit in one
+  Writer transaction.
+- Task dispatch identity is validated before enqueue; the Writer revalidates
+  the owner, epoch, project, task, parent execution and live lease at commit.
+  A stale/consumed dispatch returns CONFLICT and the Writer rolls back the
+  newly inserted Agent Run and execution-state row.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm all three migrated transaction helpers contain no Pool acquire,
+  BEGIN, COMMIT or ROLLBACK; all production recovery call sites use Writer;
+  and the three Writer variants, submit APIs and IPC routes are present.
+- No cargo fmt/check/clippy/tests, stale-recovery race tests, job idempotency
+  races, queue saturation/recovery tests or Windows runtime validation were
+  executed. Source inspection only; no test/build pass is claimed.
+
+Recent commits:
+- f75f58b5729a0bb022214141e144c2fda09070a3
+- 16ab29d5bf976201df4ef6a41576dc58d2e22aaf
+- 1577d1b44615a8ce96be34b16cefc67caf8098c6
+- 40efdea7043ef070b72d8f177153a4175f7f8b65
+- dc4afe7803d88fc49a8507ce9f4a1d39d710d414
+- 2c2a961c1b59915a634c4525c35ae65954b8faa2
+- 929f3f87173ea9114c94bee24e5c7de39c83973b
+- 27c6dd577fd627a5f6fd4fbb7052971e878059e7
+- 9332630cb913c154ce19340d798b8a4e2720c9c9
+- 8cfb3c5ee513a50af696c8f35625abf22c10e571
+
+Next Agent Execution targets:
+- Migrate the remaining Agent Run span-link write and audit all Agent
+  Execution single-statement Pool writes that bypass Writer.
+- Move Agent Experience revision tracking / consolidation writes into the
+  Writer without putting the unchanged-snapshot read fast path behind the
+  queue or changing the persisted experience/consolidation data.
+- Continue through remaining production direct writes and dispatch lifecycle
+  transitions; preserve existing test-only Pool fixtures.
