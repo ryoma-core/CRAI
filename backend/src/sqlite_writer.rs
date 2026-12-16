@@ -976,6 +976,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn writer_chains_returned_text_inside_one_atomic_transaction() {
+        let (pool, writer) = queue().await;
+        sqlx::query("CREATE TABLE writer_chain_sources(id TEXT PRIMARY KEY, canonical_url TEXT UNIQUE)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE writer_chain_versions(id TEXT PRIMARY KEY, source_id TEXT NOT NULL, payload TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let result = writer
+            .execute(
+                "chained-returning-text",
+                vec![
+                    WriteStatement::new(
+                        "INSERT INTO writer_chain_sources(id,canonical_url) VALUES(?,?) ON CONFLICT(canonical_url) DO UPDATE SET canonical_url=excluded.canonical_url RETURNING id",
+                        vec![
+                            SqliteValue::Text("source-1".into()),
+                            SqliteValue::Text("https://example.test/source".into()),
+                        ],
+                    )
+                    .returning_text(),
+                    WriteStatement::new(
+                        "INSERT INTO writer_chain_versions(id,source_id,payload) VALUES(?,?,?)",
+                        vec![
+                            SqliteValue::Text("version-1".into()),
+                            SqliteValue::PreviousText,
+                            SqliteValue::Text("archived".into()),
+                        ],
+                    )
+                    .expect_rows_affected(1),
+                ],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(result.returned_text.as_deref(), Some("source-1"));
+        let source_id: String = sqlx::query_scalar(
+            "SELECT source_id FROM writer_chain_versions WHERE id='version-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(source_id, "source-1");
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn metrics_report_queue_and_pool_pressure_without_sql_payloads() {
         let (pool, writer) = queue().await;
         writer
