@@ -14,7 +14,10 @@ use std::{
     },
     time::Instant,
 };
-use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard};
+use tokio::{
+    sync::{mpsc, oneshot, watch, Mutex, OwnedMutexGuard},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 const DEFAULT_QUEUE_CAPACITY: usize = 256;
@@ -192,6 +195,8 @@ pub struct SqliteWriteQueue {
     pool: SqlitePool,
     write_lock: Arc<Mutex<()>>,
     timing: Arc<WriterTiming>,
+    shutdown_signal: watch::Sender<bool>,
+    worker: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 pub struct WriteTicket {
@@ -254,12 +259,13 @@ impl SqliteWriteQueue {
         .await?;
 
         let (sender, mut receiver) = mpsc::channel::<Enqueue>(capacity);
+        let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
         let worker_write_lock = write_lock.clone();
         let timing = Arc::new(WriterTiming::default());
         let worker_timing = timing.clone();
-        tokio::spawn(async move {
+        let worker = tokio::spawn(async move {
             // Recover requests accepted before a prior process terminated.
             let pending = load_pending(&worker_pool).await;
             match pending {
@@ -279,7 +285,30 @@ impl SqliteWriteQueue {
                 Err(error) => eprintln!("SQLite writer could not load pending requests: {error}"),
             }
 
-            while let Some(envelope) = receiver.recv().await {
+            let mut shutting_down = false;
+            loop {
+                let envelope = if shutting_down {
+                    receiver.recv().await
+                } else {
+                    tokio::select! {
+                        biased;
+                        changed = shutdown_receiver.changed() => {
+                            if changed.is_err() || *shutdown_receiver.borrow() {
+                                receiver.close();
+                                shutting_down = true;
+                            }
+                            None
+                        }
+                        envelope = receiver.recv() => envelope,
+                    }
+                };
+                let Some(envelope) = envelope else {
+                    if shutting_down || receiver.is_closed() {
+                        break;
+                    }
+                    continue;
+                };
+
                 let encoded = match serde_json::to_string(&envelope.request) {
                     Ok(value) if value.len() <= MAX_REQUEST_BYTES => value,
                     Ok(_) => {
@@ -331,6 +360,8 @@ impl SqliteWriteQueue {
             pool,
             write_lock,
             timing,
+            shutdown_signal,
+            worker: Arc::new(Mutex::new(Some(worker))),
         })
     }
 
@@ -345,6 +376,19 @@ impl SqliteWriteQueue {
         self.write_lock.clone().lock_owned().await
     }
 
+    /// Stop accepting writes, drain all requests already admitted to the
+    /// bounded queue, wait for the worker to exit, and checkpoint the WAL.
+    /// The caller closes the shared SqlitePool after this method succeeds.
+    pub async fn shutdown(&self) -> Result<(i64, i64, i64), String> {
+        self.shutdown_signal.send_replace(true);
+        if let Some(worker) = self.worker.lock().await.take() {
+            worker
+                .await
+                .map_err(|error| format!("SQLite writer worker join failed: {error}"))?;
+        }
+        self.checkpoint_wal_direct().await
+    }
+
     /// Drain all writes admitted before this call, then checkpoint the WAL
     /// outside a transaction. A non-zero SQLite busy result is surfaced so
     /// shutdown code cannot mistake a partial checkpoint for a clean close.
@@ -356,9 +400,16 @@ impl SqliteWriteQueue {
         .await
         .map_err(|error| format!("SQLite writer barrier failed before WAL checkpoint: {error}"))?;
 
+        self.checkpoint_wal_direct().await
+    }
+
+    async fn checkpoint_wal_direct(&self) -> Result<(i64, i64, i64), String> {
         let acquire_started = Instant::now();
-        let mut connection =
-            self.pool.acquire().await.map_err(|error| {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| {
                 format!("SQLite WAL checkpoint connection acquire failed: {error}")
             })?;
         self.timing.record_acquire(acquire_started.elapsed());
