@@ -1416,7 +1416,11 @@ pub async fn restore(
         })
 }
 
-pub fn spawn_auto_worker(pool: SqlitePool, root: PathBuf) {
+pub fn spawn_auto_worker(
+    pool: SqlitePool,
+    root: PathBuf,
+    disk_io: crate::disk_io_pressure::DiskIoPressure,
+) {
     let enabled = std::env::var("CRAI_COLD_ARCHIVE_AUTO_COMPACT")
         .map(|v| {
             matches!(
@@ -1431,6 +1435,16 @@ pub fn spawn_auto_worker(pool: SqlitePool, root: PathBuf) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
+            loop {
+                let backoff = disk_io.background_backoff().await;
+                if backoff.is_zero() {
+                    break;
+                }
+                eprintln!(
+                    "Cold Archive maintenance deferred for {backoff:?} due to disk I/O pressure."
+                );
+                tokio::time::sleep(backoff).await;
+            }
             match compact_eligible(pool.clone(), root.clone(), RETENTION_DAYS, 100).await {
                 Ok(stats) => eprintln!(
                     "Cold Archive maintenance: conversations={} messages={} skipped={}",
