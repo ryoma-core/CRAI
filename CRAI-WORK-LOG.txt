@@ -807,3 +807,34 @@ Remaining:
   contract and independent process lifecycle wiring.
 - Add actual multi-process Windows E2E and LLM-as-peer coverage before marking
   P0-9 complete.
+
+2026-12-16 — P0-3 Writer queue admission deadline
+------------------------------------------------
+Implemented on master:
+- Consolidated durable request enqueue/admission acknowledgement into
+  enqueue_persisted_request().
+- Task-based generic writes and both typed cross-system ledger operations now
+  use the Task Envelope deadline for bounded queue-capacity wait and durable
+  journal-admission acknowledgement.
+- A saturated bounded queue can no longer hold a Task caller beyond its
+  declared deadline. A timeout after enqueue but before the journal
+  acknowledgement is explicitly reported as requiring reconciliation by the
+  same task ID; retrying the same ID remains protected by Writer idempotency.
+- Existing non-Task submit APIs retain their prior await/backpressure behavior.
+
+Changed file:
+- backend/src/sqlite_writer.rs
+
+Commit:
+- 6a644dc3f5d3501a0682739a208493232b02535f
+
+Verification:
+- Source update committed directly to master.
+- Rust formatting, compilation and tests were NOT run. Queue saturation,
+  admission-timeout and retry-by-task-ID scenarios still require executable
+  tests on Windows.
+
+Remaining:
+- Queue admission is now deadline-bounded for Task-based operations, but
+  cancellation propagation during execution, queue recovery fault injection,
+  and independent Writer Agent process hosting remain open.
