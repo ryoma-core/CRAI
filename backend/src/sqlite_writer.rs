@@ -299,6 +299,9 @@ enum WriterOperation {
     AssetJobPriorityUpdate {
         command: crate::asset::UpdateAssetJobPriorityCommand,
     },
+    AssetJobApprove {
+        command: crate::asset::ApproveAssetJobCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1574,6 +1577,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_approve_asset_job_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::asset::ApproveAssetJobCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "asset.job.approve")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AssetJobApprove { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_update_asset_job_priority_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -1935,6 +1953,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AssetJobPriorityUpdate { command } =>
                 crate::asset::update_asset_job_priority_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AssetJobApprove { command } =>
+                crate::asset::approve_asset_job_in_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchCreate { command } =>
