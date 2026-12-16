@@ -12017,16 +12017,22 @@ pub async fn attach_verification(
         if let Some(items) = results.as_array_mut() {
             items.push(rollback_result);
         }
-        sqlx::query(
-            "UPDATE agent_runs SET result_json=?,updated_at_unix=? WHERE id=? AND project_id=?",
-        )
-        .bind(results.to_string())
-        .bind(now_unix())
-        .bind(run_id.clone())
-        .bind(project_id.clone())
-        .execute(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        state
+            .agent_writer
+            .execute(
+                "agent_execution.persist_automatic_rollback_result",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "UPDATE agent_runs SET result_json=?,updated_at_unix=? WHERE id=? AND project_id=?",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(results.to_string()),
+                        crate::sqlite_writer::SqliteValue::Integer(now_unix()),
+                        crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                    ],
+                )],
+            )
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
     let repair_memory_result = record_repair_strategy_outcomes(
