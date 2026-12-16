@@ -10249,6 +10249,122 @@ fn repair_error_fingerprint(results: &[Value], rejected_patch: bool) -> (String,
     (fingerprint, summary)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ClaimAgentRepairAttemptCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub error_fingerprint: String,
+    pub error_summary: String,
+    pub failure_class: String,
+    pub strategy_id: String,
+    pub strategy_text: String,
+}
+
+pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &ClaimAgentRepairAttemptCommand,
+) -> Result<Value, String> {
+    if command.error_fingerprint.len() != 64
+        || !command.error_fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
+    }
+    let now = now_unix();
+    let attempt_id = Uuid::new_v4().to_string();
+    let inserted = sqlx::query(
+        "INSERT INTO agent_run_repair_attempts
+         (id,project_id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
+         SELECT ?,?,?,(
+             SELECT COUNT(*)+1 FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?
+         ),?,?,?
+         WHERE (
+             SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?
+         ) < 3
+         AND EXISTS(
+            SELECT 1 FROM agent_runs
+            WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL
+         )
+         AND NOT EXISTS(
+            SELECT 1 FROM agent_run_repair_attempts
+            WHERE project_id=? AND run_id=? AND error_fingerprint=?
+         )",
+    ).bind(attempt_id.clone()).bind(command.project_id.clone()).bind(command.run_id.clone())
+        .bind(command.project_id.clone()).bind(command.run_id.clone())
+        .bind(command.error_fingerprint.clone()).bind(truncate_text(&command.error_summary, 1200)).bind(now)
+        .bind(command.project_id.clone()).bind(command.run_id.clone())
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .bind(command.project_id.clone()).bind(command.run_id.clone()).bind(command.error_fingerprint.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if inserted.rows_affected() != 1 {
+        return Ok(json!({"claimed":false}));
+    }
+    sqlx::query(
+        "UPDATE agent_run_repair_attempts
+         SET parent_execution_id=(SELECT parent_execution_id FROM agent_runs WHERE id=? AND project_id=?)
+         WHERE id=? AND project_id=? AND run_id=?",
+    ).bind(command.run_id.clone()).bind(command.project_id.clone()).bind(attempt_id.clone())
+        .bind(command.project_id.clone()).bind(command.run_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    let attempt_number: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
+    ).bind(command.project_id.clone()).bind(command.run_id.clone())
+        .fetch_one(&mut *connection).await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO agent_repair_runs
+         (id,project_id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix)
+         VALUES(?,?,?,'active',?,?,?)
+         ON CONFLICT(project_id,run_id) DO UPDATE SET
+             status='active',current_attempt_id=excluded.current_attempt_id,
+             updated_at_unix=excluded.updated_at_unix,interrupted_at_unix=NULL,last_error=''",
+    ).bind(Uuid::new_v4().to_string()).bind(command.project_id.clone()).bind(command.run_id.clone())
+        .bind(attempt_id.clone()).bind(now).bind(now)
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
+    ).bind(now).bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Ok(json!({"claimed":false}));
+    }
+    sqlx::query(
+        "INSERT INTO agent_repair_strategy_attempts
+         (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix)
+         VALUES(?,?,?,?,?,?,'pending','',?)",
+    ).bind(attempt_id.clone()).bind(command.project_id.clone()).bind(command.run_id.clone())
+        .bind(command.failure_class.clone()).bind(command.strategy_id.clone())
+        .bind(command.strategy_text.clone()).bind(now)
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    agent_control::record_event_in_transaction_owned(
+        connection, command.project_id.clone(), "agent_run.repair_claimed".to_owned(),
+        Some(command.run_id.clone()),
+        json!({
+            "repair_attempt":attempt_number,"max_repair_attempts":3,
+            "error_fingerprint":command.error_fingerprint,
+            "error_summary":truncate_text(&command.error_summary,1200),
+            "duplicate_fingerprint_blocked":true,"claimed_at_unix":now
+        }),
+    ).await.map_err(|error| format!("Could not audit Agent Run repair claim: {error}"))?;
+    Ok(json!({"claimed":true,"attempt_id":attempt_id,"attempt_number":attempt_number}))
+}
+
+async fn claim_repair_attempt_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, error_fingerprint: String,
+    error_summary: String, failure_class: String, strategy_id: String, strategy_text: String,
+) -> Result<bool, String> {
+    let command = ClaimAgentRepairAttemptCommand {
+        project_id, run_id, error_fingerprint, error_summary, failure_class, strategy_id, strategy_text,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.repair.attempt.claim");
+    let ticket = writer.submit_claim_agent_repair_attempt_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Claim Agent repair attempt: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent repair claim result: {error}"))?;
+    Ok(payload.get("claimed").and_then(Value::as_bool).unwrap_or(false))
+}
+
+#[cfg(test)]
 async fn claim_repair_attempt(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -13630,8 +13746,8 @@ pub(crate) async fn resume_run_impl(
                 failure_class.to_owned(),
             )
             .await;
-            let claimed = claim_repair_attempt(
-                state.agent_db.clone(),
+            let claimed = claim_repair_attempt_queued(
+                &state.agent_writer,
                 project_id.clone(),
                 run_id.clone(),
                 fingerprint.clone(),
