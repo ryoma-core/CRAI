@@ -1881,7 +1881,9 @@ mod elasticsearch_workspace_e2e_tests {
     async fn elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context() {
         if env::var("CRAI_ELASTICSEARCH_URL").is_err() {
             if env_flag("CRAI_ELASTICSEARCH_REQUIRED") {
-                panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled, but the Elasticsearch E2E endpoint is missing.");
+                panic!(
+                    "CRAI_ELASTICSEARCH_REQUIRED is enabled, but the Elasticsearch E2E endpoint is missing."
+                );
             }
             eprintln!(
                 "Skipping Elasticsearch workspace E2E: CRAI_ELASTICSEARCH_URL is not configured."
@@ -2117,7 +2119,10 @@ mod elasticsearch_workspace_e2e_tests {
             .cleanup_execution_after_delivery(&execution_id)
             .await
             .unwrap();
-        assert!(removed > 0, "delivery ACK must eagerly delete the execution workspace");
+        assert!(
+            removed > 0,
+            "delivery ACK must eagerly delete the execution workspace"
+        );
         assert!(
             manager.find_workspace_id(&execution_id).await.unwrap().is_none(),
             "delivery ACK must remove the workspace metadata"
@@ -2153,9 +2158,15 @@ mod elasticsearch_workspace_e2e_tests {
             .send()
             .await
             .unwrap();
-        assert!(expired.status().is_success(), "test must expire the orphan workspace lease");
+        assert!(
+            expired.status().is_success(),
+            "test must expire the orphan workspace lease"
+        );
         let reclaimed = manager.reclaim_expired().await.unwrap();
-        assert!(reclaimed > 0, "TTL reclaimer must delete an expired orphan workspace");
+        assert!(
+            reclaimed > 0,
+            "TTL reclaimer must delete an expired orphan workspace"
+        );
         assert!(
             manager.find_workspace_id(&other_execution_id).await.unwrap().is_none(),
             "TTL recovery must remove the orphan workspace metadata"

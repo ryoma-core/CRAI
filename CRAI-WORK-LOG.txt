@@ -3482,3 +3482,15 @@ Next:
 - These are source/workflow changes only. The updated commit must pass the
   newly triggered Windows CI and live Elasticsearch E2E before being marked
   verified.
+
+
+2026-12-17 — CI syntax failure: Adaptive Replanning result envelope
+-------------------------------------------------------------------
+- GitHub Actions run 786 reached Backend Rust formatting and reported an
+  unexpected closing delimiter in backend/src/adaptive_replanning.rs:335.
+- The Writer transaction returned one extra closing parenthesis after the
+  replan result JSON. Corrected the expression to close json! and Ok exactly
+  once each.
+- Also normalized the newly added Cognitive Workspace E2E assertions to
+  rustfmt layout before the next Windows validation attempt.
+- Cargo format/check/tests have not yet run successfully on this revision.

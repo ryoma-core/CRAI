@@ -332,7 +332,7 @@ pub(crate) async fn replan_project_in_writer_transaction(
         "dag_valid": true,
         "completed_and_active_work_preserved": true,
         "scheduler_dispatch": "not_triggered; normal verification and lease-backed dispatch lifecycle remains authoritative"
-    })))
+    }))
 }
 
 async fn replan_project_queued(
