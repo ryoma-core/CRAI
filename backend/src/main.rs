@@ -2500,148 +2500,78 @@ async fn acquire_knowledge_source(
     })?;
 
     let now = unix_timestamp()?;
-    let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Agent database connection failed",
-                "details": error.to_string()
-            })),
-        )
-    })?;
-    let mut transaction = (&mut *transaction_connection).begin().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Agent database transaction failed", "details": error.to_string() })),
-        )
-    })?;
-
-    sqlx::query(
-        "INSERT INTO knowledge_sources
-         (id, canonical_url, title, publisher, domain, document_type, created_at_unix)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(canonical_url) DO NOTHING",
-    )
-    .bind(&source_id)
-    .bind(&canonical_url)
-    .bind(request.title.as_deref())
-    .bind(request.publisher.as_deref())
-    .bind(&domain)
-    .bind(request.document_type.as_deref().or(Some(archive.content_type.as_str())))
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source metadata could not be saved", "details": error.to_string() })),
-        )
-    })?;
-
-    let persisted_source_id: String = sqlx::query_scalar(
-        "SELECT id FROM knowledge_sources WHERE canonical_url = ?",
-    )
-    .bind(&canonical_url)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source metadata could not be loaded", "details": error.to_string() })),
-        )
-    })?;
-
-    let predecessor_version_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM knowledge_source_versions
-         WHERE source_id = ? ORDER BY acquired_at_unix DESC, rowid DESC LIMIT 1",
-    )
-    .bind(&persisted_source_id)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source version history could not be loaded", "details": error.to_string() })),
-        )
-    })?;
-
     let version_id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO knowledge_source_versions
-         (id, source_id, research_request_id, predecessor_version_id, version_label, published_at, updated_at,
-          acquired_at_unix, content_type, content_sha256, archive_relative_path, acquisition_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')
-         ON CONFLICT(source_id, content_sha256) DO NOTHING",
-    )
-    .bind(&version_id)
-    .bind(&persisted_source_id)
-    .bind(request.research_request_id.as_deref())
-    .bind(predecessor_version_id.as_deref())
-    .bind(request.version_label.as_deref())
-    .bind(request.published_at.as_deref())
-    .bind(request.updated_at.as_deref())
-    .bind(now)
-    .bind(&archive.content_type)
-    .bind(&archive.sha256)
-    .bind(&archive.relative_path)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source version could not be saved", "details": error.to_string() })),
+    let mut statements = vec![
+        sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_sources (id,canonical_url,title,publisher,domain,document_type,created_at_unix) VALUES (?,?,?,?,?,?,?) ON CONFLICT(canonical_url) DO UPDATE SET canonical_url=excluded.canonical_url RETURNING id",
+            vec![
+                sqlite_writer::SqliteValue::Text(source_id.clone()),
+                sqlite_writer::SqliteValue::Text(canonical_url.clone()),
+                request.title.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                request.publisher.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                sqlite_writer::SqliteValue::Text(domain.clone()),
+                request.document_type.clone().or_else(|| Some(archive.content_type.clone()))
+                    .map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
         )
-    })?;
-
-    let persisted_version_id: String = sqlx::query_scalar(
-        "SELECT id FROM knowledge_source_versions WHERE source_id = ? AND content_sha256 = ?",
-    )
-    .bind(&persisted_source_id)
-    .bind(&archive.sha256)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source version could not be loaded", "details": error.to_string() })),
+        .returning_text(),
+        sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_source_versions (id,source_id,research_request_id,predecessor_version_id,version_label,published_at,updated_at,acquired_at_unix,content_type,content_sha256,archive_relative_path,acquisition_status) VALUES (?, ?, ?, (SELECT id FROM knowledge_source_versions WHERE source_id=? ORDER BY acquired_at_unix DESC,rowid DESC LIMIT 1), ?, ?, ?, ?, ?, ?, ?, 'complete') ON CONFLICT(source_id,content_sha256) DO UPDATE SET content_sha256=excluded.content_sha256 RETURNING source_id || char(31) || id",
+            vec![
+                sqlite_writer::SqliteValue::Text(version_id.clone()),
+                sqlite_writer::SqliteValue::PreviousText,
+                request.research_request_id.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                sqlite_writer::SqliteValue::PreviousText,
+                request.version_label.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                request.published_at.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                request.updated_at.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                sqlite_writer::SqliteValue::Integer(now),
+                sqlite_writer::SqliteValue::Text(archive.content_type.clone()),
+                sqlite_writer::SqliteValue::Text(archive.sha256.clone()),
+                sqlite_writer::SqliteValue::Text(archive.relative_path.clone()),
+            ],
         )
-    })?;
+        .returning_text(),
+    ];
 
     if let Some(request_id) = request.research_request_id.as_deref() {
-        sqlx::query(
-            "UPDATE knowledge_research_requests
-             SET status = 'completed', error = NULL, updated_at_unix = ?
-             WHERE id = ?",
-        )
-        .bind(now)
-        .bind(request_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Research request status could not be updated", "details": error.to_string() })),
-        ))?;
+        statements.push(sqlite_writer::WriteStatement::new(
+            "UPDATE knowledge_research_requests SET status='completed',error=NULL,updated_at_unix=? WHERE id=?",
+            vec![
+                sqlite_writer::SqliteValue::Integer(now),
+                sqlite_writer::SqliteValue::Text(request_id.to_owned()),
+            ],
+        ));
     }
-
     if let Some(candidate_id) = request.candidate_id.as_deref() {
-        sqlx::query(
-            "UPDATE knowledge_research_candidates SET status = 'acquired' WHERE id = ?",
-        )
-        .bind(candidate_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Search candidate status could not be updated", "details": error.to_string() })),
-        ))?;
+        statements.push(sqlite_writer::WriteStatement::new(
+            "UPDATE knowledge_research_candidates SET status='acquired' WHERE id=?",
+            vec![sqlite_writer::SqliteValue::Text(candidate_id.to_owned())],
+        ));
     }
 
-    transaction.commit().await.map_err(|error| {
-        (
+    let write_result = state.agent_writer.execute(
+        "knowledge.persist_acquired_source_transaction",
+        statements,
+    ).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({
+            "error": "Source metadata transaction could not be committed",
+            "details": error
+        })),
+    ))?;
+    let persisted_identity = write_result.returned_text.ok_or_else(|| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Source metadata transaction returned no persisted identity" })),
+    ))?;
+    let (persisted_source_id, persisted_version_id) = persisted_identity
+        .split_once('\u{1f}')
+        .map(|(source_id, version_id)| (source_id.to_owned(), version_id.to_owned()))
+        .ok_or_else(|| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source metadata transaction could not be committed", "details": error.to_string() })),
-        )
-    })?;
+            Json(json!({ "error": "Source metadata transaction returned an invalid identity" })),
+        ))?;
 
     Ok(Json(json!({
         "source_id": persisted_source_id,
