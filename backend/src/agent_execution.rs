@@ -12373,7 +12373,7 @@ pub async fn process_chat_response(
         None
     };
     let (status, cancelled) = finalize_agent_run(
-        state.agent_db.clone(),
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         status.to_owned(),
@@ -14515,7 +14515,7 @@ pub(crate) async fn resume_run_impl(
         None
     };
     let (status, cancelled) = finalize_agent_run(
-        state.agent_db.clone(),
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         status.to_owned(),
