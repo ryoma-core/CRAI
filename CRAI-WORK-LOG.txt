@@ -2226,3 +2226,29 @@ Remaining Asset runtime operations:
 - upload_artifact (filesystem publication and metadata reconciliation)
 - report_job_result
 - promote_asset (new and retry paths)
+
+
+2026-12-16 — Asset Job creation Writer migration
+----------------------------------------------
+- Moved Asset Job row creation, initial conversation message, linked-project
+  lookup, trusted Cross-System Ledger append and Audit event into
+  create_asset_job_in_transaction.
+- Kept the existing HTTP-side input validation, job-type policy checks,
+  contextual retrieval and bounded context construction unchanged.
+- Added CreateAssetJobCommand, typed Writer operation, submit API and Task IPC
+  route asset.job.create.
+- Re-fetched Asset, SQLite Writer and Task Dispatcher. Confirmed the production
+  create_job handler no longer acquires a direct transaction and submits the
+  typed Writer task. Confirmed command/helper/variant/API/dispatch/IPC route.
+- No Rust fmt/check/tests or Windows runtime validation have been run.
+  P0-1 remains OPEN.
+
+Commits:
+- fcfbaa85b74b6e738471ec7353be8d323f6d03c4 — create helper and handler.
+- 1d6686e6bd744c574cc95d81d3bef4719ca0b143 — Writer operation/API.
+- 61b0f38277d80d22c3aad242ec0862acd25f3e7a — Task IPC route.
+
+Remaining Asset runtime operations:
+- upload_artifact (filesystem publication and metadata reconciliation)
+- report_job_result
+- promote_asset (new and retry paths)
