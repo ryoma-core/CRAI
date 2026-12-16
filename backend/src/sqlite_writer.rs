@@ -544,7 +544,7 @@ impl SqliteWriteQueue {
                             let existing_intent: Option<String> =
                                 row.try_get("intent_sha256").unwrap_or(None);
                             if existing_requester != envelope.request.requester
-                                || existing_intent.as_deref().is_some_and(|value| value != intent_sha256)
+                                || existing_intent.as_deref().is_some_and(|value| value != intent_sha256.as_str())
                                 || (existing_intent.is_none() && existing_statements != encoded)
                             {
                                 Err("SQLite request ID is already bound to a different write intent".into())
