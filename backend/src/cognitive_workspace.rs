@@ -1704,6 +1704,31 @@ mod elasticsearch_workspace_e2e_tests {
             "ACKed tasks must be removed by the bounded TTL cleanup pass"
         );
 
+        let mut cancelled_task = task.clone();
+        cancelled_task.task_id = format!("task-cancel-{}", Uuid::new_v4());
+        cancelled_task.correlation_id = format!("corr-cancel-{}", Uuid::new_v4());
+        manager.enqueue_task(&execution_id, &cancelled_task).await.unwrap();
+        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
+        assert!(manager
+            .request_task_cancellation(&execution_id, &cancelled_task.task_id)
+            .await
+            .unwrap());
+        let cancelled_status = manager
+            .task_status(&execution_id, &cancelled_task.task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cancelled_status.pointer("/_source/status").and_then(Value::as_str),
+            Some("cancelled"),
+            "cancelling an unclaimed task must make it terminal"
+        );
+        assert!(manager
+            .acknowledge_task(&execution_id, &cancelled_task.task_id, Duration::ZERO)
+            .await
+            .unwrap());
+        assert!(manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1);
+
         let context = manager
             .search_context_for_execution(&execution_id, "navigation workspace evidence", 10)
             .await
