@@ -227,6 +227,9 @@ enum WriterOperation {
     CognitiveMemoryConsolidate {
         command: crate::cognitive_memory::MemoryConsolidationCommand,
     },
+    CognitiveMemoryEvaluateOne {
+        experience_id: String,
+    },
 }
 
 #[derive(Default)]
@@ -1144,6 +1147,25 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_cognitive_memory_evaluate_one_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        experience_id: impl Into<String>,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "cognitive_memory.evaluate_one")?;
+        let experience_id = experience_id.into();
+        if experience_id.trim().is_empty() || experience_id.len() > 128 {
+            return Err("Invalid cognitive experience ID".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::CognitiveMemoryEvaluateOne { experience_id }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1358,6 +1380,10 @@ async fn process_request_once(
             WriterOperation::CognitiveMemoryConsolidate { command } =>
                 crate::cognitive_memory::consolidate_memories_in_transaction(
                     &mut *transaction, command
+                ).await,
+            WriterOperation::CognitiveMemoryEvaluateOne { experience_id } =>
+                crate::engineering_intelligence::evaluate_memory_lifecycle_in_transaction(
+                    &mut *transaction, experience_id
                 ).await,
         };
         let event_result = match operation_result {
