@@ -643,29 +643,61 @@ async fn acquire_distributed_admission_inner(
 
             // CREATE TABLE IF NOT EXISTS does not evolve an existing database.
             // Add columns in place so existing FIFO waiters remain valid.
-            let _schema_writer_guard = if let Some(writer) = writer.as_ref() { Some(writer.lock_transaction().await) } else { None };
-            let mut migration = pool.begin_with("BEGIN IMMEDIATE").await
-                .map_err(|error| format!("Begin runtime admission schema migration: {error}"))?;
             let columns = sqlx::query_scalar::<_, String>(
                 "SELECT name FROM pragma_table_info('runtime_admission_waiters')",
-            ).fetch_all(&mut *migration).await
+            ).fetch_all(pool).await
                 .map_err(|error| format!("Inspect shared runtime admission wait queue schema: {error}"))?;
-            if !columns.iter().any(|column| column == "priority") {
-                sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
-                    .execute(&mut *migration).await
-                    .map_err(|error| format!("Migrate runtime admission priority: {error}"))?;
+            let add_priority = !columns.iter().any(|column| column == "priority");
+            let add_enqueue_time = !columns.iter().any(|column| column == "enqueued_at_unix");
+            if add_priority || add_enqueue_time {
+                if let Some(writer) = writer.as_ref() {
+                    let mut statements = Vec::new();
+                    if add_priority {
+                        statements.push(crate::sqlite_writer::WriteStatement::new(
+                            "ALTER TABLE runtime_admission_waiters ADD COLUMN priority INTEGER NOT NULL DEFAULT 1",
+                            vec![],
+                        ));
+                    }
+                    if add_enqueue_time {
+                        statements.push(crate::sqlite_writer::WriteStatement::new(
+                            "ALTER TABLE runtime_admission_waiters ADD COLUMN enqueued_at_unix INTEGER NOT NULL DEFAULT 0",
+                            vec![],
+                        ));
+                        let migration_now = unix_time_seconds()?;
+                        statements.push(crate::sqlite_writer::WriteStatement::new(
+                            "UPDATE runtime_admission_waiters SET enqueued_at_unix = ? WHERE enqueued_at_unix = 0",
+                            vec![crate::sqlite_writer::SqliteValue::Integer(migration_now)],
+                        ));
+                    }
+                    writer.execute("runtime-admission-migrate-waiters", statements).await?;
+                } else {
+                    #[cfg(test)]
+                    {
+                        let mut migration = pool.begin_with("BEGIN IMMEDIATE").await
+                            .map_err(|error| format!("Begin runtime admission schema migration: {error}"))?;
+                        if add_priority {
+                            sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
+                                .execute(&mut *migration).await
+                                .map_err(|error| format!("Migrate runtime admission priority: {error}"))?;
+                        }
+                        if add_enqueue_time {
+                            sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN enqueued_at_unix INTEGER NOT NULL DEFAULT 0")
+                                .execute(&mut *migration).await
+                                .map_err(|error| format!("Migrate runtime admission enqueue time: {error}"))?;
+                            let migration_now = unix_time_seconds()?;
+                            sqlx::query("UPDATE runtime_admission_waiters SET enqueued_at_unix = ? WHERE enqueued_at_unix = 0")
+                                .bind(migration_now).execute(&mut *migration).await
+                                .map_err(|error| format!("Backfill runtime admission enqueue time: {error}"))?;
+                        }
+                        migration.commit().await
+                            .map_err(|error| format!("Commit runtime admission schema migration: {error}"))?;
+                    }
+                    #[cfg(not(test))]
+                    {
+                        return Err("Runtime admission schema migration requires the SQLite Writer queue".into());
+                    }
+                }
             }
-            if !columns.iter().any(|column| column == "enqueued_at_unix") {
-                sqlx::query("ALTER TABLE runtime_admission_waiters ADD COLUMN enqueued_at_unix INTEGER NOT NULL DEFAULT 0")
-                    .execute(&mut *migration).await
-                    .map_err(|error| format!("Migrate runtime admission enqueue time: {error}"))?;
-                let migration_now = unix_time_seconds()?;
-                sqlx::query("UPDATE runtime_admission_waiters SET enqueued_at_unix = ? WHERE enqueued_at_unix = 0")
-                    .bind(migration_now).execute(&mut *migration).await
-                    .map_err(|error| format!("Backfill runtime admission enqueue time: {error}"))?;
-            }
-            migration.commit().await
-                .map_err(|error| format!("Commit runtime admission schema migration: {error}"))?;
             Ok::<(), String>(())
         })
         .await?;
