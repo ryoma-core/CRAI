@@ -312,12 +312,13 @@ impl WorkspaceManager {
                     "title": "Ephemeral Cognitive Workspace",
                     "content": "Execution-scoped temporary workspace",
                     "workspace_state": "active",
-                    "active_task_admissions": 0,
+                    "active_task_admissions": [],
                     "cleanup_requested": false,
                     "metadata": { "state": "active" }
                 })],
             )
             .await?;
+            self.refresh_index(WorkspaceIndex::Metadata).await?;
         }
         let heartbeat_interval = self.ttl.div_f32(3.0).max(Duration::from_secs(10));
         let manager = self.clone();
@@ -548,7 +549,8 @@ impl WorkspaceManager {
         let workspace_id = self.find_workspace_id(execution_id).await?
             .ok_or_else(|| format!("No active workspace for execution {execution_id}"))?;
         let metadata_id = workspace_metadata_record_id(&workspace_id, execution_id);
-        self.reserve_task_admission(&metadata_id).await?;
+        let admission_id = Uuid::new_v4().to_string();
+        self.reserve_task_admission(&metadata_id, &admission_id).await?;
 
         // The admission reservation and Closing Fence are serialized by one
         // Elasticsearch document update. Cleanup cannot pass the fence while
@@ -612,7 +614,7 @@ impl WorkspaceManager {
         // Always release the reservation, including duplicate and failed
         // creates. If delivery ACK raced with this enqueue, release activates
         // the deferred Closing Fence and the finalizer checks the created task.
-        let release_result = self.release_task_admission(&metadata_id).await;
+        let release_result = self.release_task_admission(&metadata_id, &admission_id).await;
         if let Err(release_error) = release_result {
             return Err(match enqueue_result {
                 Ok(()) => format!("Task was enqueued but admission release failed: {release_error}"),
@@ -625,7 +627,7 @@ impl WorkspaceManager {
         enqueue_result
     }
 
-    async fn reserve_task_admission(&self, metadata_id: &str) -> Result<(), String> {
+    async fn reserve_task_admission(&self, metadata_id: &str, admission_id: &str) -> Result<(), String> {
         let url = self.url(&format!(
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
             self.index_name(WorkspaceIndex::Metadata)
@@ -634,7 +636,8 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "if (ctx._source.workspace_state == 'active' && !(ctx._source.cleanup_requested ?: false)) { ctx._source.active_task_admissions = (ctx._source.active_task_admissions ?: 0) + 1; } else { ctx.op = 'noop'; }"
+                    "source": "if (ctx._source.workspace_state == 'active' && !(ctx._source.cleanup_requested ?: false)) { List admissions = ctx._source.active_task_admissions; if (admissions == null) { admissions = new ArrayList(); ctx._source.active_task_admissions = admissions; } if (!admissions.contains(params.admission_id)) { admissions.add(params.admission_id); } } else { ctx.op = 'noop'; }",
+                    "params": { "admission_id": admission_id }
                 }
             }))
             .send().await
@@ -649,7 +652,7 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    async fn release_task_admission(&self, metadata_id: &str) -> Result<(), String> {
+    async fn release_task_admission(&self, metadata_id: &str, admission_id: &str) -> Result<(), String> {
         let url = self.url(&format!(
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
             self.index_name(WorkspaceIndex::Metadata)
@@ -658,7 +661,8 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "int current = ctx._source.active_task_admissions ?: 0; ctx._source.active_task_admissions = Math.max(0, current - 1); if ((ctx._source.cleanup_requested ?: false) && ctx._source.active_task_admissions == 0) { ctx._source.workspace_state = 'closing'; }"
+                    "source": "List admissions = ctx._source.active_task_admissions; if (admissions != null) { int index = admissions.indexOf(params.admission_id); if (index >= 0) { admissions.remove(index); } } if ((ctx._source.cleanup_requested ?: false) && (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty())) { ctx._source.workspace_state = 'closing'; }",
+                    "params": { "admission_id": admission_id }
                 }
             }))
             .send().await
@@ -1049,7 +1053,7 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "ctx._source.cleanup_requested = true; if ((ctx._source.active_task_admissions ?: 0) == 0) { ctx._source.workspace_state = 'closing'; }"
+                    "source": "ctx._source.cleanup_requested = true; if (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty()) { ctx._source.workspace_state = 'closing'; }"
                 }
             }))
             .send().await
@@ -1087,7 +1091,7 @@ impl WorkspaceManager {
         let source = metadata.get("_source").unwrap_or(&metadata);
         if source.get("cleanup_requested").and_then(Value::as_bool) != Some(true)
             || source.get("workspace_state").and_then(Value::as_str) != Some("closing")
-            || source.get("active_task_admissions").and_then(Value::as_u64).unwrap_or(0) != 0
+            || source.get("active_task_admissions").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
         {
             return Ok(0);
         }
