@@ -11535,7 +11535,7 @@ pub(crate) async fn create_agent_run_in_writer_transaction(
     .bind(command.parent_execution_id.clone())
     .bind(command.project_id.clone())
     .bind(command.conversation_id.clone())
-    .bind(command.request_text)
+    .bind(command.request_text.clone())
     .bind(command.request_payload_json)
     .bind(command.initial_answer)
     .bind(command.initial_actions_json)
