@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 const PRIMARY_RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 const MODEL_STATUS_CACHE_TTL: Duration = Duration::from_millis(500);
+const MODEL_STATUS_CACHE_CAPACITY: usize = 128;
 const DEFAULT_RUNTIME_MAX_IN_FLIGHT: usize = 1;
 const MAX_RUNTIME_MAX_IN_FLIGHT: usize = 16;
 const DEFAULT_RUNTIME_QUEUE_TIMEOUT_SECS: u64 = 180;
@@ -223,8 +224,83 @@ pub struct RuntimeManager {
     active_profile: RwLock<RuntimeProfile>,
     failover_active: AtomicBool,
     last_primary_probe: Mutex<Instant>,
-    model_status_cache: Mutex<HashMap<(String, String), (Instant, String)>>,
+    model_status_cache: Mutex<ModelStatusCache>,
+    model_status_inflight: Mutex<HashMap<ModelStatusKey, Arc<OnceCell<Result<String, String>>>>>,
+    model_status_cache_epoch: AtomicU64,
     operation_timeout: Duration,
+}
+
+type ModelStatusKey = (String, String);
+
+struct CachedModelStatus {
+    checked_at: Instant,
+    status: String,
+    last_used: u64,
+}
+
+struct ModelStatusCache {
+    entries: HashMap<ModelStatusKey, CachedModelStatus>,
+    access_clock: u64,
+    capacity: usize,
+}
+
+impl ModelStatusCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            access_clock: 0,
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn next_access(&mut self) -> u64 {
+        self.access_clock = self.access_clock.wrapping_add(1).max(1);
+        self.access_clock
+    }
+
+    fn get(&mut self, key: &ModelStatusKey, now: Instant) -> Option<String> {
+        let is_fresh = self
+            .entries
+            .get(key)
+            .is_some_and(|entry| now.duration_since(entry.checked_at) < MODEL_STATUS_CACHE_TTL);
+        if !is_fresh {
+            self.entries.remove(key);
+            return None;
+        }
+        let last_used = self.next_access();
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = last_used;
+        Some(entry.status.clone())
+    }
+
+    fn insert(&mut self, key: ModelStatusKey, status: String, now: Instant) {
+        self.entries.retain(|_, entry| {
+            now.duration_since(entry.checked_at) < MODEL_STATUS_CACHE_TTL
+        });
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        let last_used = self.next_access();
+        self.entries.insert(
+            key,
+            CachedModelStatus {
+                checked_at: now,
+                status,
+                last_used,
+            },
+        );
+    }
+
+    fn invalidate(&mut self, key: &ModelStatusKey) {
+        self.entries.remove(key);
+    }
 }
 
 struct DistributedAdmissionLease {
@@ -721,7 +797,9 @@ impl RuntimeManager {
                     .checked_sub(PRIMARY_RECOVERY_PROBE_INTERVAL)
                     .unwrap_or_else(Instant::now),
             ),
-            model_status_cache: Mutex::new(HashMap::new()),
+            model_status_cache: Mutex::new(ModelStatusCache::new(MODEL_STATUS_CACHE_CAPACITY)),
+            model_status_inflight: Mutex::new(HashMap::new()),
+            model_status_cache_epoch: AtomicU64::new(0),
             operation_timeout: Duration::from_secs(180),
         }
     }
@@ -1271,14 +1349,55 @@ impl RuntimeManager {
 
     async fn model_status_at(&self, base_url: &str, model_id: &str) -> Result<String, String> {
         let cache_key = (base_url.to_string(), model_id.to_string());
-        if let Ok(cache) = self.model_status_cache.lock() {
-            if let Some((checked_at, status)) = cache.get(&cache_key) {
-                if checked_at.elapsed() < MODEL_STATUS_CACHE_TTL {
-                    return Ok(status.clone());
-                }
+        let cache_epoch = self.model_status_cache_epoch.load(Ordering::Acquire);
+        if let Ok(mut cache) = self.model_status_cache.lock() {
+            if let Some(status) = cache.get(&cache_key, Instant::now()) {
+                return Ok(status);
             }
         }
 
+        // Concurrent callers for the same router/model share one /models
+        // request. Failed lookups are shared only among current waiters.
+        let shared = self
+            .model_status_inflight
+            .lock()
+            .ok()
+            .map(|mut inflight| {
+                inflight
+                    .entry(cache_key.clone())
+                    .or_insert_with(|| Arc::new(OnceCell::new()))
+                    .clone()
+            })
+            .unwrap_or_else(|| Arc::new(OnceCell::new()));
+
+        let result = shared
+            .get_or_init(|| async { self.fetch_model_status_at(base_url, model_id).await })
+            .await
+            .clone();
+
+        if let Ok(status) = &result {
+            if self.model_status_cache_epoch.load(Ordering::Acquire) == cache_epoch {
+                if let Ok(mut cache) = self.model_status_cache.lock() {
+                    cache.insert(cache_key.clone(), status.clone(), Instant::now());
+                }
+            }
+        }
+        if let Ok(mut inflight) = self.model_status_inflight.lock() {
+            if inflight
+                .get(&cache_key)
+                .is_some_and(|current| Arc::ptr_eq(current, &shared))
+            {
+                inflight.remove(&cache_key);
+            }
+        }
+        result
+    }
+
+    async fn fetch_model_status_at(
+        &self,
+        base_url: &str,
+        model_id: &str,
+    ) -> Result<String, String> {
         let response = self
             .client
             .get(format!("{base_url}/models"))
@@ -1318,20 +1437,17 @@ impl RuntimeManager {
                 model_id
             )
         })?;
-        let status = parse_model_status(status, model_id)?;
-        if let Ok(mut cache) = self.model_status_cache.lock() {
-            let now = Instant::now();
-            cache.retain(|_, (checked_at, _)| {
-                now.duration_since(*checked_at) < MODEL_STATUS_CACHE_TTL
-            });
-            cache.insert(cache_key, (now, status.clone()));
-        }
-        Ok(status)
+        parse_model_status(status, model_id)
     }
 
     fn invalidate_model_status_at(&self, base_url: &str, model_id: &str) {
+        let cache_key = (base_url.to_string(), model_id.to_string());
+        self.model_status_cache_epoch.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut cache) = self.model_status_cache.lock() {
-            cache.remove(&(base_url.to_string(), model_id.to_string()));
+            cache.invalidate(&cache_key);
+        }
+        if let Ok(mut inflight) = self.model_status_inflight.lock() {
+            inflight.remove(&cache_key);
         }
     }
 
