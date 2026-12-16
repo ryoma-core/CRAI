@@ -60,6 +60,7 @@ pub struct RetrievalRunTrace {
 pub enum TypedRetrievalOutcome {
     Success,
     Empty,
+    Partial(Vec<String>),
     Timeout,
     Failure(String),
 }
@@ -1087,6 +1088,42 @@ impl Retriever {
                 results,
             },
             Ok(Ok(results)) => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Success,
+                results,
+            },
+        }
+    }
+
+    /// Hybrid retrieval with an explicit deadline and a machine-readable
+    /// outcome. Channel/provider fallback with usable results is reported as
+    /// Partial so callers can preserve degraded-result provenance.
+    pub async fn search_hybrid_typed(
+        &self,
+        query: &str,
+        top_k: usize,
+        timeout: Duration,
+    ) -> TypedRetrievalResult {
+        let operation = self.search_hybrid_queries_with_trace(vec![query.to_string()], top_k);
+        match tokio::time::timeout(timeout, operation).await {
+            Err(_) => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Timeout,
+                results: Vec::new(),
+            },
+            Ok((results, trace)) if results.is_empty() && !trace.fallback_reasons.is_empty() => {
+                TypedRetrievalResult {
+                    outcome: TypedRetrievalOutcome::Failure(trace.fallback_reasons.join("; ")),
+                    results,
+                }
+            }
+            Ok((results, trace)) if results.is_empty() => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Empty,
+                results,
+            },
+            Ok((results, trace)) if !trace.fallback_reasons.is_empty() => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Partial(trace.fallback_reasons),
+                results,
+            },
+            Ok((results, _)) => TypedRetrievalResult {
                 outcome: TypedRetrievalOutcome::Success,
                 results,
             },
