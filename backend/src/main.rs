@@ -1364,10 +1364,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(std::io::Error::other)?;
     println!(
         "SQLite shutdown complete: User WAL frames={}/{}, Agent WAL frames={}/{}",
-        user_checkpoint.2,
-        user_checkpoint.1,
-        agent_checkpoint.2,
-        agent_checkpoint.1
+        user_checkpoint.2, user_checkpoint.1, agent_checkpoint.2, agent_checkpoint.1
     );
     state.user_db.close().await;
     state.agent_db.close().await;
@@ -3266,15 +3263,20 @@ async fn create_knowledge_acquisition_dataset(
     }
     state
         .agent_writer
-        .execute("knowledge.create_acquisition_evaluation_dataset", statements)
+        .execute(
+            "knowledge.create_acquisition_evaluation_dataset",
+            statements,
+        )
         .await
-        .map_err(|error| (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "Dataset name/version conflict or atomic dataset persistence failed",
-                "details": error
-            })),
-        ))?;
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "Dataset name/version conflict or atomic dataset persistence failed",
+                    "details": error
+                })),
+            )
+        })?;
 
     Ok(Json(json!({
         "dataset_id": dataset_id,
