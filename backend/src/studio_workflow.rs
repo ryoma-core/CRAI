@@ -1156,6 +1156,7 @@ pub(crate) async fn build_agent_work_context(
     }))
 }
 
+#[cfg(test)]
 async fn renew_dispatch_lease(
     pool: SqlitePool,
     dispatch_id: String,
@@ -1186,6 +1187,36 @@ async fn renew_dispatch_lease(
     .execute(&mut *connection)
     .await?;
     Ok(renewed.rows_affected() == 1)
+}
+
+async fn renew_dispatch_lease_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    dispatch_id: String,
+    project_id: String,
+    lease_owner: String,
+    lease_epoch: i64,
+    now: i64,
+    renewed_until: i64,
+) -> Result<bool, String> {
+    let result = writer.execute("agent-task-dispatch-renew-lease", vec![
+        crate::sqlite_writer::WriteStatement::new(
+            "UPDATE agent_task_dispatches
+             SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
+             WHERE id=? AND project_id=? AND status IN ('claimed','running')
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?
+               AND lease_expires_at_unix<9223372036854775807",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(renewed_until),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                crate::sqlite_writer::SqliteValue::Text(dispatch_id),
+                crate::sqlite_writer::SqliteValue::Text(project_id),
+                crate::sqlite_writer::SqliteValue::Text(lease_owner),
+                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+            ],
+        ),
+    ]).await?;
+    Ok(result.rows_affected == 1)
 }
 
 async fn mark_project_task_failed_in_transaction(
@@ -1647,8 +1678,8 @@ async fn claim_ready_tasks_impl(
                         .unwrap_or_default()
                         .as_secs() as i64;
                     let renewed_until = now.saturating_add(2 * 60 * 60);
-                    let renewal = renew_dispatch_lease(
-                        heartbeat_state.agent_db.clone(),
+                    let renewal = renew_dispatch_lease_queued(
+                        &heartbeat_state.agent_writer,
                         heartbeat_dispatch.clone(),
                         heartbeat_project.clone(),
                         heartbeat_owner.clone(),
