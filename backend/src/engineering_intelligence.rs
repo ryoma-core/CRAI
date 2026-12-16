@@ -410,40 +410,13 @@ pub struct ResourcePolicyInput {
     gpu_memory_threshold_percent: f64,
     min_free_memory_mb: i64,
 }
-pub async fn evaluate_pending_experiences(
-    pool: &SqlitePool,
+pub async fn evaluate_pending_experiences_in_transaction(
+    connection: &mut SqliteConnection,
     limit: i64,
 ) -> Result<usize, sqlx::Error> {
     let now = now_unix();
     let evaluation_cutoff = now.saturating_sub(24 * 60 * 60);
-    // Most chat requests have no due lifecycle work. Avoid taking SQLite's
-    // exclusive writer reservation on that hot path; if work appears after this
-    // hint query, the next invocation will pick it up.
-    let has_due_work: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM cognitive_experiences e
-            LEFT JOIN cognitive_experience_evaluation_cursors cursor
-              ON cursor.experience_id=e.id
-            WHERE (cursor.experience_id IS NULL OR cursor.last_evaluated_at_unix<=?)
-              AND COALESCE((
-                SELECT lifecycle.evaluated_by FROM cognitive_experience_lifecycle_events lifecycle
-                WHERE lifecycle.experience_id=e.id
-                ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-              ),'crai-memory-lifecycle-policy/1')='crai-memory-lifecycle-policy/1'
-         )",
-    )
-    .bind(evaluation_cutoff)
-    .fetch_one(pool)
-    .await?;
-    if !has_due_work {
-        return Ok(0);
-    }
-
-    // Re-read the candidate set only after reserving the writer slot. This second
-    // query is authoritative and serializes lifecycle appends with operator edits
-    // and explicit experience deletion.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,e.verification_status,
                 e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,
                 e.verifier_identity,e.verified_at_unix,
@@ -460,8 +433,11 @@ pub async fn evaluate_pending_experiences(
              ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
            ),'crai-memory-lifecycle-policy/1')='crai-memory-lifecycle-policy/1'
          ORDER BY COALESCE(cursor.last_evaluated_at_unix,0),e.created_at ASC,e.id LIMIT ?"
-    ).bind(evaluation_cutoff).bind(limit.clamp(1,1000))
-     .fetch_all(&mut *tx).await?;
+    )
+    .bind(evaluation_cutoff)
+    .bind(limit.clamp(1, 1000))
+    .fetch_all(&mut *connection)
+    .await?;
     let mut evaluated = 0usize;
     for row in rows {
         let experience_id: String = row.get("id");
@@ -500,13 +476,19 @@ pub async fn evaluate_pending_experiences(
         let (next_state, reason) = classify_memory_lifecycle(outcome_class, confidence, age_days);
         let latest_state: Option<String> = row.try_get("latest_state").ok().flatten();
         sqlx::query("INSERT INTO cognitive_experience_evaluation_cursors(experience_id,last_evaluated_at_unix) VALUES(?,?) ON CONFLICT(experience_id) DO UPDATE SET last_evaluated_at_unix=excluded.last_evaluated_at_unix")
-            .bind(&experience_id).bind(now).execute(&mut *tx).await?;
+            .bind(&experience_id).bind(now).execute(&mut *connection).await?;
         if latest_state.as_deref() == Some(next_state) {
             continue;
         }
-        let evidence = json!({"category":category,"outcome_class":outcome_class,"confidence":confidence,
-            "verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days,
-            "evaluation_trigger":"automatic_pending_memory_scan"});
+        let evidence = json!({
+            "category": category,
+            "outcome_class": outcome_class,
+            "confidence": confidence,
+            "verification_status": verification_status,
+            "provenance_valid": provenance,
+            "age_days": age_days,
+            "evaluation_trigger": "automatic_pending_memory_scan"
+        });
         let id = Uuid::new_v4().to_string();
         let result = sqlx::query(
             "INSERT INTO cognitive_experience_lifecycle_events
@@ -525,26 +507,51 @@ pub async fn evaluate_pending_experiences(
         .bind(now)
         .bind(&experience_id)
         .bind(next_state)
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await?;
         evaluated += result.rows_affected() as usize;
     }
-    tx.commit().await?;
     Ok(evaluated)
 }
 
-/// Run lifecycle evaluation while holding the same fair writer gate used
-/// by queued mutations. The underlying operation retains its atomic BEGIN IMMEDIATE
-/// transaction and its read-to-write consistency guarantees.
+/// Run lifecycle evaluation as a durable Writer task. The Writer owns the
+/// transaction and the request journal records the terminal result.
 pub async fn evaluate_pending_experiences_queued(
-    pool: &SqlitePool,
+    _pool: &SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     limit: i64,
 ) -> Result<usize, String> {
-    let _writer_guard = writer.lock_transaction().await;
-    evaluate_pending_experiences(pool, limit)
-        .await
-        .map_err(|error| error.to_string())
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
+    let task = crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.cognitive_memory".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: "cognitive_memory.evaluate_pending".into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let ticket = writer.submit_cognitive_memory_evaluate_task(&task, limit).await?;
+    let result = ticket.wait().await?;
+    let payload = result.returned_text
+        .as_deref()
+        .ok_or_else(|| "Cognitive lifecycle Writer result is missing".to_string())?;
+    let value: Value = serde_json::from_str(payload)
+        .map_err(|error| format!("Cognitive lifecycle Writer result is invalid: {error}"))?;
+    Ok(value.get("evaluated").and_then(Value::as_u64).unwrap_or(0) as usize)
 }
 
 /// Lifecycle evaluation is maintenance work, not part of the chat request path.
