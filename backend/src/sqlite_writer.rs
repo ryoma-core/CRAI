@@ -815,10 +815,15 @@ async fn process_request(
             Err(error) if error.starts_with("SQLITE_RETRYABLE:") => {
                 let detail = error.trim_start_matches("SQLITE_RETRYABLE:").trim();
                 if attempt == SQLITE_CONTENTION_RETRY_LIMIT {
-                    return Err(format!(
+                    let failure = format!(
                         "SQLite write request {} exhausted {} contention retries: {}",
                         request.request_id, SQLITE_CONTENTION_RETRY_LIMIT, detail
-                    ));
+                    );
+                    let mut connection = pool.acquire().await.map_err(|acquire_error| {
+                        format!("{failure}; could not persist terminal failure: {acquire_error}")
+                    })?;
+                    mark_failed(&mut connection, &request.request_id, &failure).await?;
+                    return Err(failure);
                 }
                 let delay_ms = 20u64.saturating_mul(1u64 << attempt.min(4));
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
