@@ -3583,3 +3583,21 @@ Next:
   and Agent Message Bus evidence-reference normalization/deduplication.
 - All changes remain unverified until the next Windows Cargo Check and full
   test run complete.
+
+
+2026-12-17 — Windows Cargo Check follow-up: IPC, Writer results and partial retrieval
+-------------------------------------------------------------------------------------
+- Reduced the Backend compile failures to the remaining Agent IPC ownership,
+  permission-call, finalization reference, Cognitive Memory error conversion,
+  Workspace WriterResult and typed retrieval outcome issues.
+- Fixed task metadata borrowing in the Windows named-pipe IPC timeout paths;
+  restored mutable-reference writes in the Agent finalization wrapper while
+  keeping the transaction handler's owned payload semantics.
+- Routed the remaining project conversation permission check through the
+  shared Writer-backed permission API.
+- Converted Workspace WriterResult checks to the rows_affected field and
+  converted Cognitive Memory transaction errors to the helper's String error
+  contract.
+- Added explicit Partial retrieval handling and preserved its diagnostics in
+  the vector-only response instead of leaving the enum match non-exhaustive.
+- Re-run Windows Cargo Check and tests; this repair batch has not yet passed CI.
