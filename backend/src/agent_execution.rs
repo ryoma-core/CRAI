@@ -7872,6 +7872,7 @@ async fn run_tool_followup_inner(
         .and_then(Value::as_str);
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
+        &state.agent_writer,
         project_id.to_owned(),
         run_id.to_owned(),
         observability_task_id.map(str::to_owned),
@@ -7906,6 +7907,7 @@ async fn run_tool_followup_inner(
         .await?;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
+        &state.agent_writer,
         project_id.to_owned(),
         run_id.to_owned(),
         observability_task_id.map(str::to_owned),
@@ -7920,6 +7922,7 @@ async fn run_tool_followup_inner(
         let error = format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
         if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
             state.agent_db.clone(),
+        &state.agent_writer,
             project_id.to_owned(),
             run_id.to_owned(),
             observability_task_id.map(str::to_owned),
@@ -8006,6 +8009,7 @@ async fn run_tool_followup_inner(
                 .min(i64::MAX as u128) as i64;
             if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
                 state.agent_db.clone(),
+        &state.agent_writer,
                 project_id.to_owned(),
                 run_id.to_owned(),
                 observability_task_id.map(str::to_owned),
@@ -8046,6 +8050,7 @@ async fn run_tool_followup_inner(
             .min(i64::MAX as u128) as i64;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
+        &state.agent_writer,
         project_id.to_owned(),
         run_id.to_owned(),
         observability_task_id.map(str::to_owned),
@@ -8061,6 +8066,7 @@ async fn run_tool_followup_inner(
         .min(i64::MAX as u128) as i64;
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
+        &state.agent_writer,
         project_id.to_owned(),
         run_id.to_owned(),
         observability_task_id.map(str::to_owned),
