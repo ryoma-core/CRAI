@@ -4,8 +4,8 @@ use std::time::Duration;
 use tokio::time::{interval, MissedTickBehavior};
 
 pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    // Keep the legacy expiry columns so existing User DB files remain compatible.
-    // They are not used for TTL expiry; Working Memory has no per-run workload quota.
+    // Keep the expiry columns compatible with existing User DB files.
+    // Queued writes enforce byte budgets and an explicit execution TTL.
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS working_memory_entries (
@@ -82,6 +82,14 @@ struct WorkingMemoryBudget {
     per_run_bytes: i64,
 }
 
+fn working_memory_ttl_seconds() -> i64 {
+    std::env::var("CRAI_WORKING_MEMORY_TTL_SECS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| (60..=604_800).contains(value))
+        .unwrap_or(6 * 60 * 60)
+}
+
 impl WorkingMemoryBudget {
     fn from_environment() -> Self {
         fn configured(name: &str, default: i64) -> i64 {
@@ -151,7 +159,9 @@ async fn store_context_queued_with_budget(
                     crate::sqlite_writer::SqliteValue::Text(encoded),
                     crate::sqlite_writer::SqliteValue::Integer(encoded_bytes),
                     crate::sqlite_writer::SqliteValue::Integer(now),
-                    crate::sqlite_writer::SqliteValue::Integer(i64::MAX),
+                    crate::sqlite_writer::SqliteValue::Integer(
+                        now.saturating_add(working_memory_ttl_seconds()),
+                    ),
                     crate::sqlite_writer::SqliteValue::Integer(encoded_bytes),
                     crate::sqlite_writer::SqliteValue::Integer(budget.per_run_bytes),
                     crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
@@ -412,11 +422,12 @@ pub async fn reconcile_terminal_runs_queued(
             "working-memory-reconcile",
             vec![crate::sqlite_writer::WriteStatement::new(
                 "DELETE FROM working_memory_entries
-             WHERE EXISTS (
-                 SELECT 1 FROM query_executions execution
-                 WHERE execution.id = working_memory_entries.run_id
-                   AND execution.status IN ('answered', 'interrupted', 'failed')
-             )",
+             WHERE expires_at_unix <= unixepoch()
+                OR EXISTS (
+                    SELECT 1 FROM query_executions execution
+                    WHERE execution.id = working_memory_entries.run_id
+                      AND execution.status IN ('answered', 'interrupted', 'failed')
+                )",
                 vec![],
             )],
         )
@@ -464,9 +475,8 @@ pub async fn release_run(pool: SqlitePool, run_id: String) -> Result<u64, sqlx::
     Ok(result.rows_affected())
 }
 
-/// Reclaim only Working Memory whose authoritative QueryExecution is terminal.
-/// Live executions and rows without a matching QueryExecution are preserved:
-/// this is state-based crash recovery, not a time-based TTL policy.
+/// Reclaim expired Working Memory and rows whose authoritative QueryExecution
+/// is terminal. TTL is a safety net for orphaned runs after an abrupt shutdown.
 pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
     let mut connection = pool.acquire().await?;
     let result = sqlx::query(
@@ -764,6 +774,36 @@ mod tests {
                 "unmatched-run".to_string()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn queued_cleanup_reclaims_expired_orphaned_working_memory() {
+        let pool = test_pool().await;
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "ttl-test")
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO working_memory_entries
+             (run_id,session_id,context_json,context_bytes,created_at_unix,expires_at_unix)
+             VALUES ('expired-orphan',NULL,'{}',2,1,1),
+                   ('live-orphan',NULL,'{}',2,1,9223372036854775807)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let reclaimed = reconcile_terminal_runs_queued(&writer).await.unwrap();
+        assert_eq!(reclaimed, 1);
+
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT run_id FROM working_memory_entries ORDER BY run_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, vec!["live-orphan".to_string()]);
+        writer.shutdown().await.unwrap();
+        pool.close().await;
     }
 
     #[tokio::test]
