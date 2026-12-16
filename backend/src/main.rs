@@ -72,6 +72,7 @@ mod snapshot;
 mod source_filter;
 mod sqlite_writer;
 mod task_protocol;
+mod task_dispatcher;
 mod structured_cfg;
 mod studio_workflow;
 mod vector_search;
@@ -564,6 +565,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     cold_archive::spawn_auto_worker(state.user_db.clone(), cold_archive_root.clone());
     studio_workflow::spawn_persistent_dag_worker(state.clone());
+
+    #[cfg(windows)]
+    let (ipc_shutdown, ipc_listener) = {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let handler = task_dispatcher::ipc_handler(state.clone());
+        let listener = tokio::spawn(async move {
+            if let Err(error) = agent_ipc::windows::serve_with_shutdown(
+                agent_ipc::DEFAULT_PIPE_NAME,
+                handler,
+                shutdown_rx,
+            )
+            .await
+            {
+                eprintln!("CRAI Named Pipe listener stopped: {error}");
+            }
+        });
+        (shutdown_tx, listener)
+    };
 
     // CORS
     let cors = CorsLayer::new()
@@ -1404,6 +1423,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+
+    #[cfg(windows)]
+    {
+        ipc_shutdown.send_replace(true);
+        ipc_listener
+            .await
+            .map_err(|error| std::io::Error::other(format!("Named Pipe listener task failed: {error}")))?;
+    }
 
     // Stop new HTTP work first, then drain both durable write queues and
     // checkpoint their WAL files before releasing the Windows file handles.
