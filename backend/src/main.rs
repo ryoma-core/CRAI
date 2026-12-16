@@ -8414,6 +8414,7 @@ async fn chat(
             )
             .await?;
 
+            let _ledger_writer_guard = state.agent_writer.lock_transaction().await;
             let mut ledger_tx = agent_db.begin().await.map_err(|error| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -8815,6 +8816,7 @@ async fn chat(
                     Json(json!({ "error": "Query execution ledger event ID was not persisted" })),
                 )
             })?;
+            let _ledger_writer_guard = state.agent_writer.lock_transaction().await;
             let mut ledger_tx = agent_db.begin().await.map_err(|error| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
