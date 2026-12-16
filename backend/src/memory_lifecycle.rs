@@ -138,6 +138,58 @@ pub async fn store_retrieval_items(
     Ok(stored)
 }
 
+/// Persist bounded Working Memory evidence through the User DB writer.
+/// Requests are split into atomic batches because the writer caps a request at
+/// 32 statements; every batch remains idempotent on (run_id, source_kind, source_id).
+pub async fn store_retrieval_items_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    run_id: String,
+    items: Vec<RetrievalMemoryItem>,
+) -> Result<usize, String> {
+    const BATCH_SIZE: usize = 30;
+    let mut stored = 0usize;
+    for batch in items.chunks(BATCH_SIZE) {
+        let statements = batch
+            .iter()
+            .map(|item| {
+                if item.source_kind.trim().is_empty() || item.source_id.trim().is_empty() {
+                    return Err(
+                        "Working Memory retrieval items require source_kind and source_id".to_string()
+                    );
+                }
+                let metadata_json = serde_json::to_string(&item.metadata)
+                    .map_err(|error| error.to_string())?;
+                let content_bytes = i64::try_from(item.content.len()).map_err(|_| {
+                    "Working Memory retrieval content exceeds SQLite integer range".to_string()
+                })?;
+                Ok(crate::sqlite_writer::WriteStatement::new(
+                    r#"INSERT INTO working_memory_retrieval_items
+                       (run_id, source_kind, source_id, content, metadata_json, content_bytes)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(run_id, source_kind, source_id) DO UPDATE SET
+                         content=excluded.content,
+                         metadata_json=excluded.metadata_json,
+                         content_bytes=excluded.content_bytes"#,
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(item.source_kind.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(item.source_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(item.content.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(metadata_json),
+                        crate::sqlite_writer::SqliteValue::Integer(content_bytes),
+                    ],
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if statements.is_empty() {
+            continue;
+        }
+        let result = writer.execute("working-memory-evidence", statements).await?;
+        stored = stored.saturating_add(result.rows_affected as usize);
+    }
+    Ok(stored)
+}
+
 /// Read temporary evidence for recovery, diagnostics, or context reassembly.
 /// This never mutates the durable source archive or Knowledge Generation.
 pub async fn load_retrieval_items(
