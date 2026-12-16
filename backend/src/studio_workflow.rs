@@ -1220,7 +1220,6 @@ async fn renew_dispatch_lease_queued(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryFailureCommand {
     pub dispatch_id: String,
     pub project_id: String,
@@ -1267,6 +1266,7 @@ pub async fn fail_recovered_dispatch_in_transaction(
     Ok(json!({ "updated": true, "dispatch_id": command.dispatch_id }))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DispatchFailureCommand {
     pub dispatch_id: String,
     pub project_id: String,
