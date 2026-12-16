@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt}, sync::watch};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\crai-agent-ipc";
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -83,6 +83,7 @@ pub mod windows {
     use super::*;
     use std::io;
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+    use tokio::sync::watch;
 
     pub type HandlerFuture = Pin<Box<dyn Future<Output = IpcResponse> + Send + 'static>>;
     pub type TaskHandler = Arc<dyn Fn(IpcRequest) -> HandlerFuture + Send + Sync + 'static>;
