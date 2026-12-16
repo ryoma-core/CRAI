@@ -1191,6 +1191,68 @@ pub struct CreateJob {
     pub(crate) parameters: Value,
     pub(crate) priority: Option<i64>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAssetJobCommand {
+    pub id: String,
+    pub asset_project_id: String,
+    pub job_type: String,
+    pub title: String,
+    pub brief: String,
+    pub parameters_json: String,
+    pub priority: i64,
+    pub timestamp_unix: i64,
+}
+
+pub async fn create_asset_job_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &CreateAssetJobCommand,
+) -> Result<Value, String> {
+    sqlx::query(
+        "INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,priority,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,'awaiting_approval',?,?,?)"
+    ).bind(&command.id).bind(&command.asset_project_id).bind(&command.job_type)
+     .bind(&command.title).bind(&command.brief).bind(&command.parameters_json)
+     .bind(command.priority).bind(command.timestamp_unix).bind(command.timestamp_unix)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("ASSET_JOB_CREATE_INSERT_FAILED: {error}"))?;
+    sqlx::query(
+        "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+         VALUES(?,?,?,'user',?,?)"
+    ).bind(Uuid::new_v4().to_string()).bind(&command.asset_project_id)
+     .bind(&command.id).bind(&command.brief).bind(command.timestamp_unix)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("ASSET_JOB_CREATE_MESSAGE_FAILED: {error}"))?;
+    let linked_project_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT game_project_id FROM asset_game_project_directories WHERE asset_project_id=?
+         UNION SELECT target_project_id FROM asset_projects
+         WHERE id=? AND target_project_id IS NOT NULL",
+    ).bind(&command.asset_project_id).bind(&command.asset_project_id)
+     .fetch_all(&mut *connection).await
+     .map_err(|error| format!("ASSET_JOB_CREATE_LINK_LOOKUP_FAILED: {error}"))?;
+    for target_project_id in linked_project_ids {
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            connection, &target_project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(), event_type:"asset.job.created".into(),
+                external_event_id:format!("{}:created",command.id),
+                correlation_id:Some(command.id.clone()), actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(command.timestamp_unix),
+                payload:json!({"asset_project_id":command.asset_project_id,"job_id":command.id,
+                    "job_type":command.job_type,"status":"awaiting_approval",
+                    "priority":command.priority,"approval_required":true}),
+                evidence_refs:vec![format!("asset-job:{}",command.id)],
+            }, command.timestamp_unix,
+        ).await.map_err(|error| format!("ASSET_JOB_CREATE_LEDGER_FAILED: {error}"))?;
+        crate::agent_control::record_event_in_transaction(
+            connection, &target_project_id, "asset.job.created", Some(&command.id),
+            json!({"asset_project_id":command.asset_project_id,"job_type":command.job_type,
+                "priority":command.priority,"approval_required":true}),
+        ).await.map_err(|error| format!("ASSET_JOB_CREATE_AUDIT_FAILED: {error}"))?;
+    }
+    Ok(json!({"id":command.id,"status":"awaiting_approval",
+        "job_type":command.job_type,"priority":command.priority}))
+}
+
 pub async fn create_job(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -2069,82 +2131,27 @@ pub async fn create_job(
     let timestamp = now();
     let priority = p.priority.unwrap_or(50);
     if !(0..=100).contains(&priority) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "priority must be between 0 and 100",
-        ));
+        return Err(err(StatusCode::BAD_REQUEST, "priority must be between 0 and 100"));
     }
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    sqlx::query("INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,priority,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?,?)")
-        .bind(&id_job).bind(&id).bind(&job_type).bind(p.title.trim()).bind(p.brief.trim()).bind(params.to_string())
-        .bind(priority).bind(timestamp).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    sqlx::query("INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES(?,?,?,'user',?,?)")
-        .bind(Uuid::new_v4().to_string()).bind(&id).bind(&id_job).bind(p.brief.trim()).bind(timestamp)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let linked_project_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT game_project_id FROM asset_game_project_directories WHERE asset_project_id=?
-         UNION
-         SELECT target_project_id FROM asset_projects
-         WHERE id=? AND target_project_id IS NOT NULL",
-    )
-    .bind(&id)
-    .bind(&id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    for target_project_id in linked_project_ids {
-        crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *tx,
-            &target_project_id,
-            crate::cross_system_ledger::EventIngestRequest {
-                source: "asset".into(),
-                event_type: "asset.job.created".into(),
-                external_event_id: format!("{id_job}:created"),
-                correlation_id: Some(id_job.clone()),
-                actor: Some("asset-workspace".into()),
-                occurred_at_unix: Some(timestamp),
-                payload: json!({
-                    "asset_project_id": id,
-                    "job_id": id_job,
-                    "job_type": job_type,
-                    "status": "awaiting_approval",
-                    "priority": priority,
-                    "approval_required": true
-                }),
-                evidence_refs: vec![format!("asset-job:{id_job}")],
-            },
-            timestamp,
-        )
-        .await
+    let command = CreateAssetJobCommand {
+        id: id_job.clone(),
+        asset_project_id: id.clone(),
+        job_type: job_type.clone(),
+        title: p.title.trim().to_owned(),
+        brief: p.brief.trim().to_owned(),
+        parameters_json: params.to_string(),
+        priority,
+        timestamp_unix: timestamp,
+    };
+    let task = crate::workspace::workspace_writer_task("asset.job.create");
+    let ticket = state.agent_writer.submit_create_asset_job_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-        crate::agent_control::record_event_in_transaction(
-            &mut *tx,
-            &target_project_id,
-            "asset.job.created",
-            Some(&id_job),
-            json!({
-                "asset_project_id": id,
-                "job_type": job_type,
-                "priority": priority,
-                "approval_required": true
-            }),
-        )
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(
-        json!({"id":id_job,"status":"awaiting_approval","job_type":job_type,"priority":priority}),
-    ))
+    Ok(Json(response))
 }
+
 #[derive(Deserialize)]
 pub struct CreateAssetRevision {
     brief: String,
