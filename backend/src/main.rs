@@ -10279,7 +10279,7 @@ async fn run_knowledge_pipeline(
                 let _ = state.sync_jobs.set_stage("navigation_catalog");
             }
             let navigation_catalog =
-                navigation::synchronize_catalog_queued(&state.agent_db, &state.agent_writer, &knowledge_root)
+                navigation::synchronize_catalog_queued(&state.agent_writer, &knowledge_root)
                     .await
                     .map_err(|error| {
                         (
@@ -10552,7 +10552,7 @@ async fn run_knowledge_pipeline(
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("navigation_catalog");
     }
-    let navigation_catalog = navigation::synchronize_catalog_queued(&state.agent_db, &state.agent_writer, &knowledge_root)
+    let navigation_catalog = navigation::synchronize_catalog_queued(&state.agent_writer, &knowledge_root)
         .await
         .map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -10640,7 +10640,7 @@ async fn run_knowledge_pipeline(
 async fn sync_navigation_catalog(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    navigation::synchronize_catalog_queued(&state.agent_db, &state.agent_writer, &state.knowledge_root)
+    navigation::synchronize_catalog_queued(&state.agent_writer, &state.knowledge_root)
         .await
         .map(Json)
         .map_err(|error| {
