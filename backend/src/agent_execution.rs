@@ -13430,6 +13430,81 @@ fn agent_run_cancel_requested(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct UpdateAgentRoundProgressCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub action_round: i64,
+    pub current_action_index: i64,
+    pub complete_round: bool,
+    pub request_payload: Value,
+    pub updated_at_unix: i64,
+}
+
+pub(crate) async fn update_agent_round_progress_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: UpdateAgentRoundProgressCommand,
+) -> Result<Value, String> {
+    guard_dispatch_lease_tx(
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
+        command.request_payload,
+    ).await?;
+    if command.complete_round {
+        sqlx::query(
+            "UPDATE agent_run_rounds SET status='completed',updated_at_unix=?
+             WHERE run_id=? AND project_id=? AND action_round=?",
+        )
+        .bind(command.updated_at_unix)
+        .bind(command.run_id)
+        .bind(command.project_id)
+        .bind(command.action_round)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    } else {
+        sqlx::query(
+            "UPDATE agent_run_execution_state
+             SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1
+             WHERE run_id=? AND project_id=?",
+        )
+        .bind(command.action_round)
+        .bind(command.current_action_index)
+        .bind(command.updated_at_unix)
+        .bind(command.run_id)
+        .bind(command.project_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(json!({"persisted":true,"round_completed":command.complete_round}))
+}
+
+async fn update_agent_round_progress_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    run_id: String,
+    action_round: usize,
+    current_action_index: usize,
+    complete_round: bool,
+    request_payload: Value,
+) -> Result<(), String> {
+    let command = UpdateAgentRoundProgressCommand {
+        project_id,
+        run_id,
+        action_round: action_round as i64,
+        current_action_index: current_action_index as i64,
+        complete_round,
+        request_payload,
+        updated_at_unix: now_unix(),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.round.progress.persist");
+    let ticket = writer.submit_update_agent_round_progress_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent round progress: {error}"))?;
+    Ok(())
+}
+
 async fn execute_resumable_round(
     state: Arc<AppState>,
     project_id: String,
@@ -13477,25 +13552,10 @@ async fn execute_resumable_round(
         .get("crai_parent_execution_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    {
-        let mut tx = state
-            .agent_db
-            .begin()
-            .await
-            .map_err(|error| error.to_string())?;
-        guard_dispatch_lease_tx(
-            &mut *tx,
-            project_id.clone(),
-            run_id.clone(),
-            request_payload.clone(),
-        )
-        .await?;
-        sqlx::query(
-            "UPDATE agent_run_execution_state SET current_round=?,current_action_index=?,updated_at_unix=?,revision=revision+1 WHERE run_id=? AND project_id=?",
-        ).bind(action_round as i64).bind(next_action_index as i64).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
-         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
-        tx.commit().await.map_err(|error| error.to_string())?;
-    }
+    update_agent_round_progress_queued(
+        &state.agent_writer, project_id.clone(), run_id.clone(),
+        action_round, next_action_index, false, request_payload.clone(),
+    ).await?;
     for (index, action) in round_actions.iter().enumerate() {
         if completed.contains(&index) {
             continue;
@@ -13556,23 +13616,10 @@ async fn execute_resumable_round(
     }
     require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
         .await?;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(
-        &mut *tx,
-        project_id.clone(),
-        run_id.clone(),
-        request_payload.clone(),
-    )
-    .await?;
-    sqlx::query(
-        "UPDATE agent_run_rounds SET status='completed',updated_at_unix=? WHERE run_id=? AND project_id=? AND action_round=?",
-    ).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone()).bind(action_round as i64)
-     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
-    tx.commit().await.map_err(|error| error.to_string())?;
+    update_agent_round_progress_queued(
+        &state.agent_writer, project_id.clone(), run_id.clone(),
+        action_round, 0, true, request_payload.clone(),
+    ).await?;
     Ok(())
 }
 
