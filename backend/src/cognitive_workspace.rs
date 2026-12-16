@@ -625,7 +625,7 @@ impl WorkspaceManager {
         let candidates: Value = self.authenticated(self.client.post(&search_url))
             .json(&json!({
                 "size": 32,
-                "sort": [{ "created_at_unix": "asc" }, { "_id": "asc" }],
+                "sort": [{ "created_at_unix": "asc" }, { "source_id": "asc" }],
                 "_source": ["task", "status"],
                 "query": {
                     "bool": {
@@ -1702,6 +1702,7 @@ mod elasticsearch_workspace_e2e_tests {
             .acknowledge_task(&execution_id, &retried.task_id, Duration::ZERO)
             .await
             .unwrap());
+        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
         assert!(
             manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1,
             "ACKed tasks must be removed by the bounded TTL cleanup pass"
@@ -1730,6 +1731,7 @@ mod elasticsearch_workspace_e2e_tests {
             .acknowledge_task(&execution_id, &cancelled_task.task_id, Duration::ZERO)
             .await
             .unwrap());
+        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
         assert!(manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1);
 
         let context = manager
