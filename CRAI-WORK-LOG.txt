@@ -941,3 +941,16 @@ Verification:
   active-task count unless workspace closing is fenced atomically before the
   count/delete sequence. Do not mark lifecycle E2E complete until that fence
   and the tests exist.
+
+
+2026-12-16 — Workspace cleanup follow-up source correction
+----------------------------------------------------------
+- Updated cognitive_workspace.rs module documentation to reflect explicit
+  frontend delivery ACK plus TTL crash/disconnect fallback; dropping a request
+  lease no longer means that a response was delivered.
+- Kept workspace_id available for the final delete operation after building
+  the Elasticsearch active-task count query by cloning it into the JSON body.
+  This avoids moving the owned String before delete_workspace() uses it.
+- Commit: c912531cdc91cbaf8645c84ae8f954ed89243791.
+- Verification: source re-fetched after commit. Rust compilation and lifecycle
+  tests remain NOT RUN.
