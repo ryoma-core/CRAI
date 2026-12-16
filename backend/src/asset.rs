@@ -3332,6 +3332,7 @@ pub struct ReportAssetJobResultCommand {
     pub job_id: String,
     pub agent_id: String,
     pub result: JobResult,
+    pub result_json: Value,
     pub vision_report: Option<Value>,
     pub quality_failed: bool,
     pub verification_failed: bool,
@@ -3346,6 +3347,7 @@ pub async fn report_asset_job_result_in_transaction(
     let job_id = &command.job_id;
     let device_id = &command.agent_id;
     let p = &command.result;
+    let mut result = command.result_json.clone();
     let vision_report = &command.vision_report;
     let quality_failed = command.quality_failed;
     let verification_failed = command.verification_failed;
@@ -3827,6 +3829,7 @@ pub async fn report_job_result(
         job_id: job_id.clone(),
         agent_id: device_id,
         result: p,
+        result_json: result,
         vision_report,
         quality_failed,
         verification_failed,
