@@ -494,7 +494,6 @@ pub struct RuntimeAdmissionAttemptCommand {
     pub waiter_id: String,
     pub lease_id: String,
     pub limit: usize,
-    pub now: i64,
 }
 
 pub async fn runtime_admission_attempt_in_transaction(
@@ -505,7 +504,7 @@ pub async fn runtime_admission_attempt_in_transaction(
     let waiter_id = &command.waiter_id;
     let lease_id = &command.lease_id;
     let limit = command.limit;
-    let now = command.now;
+    let now = unix_time_seconds()?;
             sqlx::query("DELETE FROM runtime_admission_leases WHERE expires_at_unix <= ?")
                 .bind(now)
                 .execute(&mut *connection)
@@ -785,7 +784,6 @@ async fn acquire_distributed_admission_inner(
                     waiter_id: waiter_id.clone(),
                     lease_id: lease_id.clone(),
                     limit,
-                    now,
                 };
                 let task_id = Uuid::new_v4().to_string();
                 let created_at_unix_ms = now.saturating_mul(1000).max(1);
