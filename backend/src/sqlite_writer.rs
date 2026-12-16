@@ -272,6 +272,9 @@ enum WriterOperation {
     WorkspaceSaveConversation {
         command: crate::workspace::SaveConversationCommand,
     },
+    WorkspaceScheduleProjectTask {
+        command: crate::workspace::ScheduleProjectTaskCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1433,6 +1436,24 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_schedule_project_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::ScheduleProjectTaskCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.task.schedule")?;
+        if !(1..=5).contains(&command.priority) || command.dependencies.len() > 100 {
+            return Err("Invalid project task schedule command".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspaceScheduleProjectTask { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1706,6 +1727,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspaceSaveConversation { command } =>
                 crate::workspace::save_conversation_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspaceScheduleProjectTask { command } =>
+                crate::workspace::schedule_project_task_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
