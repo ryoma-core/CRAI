@@ -537,15 +537,21 @@ async fn acquire_patch_lock(
 ) -> Result<bool, (StatusCode, Json<Value>)> {
     // Never expire locks implicitly: a slow but live patch operation must not be
     // overlapped by another writer. Recovery is an explicit, hash-checked action.
-    insert_patch_lock(
-        &state.agent_db,
-        project_id,
-        patch_id,
-        operation,
-        expected_status,
-    )
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
+    let result = state.agent_writer.execute(
+        "workspace.acquire_patch_lock",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
+             SELECT id, project_id, ? FROM project_patch_proposals
+             WHERE id = ? AND project_id = ? AND status = ?",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(operation.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(expected_status.to_owned()),
+            ],
+        )],
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(result.rows_affected == 1)
 }
 
 async fn release_patch_lock(state: &AppState, patch_id: &str) {
