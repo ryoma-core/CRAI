@@ -616,65 +616,58 @@ pub async fn resolve_claim(
         ));
     }
 
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let updated = sqlx::query(
-        "UPDATE asset_research_claims
-         SET validation_status=?
-         WHERE id=? AND research_job_id=?
-           AND research_job_id IN (
-               SELECT id FROM asset_research_jobs WHERE id=? AND asset_project_id=?
-           )
-           AND validation_status IN ('unverified','potential_conflict')",
+    let evidence_sha256: String = sqlx::query_scalar(
+        "SELECT c.source_sha256 FROM asset_research_claims c
+         JOIN asset_research_jobs j ON j.id=c.research_job_id
+         WHERE c.id=? AND c.research_job_id=? AND j.asset_project_id=?
+           AND c.validation_status IN ('unverified','potential_conflict')",
     )
-    .bind(disposition)
     .bind(&claim_id)
     .bind(&research_job_id)
-    .bind(&research_job_id)
     .bind(&asset_project_id)
-    .execute(&mut *tx)
+    .fetch_optional(&state.agent_db)
     .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    if updated.rows_affected() != 1 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Claim was not found in this Research Job or has already been reviewed",
-        ));
-    }
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| err(
+        StatusCode::CONFLICT,
+        "Claim was not found in this Research Job or has already been reviewed",
+    ))?;
 
     let review_id = Uuid::new_v4().to_string();
     let timestamp = now();
-    sqlx::query(
-        "INSERT INTO asset_research_claim_reviews(
-            id,claim_id,reviewer,disposition,rationale,evidence_sha256,created_at_unix
-         )
-         SELECT ?,?,'operator',?,?,source_sha256,?
-         FROM asset_research_claims WHERE id=?",
-    )
-    .bind(&review_id)
-    .bind(&claim_id)
-    .bind(disposition)
-    .bind(rationale)
-    .bind(timestamp)
-    .bind(&claim_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let evidence_sha256: String =
-        sqlx::query_scalar("SELECT source_sha256 FROM asset_research_claims WHERE id=?")
-            .bind(&claim_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let write = state.agent_writer.execute(
+        "asset_research.resolve_claim",
+        vec![
+            crate::sqlite_writer::WriteStatement::new(
+                "UPDATE asset_research_claims SET validation_status=? WHERE id=? AND research_job_id=? AND research_job_id IN (SELECT id FROM asset_research_jobs WHERE id=? AND asset_project_id=?) AND validation_status IN ('unverified','potential_conflict')",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(disposition.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(claim_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
+                ],
+            ).expect_rows_affected(1),
+            crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO asset_research_claim_reviews(id,claim_id,reviewer,disposition,rationale,evidence_sha256,created_at_unix) VALUES(?,?,'operator',?,?,?,?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(review_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(claim_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(disposition.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(rationale.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(evidence_sha256.clone()),
+                    crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                ],
+            ),
+        ],
+    ).await;
+    if let Err(error) = write {
+        if error.contains("expected 1 affected row(s), received 0") {
+            return Err(err(StatusCode::CONFLICT,
+                "Claim was not found in this Research Job or has already been reviewed"));
+        }
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
 
     Ok(Json(json!({
         "claim_id":claim_id,
