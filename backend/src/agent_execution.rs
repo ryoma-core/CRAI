@@ -11503,11 +11503,11 @@ async fn finalize_agent_run(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    *error_text = payload
+    error_text = payload
         .get("error_text")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    *final_answer = payload
+    final_answer = payload
         .get("final_answer")
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -11574,8 +11574,8 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
     if !cancelled && requested_status == "completed" {
         if let Some((gate_status, reason)) = completion_gate_block(&results) {
             status = gate_status.to_string();
-            *error_text = Some(reason.to_string());
-            *final_answer = format!("Agent Run did not pass the completion gate. {reason}");
+            error_text = Some(reason.to_string());
+            final_answer = format!("Agent Run did not pass the completion gate. {reason}");
             results.push(json!({
                 "type":"completion_gate",
                 "status":gate_status,
@@ -11599,8 +11599,8 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
                 object.insert("status".into(), json!("cancelled"));
             }
         }
-        *error_text = Some("Agent Run cancelled by user".to_string());
-        *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
+        error_text = Some("Agent Run cancelled by user".to_string());
+        final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
     }
     if !cancelled && requested_status == "completed" {
         let dispatched_task_count: i64 = sqlx::query_scalar(
@@ -11653,8 +11653,8 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
                             .get("rationale")
                             .and_then(Value::as_str)
                             .unwrap_or("Independent completion evidence is incomplete.");
-                        *error_text = Some(reason.to_string());
-                        *final_answer = if gate_status == "failed" {
+                        error_text = Some(reason.to_string());
+                        final_answer = if gate_status == "failed" {
                             format!("Independent completion judge rejected this run. {reason}")
                         } else {
                             format!("Completion is waiting for acceptance evidence. {reason}")
