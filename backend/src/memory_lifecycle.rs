@@ -773,8 +773,8 @@ mod tests {
             .await
             .unwrap();
         let budget = WorkingMemoryBudget {
-            global_bytes: 24,
-            per_run_bytes: 24,
+            global_bytes: 10,
+            per_run_bytes: 10,
         };
 
         store_context_queued_with_budget(
