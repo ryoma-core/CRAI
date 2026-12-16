@@ -560,6 +560,22 @@ async fn dispatch_sqlite_writer(
             serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
                 .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
         }
+        "agent.experience.embedding_cache.persist" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::agent_execution::PersistExperienceEmbeddingConsolidationCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent Experience embedding cache persistence requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Agent Experience embedding cache command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_persist_experience_embedding_consolidation_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         "agent.resume_failure.cleanup" if request.target_id == "sqlite_writer.agent" => {
             let command: crate::agent_execution::FailDispatchAfterResumeClaimMissCommand =
                 serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
