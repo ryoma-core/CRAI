@@ -3182,3 +3182,66 @@ Next P0 targets:
 - Add focused Writer-path tests for Agent Execution and Navigation migrations,
   then run Windows cargo fmt/check/clippy/tests only after the source review is
   complete.
+
+
+2026-12-16 — Workspace lifecycle + Compiler Check Writer integration
+---------------------------------------------------------------------
+- Replaced Workspace Project deletion's two direct Pool transactions with
+  explicit per-database Writer operations:
+  - Agent DB project deletion uses typed WorkspaceProjectDelete. The active
+    Patch Lock count and project DELETE execute in one Agent Writer transaction.
+  - User DB conversation detachment uses the User Writer queue as an idempotent
+    DELETE statement. On an ambiguous/error result, the cleanup is retried and
+    remaining conversation links are verified.
+- Preserved the cross-database saga boundary: Agent DB deletion failure leaves
+  User DB conversations unchanged; after confirmed Agent DB deletion, User DB
+  cleanup is retried and any unreconciled links are surfaced as an explicit
+  manual-reconciliation error. Existing project lifecycle and snapshot-storage
+  lock ordering remains in place.
+- Updated post-delete Snapshot blob collection to use the Writer-backed
+  collect_orphaned_blobs API. The lifecycle-held storage guard is released
+  before the collector acquires that lock itself, avoiding self-deadlock.
+- Added Task IPC route workspace.project.delete.
+- Migrated Compiler Check result insertion, automatic acceptance-evidence
+  attachment and completion audit into typed Writer operation
+  CompilerCheckResultPersist / Task IPC route compiler.check.result.persist.
+  The old Pool helper remains cfg(test) only.
+- Migrated Compiler Check rejection audit to CompilerCheckAuditAppend /
+  compiler.check.audit.append.
+- Migrated Compiler Check execution authorization, one-time grant consumption,
+  denial audit and started audit into CompilerCheckAuthorizeStart /
+  compiler.check.authorize_start. The authorization result is returned as a
+  typed committed outcome so denied-attempt audit events are not rolled back.
+  The command still verifies project root, scope, grant expiry/revocation and
+  one-time consumption within the Writer transaction before execution starts.
+- Source review confirms Compiler Check's remaining explicit Pool transactions
+  are cfg(test) legacy helpers/test code. Workspace project deletion no longer
+  uses Pool BEGIN/COMMIT; both DB writes are routed through their respective
+  Writers.
+- No cargo fmt/check/clippy/tests, concurrent delete/patch races, permission
+  grant consumption races, Compiler Check failure-injection tests, or Windows
+  runtime validation were executed. Source inspection only; no test/build pass
+  is claimed.
+
+Recent commits:
+- 8065fa1da16fc815bbddf20b89379789ad81064c
+- 58180968a871fa88844bc415f495fb718890a486
+- 4b61291edd7843d8f3e2e7c2df2d0af112b9ee8f
+- 67e3e1d01bf767485a425024100f98c8857db886
+- facf35e574f792335b7e063b4704f501a49afb7e
+- a798c8612a38cd8fd2583b274239f413db292eac
+- 30a8febd384dc620785c44686af4cd6146a15513
+- ff39d229089e958c80cf2f4e83952bb2b0e9a2d2
+- 8d3476cb525a89e91245d9d7efe4a82a5bd2dac4
+- 1ea518df5cdbfc0b8c0ca102495d0cb7132046f2
+
+Next P0 targets:
+- Continue the direct Pool-write audit across the remaining Agent DB domains
+  (Asset, Project Lifecycle, Cross-System Ledger, and any operational writes
+  not yet represented by typed Writer operations).
+- Add regression tests for the newly migrated Writer operations, especially
+  cross-database project deletion compensation and Compiler Check denial /
+  one-time grant consumption.
+- Complete source-level API/IPC/operation parity review, then perform Windows
+  cargo fmt/check/clippy/test validation only after the implementation is
+  ready.
