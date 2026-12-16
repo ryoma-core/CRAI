@@ -694,6 +694,73 @@ async fn record_trace(
     transaction.commit().await
 }
 
+/// Persist Navigation traces and bounded catalog projections through the
+/// Agent DB single-writer. Trace/link creation is one atomic request; catalog
+/// projections are idempotent batches so a large result set cannot monopolize
+/// the writer queue or exceed its per-request statement limit.
+async fn record_trace_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    trace_id: &str,
+    query_text: &str,
+    project_id: Option<&str>,
+    strategy: &Value,
+    refs: &Value,
+) -> Result<(), String> {
+    use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
+
+    let mut statements = vec![S::new(
+        "INSERT INTO navigation_traces (id,query_text,project_id,strategy_json,result_refs_json) VALUES (?,?,?,?,?)",
+        vec![
+            V::Text(trace_id.to_owned()),
+            V::Text(query_text.to_owned()),
+            project_id.map(|value| V::Text(value.to_owned())).unwrap_or(V::Null),
+            V::Text(strategy.to_string()),
+            V::Text(refs.to_string()),
+        ],
+    )];
+    if let Some(query_execution_id) = strategy.get("query_execution_id").and_then(Value::as_str) {
+        statements.push(S::new(
+            "INSERT INTO navigation_query_links (trace_id,query_execution_id,parent_execution_id,project_id) VALUES (?,?,?,?)",
+            vec![
+                V::Text(trace_id.to_owned()),
+                V::Text(query_execution_id.to_owned()),
+                strategy.get("parent_execution_id").and_then(Value::as_str)
+                    .map(|value| V::Text(value.to_owned())).unwrap_or(V::Null),
+                project_id.map(|value| V::Text(value.to_owned())).unwrap_or(V::Null),
+            ],
+        ));
+    }
+    writer.execute("navigation-trace", statements).await?;
+
+    if let Some(items) = refs.as_array() {
+        for batch in items.chunks(30) {
+            let mut catalog_statements = Vec::with_capacity(batch.len());
+            for item in batch {
+                let source_kind = item.get("source_kind").and_then(Value::as_str).unwrap_or("");
+                let source_id = item.get("source_id").and_then(Value::as_str).unwrap_or("");
+                if source_kind.is_empty() || source_id.is_empty() {
+                    continue;
+                }
+                catalog_statements.push(S::new(
+                    "INSERT INTO navigation_source_catalog (source_kind,namespace,native_id,project_id,display_label,metadata_json) VALUES (?,?,?,?,?,?) ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET project_id=excluded.project_id,display_label=excluded.display_label,metadata_json=excluded.metadata_json,updated_at=CURRENT_TIMESTAMP",
+                    vec![
+                        V::Text(source_kind.to_owned()),
+                        V::Text(item.get("namespace").and_then(Value::as_str).unwrap_or("").to_owned()),
+                        V::Text(source_id.to_owned()),
+                        project_id.map(|value| V::Text(value.to_owned())).unwrap_or(V::Null),
+                        V::Text(item.get("title").and_then(Value::as_str).unwrap_or("").to_owned()),
+                        V::Text(item.to_string()),
+                    ],
+                ));
+            }
+            if !catalog_statements.is_empty() {
+                writer.execute("navigation-catalog-projection", catalog_statements).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SearchRequest {
     pub query: String,
@@ -1299,8 +1366,8 @@ pub async fn search(
         "query_execution_id":request.query_execution_id,
         "parent_execution_id":request.parent_execution_id
     });
-    record_trace(
-        &state.agent_db,
+    record_trace_queued(
+        &state.agent_writer,
         &trace_id,
         query,
         request.project_id.as_deref(),
@@ -1356,8 +1423,8 @@ pub async fn search(
                     }
                 })
                 .collect::<Vec<_>>();
-            working_memory_stored = crate::memory_lifecycle::store_retrieval_items(
-                state.user_db.clone(),
+            working_memory_stored = crate::memory_lifecycle::store_retrieval_items_queued(
+                &state.user_writer,
                 query_execution_id.to_string(),
                 evidence,
             )
@@ -1976,8 +2043,8 @@ pub async fn search_workspace(
         "parent_execution_id":parent_execution_id,
         "scan_id":scan_id
     });
-    record_trace(
-        &state.agent_db,
+    record_trace_queued(
+        &state.agent_writer,
         &trace_id,
         query,
         Some(project_id),
@@ -2031,8 +2098,8 @@ pub async fn search_workspace(
                     }
                 })
                 .collect::<Vec<_>>();
-            working_memory_stored = crate::memory_lifecycle::store_retrieval_items(
-                state.user_db.clone(),
+            working_memory_stored = crate::memory_lifecycle::store_retrieval_items_queued(
+                &state.user_writer,
                 query_execution_id.to_string(),
                 evidence,
             )
