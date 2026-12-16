@@ -606,6 +606,36 @@ impl SqliteWriteQueue {
         })
     }
 
+    /// Admit a trusted SQLite write under the shared versioned Task Protocol.
+    /// The task ID is the durable writer request ID, so callers can correlate
+    /// admission, completion, and recovery using one identity. SQL statements
+    /// remain compile-time trusted values and are never accepted from payload.
+    pub async fn submit_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        statements: Vec<WriteStatement>,
+    ) -> Result<WriteTicket, String> {
+        task.validate()
+            .map_err(|error| format!("Invalid SQLite task envelope: {error}"))?;
+        if task.status != crate::task_protocol::TaskStatus::Pending {
+            return Err("SQLite writer accepts only pending tasks".into());
+        }
+        let now_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        if task.is_deadline_expired(now_unix_ms) {
+            return Err(format!("SQLite task {} deadline has expired", task.task_id));
+        }
+        self.submit_with_request_id(
+            task.task_id.clone(),
+            task.requester_id.clone(),
+            statements,
+        )
+        .await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
