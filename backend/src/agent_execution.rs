@@ -6702,6 +6702,7 @@ async fn claim_agent_runtime_pool_lease_queued(
     let endpoint = runtime_url.trim_end_matches('/').to_owned();
     let capacity = capacity.clamp(1, 64) as i64;
     let ttl = lease_ttl_secs.max(1);
+    let lease_id = Uuid::new_v4().to_string();
     let result = submit_runtime_pool_lease_write(
         writer,
         "agent.runtime_pool_lease.claim",
@@ -6711,9 +6712,9 @@ async fn claim_agent_runtime_pool_lease_queued(
                 vec![crate::sqlite_writer::SqliteValue::Integer(now)],
             ),
             crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix) SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE runtime_url=? AND lease_expires_at_unix>?) < ? RETURNING id",
+                "INSERT INTO agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix) SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE runtime_url=? AND lease_expires_at_unix>?) < ?",
                 vec![
-                    crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                    crate::sqlite_writer::SqliteValue::Text(lease_id.clone()),
                     crate::sqlite_writer::SqliteValue::Text(endpoint.clone()),
                     crate::sqlite_writer::SqliteValue::Integer(now.saturating_add(ttl)),
                     crate::sqlite_writer::SqliteValue::Integer(now),
@@ -6721,10 +6722,17 @@ async fn claim_agent_runtime_pool_lease_queued(
                     crate::sqlite_writer::SqliteValue::Integer(now),
                     crate::sqlite_writer::SqliteValue::Integer(capacity),
                 ],
+            ),
+            crate::sqlite_writer::WriteStatement::new(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM agent_runtime_pool_leases WHERE id=?) THEN ? ELSE '' END",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(lease_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(lease_id),
+                ],
             ).returning_text(),
         ],
     ).await?;
-    Ok(result.returned_text)
+    Ok(result.returned_text.filter(|value| !value.is_empty()))
 }
 
 async fn renew_agent_runtime_pool_lease(
@@ -6736,9 +6744,16 @@ async fn renew_agent_runtime_pool_lease(
         writer,
         "agent.runtime_pool_lease.renew",
         vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>? RETURNING id",
+            "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
             vec![
                 crate::sqlite_writer::SqliteValue::Integer(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS)),
+                crate::sqlite_writer::SqliteValue::Text(lease_id.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+            ],
+        ),
+        crate::sqlite_writer::WriteStatement::new(
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM agent_runtime_pool_leases WHERE id=? AND lease_expires_at_unix>?) THEN '1' ELSE '' END",
+            vec![
                 crate::sqlite_writer::SqliteValue::Text(lease_id),
                 crate::sqlite_writer::SqliteValue::Integer(now),
             ],
