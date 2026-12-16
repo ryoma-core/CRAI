@@ -1,0 +1,204 @@
+//! Windows Named Pipe transport for versioned CRAI task envelopes.
+//!
+//! The pipe carries bounded control messages only. Large inputs/results belong in
+//! the Elasticsearch Task Workspace and are referenced by payload_ref.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\crai-agent-ipc";
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const FRAME_HEADER_BYTES: usize = 4;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct IpcRequest {
+    pub correlation_id: String,
+    pub task: crate::task_protocol::TaskEnvelope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct IpcResponse {
+    pub correlation_id: String,
+    pub result: Option<Value>,
+    pub error: Option<crate::task_protocol::TaskError>,
+}
+
+impl IpcResponse {
+    pub fn success(correlation_id: impl Into<String>, result: Value) -> Self {
+        Self { correlation_id: correlation_id.into(), result: Some(result), error: None }
+    }
+
+    pub fn failure(
+        correlation_id: impl Into<String>,
+        error: crate::task_protocol::TaskError,
+    ) -> Self {
+        Self { correlation_id: correlation_id.into(), result: None, error: Some(error) }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.correlation_id.trim().is_empty() || self.correlation_id.len() > 128 {
+            return Err("IPC response correlation_id is invalid".into());
+        }
+        if self.result.is_some() == self.error.is_some() {
+            return Err("IPC response must contain exactly one of result or error".into());
+        }
+        Ok(())
+    }
+}
+
+pub async fn read_frame<R, T>(reader: &mut R) -> Result<T, String>
+where
+    R: AsyncRead + Unpin,
+    T: for<'de> Deserialize<'de>,
+{
+    let mut header = [0u8; FRAME_HEADER_BYTES];
+    reader.read_exact(&mut header).await.map_err(|e| format!("IPC frame header read failed: {e}"))?;
+    let length = u32::from_be_bytes(header) as usize;
+    if length == 0 || length > MAX_FRAME_BYTES {
+        return Err(format!("IPC frame length {length} is outside 1..={MAX_FRAME_BYTES}"));
+    }
+    let mut payload = vec![0u8; length];
+    reader.read_exact(&mut payload).await.map_err(|e| format!("IPC frame payload read failed: {e}"))?;
+    serde_json::from_slice(&payload).map_err(|e| format!("IPC frame JSON is invalid: {e}"))
+}
+
+pub async fn write_frame<W, T>(writer: &mut W, value: &T) -> Result<(), String>
+where
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    let payload = serde_json::to_vec(value).map_err(|e| format!("IPC frame serialization failed: {e}"))?;
+    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES || payload.len() > u32::MAX as usize {
+        return Err(format!("IPC frame payload exceeds the {} byte limit", MAX_FRAME_BYTES));
+    }
+    writer.write_all(&(payload.len() as u32).to_be_bytes()).await
+        .map_err(|e| format!("IPC frame header write failed: {e}"))?;
+    writer.write_all(&payload).await.map_err(|e| format!("IPC frame payload write failed: {e}"))?;
+    writer.flush().await.map_err(|e| format!("IPC frame flush failed: {e}"))
+}
+
+#[cfg(windows)]
+pub mod windows {
+    use super::*;
+    use std::io;
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+
+    pub type HandlerFuture = Pin<Box<dyn Future<Output = IpcResponse> + Send + 'static>>;
+    pub type TaskHandler = Arc<dyn Fn(IpcRequest) -> HandlerFuture + Send + Sync + 'static>;
+
+    /// Accepts one request per pipe instance and creates the next instance before
+    /// handling the current request, allowing multiple clients to queue concurrently.
+    pub async fn serve(
+        pipe_name: &'static str,
+        handler: TaskHandler,
+    ) -> Result<(), String> {
+        let mut first_instance = true;
+        loop {
+            let mut server = ServerOptions::new()
+                .first_pipe_instance(first_instance)
+                .create(pipe_name)
+                .map_err(|e| format!("Named Pipe server creation failed: {e}"))?;
+            first_instance = false;
+            server.connect().await.map_err(|e| format!("Named Pipe client connection failed: {e}"))?;
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                if let Err(error) = serve_connection(&mut server, handler).await {
+                    eprintln!("CRAI Named Pipe request failed: {error}");
+                }
+            });
+        }
+    }
+
+    async fn serve_connection(
+        pipe: &mut NamedPipeServer,
+        handler: TaskHandler,
+    ) -> Result<(), String> {
+        let request: IpcRequest = read_frame(pipe).await?;
+        if request.correlation_id != request.task.correlation_id {
+            return Err("IPC correlation_id does not match Task Envelope".into());
+        }
+        request.task.validate()?;
+        let expected = request.correlation_id.clone();
+        let response = handler(request).await;
+        response.validate()?;
+        if response.correlation_id != expected {
+            return Err("IPC handler returned a mismatched correlation_id".into());
+        }
+        write_frame(pipe, &response).await
+    }
+
+    /// Opens a fresh pipe for each request. Transient connection failures are
+    /// retried with bounded exponential backoff; correlation is checked before
+    /// returning so a stale response can never satisfy another request.
+    pub async fn request(
+        pipe_name: &str,
+        request: &IpcRequest,
+        timeout: Duration,
+        max_connect_attempts: usize,
+    ) -> Result<IpcResponse, String> {
+        if request.correlation_id != request.task.correlation_id {
+            return Err("IPC correlation_id does not match Task Envelope".into());
+        }
+        request.task.validate()?;
+        let attempts = max_connect_attempts.clamp(1, 5);
+        let operation = async {
+            let mut last_error = None;
+            let mut client = None;
+            for attempt in 0..attempts {
+                match ClientOptions::new().open(pipe_name) {
+                    Ok(pipe) => { client = Some(pipe); break; }
+                    Err(error) => {
+                        last_error = Some(error);
+                        if attempt + 1 < attempts {
+                            tokio::time::sleep(Duration::from_millis(25u64 << attempt)).await;
+                        }
+                    }
+                }
+            }
+            let mut client = client.ok_or_else(|| {
+                let error: io::Error = last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "pipe unavailable"));
+                format!("Named Pipe connection failed after {attempts} attempts: {error}")
+            })?;
+            write_frame(&mut client, request).await?;
+            let response: IpcResponse = read_frame(&mut client).await?;
+            response.validate()?;
+            if response.correlation_id != request.correlation_id {
+                return Err("Named Pipe response correlation_id mismatch".into());
+            }
+            Ok(response)
+        };
+        tokio::time::timeout(timeout, operation).await
+            .map_err(|_| "Named Pipe request timed out".to_string())?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn framed_json_round_trips_and_preserves_correlation() {
+        let (mut tx, mut rx) = tokio::io::duplex(4096);
+        let response = IpcResponse::success("corr-1", serde_json::json!({"accepted":true}));
+        let expected = response.clone();
+        let writer = tokio::spawn(async move { write_frame(&mut tx, &response).await.unwrap(); });
+        let actual: IpcResponse = read_frame(&mut rx).await.unwrap();
+        writer.await.unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_frame_before_allocating_payload() {
+        let (mut tx, mut rx) = tokio::io::duplex(16);
+        tx.write_all(&((MAX_FRAME_BYTES as u32) + 1).to_be_bytes()).await.unwrap();
+        let result: Result<serde_json::Value, _> = read_frame(&mut rx).await;
+        assert!(result.unwrap_err().contains("outside"));
+    }
+
+    #[test]
+    fn response_requires_exactly_one_terminal_value() {
+        let invalid = IpcResponse { correlation_id: "corr".into(), result: None, error: None };
+        assert!(invalid.validate().is_err());
+    }
+}

@@ -1,5 +1,6 @@
 mod adaptive_replanning;
 mod agent_control;
+mod agent_ipc;
 mod agent_execution;
 mod agent_message_bus;
 mod ann_api;
