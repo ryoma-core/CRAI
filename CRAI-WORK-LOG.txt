@@ -658,3 +658,11 @@ Remaining P0-1:
 - Cognitive Memory lifecycle and migrations (classify startup-only vs runtime).
 - Cold Archive, Snapshot, Studio/DAG state transactions.
 - Any remaining production direct Pool writes and uninstrumented query paths.
+
+
+2026-12-16 — Writer intent comparison compile-safety cleanup
+------------------------------------------------------------
+- Made the persisted intent fingerprint comparison explicitly compare
+  borrowed string slices, avoiding reliance on cross-type PartialEq coercion.
+- Commit: a7b8ee165f70cf3c3afe5c910b2d177c6009604f.
+- Verification: source re-fetch only; no Rust compiler or test run available.
