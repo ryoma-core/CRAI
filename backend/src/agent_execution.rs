@@ -13077,7 +13077,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         "UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,
          finished_at_unix=COALESCE(finished_at_unix,?) WHERE id=? AND project_id=?",
     )
-    .bind(run_status)
+    .bind(run_status.clone())
     .bind(results.to_string())
     .bind(next_error)
     .bind(now)
