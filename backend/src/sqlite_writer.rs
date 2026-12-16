@@ -330,6 +330,43 @@ impl SqliteWriteQueue {
         self.write_lock.clone().lock_owned().await
     }
 
+    /// Drain all writes admitted before this call, then checkpoint the WAL
+    /// outside a transaction. A non-zero SQLite busy result is surfaced so
+    /// shutdown code cannot mistake a partial checkpoint for a clean close.
+    pub async fn checkpoint_wal(&self) -> Result<(i64, i64, i64), String> {
+        self.execute(
+            "sqlite.wal_checkpoint_barrier",
+            vec![WriteStatement::new("SELECT 1", Vec::new())],
+        )
+        .await
+        .map_err(|error| format!("SQLite writer barrier failed before WAL checkpoint: {error}"))?;
+
+        let acquire_started = Instant::now();
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| format!("SQLite WAL checkpoint connection acquire failed: {error}"))?;
+        self.timing.record_acquire(acquire_started.elapsed());
+
+        let query_started = Instant::now();
+        let row = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|error| format!("SQLite WAL checkpoint failed: {error}"))?;
+        self.timing.record_query(query_started.elapsed());
+
+        let busy: i64 = row.try_get(0).map_err(|error| error.to_string())?;
+        let log_frames: i64 = row.try_get(1).map_err(|error| error.to_string())?;
+        let checkpointed_frames: i64 = row.try_get(2).map_err(|error| error.to_string())?;
+        if busy != 0 {
+            return Err(format!(
+                "SQLite WAL checkpoint remained busy: busy={busy}, log_frames={log_frames}, checkpointed_frames={checkpointed_frames}"
+            ));
+        }
+        Ok((busy, log_frames, checkpointed_frames))
+    }
+
     /// Snapshot queue journal and SQLx pool pressure without exposing SQL payloads.
     pub async fn metrics(&self) -> Result<SqliteWriterMetrics, String> {
         let row = sqlx::query(
