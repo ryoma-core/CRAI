@@ -11698,6 +11698,23 @@ pub(crate) async fn recover_stale_agent_runs_queued(
         .ok_or_else(|| "Writer returned an invalid stale Agent Run recovery count".to_string())
 }
 
+#[cfg(test)]
+async fn recover_stale_agent_runs(
+    pool: sqlx::SqlitePool,
+    project_id: String,
+) -> Result<u64, sqlx::Error> {
+    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-stale-recovery-test")
+        .await.map_err(|error| sqlx::Error::Protocol(error.into()))?;
+    let result = recover_stale_agent_runs_queued(&writer, project_id)
+        .await.map_err(sqlx::Error::Protocol);
+    let shutdown = writer.shutdown().await.map_err(sqlx::Error::Protocol);
+    match (result, shutdown) {
+        (Ok(count), Ok(())) => Ok(count),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
 
 pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
