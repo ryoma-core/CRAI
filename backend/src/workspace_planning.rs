@@ -307,6 +307,9 @@ pub async fn forget_memory(
             "Invalid project memory id",
         ));
     }
+    // Keep this legacy audit-coupled transaction exclusive with queued
+    // Agent DB writes until delete + hash-chain append can share one task request.
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
