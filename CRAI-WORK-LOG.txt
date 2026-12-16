@@ -2146,3 +2146,50 @@ cross-system consistency contracts.
   by this entry. P0-1 remains OPEN.
 - Rust fmt/check/test, Windows integration tests, queue saturation/recovery,
   and shutdown/handle validation remain NOT RUN.
+
+
+2026-12-16 — Asset Agent command completion Writer migration
+----------------------------------------------------------
+- Re-read the current work log and the latest Asset/SQLite Writer/Task
+  Dispatcher sources before changing the command-completion path.
+- Added CompleteAssetAgentCommand as a typed, serializable Writer command.
+- Moved the command claim-epoch conditional UPDATE and all completion side
+  effects into complete_asset_agent_command_in_transaction:
+  - select_directory registration;
+  - select_game_project_directory validation and upsert;
+  - promote_asset promotion-state transition, linked Game Project audit event,
+    and conversation notification.
+- The command state transition remains the transaction's first conditional
+  write/linearization point. Any subsequent validation or side-effect failure
+  rolls back the entire Writer transaction, so a command cannot be finalized
+  while its associated side effect is only partially applied.
+- Replaced the HTTP handler's direct Pool transaction with a deadline-bounded
+  typed Writer submission and added Task IPC route asset.agent.command.complete.
+
+Changed files:
+- backend/src/asset.rs
+- backend/src/sqlite_writer.rs
+- backend/src/task_dispatcher.rs
+
+Commits:
+- c79397306134be1ff63b899a7861f3218a93673a — command completion helper and
+  handler migration.
+- f288e9fb28fd6b115112e03f5aece1828fda312b — typed Writer operation and submit
+  API.
+- ffe4b11eed16f4c81e67b266423cd8bfb2f43574 — Task IPC route.
+
+Source verification:
+- Re-fetched all three changed files from master.
+- Confirmed command type, transaction helper, Writer operation, submit API and
+  Task IPC route are present.
+- Confirmed production complete_command handler contains no .begin(),
+  BEGIN IMMEDIATE or lock_transaction call.
+- No Rust fmt/check/test or Windows runtime validation was run. P0-1 remains
+  OPEN; this migration is source-verified only.
+
+Remaining Asset runtime operations:
+- create_job
+- create_asset_revision
+- upload_artifact (filesystem publication and metadata reconciliation)
+- report_job_result
+- promote_asset (new and retry paths)
