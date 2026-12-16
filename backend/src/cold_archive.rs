@@ -844,6 +844,7 @@ async fn archive_one_conversation(
     Ok((archive_id, messages.len()))
 }
 
+#[cfg(test)]
 async fn compact_eligible(
     pool: SqlitePool,
     root: PathBuf,
