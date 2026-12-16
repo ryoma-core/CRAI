@@ -1646,3 +1646,36 @@ Verification:
   rebuild and reconciliation paths submit through Writer; direct rebuild
   transaction helper wrapper is cfg(test).
 - No cargo fmt/check/test or projection concurrency test was run.
+
+
+2026-12-16 — Agent Message Bus publication Writer path
+-------------------------------------------------------
+- Added typed agent_message.publish Writer operation.
+- Producer evidence normalization, deduplication and file hashing remain
+  outside the SQLite transaction. The verified attestation references are
+  persisted in the typed command.
+- The Writer-owned transaction revalidates the dispatch/run/task lease owner,
+  role, epoch, status and expiry; allocates the per-task sequence; inserts the
+  immutable message; inserts producer evidence attestations; and appends the
+  audit event.
+- Lease fencing and message sequence allocation are now linearized with all
+  other Writer operations. A stale lease cannot publish a message or advance
+  the durable cursor.
+- The former WriterTransactionGuard + direct BEGIN IMMEDIATE message
+  publication transaction has been removed.
+
+Changed files:
+- backend/src/agent_message_bus.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- 18362bf06ba11e9a7f427e5e67e160de0a36517a — message publication helper and
+  Writer-backed handler.
+- a8bed81e264e228ea79ef24272bac8bd3c0951d7 — typed Writer operation.
+
+Verification:
+- Re-fetched Agent Message Bus and Writer sources. Confirmed send_message no
+  longer contains WriterTransactionGuard or BEGIN IMMEDIATE; the full
+  lease-fenced publish operation executes through Writer.
+- No cargo fmt/check/test, lease race test, sequence concurrency test or
+  Windows IPC integration test was run.
