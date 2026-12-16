@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
@@ -299,18 +299,70 @@ pub async fn consolidate_memories(
         request.after_id.as_deref(),
     )
     .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-    // Hold the shared Agent DB writer gate across lifecycle evaluation and
-    // projection consolidation so queued writes and direct atomic transactions
-    // cannot overlap this snapshot-to-projection transition.
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, limit as i64)
+    let command = MemoryConsolidationCommand {
+        limit,
+        after_created_at: request.after_created_at,
+        after_id: request.after_id,
+    };
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    let task = crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.cognitive_memory".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: "cognitive_memory.consolidate".into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(120_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let ticket = state.agent_writer
+        .submit_cognitive_memory_consolidate_task(&task, command)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = ticket.wait().await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Cognitive consolidation result is missing"))?;
+    let value = serde_json::from_str::<Value>(payload)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(value))
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryConsolidationCommand {
+    pub limit: usize,
+    pub after_created_at: Option<String>,
+    pub after_id: Option<String>,
+}
+
+pub async fn consolidate_memories_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &MemoryConsolidationCommand,
+) -> Result<Value, String> {
+    let limit = command.limit.clamp(1, 500);
+    crate::engineering_intelligence::evaluate_pending_experiences_in_transaction(
+        connection,
+        limit as i64,
+    )
+    .await
+    .map_err(|error| format!("Cognitive lifecycle evaluation failed: {error}"))?;
     let rows = sqlx::query(
         "SELECT id,created_at,category,situation,decision,rationale,outcome,tags_json,confidence,
                 source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
@@ -330,18 +382,18 @@ pub async fn consolidate_memories(
            AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
          ORDER BY created_at DESC,id DESC LIMIT ?",
     )
-    .bind(request.after_created_at.as_deref())
-    .bind(request.after_created_at.as_deref())
-    .bind(request.after_created_at.as_deref())
-    .bind(request.after_id.as_deref())
+    .bind(command.after_created_at.as_deref())
+    .bind(command.after_created_at.as_deref())
+    .bind(command.after_created_at.as_deref())
+    .bind(command.after_id.as_deref())
     .bind((limit + 1) as i64)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *connection)
     .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
     let (mut pruned_memories, mut pruned_categories, mut pruned_tiers) =
-        prune_inactive_memory_projection(&mut *tx)
+        prune_inactive_memory_projection(connection)
             .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
     let has_more = rows.len() > limit;
     let next_cursor = rows.get(limit.saturating_sub(1)).map(|row| {
         json!({
@@ -409,7 +461,7 @@ pub async fn consolidate_memories(
                 id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
              ) VALUES(?,'tier_root',NULL,NULL,?,'',0.5,'unknown','{}',?,?)",
         ).bind(&root_id).bind(tier).bind(now).bind(now)
-         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         .execute(&mut *connection).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let category_key = memory_category_key(&category);
         let category_node_id = format!("category:{tier}:{category_key}");
         let category_content = json!({
@@ -428,7 +480,7 @@ pub async fn consolidate_memories(
                 content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
         ).bind(&category_node_id).bind(&root_id).bind(tier).bind(&category)
          .bind(category_content).bind(now).bind(now)
-         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         .execute(&mut *connection).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let tags_value = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
         let representation = match tier {
             "procedural" => json!({
@@ -479,15 +531,15 @@ pub async fn consolidate_memories(
         ).bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier)
          .bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class)
          .bind(content.clone()).bind(now).bind(now)
-         .fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         .fetch_one(&mut *connection).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         sqlx::query(
             "DELETE FROM cognitive_memory_relations WHERE source_node_id=? OR target_node_id=?",
         )
         .bind(&current_node_id)
         .bind(&current_node_id)
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
         let current_content = serde_json::from_str::<Value>(&content).unwrap_or(json!({}));
         let sibling_rows = sqlx::query(
             "SELECT id,content_json,outcome_class,tier FROM cognitive_memory_nodes
@@ -496,9 +548,9 @@ pub async fn consolidate_memories(
         )
         .bind(&category_node_id)
         .bind(&current_node_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *connection)
         .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
         for sibling in sibling_rows {
             let sibling_id: String = sibling.get("id");
             let sibling_content =
@@ -557,9 +609,9 @@ pub async fn consolidate_memories(
             .bind(relation_kind)
             .bind(relation_similarity)
             .bind(now)
-            .execute(&mut *tx)
+            .execute(&mut *connection)
             .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
             similarity_pairs_created += 1;
         }
 
@@ -569,9 +621,9 @@ pub async fn consolidate_memories(
              WHERE parent_id=? AND node_kind='experience'",
         )
         .bind(&category_node_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *connection)
         .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
         let member_count: i64 = category_stats.get("member_count");
         let mean_confidence: f64 = category_stats.get("mean_confidence");
         let category_summary = json!({
@@ -592,24 +644,21 @@ pub async fn consolidate_memories(
         .bind(category_summary.to_string())
         .bind(now)
         .bind(&category_node_id)
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
         *counts.entry(tier.to_string()).or_default() += 1;
     }
     // Re-tiering can move the last experience out of an old category cluster.
     // Prune empty derived containers again after all page updates have landed.
     let (extra_memories, extra_categories, extra_tiers) =
-        prune_inactive_memory_projection(&mut *tx)
+        prune_inactive_memory_projection(connection)
             .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|error| format!("Cognitive memory consolidation failed: {error}"))?;
     pruned_memories = pruned_memories.saturating_add(extra_memories);
     pruned_categories = pruned_categories.saturating_add(extra_categories);
     pruned_tiers = pruned_tiers.saturating_add(extra_tiers);
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(json!({
+    Ok({
         "consolidated":counts.values().sum::<usize>(),
         "similarity_pairs_created":similarity_pairs_created,
         "pruned_projection":{"memories":pruned_memories,"categories":pruned_categories,"tiers":pruned_tiers},
@@ -620,8 +669,10 @@ pub async fn consolidate_memories(
         "next_cursor":if has_more { next_cursor } else { None },
         "cursor_order":"created_at DESC,id DESC",
         "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"
-    })))
+    })
 }
+
+
 
 #[derive(Debug, Deserialize)]
 pub struct MemoryHierarchyQuery {
