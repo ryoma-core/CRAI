@@ -653,9 +653,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let backend_actor_id = std::env::var("CRAI_BACKEND_ACTOR_ID")
             .unwrap_or_else(|_| "crai.backend".to_string());
         let (peer_shutdown_tx, peer_shutdown_rx) = tokio::sync::watch::channel(false);
+        let peer_actor_id = backend_actor_id.clone();
         let peer_listener = tokio::spawn(async move {
             if let Err(error) = agent_ipc::windows::serve_for_actor(
-                &backend_actor_id,
+                &peer_actor_id,
                 handler,
                 peer_shutdown_rx,
             )
