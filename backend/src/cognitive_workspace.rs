@@ -417,7 +417,9 @@ impl WorkspaceManager {
             return Ok(Vec::new());
         }
         if query.len() > MAX_QUERY_BYTES {
-            return Err(format!("Workspace search query exceeds {MAX_QUERY_BYTES} bytes"));
+            return Err(format!(
+                "Workspace search query exceeds {MAX_QUERY_BYTES} bytes"
+            ));
         }
         let url = self.url(&format!("{}/_search", self.index_name(kind)))?;
         let response = self
@@ -542,7 +544,9 @@ impl WorkspaceManager {
             return Ok(Vec::new());
         }
         if query.len() > MAX_QUERY_BYTES {
-            return Err(format!("Workspace context query exceeds {MAX_QUERY_BYTES} bytes"));
+            return Err(format!(
+                "Workspace context query exceeds {MAX_QUERY_BYTES} bytes"
+            ));
         }
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(Vec::new());
@@ -910,9 +914,18 @@ mod tests {
 
     #[test]
     fn workspace_write_budget_rejects_oversized_batches_and_records() {
-        assert!(validate_workspace_records(&vec![json!({"content":"x"}); MAX_RECORDS_PER_WRITE]).is_ok());
-        assert!(validate_workspace_records(&vec![json!({"content":"x"}); MAX_RECORDS_PER_WRITE + 1]).is_err());
-        assert!(validate_workspace_records(&[json!({"content":"x".repeat(MAX_RECORD_BYTES)})]).is_err());
+        assert!(
+            validate_workspace_records(&vec![json!({"content":"x"}); MAX_RECORDS_PER_WRITE])
+                .is_ok()
+        );
+        assert!(validate_workspace_records(&vec![
+            json!({"content":"x"});
+            MAX_RECORDS_PER_WRITE + 1
+        ])
+        .is_err());
+        assert!(
+            validate_workspace_records(&[json!({"content":"x".repeat(MAX_RECORD_BYTES)})]).is_err()
+        );
     }
 
     #[test]
