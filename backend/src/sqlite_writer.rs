@@ -24,6 +24,56 @@ const DEFAULT_QUEUE_CAPACITY: usize = 256;
 const MAX_STATEMENTS_PER_REQUEST: usize = 512;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
+/// Root cause category for SQLite operation failures. Pool admission timeout is
+/// deliberately distinct from SQLite's lock-contention result codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteFailureClass {
+    PoolTimeout,
+    SqliteBusy,
+    SqliteLocked,
+    Other,
+}
+
+pub fn classify_sqlite_error(error: &sqlx::Error) -> SqliteFailureClass {
+    match error {
+        sqlx::Error::PoolTimedOut => SqliteFailureClass::PoolTimeout,
+        sqlx::Error::Database(database) => {
+            classify_sqlite_failure_code(database.code().as_deref(), database.message())
+        }
+        _ => SqliteFailureClass::Other,
+    }
+}
+
+/// Classify SQLite primary and extended result codes. SQLite extended codes
+/// retain the primary result in the low eight bits (BUSY=5, LOCKED=6).
+pub fn classify_sqlite_failure_code(
+    code: Option<&str>,
+    message: &str,
+) -> SqliteFailureClass {
+    let normalized = code.unwrap_or_default().trim().to_ascii_uppercase();
+    let primary = normalized
+        .parse::<i32>()
+        .ok()
+        .map(|value| value & 0xff);
+    if primary == Some(5) || normalized.contains("SQLITE_BUSY") {
+        return SqliteFailureClass::SqliteBusy;
+    }
+    if primary == Some(6) || normalized.contains("SQLITE_LOCKED") {
+        return SqliteFailureClass::SqliteLocked;
+    }
+    let message = message.to_ascii_lowercase();
+    if message.contains("database is busy") || message.contains("database is locked") {
+        SqliteFailureClass::SqliteBusy
+    } else if message.contains("database table is locked")
+        || message.contains("database schema is locked")
+    {
+        SqliteFailureClass::SqliteLocked
+    } else {
+        SqliteFailureClass::Other
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum SqliteValue {
@@ -912,6 +962,35 @@ mod tests {
             lease_expires_at_unix_ms: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn sqlite_failure_classifier_separates_pool_busy_and_locked() {
+        assert_eq!(
+            classify_sqlite_failure_code(None, "pool acquire timed out"),
+            SqliteFailureClass::Other
+        );
+        assert_eq!(
+            classify_sqlite_failure_code(Some("5"), "database is busy"),
+            SqliteFailureClass::SqliteBusy
+        );
+        assert_eq!(
+            classify_sqlite_failure_code(Some("261"), "extended busy code"),
+            SqliteFailureClass::SqliteBusy,
+            "extended BUSY codes must preserve the primary code"
+        );
+        assert_eq!(
+            classify_sqlite_failure_code(Some("6"), "database table is locked"),
+            SqliteFailureClass::SqliteLocked
+        );
+        assert_eq!(
+            classify_sqlite_failure_code(Some("SQLITE_LOCKED_SHAREDCACHE"), "shared cache"),
+            SqliteFailureClass::SqliteLocked
+        );
+        assert_eq!(
+            classify_sqlite_failure_code(Some("1"), "no such table"),
+            SqliteFailureClass::Other
+        );
     }
 
     #[tokio::test]
