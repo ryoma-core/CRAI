@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqliteRow, Connection, Row, SqliteConnection, SqlitePool};
+use sha2::{Digest, Sha256};
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -342,6 +343,7 @@ impl SqliteWriteQueue {
                 status TEXT NOT NULL CHECK(status IN ('queued','completed','failed')),
                 result_json TEXT,
                 error_text TEXT,
+                intent_sha256 TEXT,
                 created_at_unix INTEGER NOT NULL DEFAULT (unixepoch()),
                 completed_at_unix INTEGER
             );
@@ -351,6 +353,21 @@ impl SqliteWriteQueue {
         )
         .execute(&pool)
         .await?;
+
+        // Upgrade existing writer journals without dropping or rewriting any
+        // durable request records. The fingerprint permits idempotency checks
+        // after the bounded SQL/payload body has been discarded on completion.
+        let columns = sqlx::query("PRAGMA table_info(crai_write_requests)")
+            .fetch_all(&pool)
+            .await?;
+        let has_intent_fingerprint = columns.iter().any(|row| {
+            row.try_get::<String, _>("name").is_ok_and(|name| name == "intent_sha256")
+        });
+        if !has_intent_fingerprint {
+            sqlx::query("ALTER TABLE crai_write_requests ADD COLUMN intent_sha256 TEXT")
+                .execute(&pool)
+                .await?;
+        }
 
         let (sender, mut receiver) = mpsc::channel::<Enqueue>(capacity);
         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
@@ -427,6 +444,8 @@ impl SqliteWriteQueue {
                     }
                 };
 
+                let intent_sha256 = hex::encode(Sha256::digest(encoded.as_bytes()));
+
                 // Persist the request journal before acknowledging admission. This
                 // write is shared by independent Backend processes, so it must
                 // tolerate the same transient file-lock contention as business writes.
@@ -438,11 +457,12 @@ impl SqliteWriteQueue {
                         worker_timing.record_acquire(acquire_started.elapsed());
                         let query_started = Instant::now();
                         let result = sqlx::query(
-                            "INSERT OR IGNORE INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
+                            "INSERT OR IGNORE INTO crai_write_requests(request_id,requester,statements_json,intent_sha256,status) VALUES(?,?,?,?, 'queued')",
                         )
                         .bind(&envelope.request.request_id)
                         .bind(&envelope.request.requester)
                         .bind(encoded.clone())
+                        .bind(intent_sha256.clone())
                         .execute(&mut *connection)
                         .await;
                         worker_timing.record_query(query_started.elapsed());
@@ -491,7 +511,7 @@ impl SqliteWriteQueue {
                     // terminal outcome, or report that another writer still owns
                     // the pending request.
                     let existing = sqlx::query(
-                        "SELECT requester,statements_json,status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
+                        "SELECT requester,statements_json,intent_sha256,status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
                     )
                     .bind(&envelope.request.request_id)
                     .fetch_optional(&worker_pool)
@@ -502,8 +522,11 @@ impl SqliteWriteQueue {
                                 row.try_get("requester").unwrap_or_default();
                             let existing_statements: String =
                                 row.try_get("statements_json").unwrap_or_default();
+                            let existing_intent: Option<String> =
+                                row.try_get("intent_sha256").unwrap_or(None);
                             if existing_requester != envelope.request.requester
-                                || existing_statements != encoded
+                                || existing_intent.as_deref().is_some_and(|value| value != intent_sha256)
+                                || (existing_intent.is_none() && existing_statements != encoded)
                             {
                                 Err("SQLite request ID is already bound to a different write intent".into())
                             } else {
