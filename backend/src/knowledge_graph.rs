@@ -214,7 +214,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-#derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GraphEntityInput {
     pub name: String,
     pub entity_type: String,
@@ -222,7 +222,7 @@ pub struct GraphEntityInput {
     #[serde(default)]
     pub aliases: Vec<String>,
 }
-#derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GraphRelationInput {
     pub subject_identity_key: String,
     pub predicate: String,
@@ -232,7 +232,7 @@ pub struct GraphRelationInput {
     pub valid_from_unix: Option<i64>,
     pub valid_to_unix: Option<i64>,
 }
-#derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GraphIngestRequest {
     pub entities: Vec<GraphEntityInput>,
     pub relations: Vec<GraphRelationInput>,
