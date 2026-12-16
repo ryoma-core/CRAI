@@ -1,6 +1,6 @@
 use reqwest::Client;
-use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
@@ -222,9 +222,7 @@ impl CachedEmbeddingProvider {
     ) -> Self {
         Self {
             inner,
-            state: std::sync::Arc::new(tokio::sync::Mutex::new(
-                EmbeddingCacheState::default(),
-            )),
+            state: std::sync::Arc::new(tokio::sync::Mutex::new(EmbeddingCacheState::default())),
             max_bytes,
             ttl,
         }
@@ -303,9 +301,7 @@ impl EmbeddingProvider for CachedEmbeddingProvider {
                                 .get(key)
                                 .and_then(std::sync::Weak::upgrade)
                                 .unwrap_or_else(|| {
-                                    let lock = std::sync::Arc::new(
-                                        tokio::sync::Mutex::new(()),
-                                    );
+                                    let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
                                     state
                                         .in_flight
                                         .insert(key.clone(), std::sync::Arc::downgrade(&lock));
@@ -358,7 +354,9 @@ impl EmbeddingProvider for CachedEmbeddingProvider {
                     let now = Instant::now();
                     for ((key, _), vector) in to_embed.into_iter().zip(vectors) {
                         if vector.is_empty() || !vector.iter().all(|value| value.is_finite()) {
-                            return Err("Embedding cache rejected an empty or non-finite vector".into());
+                            return Err(
+                                "Embedding cache rejected an empty or non-finite vector".into()
+                            );
                         }
                         let bytes = vector
                             .len()
@@ -1239,11 +1237,8 @@ mod tests {
     #[tokio::test]
     async fn cached_provider_coalesces_concurrent_identical_requests() {
         let inner = counting_provider(Duration::from_millis(30));
-        let cached = CachedEmbeddingProvider::new(
-            inner.clone(),
-            1024 * 1024,
-            Duration::from_secs(60),
-        );
+        let cached =
+            CachedEmbeddingProvider::new(inner.clone(), 1024 * 1024, Duration::from_secs(60));
         let input = vec!["same query".to_string()];
         let (first, second) = tokio::join!(cached.embed(&input), cached.embed(&input));
         assert_eq!(first.unwrap(), second.unwrap());
@@ -1257,11 +1252,8 @@ mod tests {
     #[tokio::test]
     async fn cached_provider_expires_entries_after_ttl() {
         let inner = counting_provider(Duration::ZERO);
-        let cached = CachedEmbeddingProvider::new(
-            inner.clone(),
-            1024 * 1024,
-            Duration::from_millis(10),
-        );
+        let cached =
+            CachedEmbeddingProvider::new(inner.clone(), 1024 * 1024, Duration::from_millis(10));
         let input = vec!["ttl query".to_string()];
         cached.embed(&input).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1276,8 +1268,7 @@ mod tests {
     #[tokio::test]
     async fn cached_provider_evicts_least_recently_used_vectors_by_byte_budget() {
         let inner = counting_provider(Duration::ZERO);
-        let cached =
-            CachedEmbeddingProvider::new(inner.clone(), 150, Duration::from_secs(60));
+        let cached = CachedEmbeddingProvider::new(inner.clone(), 150, Duration::from_secs(60));
         cached
             .embed(&["first".to_string(), "second".to_string()])
             .await
