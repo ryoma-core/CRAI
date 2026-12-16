@@ -508,8 +508,7 @@ impl WorkspaceManager {
                     "bool": {
                         "filter": [
                             { "term": { "execution_id": execution_id } },
-                            { "term": { "record_kind": "workspace_created" } },
-                            { "range": { "lease_expires_at_unix": { "gt": unix_time() } } }
+                            { "term": { "record_kind": "workspace_created" } }
                         ]
                     }
                 },
@@ -632,6 +631,27 @@ impl WorkspaceManager {
         enqueue_result
     }
 
+    async fn workspace_is_expired(
+        &self,
+        workspace_id: &str,
+        execution_id: &str,
+    ) -> Result<bool, String> {
+        let metadata_id = workspace_metadata_record_id(workspace_id, execution_id);
+        let url = self.url(&format!(
+            "{}/_doc/{metadata_id}",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response: Value = self.authenticated(self.client.get(&url))
+            .send().await
+            .map_err(|error| format!("Workspace state lookup failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Workspace state lookup failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Workspace state response was invalid: {error}"))?;
+        Ok(response.pointer("/_source/workspace_expired")
+            .and_then(Value::as_bool).unwrap_or(false))
+    }
+
     async fn reserve_task_admission(&self, metadata_id: &str, admission_id: &str) -> Result<(), String> {
         let url = self.url(&format!(
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
@@ -666,7 +686,7 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "List admissions = ctx._source.active_task_admissions; if (admissions != null) { int index = admissions.indexOf(params.admission_id); if (index >= 0) { admissions.remove(index); } } if ((ctx._source.cleanup_requested ?: false) && (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty())) { ctx._source.workspace_state = 'closing'; }",
+                    "source": "List admissions = ctx._source.active_task_admissions; if (admissions != null) { int index = admissions.indexOf(params.admission_id); if (index >= 0) { admissions.remove(index); } } if ((ctx._source.cleanup_requested ?: false) && (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty())) { ctx._source.workspace_state = (ctx._source.workspace_expired ?: false) ? 'expired' : 'closing'; }",
                     "params": { "admission_id": admission_id }
                 }
             }))
@@ -727,6 +747,9 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(None);
         };
+        if self.workspace_is_expired(&workspace_id, execution_id).await? {
+            return Ok(None);
+        }
         let index = self.index_name(WorkspaceIndex::Metadata);
         let search_url = self.url(&format!("{index}/_search"))?;
         let now_ms = unix_time_ms();
@@ -1107,7 +1130,7 @@ impl WorkspaceManager {
             .map_err(|error| format!("Workspace cleanup metadata was invalid: {error}"))?;
         let source = metadata.get("_source").unwrap_or(&metadata);
         if source.get("cleanup_requested").and_then(Value::as_bool) != Some(true)
-            || source.get("workspace_state").and_then(Value::as_str) != Some("closing")
+            || !matches!(source.get("workspace_state").and_then(Value::as_str), Some("closing" | "expired"))
             || source.get("active_task_admissions").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
         {
             return Ok(0);
@@ -1496,7 +1519,7 @@ impl WorkspaceManager {
                 },
                 "script": {
                     "lang": "painless",
-                    "source": "ctx._source.cleanup_requested = true; if (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty()) { ctx._source.workspace_state = 'closing'; }"
+                    "source": "ctx._source.cleanup_requested = true; ctx._source.workspace_expired = true; if (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty()) { ctx._source.workspace_state = 'expired'; }"
                 }
             }))
             .send().await
@@ -1530,7 +1553,7 @@ impl WorkspaceManager {
                         "filter": [
                             { "term": { "record_kind": "workspace_created" } },
                             { "term": { "cleanup_requested": true } },
-                            { "term": { "workspace_state": "closing" } }
+                            { "terms": { "workspace_state": ["closing", "expired"] } }
                         ]
                     }
                 },
