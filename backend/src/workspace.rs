@@ -85,6 +85,127 @@ async fn project_patch_file(
     Ok(file)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchProposalCreateCommand {
+    pub id: String,
+    pub project_id: String,
+    pub path: String,
+    pub expected_sha256: String,
+    pub proposed_sha256: String,
+    pub original_content: String,
+    pub proposed_content: String,
+    pub unified_diff: String,
+}
+
+pub async fn create_patch_proposal_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PatchProposalCreateCommand,
+) -> Result<Value, String> {
+    sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
+        .bind(&command.id).bind(&command.project_id).bind(&command.path)
+        .bind(&command.expected_sha256).bind(&command.proposed_sha256)
+        .bind(&command.original_content).bind(&command.proposed_content)
+        .bind(&command.unified_diff).execute(&mut *connection).await
+        .map_err(|error| format!("Patch proposal insert failed: {error}"))?;
+    agent_control::record_event_in_transaction(
+        connection,
+        &command.project_id,
+        "patch.proposed",
+        Some(&command.id),
+        json!({
+            "path":command.path,
+            "expected_sha256":command.expected_sha256,
+            "proposed_sha256":command.proposed_sha256
+        }),
+    )
+    .await
+    .map_err(|error| format!("Patch proposal audit append failed: {error}"))?;
+    Ok(json!({
+        "id":command.id,
+        "project_id":command.project_id,
+        "path":command.path,
+        "status":"proposed",
+        "expected_sha256":command.expected_sha256,
+        "proposed_sha256":command.proposed_sha256,
+        "unified_diff":command.unified_diff,
+        "applied":false,
+        "audit_recorded":true
+    }))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchProposalApproveCommand {
+    pub project_id: String,
+    pub patch_id: String,
+}
+
+pub async fn approve_patch_proposal_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PatchProposalApproveCommand,
+) -> Result<Value, String> {
+    let updated = sqlx::query("UPDATE project_patch_proposals SET status='approved',updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=? AND status='proposed'")
+        .bind(&command.patch_id).bind(&command.project_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Patch proposal approval update failed: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Err("PATCH_PROPOSAL_CONFLICT: Patch proposal not found or not in proposed state".into());
+    }
+    agent_control::record_event_in_transaction(
+        connection,
+        &command.project_id,
+        "patch.approved",
+        Some(&command.patch_id),
+        json!({}),
+    )
+    .await
+    .map_err(|error| format!("Could not persist patch approval audit event: {error}"))?;
+    Ok(json!({
+        "id":command.patch_id,
+        "status":"approved",
+        "applied":false,
+        "audit_recorded":true
+    }))
+}
+
+fn workspace_writer_task(operation: &str) -> crate::task_protocol::TaskEnvelope {
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.workspace".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: operation.into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    }
+}
+
+fn workspace_writer_result(
+    result: crate::sqlite_writer::WriteResult,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace Writer result is missing"))?;
+    serde_json::from_str::<Value>(payload)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
+}
+
 pub async fn create_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -99,91 +220,35 @@ pub async fn create_patch_proposal(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
     let root: Option<String> = row.get("root_path");
-    let root =
-        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let file = project_patch_file(&root, &payload.path).await?;
     let current = tokio::fs::read(&file)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let proposal =
-        patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
-            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
-    let id = Uuid::new_v4().to_string();
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
+    let proposal = patch_engine::create_proposal(
+        &payload.path,
+        &current,
+        payload.proposed_content.as_bytes(),
+    )
+    .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    let command = PatchProposalCreateCommand {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        path: proposal.path,
+        expected_sha256: proposal.expected_sha256,
+        proposed_sha256: proposal.proposed_sha256,
+        original_content: proposal.original_content,
+        proposed_content: proposal.proposed_content,
+        unified_diff: proposal.unified_diff,
+    };
+    let task = workspace_writer_task("workspace.patch_proposal.create");
+    let ticket = state.agent_writer
+        .submit_patch_proposal_create_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
-        .bind(&id).bind(&project_id).bind(&proposal.path).bind(&proposal.expected_sha256)
-        .bind(&proposal.proposed_sha256).bind(&proposal.original_content).bind(&proposal.proposed_content)
-        .bind(&proposal.unified_diff).execute(&mut *tx).await
+    let result = ticket.wait().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    agent_control::record_event_in_transaction(&mut tx, &project_id, "patch.proposed", Some(&id),
-        json!({"path":proposal.path,"expected_sha256":proposal.expected_sha256,"proposed_sha256":proposal.proposed_sha256}))
-        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = true;
-    Ok(Json(
-        json!({"id": id, "project_id": project_id, "path": proposal.path,
-        "status": "proposed", "expected_sha256": proposal.expected_sha256,
-        "proposed_sha256": proposal.proposed_sha256, "unified_diff": proposal.unified_diff,
-        "applied": false, "audit_recorded": audit_recorded}),
-    ))
-}
-
-pub async fn get_patch_proposal(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, patch_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let row = sqlx::query("SELECT id, path, expected_sha256, proposed_sha256, unified_diff, status, created_at, updated_at FROM project_patch_proposals WHERE id = ? AND project_id = ?")
-        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
-    Ok(Json(json!({
-        "id": row.get::<String, _>("id"),
-        "project_id": project_id,
-        "path": row.get::<String, _>("path"),
-        "expected_sha256": row.get::<String, _>("expected_sha256"),
-        "proposed_sha256": row.get::<String, _>("proposed_sha256"),
-        "unified_diff": row.get::<String, _>("unified_diff"),
-        "status": row.get::<String, _>("status"),
-        "created_at": row.get::<String, _>("created_at"),
-        "updated_at": row.get::<String, _>("updated_at"),
-        "rollback_status": row.get::<Option<String>, _>("rollback_status")
-    })))
-}
-
-pub async fn get_patch_events(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, patch_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query("SELECT event_type, from_status, to_status, actor, created_at FROM project_patch_events WHERE project_id = ? AND proposal_id = ? ORDER BY created_at ASC, rowid ASC")
-        .bind(&project_id)
-        .bind(&patch_id)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let events: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "event": row.get::<String, _>("event_type"),
-                "from_status": row.get::<Option<String>, _>("from_status"),
-                "to_status": row.get::<String, _>("to_status"),
-                "actor": row.get::<String, _>("actor"),
-                "created_at": row.get::<String, _>("created_at")
-            })
-        })
-        .collect();
-    Ok(Json(
-        json!({"project_id": project_id, "patch_id": patch_id, "events": events}),
-    ))
+    Ok(Json(workspace_writer_result(result)?))
 }
 
 pub async fn approve_patch_proposal(
@@ -193,51 +258,25 @@ pub async fn approve_patch_proposal(
     let path: Option<String> = sqlx::query_scalar("SELECT path FROM project_patch_proposals WHERE id=? AND project_id=? AND status='proposed'")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let path = path.ok_or_else(|| {
-        api_error(
-            StatusCode::CONFLICT,
-            "Patch proposal not found or not in proposed state",
-        )
-    })?;
+    let path = path.ok_or_else(|| api_error(
+        StatusCode::CONFLICT,
+        "Patch proposal not found or not in proposed state",
+    ))?;
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
-    // Approval and its audit event are one durable operation. Never expose an
-    // approved patch when the corresponding audit record could not be committed.
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
+    let command = PatchProposalApproveCommand { project_id, patch_id };
+    let task = workspace_writer_task("workspace.patch_proposal.approve");
+    let ticket = state.agent_writer
+        .submit_patch_proposal_approve_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
-        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if result.rows_affected() == 0 {
-        tx.rollback().await.ok();
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Patch proposal not found or not in proposed state",
-        ));
-    }
-    agent_control::record_event_in_transaction(
-        &mut *tx,
-        &project_id,
-        "patch.approved",
-        Some(&patch_id),
-        json!({}),
-    )
-    .await
-    .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not persist patch approval audit event: {error}"),
-        )
+    let result = ticket.wait().await.map_err(|error| {
+        if error.contains("PATCH_PROPOSAL_CONFLICT:") {
+            api_error(StatusCode::CONFLICT, error)
+        } else {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
     })?;
-    tx.commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(
-        json!({"id": patch_id, "status": "approved", "applied": false, "audit_recorded": true}),
-    ))
+    Ok(Json(workspace_writer_result(result)?))
 }
 
 pub async fn reject_patch_proposal(
