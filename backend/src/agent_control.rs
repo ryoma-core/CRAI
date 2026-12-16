@@ -503,7 +503,6 @@ pub struct PermissionConsumeCommand {
     pub project_id: String,
     pub capability: String,
     pub resource: String,
-    pub consumed_at_unix: i64,
 }
 
 pub async fn apply_grant_create_in_transaction(
@@ -629,10 +628,11 @@ pub async fn apply_permission_consume_in_transaction(
     conn: &mut SqliteConnection,
     command: &PermissionConsumeCommand,
 ) -> Result<Value, String> {
+    let consumed_at_unix = now();
     let row = sqlx::query("SELECT id,resource_scope,one_time FROM project_permission_grants WHERE project_id=? AND capability=? AND revoked_at_unix IS NULL AND (expires_at_unix IS NULL OR expires_at_unix>?) AND (one_time=0 OR consumed_at_unix IS NULL) AND (resource_scope='project' OR resource_scope=? OR (length(?)>length(resource_scope) AND substr(?,1,length(resource_scope)+1)=resource_scope || '/')) ORDER BY created_at_unix DESC LIMIT 1")
         .bind(&command.project_id)
         .bind(&command.capability)
-        .bind(command.consumed_at_unix)
+        .bind(consumed_at_unix)
         .bind(&command.resource)
         .bind(&command.resource)
         .bind(&command.resource)
@@ -1077,7 +1077,6 @@ pub fn require_permission(
         project_id: project_id.to_owned(),
         capability: capability.to_owned(),
         resource: resource.to_owned(),
-        consumed_at_unix: now(),
     };
     async move {
         let task = control_writer_task("agent_control.permission.consume");
@@ -1442,7 +1441,6 @@ pub struct SystemGrantRevokeCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemPermissionConsumeCommand {
     pub capability: String,
-    pub used_at_unix: i64,
 }
 
 pub async fn apply_system_grant_create_in_transaction(
@@ -1512,13 +1510,14 @@ pub async fn apply_system_permission_consume_in_transaction(
     if command.capability != "knowledge.acquire" {
         return Err("UNSUPPORTED_SYSTEM_CAPABILITY: Unsupported system capability".into());
     }
+    let used_at_unix = now();
     let grant_id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM system_permission_grants
          WHERE capability=? AND revoked_at_unix IS NULL AND expires_at_unix>?
          ORDER BY created_at_unix DESC LIMIT 1",
     )
     .bind(&command.capability)
-    .bind(command.used_at_unix)
+    .bind(used_at_unix)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|error| format!("System grant lookup failed: {error}"))?;
@@ -1551,7 +1550,6 @@ pub fn require_system_permission(
     let writer = state.agent_writer.clone();
     let command = SystemPermissionConsumeCommand {
         capability: capability.to_owned(),
-        used_at_unix: now(),
     };
     async move {
         let task = control_writer_task("agent_control.system.permission.consume");
