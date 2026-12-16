@@ -1,4 +1,5 @@
 use reqwest::Client;
+use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -183,6 +184,229 @@ impl EmbeddingProvider for OpenAiCompatibleEmbeddingProvider {
                 .enumerate()
                 .map(|(index, embedding)| {
                     embedding.ok_or_else(|| format!("Missing embedding result at index {index}"))
+                })
+                .collect()
+        })
+    }
+}
+
+/// Model-scoped embedding response cache with byte-bounded LRU eviction,
+/// TTL expiry, and per-key request coalescing.
+pub struct CachedEmbeddingProvider {
+    inner: std::sync::Arc<dyn EmbeddingProvider>,
+    state: std::sync::Arc<tokio::sync::Mutex<EmbeddingCacheState>>,
+    max_bytes: usize,
+    ttl: Duration,
+}
+
+struct EmbeddingCacheEntry {
+    vector: Vec<f32>,
+    expires_at: Instant,
+    last_used: u64,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct EmbeddingCacheState {
+    entries: HashMap<String, EmbeddingCacheEntry>,
+    in_flight: HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl CachedEmbeddingProvider {
+    pub fn new(
+        inner: std::sync::Arc<dyn EmbeddingProvider>,
+        max_bytes: usize,
+        ttl: Duration,
+    ) -> Self {
+        Self {
+            inner,
+            state: std::sync::Arc::new(tokio::sync::Mutex::new(
+                EmbeddingCacheState::default(),
+            )),
+            max_bytes,
+            ttl,
+        }
+    }
+
+    pub fn from_environment(inner: std::sync::Arc<dyn EmbeddingProvider>) -> Self {
+        let max_bytes = std::env::var("CRAI_EMBEDDING_CACHE_MAX_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| (1024 * 1024..=1024 * 1024 * 1024).contains(value))
+            .unwrap_or(64 * 1024 * 1024);
+        let ttl = std::env::var("CRAI_EMBEDDING_CACHE_TTL_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| (1..=86_400).contains(value))
+            .unwrap_or(600);
+        Self::new(inner, max_bytes, Duration::from_secs(ttl))
+    }
+
+    fn cache_key(&self, text: &str) -> String {
+        let mut digest = Sha256::new();
+        digest.update(self.inner.model_id().as_bytes());
+        digest.update([0]);
+        digest.update(text.as_bytes());
+        format!("{:x}", digest.finalize())
+    }
+}
+
+impl EmbeddingProvider for CachedEmbeddingProvider {
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
+    }
+
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            if texts.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let keys = texts
+                .iter()
+                .map(|text| self.cache_key(text))
+                .collect::<Vec<_>>();
+            let mut results = HashMap::<String, Vec<f32>>::new();
+            let mut missing = std::collections::BTreeMap::<String, String>::new();
+
+            {
+                let mut state = self.state.lock().await;
+                let now = Instant::now();
+                state.entries.retain(|_, entry| entry.expires_at > now);
+                state.bytes = state.entries.values().map(|entry| entry.bytes).sum();
+                for (key, text) in keys.iter().zip(texts) {
+                    if let Some(entry) = state.entries.get_mut(key) {
+                        state.clock = state.clock.saturating_add(1);
+                        entry.last_used = state.clock;
+                        results.insert(key.clone(), entry.vector.clone());
+                    } else {
+                        missing.entry(key.clone()).or_insert_with(|| text.clone());
+                    }
+                }
+            }
+
+            if !missing.is_empty() {
+                // Acquire key locks in sorted order. Overlapping batches therefore
+                // cannot deadlock and identical concurrent requests share one embed.
+                let locks = {
+                    let mut state = self.state.lock().await;
+                    missing
+                        .keys()
+                        .map(|key| {
+                            let lock = state
+                                .in_flight
+                                .get(key)
+                                .and_then(std::sync::Weak::upgrade)
+                                .unwrap_or_else(|| {
+                                    let lock = std::sync::Arc::new(
+                                        tokio::sync::Mutex::new(()),
+                                    );
+                                    state
+                                        .in_flight
+                                        .insert(key.clone(), std::sync::Arc::downgrade(&lock));
+                                    lock
+                                });
+                            (key.clone(), lock)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let mut guards = Vec::with_capacity(locks.len());
+                for (_, lock) in locks {
+                    guards.push(lock.lock_owned().await);
+                }
+
+                let to_embed = {
+                    let mut state = self.state.lock().await;
+                    let now = Instant::now();
+                    let mut to_embed = Vec::new();
+                    for (key, text) in &missing {
+                        if let Some(entry) = state
+                            .entries
+                            .get_mut(key)
+                            .filter(|entry| entry.expires_at > now)
+                        {
+                            state.clock = state.clock.saturating_add(1);
+                            entry.last_used = state.clock;
+                            results.insert(key.clone(), entry.vector.clone());
+                        } else {
+                            to_embed.push((key.clone(), text.clone()));
+                        }
+                    }
+                    to_embed
+                };
+
+                if !to_embed.is_empty() {
+                    let batch = to_embed
+                        .iter()
+                        .map(|(_, text)| text.clone())
+                        .collect::<Vec<_>>();
+                    let vectors = self.inner.embed(&batch).await?;
+                    if vectors.len() != to_embed.len() {
+                        return Err(format!(
+                            "Embedding cache inner provider returned {} vectors for {} inputs",
+                            vectors.len(),
+                            to_embed.len()
+                        ));
+                    }
+
+                    let mut state = self.state.lock().await;
+                    let now = Instant::now();
+                    for ((key, _), vector) in to_embed.into_iter().zip(vectors) {
+                        if vector.is_empty() || !vector.iter().all(|value| value.is_finite()) {
+                            return Err("Embedding cache rejected an empty or non-finite vector".into());
+                        }
+                        let bytes = vector
+                            .len()
+                            .saturating_mul(std::mem::size_of::<f32>())
+                            .saturating_add(key.len());
+                        if bytes <= self.max_bytes {
+                            state.clock = state.clock.saturating_add(1);
+                            let last_used = state.clock;
+                            if let Some(previous) = state.entries.remove(&key) {
+                                state.bytes = state.bytes.saturating_sub(previous.bytes);
+                            }
+                            state.bytes = state.bytes.saturating_add(bytes);
+                            state.entries.insert(
+                                key.clone(),
+                                EmbeddingCacheEntry {
+                                    vector: vector.clone(),
+                                    expires_at: now + self.ttl,
+                                    last_used,
+                                    bytes,
+                                },
+                            );
+                            while state.bytes > self.max_bytes {
+                                let oldest = state
+                                    .entries
+                                    .iter()
+                                    .min_by_key(|(_, entry)| entry.last_used)
+                                    .map(|(key, _)| key.clone());
+                                let Some(oldest) = oldest else { break };
+                                if let Some(evicted) = state.entries.remove(&oldest) {
+                                    state.bytes = state.bytes.saturating_sub(evicted.bytes);
+                                }
+                            }
+                        }
+                        results.insert(key, vector);
+                    }
+                }
+
+                drop(guards);
+                let mut state = self.state.lock().await;
+                state.in_flight.retain(|_, lock| lock.strong_count() > 0);
+            }
+
+            keys.iter()
+                .map(|key| {
+                    results
+                        .get(key)
+                        .cloned()
+                        .ok_or_else(|| "Embedding cache lost a completed vector".to_string())
                 })
                 .collect()
         })
