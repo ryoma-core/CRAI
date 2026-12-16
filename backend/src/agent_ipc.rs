@@ -588,4 +588,211 @@ mod peer_tests {
             .unwrap()
             .unwrap();
     }
+
+    fn task_for_peer(
+        requester_id: &str,
+        target_id: &str,
+        operation: &str,
+        payload: serde_json::Value,
+    ) -> TaskEnvelope {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        TaskEnvelope {
+            protocol_version: TASK_PROTOCOL_VERSION.into(),
+            task_id: uuid::Uuid::new_v4().to_string(),
+            correlation_id: uuid::Uuid::new_v4().to_string(),
+            requester_id: requester_id.into(),
+            target_id: target_id.into(),
+            task_type: "agent".into(),
+            operation: operation.into(),
+            payload: Some(payload),
+            payload_ref: None,
+            status: TaskStatus::Pending,
+            created_at_unix_ms: now,
+            deadline_at_unix_ms: now + 10_000,
+            attempt: 1,
+            max_attempts: 2,
+            lease_owner: None,
+            lease_expires_at_unix_ms: None,
+            error: None,
+            cancel_requested_at_unix_ms: None,
+            acknowledged_at_unix_ms: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_a_delegates_to_b_then_c_without_central_relay() {
+        let actor_a = format!("agent-a-{}", uuid::Uuid::new_v4());
+        let actor_b = format!("agent-b-{}", uuid::Uuid::new_v4());
+        let actor_c = format!("agent-c-{}", uuid::Uuid::new_v4());
+
+        let (shutdown_a_tx, shutdown_a_rx) = watch::channel(false);
+        let (shutdown_b_tx, shutdown_b_rx) = watch::channel(false);
+        let (shutdown_c_tx, shutdown_c_rx) = watch::channel(false);
+
+        let handler_c: windows::TaskHandler = Arc::new({
+            let actor_c = actor_c.clone();
+            move |request| {
+                let responder = actor_c.clone();
+                Box::pin(async move {
+                    IpcResponse::success(
+                        request.correlation_id,
+                        json!({"agent":"C","received":request.task.payload}),
+                    ).with_task_metadata(request.task.task_id, responder)
+                })
+            }
+        });
+
+        let handler_b: windows::TaskHandler = Arc::new({
+            let actor_b = actor_b.clone();
+            move |request| {
+                let responder = actor_b.clone();
+                Box::pin(async move {
+                    IpcResponse::success(
+                        request.correlation_id,
+                        json!({"agent":"B","received":request.task.payload}),
+                    ).with_task_metadata(request.task.task_id, responder)
+                })
+            }
+        });
+
+        let handler_a: windows::TaskHandler = Arc::new({
+            let actor_a = actor_a.clone();
+            let actor_b = actor_b.clone();
+            let actor_c = actor_c.clone();
+            move |request| {
+                let responder = actor_a.clone();
+                let actor_b = actor_b.clone();
+                let actor_c = actor_c.clone();
+                Box::pin(async move {
+                    let first_task = task_for_peer(
+                        &responder,
+                        &actor_b,
+                        "process_stage_b",
+                        request.task.payload.unwrap_or(json!({})),
+                    );
+                    let first_request = IpcRequest {
+                        correlation_id: first_task.correlation_id.clone(),
+                        task: first_task,
+                    };
+                    let first_response = match windows::request_to_actor(
+                        &actor_b,
+                        &first_request,
+                        Duration::from_secs(4),
+                        3,
+                    ).await {
+                        Ok(response) => response,
+                        Err(error) => return IpcResponse::failure(
+                            request.correlation_id,
+                            crate::task_protocol::TaskError::new(
+                                crate::task_protocol::TaskErrorCode::WorkerUnavailable,
+                                format!("Agent A could not delegate to B: {error}"),
+                                true,
+                            ),
+                        ).with_task_metadata(request.task.task_id, responder),
+                    };
+                    let b_result = match first_response.result {
+                        Some(value) => value,
+                        None => return IpcResponse::failure(
+                            request.correlation_id,
+                            crate::task_protocol::TaskError::new(
+                                crate::task_protocol::TaskErrorCode::ExecutionFailure,
+                                "Agent B returned no inline result",
+                                false,
+                            ),
+                        ).with_task_metadata(request.task.task_id, responder),
+                    };
+
+                    let second_task = task_for_peer(
+                        &responder,
+                        &actor_c,
+                        "process_stage_c",
+                        json!({"stage_b_result":b_result}),
+                    );
+                    let second_request = IpcRequest {
+                        correlation_id: second_task.correlation_id.clone(),
+                        task: second_task,
+                    };
+                    let second_response = match windows::request_to_actor(
+                        &actor_c,
+                        &second_request,
+                        Duration::from_secs(4),
+                        3,
+                    ).await {
+                        Ok(response) => response,
+                        Err(error) => return IpcResponse::failure(
+                            request.correlation_id,
+                            crate::task_protocol::TaskError::new(
+                                crate::task_protocol::TaskErrorCode::WorkerUnavailable,
+                                format!("Agent A could not delegate to C: {error}"),
+                                true,
+                            ),
+                        ).with_task_metadata(request.task.task_id, responder),
+                    };
+                    let c_result = second_response.result.unwrap_or(json!({
+                        "result_ref":second_response.result_ref,
+                        "error":second_response.error
+                    }));
+                    IpcResponse::success(
+                        request.correlation_id,
+                        json!({
+                            "delegation":["A","B","C"],
+                            "agent_b":b_result,
+                            "final_result":c_result
+                        }),
+                    ).with_task_metadata(request.task.task_id, responder)
+                })
+            }
+        });
+
+        let server_c = tokio::spawn(async move {
+            windows::serve_for_actor(&actor_c, handler_c, shutdown_c_rx).await.unwrap();
+        });
+        let server_b = tokio::spawn(async move {
+            windows::serve_for_actor(&actor_b, handler_b, shutdown_b_rx).await.unwrap();
+        });
+        let server_a = tokio::spawn(async move {
+            windows::serve_for_actor(&actor_a, handler_a, shutdown_a_rx).await.unwrap();
+        });
+
+        let root_task = task_for_peer(
+            "agent-caller",
+            &actor_a,
+            "delegate_chain",
+            json!({"input":"initial evidence"}),
+        );
+        let root_request = IpcRequest {
+            correlation_id: root_task.correlation_id.clone(),
+            task: root_task,
+        };
+        let response = windows::request_to_actor(
+            &actor_a,
+            &root_request,
+            Duration::from_secs(8),
+            5,
+        ).await.unwrap();
+
+        assert_eq!(response.status_byte, Some(0x01));
+        assert_eq!(
+            response.result.as_ref().and_then(|value| value["delegation"][2].as_str()),
+            Some("C")
+        );
+        assert_eq!(
+            response.result.as_ref()
+                .and_then(|value| value["final_result"]["agent"].as_str()),
+            Some("C")
+        );
+
+        let _ = shutdown_a_tx.send(true);
+        let _ = shutdown_b_tx.send(true);
+        let _ = shutdown_c_tx.send(true);
+        for server in [server_a, server_b, server_c] {
+            tokio::time::timeout(Duration::from_secs(3), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
 }
