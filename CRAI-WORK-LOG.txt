@@ -619,3 +619,42 @@ Verification:
   ledger ingest now use the Writer queue. Permission grant/revoke, other
   multi-statement lifecycle operations, snapshot, cold archive, cognitive
   memory and DAG paths remain under audit; P0-1 is still OPEN.
+
+
+2026-12-16 — P0-1 external ingest atomicity and recovery hardening
+------------------------------------------------------------------
+Follow-up implementation:
+- The authenticated HTTP ledger ingest path now submits
+  WriterOperation::CrossSystemLedgerIngest through the durable Agent DB
+  Writer queue. The event row and project_execution_audit row share one
+  transaction; projection rebuild runs only after the Writer commit.
+- Added the same ingest operation to the Windows Task Dispatcher so a peer
+  can submit it through the common Task Protocol.
+- Preserved the original audit metadata needed for causality:
+  correlation_id, causation_id, event_hash and evidence count.
+- Added startup backfill of SHA-256 intent fingerprints for legacy queued
+  journal rows before the recovery worker starts.
+- Added a regression test covering typed event append, external ingest,
+  audit insertion and replay suppression.
+
+Additional commits:
+- 5d6cea24318668d4447f371d3163990a43573e25 — audit causality metadata.
+- 180180130562ab8be10132d9e60f6865bc489b26 — queued journal fingerprint backfill.
+- 18a103ff292a3d2a0980be12a25d1253c0a550df — atomic ingest/audit test.
+- 176896b9d9121e62f0a42142a9d846e71206b1c9 — classify BUSY/LOCKED typed errors.
+
+Verification status:
+- Source re-fetch confirms the HTTP handler no longer opens its own
+  BEGIN IMMEDIATE transaction and submits the typed Writer operation instead.
+- The Tokio runtime attribute on main.rs was rechecked and is attached to
+  async fn main, not the helper.
+- Tests remain unexecuted. No cargo fmt/check/test or Windows runtime result
+  is available; no Actions pass is claimed.
+- The Writer transaction and Task Dispatcher code still require Windows
+  compilation and runtime testing before production acceptance.
+
+Remaining P0-1:
+- Agent Control permission grant/revoke and one-time permission consumption.
+- Cognitive Memory lifecycle and migrations (classify startup-only vs runtime).
+- Cold Archive, Snapshot, Studio/DAG state transactions.
+- Any remaining production direct Pool writes and uninstrumented query paths.
