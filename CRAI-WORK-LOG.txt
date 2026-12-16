@@ -3610,3 +3610,15 @@ Next:
   outcome as partial while preserving available retrieval results.
 - The next Windows run will validate the combined Writer, Agent IPC,
   Workspace API and retrieval changes.
+
+
+2026-12-17 — Windows Cargo Check: final type mismatch and warning cleanup
+-------------------------------------------------------------------------
+- The latest Windows run reduced the Backend compile failure to one remaining
+  project permission call passing an owned String where the Writer-backed
+  permission API requires &str. Corrected the call to borrow the project ID.
+- Removed stale Connection/Pool imports and obsolete variables left by the
+  Writer migrations; cleaned the corresponding unused-mut diagnostics.
+- The previous run's rustfmt and all other Backend type checks completed; the
+  next run will verify this final borrow correction and proceed to Clippy,
+  tests and Release Build if successful.
