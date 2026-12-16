@@ -2754,34 +2754,96 @@ fn global_asset_slot_available(active_jobs: i64) -> bool {
     active_jobs < MAX_GLOBAL_ACTIVE_ASSET_JOBS
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimAssetJobCommand {
+    pub device_id: String,
+    pub asset_project_id: String,
+    pub timestamp_unix: i64,
+    pub host_resource_pressure: bool,
+}
+
+pub async fn claim_asset_job_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &ClaimAssetJobCommand,
+) -> Result<Value, String> {
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_agents
+         WHERE id=? AND asset_project_id=? AND status IN ('paired','online')",
+    )
+    .bind(&command.device_id).bind(&command.asset_project_id)
+    .fetch_one(&mut *connection).await
+    .map_err(|error| format!("Asset Agent active-state check failed: {error}"))?;
+    if active != 1 {
+        return Err("ASSET_AGENT_REVOKED: Agent has been revoked".into());
+    }
+    if command.host_resource_pressure {
+        return Ok(json!({
+            "job":null,"deferred":true,"reason":"host_resource_pressure",
+            "retry_after_seconds":15,"in_flight_jobs_terminated":false
+        }));
+    }
+    sqlx::query(
+        "UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=?
+         WHERE asset_project_id=? AND status='running' AND updated_at_unix <= ?",
+    )
+    .bind(command.timestamp_unix).bind(&command.asset_project_id)
+    .bind(command.timestamp_unix.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Stale Asset Job lease recovery failed: {error}"))?;
+    let active_asset_jobs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM asset_jobs
+         WHERE status='running' AND updated_at_unix > ?",
+    )
+    .bind(command.timestamp_unix.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
+    .fetch_one(&mut *connection).await
+    .map_err(|error| format!("Global Asset Job concurrency check failed: {error}"))?;
+    if !global_asset_slot_available(active_asset_jobs) {
+        return Ok(json!({
+            "job":null,"deferred":true,"reason":"global_asset_concurrency_limit",
+            "active_asset_jobs":active_asset_jobs,
+            "max_active_asset_jobs":MAX_GLOBAL_ACTIVE_ASSET_JOBS,
+            "retry_after_seconds":15
+        }));
+    }
+    let row = sqlx::query(
+        "UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=?
+         WHERE id=(
+             SELECT id FROM asset_jobs
+             WHERE asset_project_id=? AND status='queued'
+             ORDER BY
+                 (priority + MIN(100, MAX(0, (? - created_at_unix) / 300))) DESC,
+                 created_at_unix ASC,id ASC
+             LIMIT 1
+         ) AND status='queued'
+         RETURNING id,title,brief,job_type,parameters_json",
+    )
+    .bind(&command.device_id).bind(command.timestamp_unix)
+    .bind(&command.asset_project_id).bind(command.timestamp_unix)
+    .fetch_optional(&mut *connection).await
+    .map_err(|error| format!("Atomic Asset Job claim failed: {error}"))?;
+    if let Some(row) = row {
+        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let title: String = row.try_get("title").map_err(|error| error.to_string())?;
+        let brief: String = row.try_get("brief").map_err(|error| error.to_string())?;
+        let job_type: String = row.try_get("job_type").map_err(|error| error.to_string())?;
+        let params: String = row.try_get("parameters_json").map_err(|error| error.to_string())?;
+        Ok(json!({"job":{
+            "id":id,"title":title,"brief":brief,"job_type":job_type,
+            "parameters":serde_json::from_str::<Value>(&params).unwrap_or(json!({}))
+        }}))
+    } else {
+        Ok(json!({"job":null}))
+    }
+}
+
 pub async fn next_job(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
     let timestamp = now();
-    // Serialize job claiming with Agent revocation. If revocation wins the
-    // writer reservation, this poll is rejected; if this claim wins, revoke
-    // subsequently releases the newly assigned Job in its own transaction.
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let active: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM asset_agents
-         WHERE id=? AND asset_project_id=? AND status IN ('paired','online')",
-    )
-    .bind(&device_id)
-    .bind(&project_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if active != 1 {
-        return Err(err(StatusCode::UNAUTHORIZED, "Agent has been revoked"));
-    }
-    // Asset Agent is a separate process. Gate new leases at the Backend queue
-    // boundary; already-running Blender jobs are never killed by telemetry.
+    // Resource telemetry is read-only and bounded. The Writer transaction
+    // revalidates the Agent and performs recovery, admission and claim atomically.
     let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
         "SELECT sample.diagnosis_json
          FROM engineering_resource_samples sample
@@ -2800,86 +2862,30 @@ pub async fn next_job(
     .fetch_all(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let asset_dispatch_deferred = recent_host_diagnoses.iter().any(|raw| {
+    let host_resource_pressure = recent_host_diagnoses.iter().any(|raw| {
         serde_json::from_str::<Value>(raw)
             .ok()
             .is_some_and(|diagnosis| host_resource_pressure_blocks_asset_dispatch(&diagnosis))
     });
-    if asset_dispatch_deferred {
-        tx.commit()
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return Ok(Json(json!({
-            "job":null,
-            "deferred":true,
-            "reason":"host_resource_pressure",
-            "retry_after_seconds":15,
-            "in_flight_jobs_terminated":false
-        })));
-    }
-    sqlx::query("UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=? WHERE asset_project_id=? AND status='running' AND updated_at_unix <= ?")
-        .bind(timestamp).bind(&project_id).bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-
-    // One global slot prevents paired workers from running Asset workloads concurrently.
-    // Agent heartbeats refresh updated_at_unix; crashed workers expire through the
-    // existing stale-lease window without adding another table or lease schema.
-    let active_asset_jobs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM asset_jobs
-         WHERE status='running' AND updated_at_unix > ?",
-    )
-    .bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if !global_asset_slot_available(active_asset_jobs) {
-        tx.commit()
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return Ok(Json(json!({
-            "job":null,
-            "deferred":true,
-            "reason":"global_asset_concurrency_limit",
-            "active_asset_jobs":active_asset_jobs,
-            "max_active_asset_jobs":MAX_GLOBAL_ACTIVE_ASSET_JOBS,
-            "retry_after_seconds":15
-        })));
-    }
-
-    let row = sqlx::query(
-        "UPDATE asset_jobs SET status='running',agent_id=?,updated_at_unix=?
-         WHERE id=(
-             SELECT id FROM asset_jobs
-             WHERE asset_project_id=? AND status='queued'
-             ORDER BY
-                 (priority + MIN(100, MAX(0, (? - created_at_unix) / 300))) DESC,
-                 created_at_unix ASC,id ASC
-             LIMIT 1
-         ) AND status='queued'
-         RETURNING id,title,brief,job_type,parameters_json",
-    )
-    .bind(&device_id)
-    .bind(timestamp)
-    .bind(&project_id)
-    .bind(timestamp)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    tx.commit()
-        .await
+    let command = ClaimAssetJobCommand {
+        device_id,
+        asset_project_id: project_id,
+        timestamp_unix: timestamp,
+        host_resource_pressure,
+    };
+    let task = crate::workspace::workspace_writer_task("asset.agent.job.claim");
+    let ticket = state.agent_writer.submit_claim_asset_job_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("ASSET_AGENT_REVOKED") { StatusCode::UNAUTHORIZED }
+            else { StatusCode::INTERNAL_SERVER_ERROR };
+        err(status, error)
+    })?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if let Some(row) = row {
-        let id: String = row.get("id");
-        let title: String = row.get("title");
-        let brief: String = row.get("brief");
-        let job_type: String = row.get("job_type");
-        let params: String = row.get("parameters_json");
-        Ok(Json(
-            json!({"job":{"id":id,"title":title,"brief":brief,"job_type":job_type,"parameters":serde_json::from_str::<Value>(&params).unwrap_or(json!({}))}}),
-        ))
-    } else {
-        Ok(Json(json!({"job":null})))
-    }
+    Ok(Json(response))
 }
+
 #[derive(Deserialize)]
 pub struct JobResult {
     success: bool,
