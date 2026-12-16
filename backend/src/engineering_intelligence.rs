@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
@@ -15,6 +15,53 @@ use std::{
 use uuid::Uuid;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn engineering_writer_task(operation: &str, timeout_ms: i64) -> crate::task_protocol::TaskEnvelope {
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
+    crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.engineering_intelligence".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: operation.into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(timeout_ms),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    }
+}
+
+fn engineering_writer_error(error: String) -> (StatusCode, Json<Value>) {
+    let mappings = [
+        ("MAPPING_NOT_FOUND: ", StatusCode::NOT_FOUND),
+        ("CHECK_NOT_FOUND: ", StatusCode::NOT_FOUND),
+        ("RUN_NOT_FOUND: ", StatusCode::NOT_FOUND),
+        ("EXPERIENCE_NOT_FOUND: ", StatusCode::NOT_FOUND),
+        ("PATCH_FRESHNESS_CONFLICT: ", StatusCode::CONFLICT),
+        ("MAPPING_CONFLICT: ", StatusCode::CONFLICT),
+        ("RUN_STATE_CONFLICT: ", StatusCode::CONFLICT),
+        ("UNSUPPORTED_MAPPING: ", StatusCode::NOT_IMPLEMENTED),
+        ("CHECK_COMMAND_MISMATCH: ", StatusCode::BAD_REQUEST),
+    ];
+    let mapped = mappings.into_iter().find_map(|(marker, status)| {
+        error.find(marker).map(|index| (status, error[index + marker.len()..].to_owned()))
+    });
+    match mapped {
+        Some((status, message)) => err(status, message),
+        None => err(StatusCode::INTERNAL_SERVER_ERROR, error),
+    }
+}
 
 fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error": message.to_string()})))
@@ -2217,6 +2264,113 @@ pub async fn attach_acceptance_evidence(
     ))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManualAcceptanceEvidenceCommand {
+    pub project_id: String,
+    pub task_id: String,
+    pub link_id: String,
+    pub passed: bool,
+    pub operator_note: String,
+    pub evidence_reference: String,
+}
+
+pub async fn attach_manual_acceptance_evidence_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &ManualAcceptanceEvidenceCommand,
+) -> Result<Value, String> {
+    let locked = sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Manual acceptance lock failed: {error}"))?;
+    if locked.rows_affected() != 1 {
+        return Err("MAPPING_NOT_FOUND: Manual acceptance mapping not found".into());
+    }
+    let link = sqlx::query("SELECT criterion_id FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+        .fetch_one(&mut *connection).await
+        .map_err(|error| format!("Manual acceptance mapping lookup failed: {error}"))?;
+    let criterion_id: String = link.get("criterion_id");
+    let latest_patch_at: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
+         WHERE project_id=? AND task_id=? AND status='applied'",
+    )
+    .bind(&command.project_id).bind(&command.task_id)
+    .fetch_one(&mut *connection).await
+    .map_err(|error| format!("Manual acceptance patch lookup failed: {error}"))?;
+    let now = now_unix();
+    if latest_patch_at.is_some_and(|patched_at| now <= patched_at) {
+        return Err("PATCH_FRESHNESS_CONFLICT: Manual attestation must occur after the latest applied patch".into());
+    }
+    let evidence = json!({
+        "kind":"manual_attestation",
+        "passed":command.passed,
+        "operator":"control_operator",
+        "operator_note":command.operator_note.trim(),
+        "evidence_reference":command.evidence_reference.trim(),
+        "attested_at_unix":now,
+        "latest_applied_patch_at_unix":latest_patch_at,
+        "fresh_after_latest_patch":true
+    });
+    let updated = sqlx::query(
+        "UPDATE acceptance_test_links SET status=?,compiler_check_id=NULL,evidence_json=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'"
+    )
+    .bind(if command.passed { "passed" } else { "failed" })
+    .bind(evidence.to_string()).bind(now)
+    .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Manual acceptance update failed: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Err("MAPPING_CONFLICT: Manual acceptance mapping changed during attestation".into());
+    }
+    agent_control::record_event_in_transaction(
+        connection,
+        &command.project_id,
+        "acceptance.manual_evidence_attached",
+        Some(&command.link_id),
+        json!({
+            "task_id":command.task_id,
+            "criterion_id":criterion_id,
+            "passed":command.passed,
+            "operator":"control_operator",
+            "evidence_reference":command.evidence_reference.trim()
+        }),
+    )
+    .await
+    .map_err(|error| format!("Manual acceptance audit append failed: {error}"))?;
+    let linked_batches = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
+    )
+    .bind(&command.project_id).bind(&command.task_id)
+    .fetch_all(&mut *connection).await
+    .map_err(|error| format!("Manual acceptance patch lineage lookup failed: {error}"))?;
+    for batch_id in linked_batches {
+        crate::semantic_repair_lineage::record_in_transaction(
+            connection,
+            &command.project_id,
+            Some(&command.task_id),
+            &batch_id,
+            "verification_attached",
+            "Manual acceptance attestation attached to the task",
+            json!({
+                "acceptance_link_id":command.link_id,
+                "criterion_id":criterion_id,
+                "passed":command.passed,
+                "evidence_reference":command.evidence_reference.trim(),
+                "operator":"control_operator"
+            }),
+        )
+        .await
+        .map_err(|error| format!("Manual acceptance lineage append failed: {error}"))?;
+    }
+    Ok(json!({
+        "link_id":command.link_id,
+        "status":if command.passed { "passed" } else { "failed" },
+        "evidence":evidence,
+        "attestation_required_control_token":true
+    }))
+}
+
 pub async fn attach_manual_acceptance_evidence(
     State(state): State<Arc<AppState>>,
     Path((project_id, task_id, link_id)): Path<(String, String, String)>,
@@ -2231,87 +2385,27 @@ pub async fn attach_manual_acceptance_evidence(
             "Manual attestation requires a bounded note and evidence reference",
         ));
     }
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
+    let command = ManualAcceptanceEvidenceCommand {
+        project_id,
+        task_id,
+        link_id,
+        passed: p.passed,
+        operator_note: p.operator_note,
+        evidence_reference: p.evidence_reference,
+    };
+    let task = engineering_writer_task("engineering.acceptance.manual_evidence", 30_000);
+    let ticket = state.agent_writer
+        .submit_manual_acceptance_evidence_task(&task, command)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let locked=sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
-        .bind(&link_id).bind(&project_id).bind(&task_id).execute(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if locked.rows_affected() != 1 {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "Manual acceptance mapping not found",
-        ));
-    }
-    let link=sqlx::query("SELECT criterion_id FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
-        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let criterion_id: String = link.get("criterion_id");
-    let latest_patch_at: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
-         WHERE project_id=? AND task_id=? AND status='applied'",
-    )
-    .bind(&project_id)
-    .bind(&task_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let now = now_unix();
-    if latest_patch_at.is_some_and(|patched_at| now <= patched_at) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Manual attestation must occur after the latest applied patch",
-        ));
-    }
-    let evidence = json!({
-        "kind":"manual_attestation",
-        "passed":p.passed,
-        "operator":"control_operator",
-        "operator_note":p.operator_note.trim(),
-        "evidence_reference":p.evidence_reference.trim(),
-        "attested_at_unix":now,
-        "latest_applied_patch_at_unix":latest_patch_at,
-        "fresh_after_latest_patch":true
-    });
-    sqlx::query(
-        "UPDATE acceptance_test_links SET status=?,compiler_check_id=NULL,evidence_json=?,updated_at_unix=?
-         WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'"
-    ).bind(if p.passed{"passed"}else{"failed"}).bind(evidence.to_string()).bind(now)
-     .bind(&link_id).bind(&project_id).bind(&task_id)
-     .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    agent_control::record_event_in_transaction(
-        &mut *tx,
-        &project_id,
-        "acceptance.manual_evidence_attached",
-        Some(&link_id),
-        json!({"task_id":task_id.clone(),"criterion_id":criterion_id.clone(),"passed":p.passed,
-            "operator":"control_operator","evidence_reference":p.evidence_reference.trim()}),
-    )
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let linked_batches=sqlx::query_scalar::<_,String>(
-        "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
-    ).bind(&project_id).bind(&task_id).fetch_all(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    for batch_id in linked_batches {
-        crate::semantic_repair_lineage::record_in_transaction(
-            &mut *tx,&project_id,Some(&task_id),&batch_id,"verification_attached",
-            "Manual acceptance attestation attached to the task",
-            json!({"acceptance_link_id":link_id.clone(),"criterion_id":criterion_id.clone(),"passed":p.passed,
-                "evidence_reference":p.evidence_reference.trim(),"operator":"control_operator"})
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(
-        json!({"link_id":link_id,"status":if p.passed{"passed"}else{"failed"},
-        "evidence":evidence,"attestation_required_control_token":true}),
-    ))
+        .map_err(engineering_writer_error)?;
+    let result = ticket.wait().await.map_err(engineering_writer_error)?;
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Manual acceptance Writer result is missing"))?;
+    let value = serde_json::from_str::<Value>(payload)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(value))
 }
+
 
 fn acceptance_evidence_status(check_succeeded: bool, evidence_is_fresh: bool) -> &'static str {
     if !evidence_is_fresh {
