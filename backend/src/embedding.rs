@@ -278,9 +278,10 @@ impl EmbeddingProvider for CachedEmbeddingProvider {
                 state.entries.retain(|_, entry| entry.expires_at > now);
                 state.bytes = state.entries.values().map(|entry| entry.bytes).sum();
                 for (key, text) in keys.iter().zip(texts) {
+                    state.clock = state.clock.saturating_add(1);
+                    let last_used = state.clock;
                     if let Some(entry) = state.entries.get_mut(key) {
-                        state.clock = state.clock.saturating_add(1);
-                        entry.last_used = state.clock;
+                        entry.last_used = last_used;
                         results.insert(key.clone(), entry.vector.clone());
                     } else {
                         missing.entry(key.clone()).or_insert_with(|| text.clone());
@@ -321,13 +322,14 @@ impl EmbeddingProvider for CachedEmbeddingProvider {
                     let now = Instant::now();
                     let mut to_embed = Vec::new();
                     for (key, text) in &missing {
+                        state.clock = state.clock.saturating_add(1);
+                        let last_used = state.clock;
                         if let Some(entry) = state
                             .entries
                             .get_mut(key)
                             .filter(|entry| entry.expires_at > now)
                         {
-                            state.clock = state.clock.saturating_add(1);
-                            entry.last_used = state.clock;
+                            entry.last_used = last_used;
                             results.insert(key.clone(), entry.vector.clone());
                         } else {
                             to_embed.push((key.clone(), text.clone()));
