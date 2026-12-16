@@ -257,6 +257,9 @@ enum WriterOperation {
     AgentMessagePublish {
         command: crate::agent_message_bus::MessagePublishCommand,
     },
+    RuntimeAdmissionAttempt {
+        command: crate::runtime_manager::RuntimeAdmissionAttemptCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1335,6 +1338,29 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_runtime_admission_attempt_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::runtime_manager::RuntimeAdmissionAttemptCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "runtime.admission.attempt")?;
+        if command.endpoint_key.trim().is_empty()
+            || command.endpoint_key.len() > 256
+            || command.waiter_id.trim().is_empty()
+            || command.lease_id.trim().is_empty()
+            || !(1..=256).contains(&command.limit)
+        {
+            return Err("Invalid runtime admission attempt command".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::RuntimeAdmissionAttempt { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1588,6 +1614,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentMessagePublish { command } =>
                 crate::agent_message_bus::publish_message_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::RuntimeAdmissionAttempt { command } =>
+                crate::runtime_manager::runtime_admission_attempt_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
