@@ -658,7 +658,7 @@ pub async fn consolidate_memories_in_transaction(
     pruned_memories = pruned_memories.saturating_add(extra_memories);
     pruned_categories = pruned_categories.saturating_add(extra_categories);
     pruned_tiers = pruned_tiers.saturating_add(extra_tiers);
-    Ok({
+    Ok(json!({
         "consolidated":counts.values().sum::<usize>(),
         "similarity_pairs_created":similarity_pairs_created,
         "pruned_projection":{"memories":pruned_memories,"categories":pruned_categories,"tiers":pruned_tiers},
@@ -669,7 +669,7 @@ pub async fn consolidate_memories_in_transaction(
         "next_cursor":if has_more { next_cursor } else { None },
         "cursor_order":"created_at DESC,id DESC",
         "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"
-    })
+    }))
 }
 
 
