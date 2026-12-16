@@ -622,6 +622,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let disk_io = disk_io_pressure::DiskIoPressure::start();
     cold_archive::spawn_auto_worker(
         state.user_db.clone(),
+        state.user_writer.clone(),
         cold_archive_root.clone(),
         disk_io,
     );
