@@ -1465,13 +1465,38 @@ mod elasticsearch_workspace_e2e_tests {
             .await
             .unwrap();
 
+        let now_ms = unix_time_ms();
+        let task = crate::task_protocol::TaskEnvelope {
+            protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+            task_id: format!("task-{}", Uuid::new_v4()),
+            correlation_id: format!("corr-{}", Uuid::new_v4()),
+            requester_id: "agent-planner".to_owned(),
+            target_id: "agent-worker".to_owned(),
+            task_type: "research".to_owned(),
+            operation: "summarize".to_owned(),
+            payload: Some(json!({"query":"navigation evidence"})),
+            payload_ref: None,
+            status: crate::task_protocol::TaskStatus::Pending,
+            created_at_unix_ms: now_ms,
+            deadline_at_unix_ms: now_ms + 60_000,
+            attempt: 1,
+            max_attempts: 3,
+            lease_owner: None,
+            lease_expires_at_unix_ms: None,
+            error: None,
+            cancel_requested_at_unix_ms: None,
+            acknowledged_at_unix_ms: None,
+        };
+        manager.enqueue_task(&execution_id, &task).await.unwrap();
+
         // Bulk writes are intentionally asynchronous; explicitly refresh the
-        // three test indices to verify read-after-write behavior without
-        // forcing production Agent writes to wait for a shard refresh.
+        // indices to verify read-after-write behavior without forcing production
+        // Agent writes to wait for a shard refresh.
         for kind in [
             WorkspaceIndex::Evidence,
             WorkspaceIndex::AgentResults,
             WorkspaceIndex::Relationships,
+            WorkspaceIndex::Metadata,
         ] {
             let refresh_url = manager
                 .url(&format!("{}/_refresh", manager.index_name(kind)))
@@ -1483,6 +1508,36 @@ mod elasticsearch_workspace_e2e_tests {
                 .unwrap();
             assert!(response.status().is_success());
         }
+
+        let (first_claim, second_claim) = tokio::join!(
+            manager.claim_task(&execution_id, "worker-a", Duration::from_secs(30)),
+            manager.claim_task(&execution_id, "worker-b", Duration::from_secs(30)),
+        );
+        let claims = [first_claim.unwrap(), second_claim.unwrap()];
+        assert_eq!(
+            claims.iter().filter(|claim| claim.is_some()).count(),
+            1,
+            "exactly one concurrent worker may own a Task Workspace lease"
+        );
+        let claimed = claims.into_iter().flatten().next().unwrap();
+        let owner = claimed.lease_owner.clone().unwrap();
+        assert!(manager
+            .finish_task(
+                &execution_id,
+                &claimed.task_id,
+                &owner,
+                Ok(json!({"summary":"navigation evidence resolved"})),
+            )
+            .await
+            .unwrap());
+        assert!(manager
+            .acknowledge_task(&execution_id, &claimed.task_id, Duration::ZERO)
+            .await
+            .unwrap());
+        assert!(
+            manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1,
+            "ACKed tasks must be removed by the bounded TTL cleanup pass"
+        );
 
         let context = manager
             .search_context_for_execution(&execution_id, "navigation workspace evidence", 10)
