@@ -954,3 +954,87 @@ Verification:
 - Commit: c912531cdc91cbaf8645c84ae8f954ed89243791.
 - Verification: source re-fetched after commit. Rust compilation and lifecycle
   tests remain NOT RUN.
+
+
+2026-12-16 — P1 Workspace delivery fence, deferred cleanup and TTL recovery
+----------------------------------------------------------------------------
+Implemented on master:
+- Replaced the check-then-delete lifecycle with an Elasticsearch atomic
+  admission fence on the workspace metadata document.
+- New workspace metadata records now carry a stable source identity,
+  workspace_state, cleanup_requested, workspace_expired and a bounded list of
+  in-flight admission reservation IDs.
+- Every Agent task enqueue reserves a unique token through an atomic scripted
+  metadata update before creating the task document, then releases that exact
+  token on success, duplicate replay or failure. Token-specific release is
+  idempotent and cannot decrement another concurrent enqueue's reservation.
+- Delivery ACK sets cleanup_requested atomically. New task admissions are
+  rejected from that point. The workspace transitions to closing only after
+  all in-flight enqueue reservations have drained.
+- Final deletion checks both zero admission reservations and zero
+  pending/claimed/processing Agent tasks. If tasks remain, cleanup is deferred.
+  A successful task finish retries finalization; a periodic cleanup sweep also
+  retries it, so an ACK received while work is active does not strand the
+  workspace until TTL.
+- Task completion updates request an Elasticsearch refresh before the
+  active-task count is evaluated, preventing a stale search view from
+  unnecessarily postponing cleanup.
+- Added a Backend-owned 15-second Workspace maintenance worker. It reclaims
+  expired task leases, removes acknowledged task records after retention,
+  fences expired/orphaned workspaces and retries deferred cleanup.
+- TTL reclamation no longer blindly deletes every expired workspace document.
+  It marks the workspace expired, prevents new claims, fails pending orphan
+  tasks, waits for already-running worker leases to expire, and only then
+  deletes the execution-scoped records. This preserves a still-valid active
+  Agent lease rather than deleting its task/result mid-execution.
+- Workspace metadata ID lookup now resolves the actual Elasticsearch _id by
+  workspace_id + execution_id. This supports legacy workspaces created before
+  the stable metadata ID was introduced.
+- The delivery ACK API now reports deferred_or_already_cleaned when no records
+  were deleted, rather than falsely reporting that cleanup completed.
+
+Changed files:
+- backend/src/cognitive_workspace.rs
+- backend/src/main.rs
+
+Commits:
+- 429cae3bae8bfd9f695b8c5dcfcb6679592e18c5 — initial atomic admission/cleanup fence.
+- 716bf7a235355cbfab8260f81d7adc7160304248 — unique idempotent reservation tokens.
+- e6f7bf4543c1cbe7ba013913bfc466d3cadd5894 — idempotent release, task refresh and metadata ID test.
+- 777b8317a1e33fa2a29d63308d5b8f19aa37afbd — safe TTL fencing and periodic maintenance worker.
+- 9dadb79e4cb015fe21bc2a2dcac02131ec857233 — start maintenance worker during Backend initialization.
+- 1fd51513f76812d23d244981f1ee13b54752f6d8 — truthful deferred cleanup ACK response.
+- c8b2a0048497dd787911346088cb70d0876966f7 — orphan task terminalization after workspace TTL and active lease expiry.
+- 90ad83450c9173cb80f6f8ff797f8efd09c67ba6 — preserve valid active task completion while denying new claims after TTL.
+- b8abe0128738529317801b589daf806924264c23 — support pre-fence metadata IDs.
+
+Verification:
+- Re-fetched the modified source files from master and inspected the admission,
+  release, ACK fence, finalizer, TTL reclaimer, task recovery and startup worker
+  paths after the changes.
+- Added a unit test for deterministic, workspace/execution-scoped metadata IDs.
+- Rust formatting, cargo check, unit tests, Elasticsearch integration tests,
+  and Windows multi-process tests have NOT been run in this session.
+- Painless scripts and Elasticsearch update/query visibility semantics remain
+  unverified against the actual configured Elasticsearch version. The
+  maintenance worker is implemented but not runtime-validated.
+- No CI success is claimed. Commits use [skip ci], and no Actions result has
+  been observed for this batch.
+
+Remaining Workspace lifecycle validation:
+- Exercise concurrent enqueue vs delivery ACK and prove no task is created
+  after the Closing Fence.
+- Verify duplicate enqueue, lost reservation response, lost release response,
+  active Agent completion, lease expiry, TTL orphan cleanup and duplicate ACK.
+- Verify ES outage/restart and partial delete recovery.
+- Verify the configured Elasticsearch version supports the exact Painless
+  list operations and update response behavior used here.
+- Keep P1 Workspace Cleanup E2E OPEN until Windows + real Elasticsearch tests
+  pass.
+
+Next implementation target:
+- Continue P0-1 SQLite Single Writer integration. Move Agent Control permission
+  grant/revoke and one-time permission consumption into typed durable Writer
+  operations while preserving permission mutation + audit hash chain +
+  trusted ledger event atomicity. Then continue the source audit across
+  Cognitive Memory, Cold Archive, Snapshot and Studio/DAG write paths.
