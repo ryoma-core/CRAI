@@ -471,17 +471,37 @@ async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), St
     Ok(())
 }
 
-async fn mark_archive_corrupt(pool: SqlitePool, archive_id: String) {
-    let _ = sqlx::query("UPDATE cold_archives SET status='corrupt' WHERE id=?")
-        .bind(archive_id)
-        .execute(&pool)
-        .await;
+async fn mark_archive_corrupt(
+    pool: &SqlitePool,
+    writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
+    archive_id: String,
+) {
+    if let Some(writer) = writer {
+        if let Err(error) = writer.execute(
+            "cold-archive-mark-corrupt",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE cold_archives SET status='corrupt' WHERE id=?",
+                vec![crate::sqlite_writer::SqliteValue::Text(archive_id.clone())],
+            )],
+        ).await {
+            eprintln!("Cold Archive corruption status update was deferred for {archive_id}: {error}");
+        }
+    } else {
+        #[cfg(test)]
+        {
+            let _ = sqlx::query("UPDATE cold_archives SET status='corrupt' WHERE id=?")
+                .bind(archive_id)
+                .execute(pool)
+                .await;
+        }
+    }
 }
 
 async fn load_archive_bytes(
     pool: SqlitePool,
     root: PathBuf,
     archive_id: String,
+    writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
 ) -> Result<(Vec<u8>, String), String> {
     let row = sqlx::query(
         "SELECT relative_path,archive_sha256,payload_sha256,compressed_size_bytes, \
@@ -521,14 +541,14 @@ async fn load_archive_bytes(
     let path = match safe_archive_path(&root, &relative) {
         Ok(path) => path,
         Err(error) => {
-            mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+            mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
             return Err(error);
         }
     };
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) => {
-            mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+            mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
             return Err(format!("Cold Archive file unavailable: {error}"));
         }
     };
@@ -537,44 +557,44 @@ async fn load_archive_bytes(
         || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES
         || metadata.len() as i64 != expected_size
     {
-        mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+        mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
         return Err("Cold Archive size does not match its catalog entry".into());
     }
     let compressed = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) => {
-            mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+            mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
             return Err(error.to_string());
         }
     };
     if sha256(&compressed) != archive_hash {
-        mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+        mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
         return Err("Cold Archive SHA-256 verification failed".into());
     }
     let payload = match decode_archive(&compressed) {
         Ok(payload) => payload,
         Err(error) => {
-            mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+            mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
             return Err(error);
         }
     };
     if payload.len() as i64 != expected_payload_size {
-        mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+        mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
         return Err("Cold Archive uncompressed size does not match its catalog entry".into());
     }
     if sha256(&payload) != payload_hash {
-        mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+        mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
         return Err("Cold Archive payload SHA-256 verification failed".into());
     }
     let records = match parse_records(&payload) {
         Ok(records) => records,
         Err(error) => {
-            mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+            mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
             return Err(error);
         }
     };
     if records.len() as i64 != expected_record_count {
-        mark_archive_corrupt(pool.clone(), archive_id.clone()).await;
+        mark_archive_corrupt(&pool, writer, archive_id.clone()).await;
         return Err("Cold Archive record count does not match its catalog entry".into());
     }
     Ok((payload, archive_hash))
@@ -1064,8 +1084,9 @@ pub(crate) async fn resolve_archived_message(
     archive_id: String,
     conversation_id: String,
     message_id: String,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
 ) -> Result<Option<Value>, String> {
-    let (payload, _) = load_archive_bytes(pool, root, archive_id.clone()).await?;
+    let (payload, _) = load_archive_bytes(pool, root, archive_id.clone(), Some(writer)).await?;
     let records = parse_records(&payload)?;
     let title = records.iter().find_map(|record| match record {
         ArchiveRecord::Conversation { id, title, .. } if id == &conversation_id => {
@@ -1106,6 +1127,7 @@ pub(crate) async fn search_archives(
     root: PathBuf,
     query: String,
     limit: usize,
+    writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
 ) -> Result<Vec<ArchiveSearchHit>, String> {
     let terms = search_terms(&query);
     if terms.is_empty() {
@@ -1235,7 +1257,7 @@ async fn restore_conversation(
     conversation_id: String,
     writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
 ) -> Result<usize, String> {
-    let (payload, _) = load_archive_bytes(pool.clone(), root.clone(), archive_id.clone()).await?;
+    let (payload, _) = load_archive_bytes(pool.clone(), root.clone(), archive_id.clone(), writer.as_ref()).await?;
     let mut conversation = None;
     let mut messages = Vec::new();
     let mut links = Vec::new();
@@ -1509,6 +1531,7 @@ pub async fn verify(
         state.user_db.clone(),
         state.archive_root.clone(),
         archive_id.clone(),
+        Some(&state.user_writer),
     )
     .await
     .map_err(|e| api_error(StatusCode::CONFLICT, e))?;
@@ -1540,6 +1563,7 @@ pub async fn search(
         state.archive_root.clone(),
         query.q,
         8,
+        Some(&state.user_writer),
     )
     .await
     .map(Json)
@@ -1754,7 +1778,7 @@ mod tests {
                 .unwrap();
         assert_eq!(retrieval_link_after_archive, None);
 
-        let hits = search_archives(pool.clone(), root.clone(), "Rust systems".to_string(), 5)
+        let hits = search_archives(pool.clone(), root.clone(), "Rust systems".to_string(), 5, None)
             .await
             .unwrap();
         assert_eq!(hits.len(), 1);
@@ -1833,7 +1857,7 @@ mod tests {
         fs::write(&path, bytes).unwrap();
 
         assert!(
-            load_archive_bytes(pool.clone(), root.clone(), archive_id.to_owned())
+            load_archive_bytes(pool.clone(), root.clone(), archive_id.to_owned(), None)
                 .await
                 .is_err()
         );
@@ -1889,7 +1913,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(recovered_terms, 1);
-        let hits = search_archives(pool.clone(), root.clone(), "recover catalog".to_string(), 5)
+        let hits = search_archives(pool.clone(), root.clone(), "recover catalog".to_string(), 5, None)
             .await
             .unwrap();
         assert_eq!(hits.len(), 1);
@@ -1917,7 +1941,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            load_archive_bytes(pool.clone(), root.clone(), archive_id.to_owned())
+            load_archive_bytes(pool.clone(), root.clone(), archive_id.to_owned(), None)
                 .await
                 .is_err()
         );
