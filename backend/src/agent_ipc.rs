@@ -9,6 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\crai-agent-ipc";
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+pub const MAX_INLINE_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// Derive a stable, collision-resistant local pipe address for a logical Agent.
 /// Actor IDs are hashed rather than copied into the OS pipe namespace.
@@ -109,6 +110,14 @@ impl IpcResponse {
         }
         if self.result_ref.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 2048) {
             return Err("IPC response result_ref is invalid".into());
+        }
+        if let Some(result) = self.result.as_ref() {
+            let encoded = serde_json::to_vec(result).map_err(|error| error.to_string())?;
+            if encoded.len() > MAX_INLINE_RESPONSE_BYTES {
+                return Err(format!(
+                    "IPC inline result exceeds {MAX_INLINE_RESPONSE_BYTES} bytes; store it in Task Workspace and return result_ref"
+                ));
+            }
         }
         if let Some(status) = self.status_byte {
             if status > 0x01 {
@@ -370,6 +379,19 @@ mod tests {
         tx.write_all(&((MAX_FRAME_BYTES as u32) + 1).to_be_bytes()).await.unwrap();
         let result: Result<serde_json::Value, _> = read_frame(&mut rx).await;
         assert!(result.unwrap_err().contains("outside"));
+    }
+
+    #[test]
+    fn rejects_oversized_inline_response_and_requires_workspace_reference() {
+        let oversized = IpcResponse::success(
+            "corr-large",
+            serde_json::json!({"payload":"x".repeat(MAX_INLINE_RESPONSE_BYTES)}),
+        );
+        assert!(oversized.validate().unwrap_err().contains("Task Workspace"));
+
+        let referenced = IpcResponse::success("corr-large", Value::Null)
+            .with_result_reference("workspace://results/large-1");
+        assert!(referenced.validate().is_ok());
     }
 
     #[test]
