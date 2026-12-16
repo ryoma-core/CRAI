@@ -3130,3 +3130,55 @@ Next project targets:
 - Preserve the current design: all operational SQLite writes pass through the
   shared Writer; read-only Pool queries remain outside the queue; Elasticsearch
   Cognitive Workspace lifecycle and cleanup semantics remain unchanged.
+
+
+2026-12-16 — Navigation catalog synchronization Writer integration
+------------------------------------------------------------------
+- Replaced the previous synchronize_catalog_queued implementation, which
+  acquired a Writer transaction lock but still opened a direct SqlitePool
+  transaction, with typed Writer operation NavigationCatalogSync and Task IPC
+  route navigation.catalog.sync.
+- The complete Knowledge Generation / Workspace / Project / Asset catalog
+  reconciliation now runs on the Writer-owned SqliteConnection transaction.
+  Knowledge Chunk batch upserts, temporary seen-chunk staging, stale-source
+  cleanup, Workspace Symbol projections and Asset Research projections retain
+  their existing SQL and metadata-only locator policy.
+- Changed flush_navigation_chunk_batch to use the Writer-owned connection.
+  The operation commits or rolls back as one Writer transaction; the former
+  direct pool.begin / transaction.commit path and lock_transaction workaround
+  were removed.
+- Updated all three main.rs catalog-sync call sites to submit through
+  state.agent_writer. The test-only synchronize_catalog adapter now starts a
+  Writer and exercises the production operation.
+- Added a bounded 15-minute TaskEnvelope deadline for full catalog
+  reconciliation because the operation streams the active chunks artifact and
+  may process a large metadata set. It remains serialized with other Agent DB
+  writes by the shared Writer.
+- Re-fetched Navigation, main.rs, SQLite Writer and Task Dispatcher. Source
+  checks confirm the production catalog helper contains no Pool BEGIN,
+  COMMIT or ROLLBACK; all three main.rs call sites use the Writer; the Writer
+  operation, submit API and Task IPC route are registered.
+- Navigation initialize() still performs startup DDL through the Pool before
+  the Writer is constructed in main.rs. The only remaining explicit
+  Navigation Pool transaction is the cfg(test) record_trace fixture; runtime
+  trace persistence already uses record_trace_queued.
+- No cargo fmt/check/clippy/tests, large-generation sync test, Writer
+  saturation/recovery test or Windows runtime validation was executed. Source
+  inspection only; no build/test pass is claimed.
+
+Recent commits:
+- 8fefd776bdcfd3fe473acf0ef05439b355ae7288
+- c627fb1309bef6a15a25a445b27767f98534b886
+- 355123cb0e546981db51f68e902bf052d81463de
+- fa6bf63986891346b762a390c416271fb5b8d58c
+- 71dac939c6c45c6fe6b6f603265042270d62b4b0
+- a31f3efb5eb978c09f4c5982b6713db8949229a3
+- 32c081df1cbfbd2cd55bfe412425bb6571bb7059
+- 081b6337d2f1e88df6478335ff29edafea38eb21
+
+Next P0 targets:
+- Audit remaining direct SQLite transactions in dispatch / Memory Lifecycle and
+  other modules called out in the work log.
+- Add focused Writer-path tests for Agent Execution and Navigation migrations,
+  then run Windows cargo fmt/check/clippy/tests only after the source review is
+  complete.
