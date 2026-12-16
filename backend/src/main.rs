@@ -587,6 +587,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             primary_model_id.clone(),
             primary_model_id,
             databases.agent.clone(),
+            agent_writer.clone(),
         )),
         client: Client::builder()
             .timeout(Duration::from_secs(300))
