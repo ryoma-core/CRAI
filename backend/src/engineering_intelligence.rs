@@ -3272,15 +3272,14 @@ pub async fn record_engineering_event(
 }
 
 pub async fn record_scheduler_observation(
-    pool: SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     requested: usize,
     effective: usize,
     decision: String,
     claimed: usize,
     now: i64,
-) -> Result<(), sqlx::Error> {
-    let mut connection = pool.acquire().await?;
+) -> Result<(), String> {
     let id = Uuid::new_v4().to_string();
     let severity = if decision == "critical_resource_pressure" {
         "warning"
@@ -3288,9 +3287,24 @@ pub async fn record_scheduler_observation(
         "info"
     };
     let details = json!({"requested_parallelism":requested,"effective_parallelism":effective,"resource_decision":decision,"claimed_count":claimed});
-    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES(?,?,'resource_scheduler','dispatch_capacity_decided',?,?,?)")
-        .bind(id).bind(project_id).bind(severity).bind(details.to_string()).bind(now).execute(&mut *connection).await?;
-    Ok(())
+    writer.execute(
+        "resource-scheduler-observation",
+        vec![
+            crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES(?,?,'resource_scheduler','dispatch_capacity_decided',?,?,?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(id),
+                    crate::sqlite_writer::SqliteValue::Text(project_id),
+                    crate::sqlite_writer::SqliteValue::Text(severity.into()),
+                    crate::sqlite_writer::SqliteValue::Text(details.to_string()),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                ],
+            )
+            .expect_rows_affected(1),
+        ],
+    )
+    .await
+    .map(|_| ())
 }
 
 #[derive(Deserialize)]
