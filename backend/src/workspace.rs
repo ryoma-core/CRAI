@@ -632,9 +632,181 @@ pub async fn rollback_patch_proposal_in_transaction(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchApplyRecord {
+    pub id: String,
+    pub path: String,
+    pub expected_hash: String,
+    pub proposed_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchApplyCommand {
+    pub project_id: String,
+    pub batch_id: String,
+    pub patches: Vec<PatchBatchApplyRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchRollbackRecord {
+    pub id: String,
+    pub path: String,
+    pub applied_hash: String,
+    pub original_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchRollbackCommand {
+    pub project_id: String,
+    pub batch_id: String,
+    pub patches: Vec<PatchBatchRollbackRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatchBatchApproveCommand {
     pub project_id: String,
     pub batch_id: String,
+}
+
+pub async fn apply_patch_batch_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PatchBatchApplyCommand,
+) -> Result<Value, String> {
+    if command.patches.is_empty() || command.patches.len() > 20 {
+        return Err("PATCH_BATCH_CONFLICT: Invalid Patch Batch apply file count".into());
+    }
+    for patch in &command.patches {
+        let result = sqlx::query(
+            "UPDATE project_patch_proposals
+             SET status='applied', applied_sha256=?, updated_at=CURRENT_TIMESTAMP
+             WHERE id=? AND project_id=? AND status='approved' AND expected_sha256=?",
+        )
+        .bind(&patch.proposed_hash).bind(&patch.id).bind(&command.project_id).bind(&patch.expected_hash)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Patch state update failed for {}: {error}", patch.path))?;
+        if result.rows_affected() != 1 {
+            return Err(format!("PATCH_BATCH_CONFLICT: Patch state changed during batch apply: {}", patch.path));
+        }
+    }
+    let batch_update = sqlx::query(
+        "UPDATE project_patch_batches SET status='applied', updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND project_id=? AND status='approved'",
+    )
+    .bind(&command.batch_id).bind(&command.project_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Patch batch state update failed: {error}"))?;
+    if batch_update.rows_affected() != 1 {
+        return Err("PATCH_BATCH_CONFLICT: Patch batch state changed during apply".into());
+    }
+
+    sqlx::query(
+        "UPDATE agent_runs
+         SET status=CASE
+             WHEN EXISTS(
+                 SELECT 1 FROM agent_run_patch_batches l
+                 JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                 WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status IN ('proposed','approved')
+             ) THEN 'awaiting_approval'
+             WHEN EXISTS(
+                 SELECT 1 FROM agent_run_patch_batches l
+                 JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                 WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status='applied'
+             ) THEN 'awaiting_user_verification'
+             ELSE 'failed'
+         END,
+         updated_at_unix=CAST(strftime('%s','now') AS INTEGER),
+         finished_at_unix=CAST(strftime('%s','now') AS INTEGER)
+         WHERE project_id=? AND id IN (
+             SELECT run_id FROM agent_run_patch_batches WHERE project_id=? AND batch_id=?
+         ) AND status IN ('awaiting_approval','failed','completed')",
+    )
+    .bind(&command.project_id).bind(&command.project_id).bind(&command.batch_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Linked Agent Run update failed: {error}"))?;
+
+    let acceptance_table_exists = sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='acceptance_test_links')",
+    )
+    .fetch_one(&mut *connection).await
+    .map_err(|error| format!("Acceptance evidence schema check failed: {error}"))?;
+    if acceptance_table_exists == 1 {
+        sqlx::query(
+            "UPDATE acceptance_test_links
+             SET status='stale',updated_at_unix=CAST(strftime('%s','now') AS INTEGER)
+             WHERE project_id=? AND task_id=(
+                 SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?
+             ) AND status='passed'",
+        )
+        .bind(&command.project_id).bind(&command.batch_id).bind(&command.project_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Acceptance evidence invalidation failed: {error}"))?;
+    }
+    let paths: Vec<&str> = command.patches.iter().map(|patch| patch.path.as_str()).collect();
+    crate::semantic_repair_lineage::record_in_transaction(
+        connection, &command.project_id, None, &command.batch_id, "applied",
+        "Patch Batch applied and every file passed independent post-write hash verification",
+        json!({"file_count":command.patches.len(),"paths":paths}),
+    ).await.map_err(|error| format!("Repair lineage apply recording failed: {error}"))?;
+    agent_control::record_event_in_transaction(
+        connection, &command.project_id, "patch_batch.applied", Some(&command.batch_id),
+        json!({"file_count":command.patches.len(),"paths":paths}),
+    ).await.map_err(|error| format!("Patch batch audit recording failed: {error}"))?;
+    Ok(json!({"batch_id":command.batch_id,"status":"applied","file_count":command.patches.len(),"audit_recorded":true}))
+}
+
+pub async fn rollback_patch_batch_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PatchBatchRollbackCommand,
+) -> Result<Value, String> {
+    if command.patches.is_empty() || command.patches.len() > 20 {
+        return Err("PATCH_BATCH_CONFLICT: Invalid Patch Batch rollback file count".into());
+    }
+    for patch in &command.patches {
+        let result = sqlx::query(
+            "UPDATE project_patch_proposals SET status='rolled_back',updated_at=CURRENT_TIMESTAMP
+             WHERE id=? AND project_id=? AND status='applied' AND applied_sha256=?",
+        )
+        .bind(&patch.id).bind(&command.project_id).bind(&patch.applied_hash)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Patch rollback state update failed for {}: {error}", patch.path))?;
+        if result.rows_affected() != 1 {
+            return Err(format!("PATCH_BATCH_CONFLICT: Patch state changed during rollback: {}", patch.path));
+        }
+    }
+    let files_json = json!(command.patches.iter().map(|patch| {
+        json!({"path":patch.path,"restored_sha256":patch.original_hash})
+    }).collect::<Vec<_>>()).to_string();
+    sqlx::query(
+        "INSERT INTO project_patch_batch_rollbacks(batch_id,project_id,status,files_json)
+         VALUES(?,?,'rolled_back',?)",
+    )
+    .bind(&command.batch_id).bind(&command.project_id).bind(files_json)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Patch batch rollback manifest insert failed: {error}"))?;
+    let paths: Vec<&str> = command.patches.iter().map(|patch| patch.path.as_str()).collect();
+    crate::semantic_repair_lineage::record_in_transaction(
+        connection, &command.project_id, None, &command.batch_id, "rolled_back",
+        "Applied Patch Batch was rolled back after hash-checked restoration",
+        json!({"file_count":command.patches.len(),"paths":paths}),
+    ).await.map_err(|error| format!("Repair lineage rollback recording failed: {error}"))?;
+    agent_control::record_event_in_transaction(
+        connection, &command.project_id, "patch_batch.rolled_back", Some(&command.batch_id),
+        json!({"file_count":command.patches.len(),"paths":paths}),
+    ).await.map_err(|error| format!("Patch batch rollback audit recording failed: {error}"))?;
+    #[cfg(test)]
+    {
+        let should_fail = {
+            let mut fault = PATCH_ROLLBACK_AUDIT_FAILURE.lock()
+                .expect("rollback audit fault mutex poisoned");
+            if fault.as_deref() == Some(command.batch_id.as_str()) {
+                *fault = None;
+                true
+            } else { false }
+        };
+        if should_fail {
+            return Err("Injected rollback audit persistence failure".into());
+        }
+    }
+    Ok(json!({"batch_id":command.batch_id,"status":"rolled_back","file_count":command.patches.len(),"audit_recorded":true,"idempotent_replay":false}))
 }
 
 pub async fn approve_patch_batch_in_transaction(
