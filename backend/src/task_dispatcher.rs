@@ -272,6 +272,54 @@ async fn dispatch_sqlite_writer(
                 "projection_consumer": projection
             }))
         }
+        "workspace.patch_proposal.apply" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::workspace::PatchProposalApplyCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Patch apply requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Patch apply command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_patch_proposal_apply_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
+        "workspace.patch_proposal.rollback" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::workspace::PatchProposalRollbackCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Patch rollback requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Patch rollback command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_patch_proposal_rollback_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
+        "workspace.patch_batch.approve" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::workspace::PatchBatchApproveCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Patch batch approval requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Patch batch approval command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_patch_batch_approve_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         "status" => {
             let request_id = required_string(payload, "request_id")?;
             let status = writer.status(request_id).await
