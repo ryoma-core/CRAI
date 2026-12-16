@@ -692,3 +692,29 @@ Remaining:
 - This is a protocol-hardening increment only. It does not complete P0-6.
 - Continue with typed Writer operations for permission lifecycle, then finish
   production write-path inventory and instrumentation coverage.
+
+2026-12-16 — P0-8 IPC inline response bound
+-------------------------------------------
+Implemented on master:
+- Added a 64 KiB maximum for inline IPC response results.
+- Oversized response bodies are rejected with an explicit instruction to store
+  the result in Elasticsearch Task Workspace and return result_ref instead.
+- Added a regression test for oversized inline output and accepted referenced
+  output. The 1 MiB frame limit remains a transport-level outer bound; the
+  smaller response limit enforces the control-plane/data-plane separation.
+
+Changed file:
+- backend/src/agent_ipc.rs
+
+Commit:
+- 8b716749b698102683328dd4e905a104e9d4f8c2
+
+Verification:
+- Source update committed directly to master.
+- Rust formatting, compilation, unit tests and Windows runtime tests were NOT
+  run. The regression test is added but unverified.
+
+Remaining:
+- This hardens the IPC contract but does not implement independent Agent
+  process lifecycle, authenticated peer identity, registry discovery or
+  chained delegation. P0-8/P0-9 remain open.
