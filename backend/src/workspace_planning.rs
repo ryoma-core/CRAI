@@ -266,16 +266,22 @@ pub async fn remember(
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
     let id = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO project_memory(id,project_id,memory_type,memory_key,content_json) VALUES(?,?,?,?,?) ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET content_json=excluded.content_json,updated_at=CURRENT_TIMESTAMP").bind(&id).bind(&project_id).bind(kind).bind(key).bind(content).execute(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let memory_id: String = sqlx::query_scalar(
-        "SELECT id FROM project_memory WHERE project_id=? AND memory_type=? AND memory_key=?",
-    )
-    .bind(&project_id)
-    .bind(kind)
-    .bind(key)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let write = state.agent_writer.execute(
+        "workspace_planning.remember",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO project_memory(id,project_id,memory_type,memory_key,content_json) VALUES(?,?,?,?,?) ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET content_json=excluded.content_json,updated_at=CURRENT_TIMESTAMP RETURNING id",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(kind.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(key.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(content),
+            ],
+        ).returning_text()],
+    ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let memory_id = write.returned_text.ok_or_else(|| {
+        api_error(StatusCode::INTERNAL_SERVER_ERROR, "SQLite writer returned no memory ID")
+    })?;
     let audit_recorded = agent_control::record_event(
         &state,
         &project_id,
