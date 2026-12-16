@@ -2094,6 +2094,7 @@ pub async fn attach_acceptance_evidence(
     Json(p): Json<AcceptanceEvidenceInput>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -2205,6 +2206,7 @@ pub async fn attach_manual_acceptance_evidence(
             "Manual attestation requires a bounded note and evidence reference",
         ));
     }
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -2590,6 +2592,7 @@ pub async fn run_completion_judge(
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
