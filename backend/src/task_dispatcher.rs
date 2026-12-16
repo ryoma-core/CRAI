@@ -624,6 +624,22 @@ async fn dispatch_sqlite_writer(
             serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
                 .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
         }
+        "workspace.project.delete" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::workspace::DeleteProjectCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Project deletion requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Project deletion command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_delete_project_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         "agent.resume_failure.cleanup" if request.target_id == "sqlite_writer.agent" => {
             let command: crate::agent_execution::FailDispatchAfterResumeClaimMissCommand =
                 serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
