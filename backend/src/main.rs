@@ -1917,13 +1917,13 @@ async fn search_knowledge_sources(
                     sqlite_writer::SqliteValue::Text(candidate.url.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.domain.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.snippet.clone()),
-                    sqlite_writer::SqliteValue::Text(candidate.engine.clone()),
+                    candidate.engine.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
                     candidate
                         .published_at
                         .clone()
                         .map(sqlite_writer::SqliteValue::Text)
                         .unwrap_or(sqlite_writer::SqliteValue::Null),
-                    sqlite_writer::SqliteValue::Real(candidate.relevance_score),
+                    sqlite_writer::SqliteValue::Real(candidate.relevance_score as f64),
                     sqlite_writer::SqliteValue::Integer(now),
                 ];
                 state.agent_writer.execute("knowledge.persist_research_candidate", vec![
