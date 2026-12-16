@@ -7454,7 +7454,7 @@ impl StreamingAgentSpanGuard {
             return;
         }
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
-            if let Err(error) = engineering_intelligence::finish_agent_execution_span(
+            if let Err(error) = engineering_intelligence::finish_agent_execution_span_queued(
                 self.writer.clone(),
                 span_id.clone(),
                 dispatch_id.clone(),
@@ -7482,7 +7482,7 @@ impl Drop for StreamingAgentSpanGuard {
         let writer = self.writer.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = engineering_intelligence::finish_agent_execution_span(
+                let _ = engineering_intelligence::finish_agent_execution_span_queued(
                     writer,
                     span_id,
                     dispatch_id,
@@ -7952,7 +7952,7 @@ async fn chat(
                     Json(json!({"error":"Task dispatch lease changed before LLM invocation"})),
                 ));
             }
-            let span_id = engineering_intelligence::start_agent_execution_span(
+            let span_id = engineering_intelligence::start_agent_execution_span_queued(
                 state.agent_writer.clone(),
                 project_id.to_owned(),
                 task_id.clone(),
@@ -9585,7 +9585,7 @@ async fn chat(
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) =
             execution_span_binding.as_ref()
         {
-            let _ = engineering_intelligence::finish_agent_execution_span(
+            let _ = engineering_intelligence::finish_agent_execution_span_queued(
                 state.agent_writer.clone(),
                 span_id.clone(),
                 dispatch_id.clone(),
@@ -9618,7 +9618,7 @@ async fn chat(
 
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref()
     {
-        let finalized = engineering_intelligence::finish_agent_execution_span(
+        let finalized = engineering_intelligence::finish_agent_execution_span_queued(
             state.agent_writer.clone(),
             span_id.clone(),
             dispatch_id.clone(),
