@@ -162,20 +162,24 @@ async fn dispatch_sqlite_writer(
     state: &AppState,
     request: &TaskEnvelope,
 ) -> Result<Value, TaskError> {
-    if request.target_id != "sqlite_writer.user" {
-        return Err(TaskError::new(
-            TaskErrorCode::UnsupportedProtocol,
-            "SQLite task target_id must be sqlite_writer.user",
-            false,
-        ));
-    }
+    let writer = match request.target_id.as_str() {
+        "sqlite_writer.user" => &state.user_writer,
+        "sqlite_writer.agent" => &state.agent_writer,
+        _ => {
+            return Err(TaskError::new(
+                TaskErrorCode::UnsupportedProtocol,
+                "SQLite task target_id must be sqlite_writer.user or sqlite_writer.agent",
+                false,
+            ));
+        }
+    };
     let payload = request.payload.as_ref().ok_or_else(|| {
         TaskError::new(TaskErrorCode::InvalidEnvelope, "SQLite task payload is required", false)
     })?;
     match request.operation.as_str() {
-        "working_memory.release" => {
+        "working_memory.release" if request.target_id == "sqlite_writer.user" => {
             let run_id = required_string(payload, "run_id")?;
-            let ticket = state.user_writer.submit_task(
+            let ticket = writer.submit_task(
                 request,
                 vec![crate::sqlite_writer::WriteStatement::new(
                     "DELETE FROM working_memory_entries WHERE run_id = ?",
@@ -195,18 +199,57 @@ async fn dispatch_sqlite_writer(
                 "statements_executed": result.statements_executed
             }))
         }
+        "cross_system_ledger.append" if request.target_id == "sqlite_writer.agent" => {
+            let project_id = required_string(payload, "project_id")?;
+            let event: crate::cross_system_ledger::EventIngestRequest =
+                serde_json::from_value(payload.get("event").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "SQLite ledger task requires payload.event", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope,
+                    format!("SQLite ledger event is invalid: {error}"),
+                    false,
+                ))?;
+            let received_at_unix = payload.get("received_at_unix").and_then(Value::as_i64)
+                .ok_or_else(|| TaskError::new(TaskErrorCode::InvalidEnvelope, "SQLite ledger task requires received_at_unix", false))?;
+            let ticket = writer.submit_ledger_event_task(
+                request,
+                project_id,
+                event,
+                received_at_unix,
+            ).await.map_err(|error| TaskError::new(
+                if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                error,
+                true,
+            ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(
+                TaskErrorCode::PersistenceFailure, error, true
+            ))?;
+            let event_result: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))?;
+            Ok(json!({
+                "request_id": result.request_id,
+                "rows_affected": result.rows_affected,
+                "event": event_result
+            }))
+        }
         "status" => {
             let request_id = required_string(payload, "request_id")?;
-            let status = state.user_writer.status(request_id).await
+            let status = writer.status(request_id).await
                 .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
             status.map(serde_json::to_value)
                 .transpose()
                 .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))?
                 .ok_or_else(|| TaskError::new(TaskErrorCode::NotFound, "SQLite write request was not found", false))
         }
+        "metrics" => {
+            let metrics = writer.metrics().await
+                .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::to_value(metrics)
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         operation => Err(TaskError::new(
             TaskErrorCode::UnsupportedProtocol,
-            format!("Unsupported SQLite Writer operation: {operation}"),
+            format!("Unsupported SQLite Writer operation for {}: {operation}", request.target_id),
             false,
         )),
     }
