@@ -251,6 +251,9 @@ enum WriterOperation {
     StudioDagClaim {
         command: crate::studio_workflow::DagClaimCommand,
     },
+    CrossSystemProjectionRebuild {
+        project_id: String,
+    },
 }
 
 #[derive(Default)]
@@ -1295,6 +1298,25 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_projection_rebuild_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        project_id: impl Into<String>,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "cross_system.projection.rebuild")?;
+        let project_id = project_id.into();
+        if project_id.trim().is_empty() || project_id.len() > 128 {
+            return Err("Invalid projection rebuild project ID".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::CrossSystemProjectionRebuild { project_id }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1541,6 +1563,10 @@ async fn process_request_once(
             WriterOperation::StudioDagClaim { command } =>
                 crate::studio_workflow::claim_ready_tasks_in_transaction(
                     &mut *transaction, command
+                ).await,
+            WriterOperation::CrossSystemProjectionRebuild { project_id } =>
+                crate::cross_system_ledger::rebuild_project_projection_in_transaction(
+                    &mut *transaction, project_id
                 ).await,
         };
         let event_result = match operation_result {
