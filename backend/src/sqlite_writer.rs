@@ -115,6 +115,7 @@ struct PersistedRequest {
     statements: Vec<WriteStatement>,
 }
 
+#[derive(Default)]
 struct WriterTiming {
     acquire_count: AtomicU64,
     acquire_total_micros: AtomicU64,
