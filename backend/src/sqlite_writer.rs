@@ -212,6 +212,15 @@ enum WriterOperation {
     AgentControlPermissionConsume {
         command: crate::agent_control::PermissionConsumeCommand,
     },
+    AgentControlSystemGrantCreate {
+        command: crate::agent_control::SystemGrantCreateCommand,
+    },
+    AgentControlSystemGrantRevoke {
+        command: crate::agent_control::SystemGrantRevokeCommand,
+    },
+    AgentControlSystemPermissionConsume {
+        command: crate::agent_control::SystemPermissionConsumeCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1048,6 +1057,51 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_agent_control_system_grant_create_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_control::SystemGrantCreateCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent_control.system.grant.create")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentControlSystemGrantCreate { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_agent_control_system_grant_revoke_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_control::SystemGrantRevokeCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent_control.system.grant.revoke")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentControlSystemGrantRevoke { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_agent_control_system_permission_consume_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_control::SystemPermissionConsumeCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent_control.system.permission.consume")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentControlSystemPermissionConsume { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1239,6 +1293,18 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentControlPermissionConsume { command } =>
                 crate::agent_control::apply_permission_consume_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentControlSystemGrantCreate { command } =>
+                crate::agent_control::apply_system_grant_create_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentControlSystemGrantRevoke { command } =>
+                crate::agent_control::apply_system_grant_revoke_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentControlSystemPermissionConsume { command } =>
+                crate::agent_control::apply_system_permission_consume_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
